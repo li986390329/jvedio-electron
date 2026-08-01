@@ -1,0 +1,21 @@
+@import 'element-plus/dist/index.css';
+
+:root {
+  --color-primary: #409EFF;
+  --color-primary-hover: #007FD4;
+  --color-success: #67C23A;
+  --color-warning: #E6A23C;
+  --color-danger: #F56C6C;
+  --color-info: #909399;
+  --color-accent: #E07C4A;
+  --color-accent-hover: #AD744C;
+  --color-dark-bg: #1E1E1E;
+  --color-dark-panel: #2D2D30;
+}
+*, *::before, *::after { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; overflow: hidden; }
+
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-thumb { background: var(--el-border-color); border-radius: 5px; }
+::-webkit-scrollbar-thumb:hover { background: var(--el-border-color-darker); }
+::-webkit-scrollbar-track { background: transparent; }

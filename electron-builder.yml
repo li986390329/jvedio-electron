@@ -1,0 +1,38 @@
+appId: com.jvedio.app
+productName: Jvedio
+directories:
+  output: release/${version}
+files:
+  - dist/**/*
+  - dist-electron/**/*
+  - resources/**/*
+extraResources:
+  - from: resources
+    to: resources
+asar: true
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  icon: resources/icon.ico
+  artifactName: Jvedio-Setup-${version}.${ext}
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Jvedio
+mac:
+  target: dmg
+  icon: resources/icon.icns
+  category: public.app-category.entertainment
+linux:
+  target:
+    - AppImage
+    - deb
+  icon: resources/
+  category: Video
+publish:
+  provider: generic
+  url: https://example.com/jvedio/releases

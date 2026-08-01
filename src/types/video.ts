@@ -1,0 +1,83 @@
+// 来源：Sqlite.cs:244-303 metadata + metadata_video 表
+// MetaData 是主表，Video 是 MetaData JOIN metadata_video 的展平结果
+
+/** metadata 表 */
+export interface MetaData {
+  DataID: number
+  DBId: number
+  Title: string
+  Size: number
+  Path: string
+  Hash: string              // VARCHAR(32) MD5
+  Country: string
+  ReleaseDate: string
+  ReleaseYear: number       // default 1900
+  ViewCount: number
+  DataType: number
+  Rating: number            // 刮削评分
+  RatingCount: number
+  FavoriteCount: number
+  Genre: string             // 分隔符分隔
+  Grade: number             // 用户评分
+  ViewDate: string
+  FirstScanDate: string
+  LastScanDate: string
+  CreateDate: string
+  UpdateDate: string
+  PathExist: number         // ALTER 新增（Sqlite.SQL:11），0/1
+}
+
+/** metadata_video 表 */
+export interface MetadataVideo {
+  MVID: number
+  DataID: number
+  VID: string               // VARCHAR(500)
+  VideoType: number
+  Series: string
+  Director: string
+  Studio: string
+  Publisher: string
+  Plot: string
+  Outline: string
+  Duration: number          // 分钟
+  SubSection: string
+  ImageUrls: string         // JSON: {actress:[],smallimage,bigimage,extraimages:[]}
+  WebType: string            // bus/db/library/fc2
+  WebUrl: string
+  ExtraInfo: string
+}
+
+/** Video：metadata JOIN metadata_video（展平）+ 运行时计算字段 */
+export interface Video extends MetaData, Partial<Omit<MetadataVideo, 'DataID'>> {
+  // 运行时字段（不存 DB，由关联表聚合）
+  ActorNames?: string        // 演员名，分隔符分隔
+  LabelList?: string[]       // 标签列表
+  TagIDs?: string            // 关联 tagstamp ID，分隔符分隔
+}
+
+/** 视频分页查询参数 */
+export interface VideoListQuery {
+  dbId: number
+  dataType: number
+  page: number
+  pageSize: number
+  sortField: string
+  sortOrder: 'ASC' | 'DESC'
+  keyword?: string
+  filterField?: string
+  filterValue?: string | number
+  actorId?: number
+  labelName?: string
+  tagId?: number
+  favoriteOnly?: boolean
+  videoType?: number
+  releaseYearFrom?: number
+  releaseYearTo?: number
+  gradeFrom?: number
+  gradeTo?: number
+}
+
+export interface VideoListResult {
+  total: number
+  list: Video[]
+}

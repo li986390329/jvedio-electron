@@ -1,0 +1,358 @@
+// 建表 SQL + 索引 + 初始化数据
+// 权威来源：Jvedio-master/Jvedio/Core/DataBase/Tables/Sqlite.cs
+// 注意：所有表结构、索引名称、UNIQUE 约束必须与 C# 完全一致，保证旧库零迁移可读
+
+// ==================== app_configs.sqlite ====================
+export const APP_CONFIG_TABLES: Record<string, string> = {
+  app_configs: `
+    CREATE TABLE IF NOT EXISTS app_configs (
+      ConfigId INTEGER PRIMARY KEY AUTOINCREMENT,
+      ConfigName VARCHAR(100),
+      ConfigValue TEXT DEFAULT '',
+      CreateDate VARCHAR(30) DEFAULT(STRFTIME('%Y-%m-%d %H:%M:%S','NOW','localtime')),
+      UpdateDate VARCHAR(30) DEFAULT(STRFTIME('%Y-%m-%d %H:%M:%S','NOW','localtime')),
+      UNIQUE(ConfigName)
+    )`,
+}
+
+// ==================== app_datas.sqlite：21 张业务表 ====================
+export const APP_DATAS_TABLES: Record<string, string> = {
+  // ---- app_databases（多库管理）----
+  app_databases: `
+    CREATE TABLE IF NOT EXISTS app_databases (
+      DBId INTEGER PRIMARY KEY AUTOINCREMENT,
+      Name VARCHAR(500),
+      Count INTEGER DEFAULT 0,
+      DataType INT DEFAULT 0,
+      ImagePath TEXT DEFAULT '',
+      ViewCount INT DEFAULT 0,
+      Hide INT DEFAULT 0,
+      ScanPath TEXT,
+      ExtraInfo TEXT,
+      CreateDate VARCHAR(30) DEFAULT(STRFTIME('%Y-%m-%d %H:%M:%S','NOW','localtime')),
+      UpdateDate VARCHAR(30) DEFAULT(STRFTIME('%Y-%m-%d %H:%M:%S','NOW','localtime'))
+    )`,
+
+  // ---- common_* 通用表 ----
+  common_translations: `
+    CREATE TABLE IF NOT EXISTS common_translations (
+      TranslationID INTEGER PRIMARY KEY AUTOINCREMENT,
+      SourceLang VARCHAR(100), TargetLang VARCHAR(100),
+      SourceText TEXT, TargetText TEXT,
+      Platform VARCHAR(100),
+      CreateDate VARCHAR(30) DEFAULT(STRFTIME('%Y-%m-%d %H:%M:%S','NOW','localtime')),
+      UpdateDate VARCHAR(30) DEFAULT(STRFTIME('%Y-%m-%d %H:%M:%S','NOW','localtime'))
+    )`,
+
+  common_magnets: `
+    CREATE TABLE IF NOT EXISTS common_magnets (
+      MagnetID INTEGER PRIMARY KEY AUTOINCREMENT,
+      MagnetLink VARCHAR(40),
+      TorrentUrl VARCHAR(2000),
+      DataID INTEGER,
+      VID INTEGER,
+      Title TEXT,
+      Size INTEGER DEFAULT 0,
+      Releasedate VARCHAR(10) DEFAULT '1900-01-01',
+      Tag TEXT,
+      DownloadNumber INT DEFAULT 0,
+      ExtraInfo TEXT,
+      CreateDate VARCHAR(30) NOT NULL DEFAULT(STRFTIME('%Y-%m-%d %H:%M:%S','NOW','localtime')),
+      UpdateDate VARCHAR(30) NOT NULL DEFAULT(STRFTIME('%Y-%m-%d %H:%M:%S','NOW','localtime')),
+      UNIQUE(MagnetLink)
+    )`,
+
+  common_url_code: `
+    CREATE TABLE IF NOT EXISTS common_url_code (
+      CodeId INTEGER PRIMARY KEY AUTOINCREMENT,
+      LocalValue VARCHAR(500),
+      ValueType VARCHAR(20) DEFAULT 'video',
+      RemoteValue VARCHAR(100),
+      WebType VARCHAR(100),
+      CreateDate VARCHAR(30) DEFAULT(STRFTIME('%Y-%m-%d %H:%M:%S','NOW','localtime')),
+      UpdateDate VARCHAR(30) DEFAULT(STRFTIME('%Y-%m-%d %H:%M:%S','NOW','localtime')),
+      UNIQUE(ValueType,WebType,LocalValue,RemoteValue)
+    )`,
+
+  common_ai_face: `
+    CREATE TABLE IF NOT EXISTS common_ai_face (
+      AIId INTEGER PRIMARY KEY AUTOINCREMENT,
+      Age INT DEFAULT 0, Beauty FLOAT DEFAULT 0,
+      Expression VARCHAR(100), FaceShape VARCHAR(100),
+      Gender INT DEFAULT 0, Glasses INT DEFAULT 0,
+      Race VARCHAR(100), Emotion VARCHAR(100), Mask INT DEFAULT 0,
+      Platform VARCHAR(100), ExtraInfo TEXT,
+      CreateDate VARCHAR(30) DEFAULT(STRFTIME('%Y-%m-%d %H:%M:%S','NOW','localtime')),
+      UpdateDate VARCHAR(30) DEFAULT(STRFTIME('%Y-%m-%d %H:%M:%S','NOW','localtime'))
+    )`,
+
+  common_search_histories: `
+    CREATE TABLE IF NOT EXISTS common_search_histories (
+      ID INTEGER PRIMARY KEY AUTOINCREMENT,
+      SearchMode INT DEFAULT 0,
+      SearchField VARCHAR(200),
+      SearchValue TEXT,
+      CreateYear INT DEFAULT 2022, CreateMonth INT DEFAULT 7, CreateDay INT DEFAULT 3,
+      ExtraInfo TEXT,
+      CreateDate VARCHAR(30) DEFAULT(STRFTIME('%Y-%m-%d %H:%M:%S','NOW','localtime')),
+      UpdateDate VARCHAR(30) DEFAULT(STRFTIME('%Y-%m-%d %H:%M:%S','NOW','localtime'))
+    )`,
+
+  common_tagstamp: `
+    CREATE TABLE IF NOT EXISTS common_tagstamp (
+      TagID INTEGER PRIMARY KEY AUTOINCREMENT,
+      Foreground VARCHAR(100), Background VARCHAR(100),
+      TagName VARCHAR(200), ExtraInfo TEXT,
+      CreateDate VARCHAR(30) DEFAULT(STRFTIME('%Y-%m-%d %H:%M:%S','NOW','localtime')),
+      UpdateDate VARCHAR(30) DEFAULT(STRFTIME('%Y-%m-%d %H:%M:%S','NOW','localtime'))
+    )`,
+
+  common_association: `
+    CREATE TABLE IF NOT EXISTS common_association (
+      AID INTEGER PRIMARY KEY AUTOINCREMENT,
+      MainDataID INTEGER, SubDataID INTEGER,
+      AssociationType INT DEFAULT 0,
+      CreateDate VARCHAR(30) DEFAULT(STRFTIME('%Y-%m-%d %H:%M:%S','NOW','localtime')),
+      UpdateDate VARCHAR(30) DEFAULT(STRFTIME('%Y-%m-%d %H:%M:%S','NOW','localtime')),
+      UNIQUE(MainDataID,SubDataID,AssociationType)
+    )`,
+
+  common_picture_exist: `
+    CREATE TABLE IF NOT EXISTS common_picture_exist (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      DataID INTEGER, PathType INT DEFAULT 0, ImageType INT DEFAULT 0,
+      Exist INT DEFAULT 0,
+      CreateDate VARCHAR(30) DEFAULT(STRFTIME('%Y-%m-%d %H:%M:%S','NOW','localtime')),
+      UpdateDate VARCHAR(30) DEFAULT(STRFTIME('%Y-%m-%d %H:%M:%S','NOW','localtime')),
+      UNIQUE(DataID,PathType,ImageType,Exist)
+    )`,
+
+  common_images: `
+    CREATE TABLE IF NOT EXISTS common_images (
+      ImageID INTEGER PRIMARY KEY AUTOINCREMENT,
+      Name VARCHAR(500), Path VARCHAR(1000),
+      PathType INT DEFAULT 0, Ext VARCHAR(100),
+      Size INTEGER, Height INT, Width INT, Url TEXT,
+      ExtraInfo TEXT, Source VARCHAR(100),
+      CreateDate VARCHAR(30) DEFAULT(STRFTIME('%Y-%m-%d %H:%M:%S','NOW','localtime')),
+      UpdateDate VARCHAR(30) DEFAULT(STRFTIME('%Y-%m-%d %H:%M:%S','NOW','localtime')),
+      UNIQUE(PathType,Path)
+    )`,
+
+  // ---- metadata 主表 ----
+  metadata: `
+    CREATE TABLE IF NOT EXISTS metadata (
+      DataID INTEGER PRIMARY KEY AUTOINCREMENT,
+      DBId INTEGER,
+      Title TEXT, Size INTEGER DEFAULT 0, Path TEXT,
+      Hash VARCHAR(32), Country VARCHAR(50),
+      ReleaseDate VARCHAR(30), ReleaseYear INT DEFAULT 1900,
+      ViewCount INT DEFAULT 0, DataType INT DEFAULT 0,
+      Rating FLOAT DEFAULT 0.0, RatingCount INT DEFAULT 0, FavoriteCount INT DEFAULT 0,
+      Genre TEXT, Grade FLOAT DEFAULT 0.0,
+      ViewDate VARCHAR(30), FirstScanDate VARCHAR(30), LastScanDate VARCHAR(30),
+      CreateDate VARCHAR(30) DEFAULT(STRFTIME('%Y-%m-%d %H:%M:%S','NOW','localtime')),
+      UpdateDate VARCHAR(30) DEFAULT(STRFTIME('%Y-%m-%d %H:%M:%S','NOW','localtime')),
+      PathExist INT DEFAULT 0
+    )`,
+
+  metadata_video: `
+    CREATE TABLE IF NOT EXISTS metadata_video (
+      MVID INTEGER PRIMARY KEY AUTOINCREMENT,
+      DataID INTEGER,
+      VID VARCHAR(500), VideoType INT DEFAULT 0,
+      Series TEXT, Director VARCHAR(100), Studio TEXT, Publisher TEXT,
+      Plot TEXT, Outline TEXT, Duration INT DEFAULT 0,
+      SubSection TEXT, ImageUrls TEXT DEFAULT '',
+      WebType VARCHAR(100), WebUrl VARCHAR(2000), ExtraInfo TEXT,
+      UNIQUE(DataID,VID)
+    )`,
+
+  // ---- 子类型表 ----
+  metadata_picture: `
+    CREATE TABLE IF NOT EXISTS metadata_picture (
+      PID INTEGER PRIMARY KEY AUTOINCREMENT,
+      DataID INTEGER,
+      Director VARCHAR(100), Studio TEXT, Publisher TEXT,
+      Plot TEXT, Outline TEXT,
+      PicCount INTEGER DEFAULT 0, PicPaths TEXT, VideoPaths TEXT,
+      ExtraInfo TEXT,
+      UNIQUE(DataID,PID)
+    )`,
+
+  metadata_comic: `
+    CREATE TABLE IF NOT EXISTS metadata_comic (
+      CID INTEGER PRIMARY KEY AUTOINCREMENT,
+      DataID INTEGER,
+      Language VARCHAR(100), ComicType INT DEFAULT 0,
+      Artist TEXT, Plot TEXT, Outline TEXT,
+      PicCount INTEGER DEFAULT 0, PicPaths TEXT,
+      WebType VARCHAR(100), WebUrl VARCHAR(2000), ExtraInfo TEXT,
+      UNIQUE(DataID,CID)
+    )`,
+
+  metadata_game: `
+    CREATE TABLE IF NOT EXISTS metadata_game (
+      GID INTEGER PRIMARY KEY AUTOINCREMENT,
+      DataID INTEGER,
+      Branch VARCHAR(100), OriginalPainting VARCHAR(200),
+      VoiceActors VARCHAR(200), Play VARCHAR(200),
+      Music VARCHAR(200), Singers VARCHAR(200),
+      Plot TEXT, Outline TEXT, ExtraName TEXT,
+      Studio TEXT, Publisher TEXT,
+      WebType VARCHAR(100), WebUrl VARCHAR(2000), ExtraInfo TEXT,
+      UNIQUE(DataID,GID)
+    )`,
+
+  // ---- 关联表 ----
+  metadata_to_translation: `
+    CREATE TABLE IF NOT EXISTS metadata_to_translation (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      DataID INTEGER, FieldType VARCHAR(100), TranslationID INTEGER,
+      UNIQUE(DataID,FieldType,TranslationID)
+    )`,
+
+  metadata_to_tagstamp: `
+    CREATE TABLE IF NOT EXISTS metadata_to_tagstamp (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      DataID INTEGER, TagID INTEGER,
+      UNIQUE(DataID,TagID)
+    )`,
+
+  metadata_to_label: `
+    CREATE TABLE IF NOT EXISTS metadata_to_label (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      DataID INTEGER, LabelName VARCHAR(200),
+      UNIQUE(DataID,LabelName)
+    )`,
+
+  metadata_to_actor: `
+    CREATE TABLE IF NOT EXISTS metadata_to_actor (
+      ID INTEGER PRIMARY KEY AUTOINCREMENT,
+      ActorID INTEGER, DataID INT,
+      UNIQUE(ActorID,DataID)
+    )`,
+
+  // ---- 演员表 ----
+  actor_info: `
+    CREATE TABLE IF NOT EXISTS actor_info (
+      ActorID INTEGER PRIMARY KEY AUTOINCREMENT,
+      ActorName VARCHAR(500),
+      Country VARCHAR(500), Nation VARCHAR(500), BirthPlace VARCHAR(500),
+      Birthday VARCHAR(100), Age INT, BloodType VARCHAR(100),
+      Height INT, Weight INT, Gender INT DEFAULT 0, Hobby VARCHAR(500),
+      Cup VARCHAR(1) DEFAULT 'Z',
+      Chest INT, Waist INT, Hipline INT,
+      WebType VARCHAR(100), WebUrl VARCHAR(2000), Grade FLOAT DEFAULT 0.0,
+      ExtraInfo TEXT,
+      CreateDate VARCHAR(30) DEFAULT(STRFTIME('%Y-%m-%d %H:%M:%S','NOW','localtime')),
+      UpdateDate VARCHAR(30) DEFAULT(STRFTIME('%Y-%m-%d %H:%M:%S','NOW','localtime')),
+      ImageUrl TEXT
+    )`,
+}
+
+// ==================== 索引（名称与 Sqlite.cs 完全一致）====================
+export const INDEXES: string[] = [
+  // app_configs
+  "CREATE INDEX IF NOT EXISTS app_configs_idx_ConfigName ON app_configs (ConfigName)",
+  // app_databases
+  "CREATE INDEX IF NOT EXISTS name_idx ON app_databases (Name)",
+  "CREATE INDEX IF NOT EXISTS type_idx ON app_databases (DataType)",
+  // common_magnets
+  "CREATE INDEX IF NOT EXISTS common_magnets_idx_DataID ON common_magnets (DataID)",
+  "CREATE INDEX IF NOT EXISTS common_magnets_idx_VID ON common_magnets (VID)",
+  // common_url_code
+  "CREATE INDEX IF NOT EXISTS common_url_code_idx_ValueType_WebType_LocalValue ON common_url_code (ValueType,WebType,LocalValue)",
+  // common_search_histories
+  "CREATE INDEX IF NOT EXISTS common_search_histories_idx_SearchMode_SearchField_CreateYear_CreateMonth_CreateDay ON common_search_histories (SearchMode,SearchField,CreateYear,CreateMonth,CreateDay)",
+  "CREATE INDEX IF NOT EXISTS common_search_histories_idx_SearchMode_SearchField_CreateDate ON common_search_histories (SearchMode,SearchField,CreateDate)",
+  // common_association
+  "CREATE INDEX IF NOT EXISTS common_association_idx_MainDataID ON common_association (MainDataID)",
+  "CREATE INDEX IF NOT EXISTS common_association_idx_SubDataID ON common_association (SubDataID)",
+  "CREATE INDEX IF NOT EXISTS common_association_idx_MainDataID_SubDataID ON common_association (MainDataID,SubDataID)",
+  // common_picture_exist
+  "CREATE INDEX IF NOT EXISTS common_picture_exist_idx_DataID_PathType_ImageType ON common_picture_exist (DataID,PathType,ImageType)",
+  // metadata
+  "CREATE INDEX IF NOT EXISTS metadata_idx_DataID ON metadata (DataID)",
+  "CREATE INDEX IF NOT EXISTS metadata_idx_DBId_DataID ON metadata (DBId,DataType)",
+  "CREATE INDEX IF NOT EXISTS metadata_idx_Hash ON metadata (Hash)",
+  "CREATE INDEX IF NOT EXISTS metadata_idx_DBId_Hash ON metadata (DBId,Hash)",
+  "CREATE INDEX IF NOT EXISTS metadata_idx_DBId_DataType_Hash ON metadata (DBId,DataType,Hash)",
+  "CREATE INDEX IF NOT EXISTS metadata_idx_DBId_DataType_ReleaseDate ON metadata (DBId,DataType,ReleaseDate)",
+  "CREATE INDEX IF NOT EXISTS metadata_idx_DBId_DataType_FirstScanDate ON metadata (DBId,DataType,FirstScanDate)",
+  "CREATE INDEX IF NOT EXISTS metadata_idx_DBId_DataType_LastScanDate ON metadata (DBId,DataType,LastScanDate)",
+  "CREATE INDEX IF NOT EXISTS metadata_idx_DBId_DataType_Grade ON metadata (DBId,DataType,Grade)",
+  "CREATE INDEX IF NOT EXISTS metadata_idx_DBId_DataType_Size ON metadata (DBId,DataType,Size)",
+  "CREATE INDEX IF NOT EXISTS metadata_idx_DBId_DataType_ViewDate ON metadata (DBId,DataType,ViewDate)",
+  // metadata_video
+  "CREATE INDEX IF NOT EXISTS metadata_video_idx_DataID_VID ON metadata_video (DataID,VID)",
+  "CREATE INDEX IF NOT EXISTS metadata_video_idx_VID ON metadata_video (VID)",
+  "CREATE INDEX IF NOT EXISTS metadata_video_idx_VideoType ON metadata_video (VideoType)",
+  // metadata_picture / metadata_comic / metadata_game
+  "CREATE INDEX IF NOT EXISTS metadata_picture_idx_DataID_PID ON metadata_picture (DataID,PID)",
+  "CREATE INDEX IF NOT EXISTS metadata_comic_idx_DataID_CID ON metadata_comic (DataID,CID)",
+  "CREATE INDEX IF NOT EXISTS metadata_game_idx_DataID_GID ON metadata_game (DataID,GID)",
+  // metadata_to_*
+  "CREATE INDEX IF NOT EXISTS metadata_to_translation_idx_DataID_FieldType ON metadata_to_translation (DataID,FieldType)",
+  "CREATE INDEX IF NOT EXISTS metadata_to_tagstamp_idx_DataID ON metadata_to_tagstamp (DataID)",
+  "CREATE INDEX IF NOT EXISTS metadata_to_tagstamp_idx_TagID ON metadata_to_tagstamp (TagID)",
+  "CREATE INDEX IF NOT EXISTS metadata_to_label_idx_DataID ON metadata_to_label (DataID)",
+  "CREATE INDEX IF NOT EXISTS metadata_to_label_idx_LabelName ON metadata_to_label (LabelName)",
+  "CREATE INDEX IF NOT EXISTS metadata_to_actor_idx_ActorID ON metadata_to_actor (ActorID,DataID)",
+  "CREATE INDEX IF NOT EXISTS metadata_to_actor_idx_DataID ON metadata_to_actor (DataID,ActorID)",
+  // actor_info
+  "CREATE INDEX IF NOT EXISTS actor_info_idx_ActorName ON actor_info (ActorName)",
+]
+
+// ==================== 初始化数据（Sqlite.cs:166-167 + Sqlite.SQL:14-15）====================
+export const INIT_DATA = {
+  common_tagstamp: [
+    { TagID: 1, TagName: 'HD', Background: '154,88,183,255', Foreground: '255,255,255,255' },
+    { TagID: 2, TagName: 'Translated', Background: '154,205,50,255', Foreground: '255,255,255,255' },
+    // Sqlite.SQL:14-15 ALTER 后新增
+    { TagID: 10000, TagName: '新加入', Background: '255,165,0,255', Foreground: '255,255,255,255' },
+  ],
+}
+
+// ==================== 初始化工具函数 ====================
+import type Database from 'better-sqlite3'
+
+/** 对给定 DB 执行建表 + 建索引 + 初始数据 */
+export function initializeDB(db: Database.Database, tables: Record<string, string>): void {
+  // 建表
+  for (const sql of Object.values(tables)) {
+    db.exec(sql)
+  }
+  // 建索引（忽略 no such table 错误——索引分属 config/datas 两个库）
+  for (const idxSql of INDEXES) {
+    try {
+      db.exec(idxSql)
+    } catch (_e) {
+      // 索引属于另一个库时会报错，静默忽略
+    }
+  }
+}
+
+/** 插入初始数据（已用 INSERT OR IGNORE 幂等） */
+export function seedInitialData(db: Database.Database): void {
+  const insertTag = db.prepare(
+    `INSERT OR IGNORE INTO common_tagstamp (TagID,TagName,Background,Foreground) VALUES (?,?,?,?)`
+  )
+  const tx = db.transaction(() => {
+    for (const t of INIT_DATA.common_tagstamp) {
+      insertTag.run(t.TagID, t.TagName, t.Background, t.Foreground)
+    }
+  })
+  try {
+    tx()
+  } catch (_e) {
+    // 另一个库（config）没有 common_tagstamp 时静默
+  }
+}
+
+/** 一键初始化所有库（datas + configs） */
+export function initializeAll(datasDB: Database.Database, configDB: Database.Database): void {
+  initializeDB(datasDB, APP_DATAS_TABLES)
+  initializeDB(configDB, APP_CONFIG_TABLES)
+  seedInitialData(datasDB)
+}
