@@ -32,6 +32,24 @@ const routes: RouteRecordRaw[] = [
     meta: { title: '视频编辑' },
   },
   {
+    path: '/actor',
+    name: 'Actor',
+    component: () => import('@/views/ActorView.vue'),
+    meta: { title: '演员管理' },
+  },
+  {
+    path: '/database',
+    name: 'Database',
+    component: () => import('@/views/DataBaseView.vue'),
+    meta: { title: '数据库管理' },
+  },
+  {
+    path: '/image-viewer',
+    name: 'ImageViewer',
+    component: () => import('@/views/ImageViewerView.vue'),
+    meta: { title: '图片查看器' },
+  },
+  {
     path: '/settings',
     name: 'Settings',
     component: () => import('@/views/SettingsView.vue'),

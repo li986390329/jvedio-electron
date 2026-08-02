@@ -56,3 +56,4 @@ function onChange(v: number): void {
 }
 .text-muted { font-size: 12.5px; color: var(--window-muted-fg); }
 .text-muted b { color: var(--window-fg); margin: 0 2px; }
+</style>

@@ -1691,7 +1691,7 @@ electron@^43.2.0:
     "@electron/get" "^5.0.0"
     "@types/node" "^24.9.0"
 
-element-plus@^2.8.4:
+element-plus@^2.14.3:
   version "2.14.3"
   resolved "https://registry.npmmirror.com/element-plus/-/element-plus-2.14.3.tgz#5fde6056ca8b5b9061ced1ac786c17dfebe19539"
   integrity sha512-pJcvxcpZjYruNzuJhAeVwnbYjfNgzBKnWHwSVEhwzM2/kcLI3brzmtIBxtPqd4hQWJfD1PRnjoc1WipLw2eBGg==

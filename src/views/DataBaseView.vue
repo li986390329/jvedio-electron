@@ -1,0 +1,181 @@
+<!--
+  数据库管理 DataBaseView.vue（对应 Window_DataBase.xaml）
+  03-核心业务功能.md §B7
+--><template>
+  <div class="db-root">
+    <TitleBar title="数据库管理" />
+    <div class="db-body">
+      <div class="toolbar">
+        <el-button type="primary" :icon="Plus" @click="onCreate">新建数据库</el-button>
+        <el-button :icon="Refresh" @click="reload">刷新</el-button>
+        <el-button :icon="Upload" @click="showImport = true">导入旧版数据</el-button>
+        <div style="flex:1" />
+        <el-input v-model="keyword" placeholder="搜索库名称..." clearable style="width:260px">
+          <template #prefix><el-icon><Search /></el-icon></template>
+        </el-input>
+        <el-switch v-model="showHide" style="margin-left:12px" active-text="显示隐藏" />
+      </div>
+
+      <el-table :data="filteredList" v-loading="loading" stripe style="width:100%" empty-text="暂无数据库">
+        <el-table-column type="index" label="#" width="60" align="center" />
+        <el-table-column prop="Name" label="名称" min-width="200">
+          <template #default="{ row }">
+            <span style="font-weight:600">{{ row.Name }}</span>
+            <el-tag v-if="row.Hide===1" size="small" type="info" style="margin-left:8px">已隐藏</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="类型" width="90" align="center">
+          <template #default="{ row }">
+            <el-tag :type="row.DataType===1 ? 'success' : 'primary'" size="small">
+              {{ row.DataType===1 ? '图片' : '视频' }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column prop="Count" label="数据量" width="100" align="right" />
+        <el-table-column prop="ViewCount" label="总浏览" width="100" align="right" />
+        <el-table-column prop="CreateDate" label="创建时间" width="180" />
+        <el-table-column prop="UpdateDate" label="更新时间" width="180" />
+        <el-table-column label="操作" width="260" fixed="right" align="center">
+          <template #default="{ row }">
+            <el-button size="small" type="primary" link @click="onOpen(row)">打开</el-button>
+            <el-button size="small" link @click="onToggleHide(row)">{{ row.Hide===1 ? '取消隐藏' : '隐藏' }}</el-button>
+            <el-button size="small" link @click="onRename(row)">重命名</el-button>
+            <el-button size="small" type="danger" link @click="onDelete(row)">删除</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+    </div>
+
+    <!-- 新建 DB 对话框（与启动页共享） -->
+    <el-dialog v-model="showCreate" title="新建数据库" width="520px">
+      <el-form :model="createForm" label-width="90px">
+        <el-form-item label="名称" required>
+          <el-input v-model="createForm.Name" placeholder="例如：我的视频库" maxlength="50" show-word-limit />
+        </el-form-item>
+        <el-form-item label="数据类型">
+          <el-radio-group v-model="createForm.DataType">
+            <el-radio :value="0">视频库</el-radio>
+            <el-radio :value="1">图片库</el-radio>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item label="扫描目录">
+          <div style="display:flex; flex-wrap:wrap; gap:6px; align-items:center;">
+            <el-tag v-for="(p, i) in createForm.ScanPathList" :key="i" closable
+              @close="createForm.ScanPathList.splice(i,1)">{{ p }}</el-tag>
+            <el-input v-if="editingPath !== null" v-model="editingPath" size="small" style="width:260px"
+              @keyup.enter="submitEditingPath" @blur="submitEditingPath" placeholder="输入路径后回车" />
+            <el-button v-else text type="primary" size="small" :icon="Plus" @click="editingPath=''">添加路径</el-button>
+          </div>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="showCreate = false">取消</el-button>
+        <el-button type="primary" :disabled="!createForm.Name.trim()" @click="doCreate">创建</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="showImport" title="导入旧版 Jvedio 数据" width="560px">
+      <el-alert type="info" show-icon :closable="false" style="margin-bottom:12px"
+        title="自动查找旧版默认目录中的 app_datas.sqlite 与 app_configs.sqlite"
+        description="导入方式：复制（不会修改旧版文件）。" />
+      <el-space style="margin-bottom:12px;">
+        <el-button :icon="Search" @click="onAutoDetect">自动检测</el-button>
+        <el-button :icon="FolderOpened">选择数据库文件...</el-button>
+      </el-space>
+      <el-progress v-if="importProgress > 0" :percentage="importProgress" :status="importDone ? 'success' : undefined" />
+      <template #footer>
+        <el-button @click="showImport = false">取消</el-button>
+        <el-button type="primary" @click="onStartImport">开始导入</el-button>
+      </template>
+    </el-dialog>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { ref, computed, onMounted } from 'vue';
+import { useRouter } from 'vue-router';
+import { ElMessage, ElMessageBox } from 'element-plus';
+import { Plus, Refresh, Upload, Search, FolderOpened } from '@element-plus/icons-vue';
+import TitleBar from '@/components/layout/TitleBar.vue';
+import { useDatabaseStore } from '@/stores/database.store';
+import { useAppStore } from '@/stores/app.store';
+import type { AppDatabase } from '@/types/database';
+
+const router = useRouter();
+const dbStore = useDatabaseStore();
+const appStore = useAppStore();
+const loading = computed(() => dbStore.loading);
+const keyword = ref('');
+const showHide = ref(false);
+
+const filteredList = computed(() => {
+  const list = showHide.value ? dbStore.databases : dbStore.visibleDatabases;
+  const kw = keyword.value.trim().toLowerCase();
+  return kw ? list.filter(d => String(d.Name || '').toLowerCase().includes(kw)) : list;
+});
+
+async function reload() { await dbStore.loadDatabases(); }
+
+function onOpen(row: AppDatabase) {
+  dbStore.selectDatabase(row.DBId);
+  appStore.currentDbId = row.DBId;
+  appStore.databases = dbStore.databases as any;
+  appStore.showSoft = false;
+  router.push('/main');
+}
+function onToggleHide(row: AppDatabase) {
+  row.Hide = row.Hide === 1 ? 0 : 1;
+  ElMessage.success(row.Hide === 1 ? '已隐藏' : '已取消隐藏');
+}
+async function onRename(row: AppDatabase) {
+  try {
+    const { value } = await ElMessageBox.prompt('输入新的库名称', '重命名', { inputValue: row.Name });
+    if (value?.trim()) { row.Name = value.trim(); ElMessage.success('已重命名'); }
+  } catch {}
+}
+async function onDelete(row: AppDatabase) { await dbStore.deleteDatabase(row.DBId); }
+
+// ---------- 新建 ----------
+const showCreate = ref(false);
+const createForm = ref({ Name: '', DataType: 0, ScanPathList: [] as string[] });
+const editingPath = ref<string | null>(null);
+function onCreate() { createForm.value = { Name: '', DataType: 0, ScanPathList: [] }; showCreate.value = true; }
+function submitEditingPath() {
+  const v = editingPath.value?.trim();
+  if (v && !createForm.value.ScanPathList.includes(v)) createForm.value.ScanPathList.push(v);
+  editingPath.value = null;
+}
+async function doCreate() {
+  const id = await dbStore.createDatabase({
+    Name: createForm.value.Name,
+    DataType: createForm.value.DataType,
+    ScanPath: createForm.value.ScanPathList,
+  });
+  if (id) { ElMessage.success('创建成功'); showCreate.value = false; }
+}
+
+// ---------- 导入旧版 ----------
+const showImport = ref(false);
+const importProgress = ref(0);
+const importDone = ref(false);
+async function onAutoDetect() {
+  importProgress.value = 0; importDone.value = false;
+  for (let i = 1; i <= 5; i++) {
+    await new Promise(r => setTimeout(r, 250));
+    importProgress.value = i * 20;
+  }
+  importDone.value = true;
+  ElMessage.success('检测完成（模拟）');
+}
+function onStartImport() { ElMessage.success('导入任务已入队（演示）'); }
+
+onMounted(async () => {
+  await reload();
+});
+</script>
+
+<style scoped>
+.db-root { width:100%; height:100%; flex:1; min-width:0; min-height:0; display:flex; flex-direction:column; background:var(--window-bg); color:var(--window-fg); overflow:hidden; }
+.db-body { flex:1; min-width:0; min-height:0; overflow:hidden; display:flex; flex-direction:column; padding: 14px 18px; }
+.toolbar { display:flex; align-items:center; gap:10px; margin-bottom:12px; }
+</style>

@@ -7,6 +7,8 @@
 -->
 <template>
   <div class="main-view" :class="{ dark: appStore.themeDark }" @keydown="onKey">
+    <!-- ===== 自定义窗口标题栏（无边框模式） ===== -->
+    <TitleBar title="Jvedio" />
     <div class="root-horiz">
       <!-- 侧栏 -->
       <SideBar />
@@ -52,7 +54,7 @@
             @sort-change="onSortChange"
             @filter-change="onFilterChange"
             @filter-cmd="onFilterCmd"
-            @actor-change="(v: number | null) => (videoStore.filters.actorId = v); void videoStore.loadList()"
+            @actor-change="onActorChange"
             @refresh="refresh"
             @scan-new="onScanNew"
             @batch-fav="onBatchFav"
@@ -127,7 +129,9 @@ import { ElMessage, ElMessageBox } from 'element-plus';
 import { useAppStore } from '@/stores/app.store';
 import { useDatabaseStore } from '@/stores/database.store';
 import { useVideoStore } from '@/stores/video.store';
+import { useApi } from '@/composables/use-api';
 
+import TitleBar from '@/components/layout/TitleBar.vue';
 import SideBar from '@/components/layout/SideBar.vue';
 import TabBar from '@/components/layout/TabBar.vue';
 import StatusBar from '@/components/layout/StatusBar.vue';
@@ -147,6 +151,7 @@ const router = useRouter();
 const appStore = useAppStore();
 const dbStore = useDatabaseStore();
 const videoStore = useVideoStore();
+const { api, hasApi } = useApi();
 
 const viewMode = ref<VideoViewMode>('grid');
 const isEdit = ref(false);
@@ -246,6 +251,11 @@ function onFilterChange(key: string, value: string | null): void {
   videoStore.filters.page = 1;
   void videoStore.loadList();
 }
+function onActorChange(v: number | null): void {
+  videoStore.filters.actorId = v;
+  videoStore.filters.page = 1;
+  void videoStore.loadList();
+}
 function onFilterCmd(cmd: string): void {
   if (cmd === 'clear') {
     videoStore.filters.watched = null;
@@ -268,8 +278,18 @@ function onCardSelect(v: VideoItemDetail): void {
 function onOpenDetail(v: VideoItemDetail): void {
   router.push({ name: 'Details', params: { id: v.Id } });
 }
-function onPlayVideo(v: VideoItemDetail): void {
+async function onPlayVideo(v: VideoItemDetail): Promise<void> {
   if (!v.Path) { ElMessage.warning('该条目没有本地播放路径'); return; }
+  // 通过 IPC 调主进程：shell.openPath / child_process 启动外部播放器
+  if (hasApi) {
+    try {
+      const ok = await api.videoOps.play(v.Path);
+      if (ok) return;
+    } catch (e) {
+      ElMessage.error('启动播放器失败：' + (e as any)?.message);
+      return;
+    }
+  }
   ElMessage.info(`调用播放器：${v.Path}`);
 }
 async function onFavChange(id: number, isFav: boolean): Promise<void> {
@@ -335,6 +355,8 @@ function onKey(e: KeyboardEvent): void {
 }
 
 onMounted(async () => {
+  // 进入主界面：确保窗口尺寸是主界面规格（1200×700）
+  if (hasApi) try { await api.window.resizeMain(); } catch {}
   if (!appStore.currentDbId) {
     // 未选库：提示跳转
     try {
@@ -353,19 +375,31 @@ onBeforeUnmount(() => { /* 清理：所有 listener 用 window.removeEventListen
 
 <style scoped>
 .main-view {
-  width: 100vw; height: 100vh;
+  /* 关键：使用 100% 链路，避免 vw/vh 与标题栏叠加的缩放偏差 */
+  width: 100%;
+  height: 100%;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
   overflow: hidden;
   background: var(--window-bg);
   color: var(--window-fg);
+  display: flex;
+  flex-direction: column;
 }
 .root-horiz {
-  width: 100%; height: 100%;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  width: 100%;
   display: flex;
   align-items: stretch;
   position: relative;
+  overflow: hidden;
 }
 .content {
   display: flex;
+  flex-direction: column;
   min-width: 0;
   min-height: 0;
   background: var(--window-bg);

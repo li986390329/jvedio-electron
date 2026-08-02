@@ -236,3 +236,4 @@ function onSettingsMenu(cmd: string): void {
 .mini-logo {
   display: flex; align-items: center;
 }
+</style>s

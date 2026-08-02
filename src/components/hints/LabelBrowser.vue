@@ -138,3 +138,4 @@ const filtered = computed(() => {
   padding: 1px 8px; border-radius: 999px;
 }
 .text-ellipsis { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; min-width:0; }
+</style>

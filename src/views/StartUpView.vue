@@ -9,6 +9,8 @@
 -->
 <template>
   <div class="startup-root">
+    <!-- ===== 自定义窗口标题栏（无边框模式） ===== -->
+    <TitleBar title="Jvedio · 启动" />
     <div class="startup-window">
       <!-- ===== 左侧 SidePanel ===== -->
       <aside class="startup-side">
@@ -211,11 +213,14 @@ import {
 } from '@element-plus/icons-vue';
 import { useAppStore } from '@/stores/app.store';
 import { useDatabaseStore } from '@/stores/database.store';
+import { useApi } from '@/composables/use-api';
+import TitleBar from '@/components/layout/TitleBar.vue';
 import type { AppDatabase } from '@/types/database';
 
 const router = useRouter();
 const appStore = useAppStore();
 const dbStore = useDatabaseStore();
+const { api, hasApi } = useApi();
 
 /* ---------- 左侧 / 顶部 ---------- */
 const activeTab = ref<'select' | 'loading'>('select');
@@ -242,7 +247,7 @@ async function reload(): Promise<void> {
   }
 }
 
-function enterMain(): void {
+async function enterMain(): Promise<void> {
   if (dbStore.currentDbId === 0) {
     ElMessage.warning('请先选择一个数据库');
     return;
@@ -251,6 +256,8 @@ function enterMain(): void {
   appStore.currentDbId = dbStore.currentDbId;
   appStore.databases = dbStore.databases as any;
   appStore.showSoft = false;
+  // 切换到主界面之前，把窗口尺寸调整到主界面规格（1200×700）
+  if (hasApi) try { await api.window.resizeMain(); } catch {}
   router.push('/main');
 }
 
@@ -327,7 +334,9 @@ async function simulateRestore(): Promise<void> {
 }
 
 /* ---------- 生命周期 ---------- */
-onMounted(() => {
+onMounted(async () => {
+  // 首次进入启动页：调整窗口到启动页尺寸（800×480）
+  if (hasApi) try { await api.window.resizeStartUp(); } catch {}
   void reload();
 });
 
@@ -344,13 +353,19 @@ watch(activeTab, (v) => {
 
 <style scoped>
 .startup-root {
-  width: 100vw; height: 100vh;
+  /* 关键：改为基于父容器（即 #app flex-col）的 100%，彻底摆脱 vw/vh 缩放偏差 */
+  width: 100%;
+  height: 100%;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
   background:
     radial-gradient(circle at 15% 20%, rgba(64,158,255,0.25), transparent 40%),
     radial-gradient(circle at 85% 70%, rgba(103,194,58,0.18), transparent 45%),
     linear-gradient(135deg, #f5f7fa 0%, #e4e7ed 100%);
-  display: flex; align-items: center; justify-content: center;
+  display: flex; flex-direction: column; align-items: stretch; justify-content: flex-start;
   color: var(--window-fg);
+  overflow: hidden;
 }
 
 html.dark .startup-root {
@@ -361,7 +376,11 @@ html.dark .startup-root {
 }
 
 .startup-window {
-  width: min(90vw, 880px); height: min(80vh, 520px);
+  /* 居中且自适应：max 100% 填满 startup-root 减去标题栏的剩余区域 */
+  width: min(100%, 880px);
+  height: min(100%, 560px);
+  max-height: 100%;
+  margin: auto;
   background: var(--window-bg);
   border-radius: 14px;
   display: grid;

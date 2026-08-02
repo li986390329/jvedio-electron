@@ -1,0 +1,154 @@
+<!--
+  图片查看器 ImageViewerView.vue（对应 Window_ImageViewer）
+  03-核心业务功能.md §B10
+  功能：全屏浏览、缩放(10-400%)、旋转(±90°)、上一张/下一张、可拖动平移
+--><template>
+  <div class="iv-root" @keydown="onKey">
+    <TitleBar title="图片查看器" />
+    <div class="iv-body">
+      <!-- 顶栏工具栏 -->
+      <div class="iv-toolbar">
+        <el-button-group>
+          <el-button :icon="ZoomOut" :disabled="scale <= 0.1" @click="scale = Math.max(0.1, scale - 0.1)">缩小</el-button>
+          <el-button @click="scale = 1">100%</el-button>
+          <el-button :icon="ZoomIn" :disabled="scale >= 4" @click="scale = Math.min(4, scale + 0.1)">放大</el-button>
+          <el-button @click="fitScreen = !fitScreen">{{ fitScreen ? '实际大小' : '适应屏幕' }}</el-button>
+        </el-button-group>
+        <el-button-group style="margin-left:12px;">
+          <el-button :icon="RefreshLeft" @click="rotation = (rotation - 90 + 360) % 360">左转 90°</el-button>
+          <el-button :icon="RefreshRight" @click="rotation = (rotation + 90) % 360">右转 90°</el-button>
+          <el-button @click="rotation = 0; scale = 1;">重置</el-button>
+        </el-button-group>
+        <div style="flex:1" />
+        <el-button :icon="Download" @click="onDownload">下载</el-button>
+        <el-button :icon="Close" type="danger" plain @click="onClose">关闭</el-button>
+      </div>
+
+      <!-- 图片画布 -->
+      <div class="iv-stage" ref="stageRef"
+           @mousedown="onPanStart"
+           @wheel.prevent="onWheel">
+        <div class="iv-img-wrap"
+          :style="imgWrapStyle"
+          :class="{ 'fit-screen': fitScreen }">
+          <img v-if="src" :src="src" draggable="false" @error="onImgErr" />
+          <el-empty v-else description="无图片" />
+        </div>
+      </div>
+
+      <!-- 底部缩略图带 -->
+      <div class="iv-strip" v-if="list.length > 1">
+        <el-scrollbar>
+          <div class="thumbs">
+            <div v-for="(s, i) in list" :key="i" class="thumb" :class="{ active: i === curIdx }" @click="curIdx = i">
+              <img :src="s" />
+            </div>
+          </div>
+        </el-scrollbar>
+      </div>
+
+      <!-- 左右导航按钮 -->
+      <button v-if="curIdx > 0" class="nav-btn prev" @click="curIdx--" title="上一张 (←)">
+        <el-icon :size="28"><CaretLeft /></el-icon>
+      </button>
+      <button v-if="curIdx < list.length - 1" class="nav-btn next" @click="curIdx++" title="下一张 (→)">
+        <el-icon :size="28"><CaretRight /></el-icon>
+      </button>
+    </div>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { ref, computed, watch, onMounted } from 'vue';
+import { useRoute, useRouter } from 'vue-router';
+import { ElMessage } from 'element-plus';
+import {
+  ZoomIn, ZoomOut, RefreshLeft, RefreshRight, Download, Close, CaretLeft, CaretRight
+} from '@element-plus/icons-vue';
+import TitleBar from '@/components/layout/TitleBar.vue';
+
+const route = useRoute();
+const router = useRouter();
+const stageRef = ref<HTMLElement | null>(null);
+
+const src = ref<string>('');
+const list = ref<string[]>([]);
+const curIdx = ref(0);
+const scale = ref(1);
+const rotation = ref(0);
+const fitScreen = ref(true);
+const panX = ref(0);
+const panY = ref(0);
+const panning = ref(false);
+const panStart = ref({ x: 0, y: 0 });
+
+watch(curIdx, (i) => {
+  src.value = list.value[i] || '';
+  scale.value = 1; rotation.value = 0; panX.value = panY.value = 0;
+});
+const imgWrapStyle = computed(() => ({
+  transform: `translate(${panX.value}px, ${panY.value}px) scale(${scale.value}) rotate(${rotation.value}deg)`,
+  transition: panning.value ? 'none' : 'transform .15s ease-out',
+}));
+
+function onWheel(e: WheelEvent) {
+  const delta = -Math.sign(e.deltaY) * 0.1;
+  scale.value = Math.max(0.1, Math.min(4, scale.value + delta));
+  if (scale.value !== 1) fitScreen.value = false;
+}
+function onPanStart(e: MouseEvent) {
+  if (e.button !== 0) return;
+  panning.value = true;
+  panStart.value = { x: e.clientX - panX.value, y: e.clientY - panY.value };
+  const move = (ev: MouseEvent) => { panX.value = ev.clientX - panStart.value.x; panY.value = ev.clientY - panStart.value.y; };
+  const up = () => { panning.value = false; window.removeEventListener('mousemove', move); window.removeEventListener('mouseup', up); };
+  window.addEventListener('mousemove', move);
+  window.addEventListener('mouseup', up);
+}
+function onImgErr() { ElMessage.warning('图片加载失败'); }
+function onDownload() { ElMessage.info('下载：开发中'); }
+function onClose() { router.back(); }
+
+function onKey(e: KeyboardEvent) {
+  if (e.key === 'Escape') onClose();
+  else if (e.key === 'ArrowLeft' && curIdx.value > 0) curIdx.value--;
+  else if (e.key === 'ArrowRight' && curIdx.value < list.value.length - 1) curIdx.value++;
+  else if (e.key === '+') scale.value = Math.min(4, scale.value + 0.1);
+  else if (e.key === '-') scale.value = Math.max(0.1, scale.value - 0.1);
+  else if (e.key === '0') { scale.value = 1; rotation.value = 0; }
+}
+
+onMounted(() => {
+  const q = (route.query.src as string) || '';
+  const urls = (route.query.list as string[]) || [];
+  list.value = q && !urls.includes(q) ? [q, ...urls] : urls;
+  if (list.value.length === 0 && q) list.value = [q];
+  curIdx.value = Math.max(0, list.value.indexOf(q));
+  src.value = list.value[curIdx.value] || q || '';
+});
+</script>
+
+<style scoped>
+.iv-root { width:100%; height:100%; flex:1; min-width:0; min-height:0; display:flex; flex-direction:column; background:#111; color:#fff; overflow:hidden; }
+.iv-body { flex:1; min-width:0; min-height:0; display:flex; flex-direction:column; position:relative; }
+.iv-toolbar { display:flex; align-items:center; gap:6px; padding:10px 16px; background:#1a1a1a; border-bottom:1px solid #333; }
+.iv-stage { flex:1; min-height:0; background:#000; display:flex; align-items:center; justify-content:center; overflow:hidden; cursor:grab; }
+.iv-stage:active { cursor:grabbing; }
+.iv-img-wrap { transform-origin: center center; will-change: transform; max-width: 100%; max-height: 100%; display:flex; align-items:center; justify-content:center; }
+.iv-img-wrap.fit-screen img { max-width: 96vw; max-height: 70vh; object-fit: contain; }
+.iv-img-wrap img { max-width: 100%; max-height: 100%; object-fit: contain; user-select:none; }
+.iv-strip { height:100px; background:#1a1a1a; border-top:1px solid #333; flex-shrink:0; }
+.iv-strip .thumbs { display:flex; gap:8px; padding:10px 14px; }
+.iv-strip .thumb { width:140px; height:80px; border-radius:6px; overflow:hidden; background:#000; border:2px solid transparent; cursor:pointer; flex-shrink:0; }
+.iv-strip .thumb.active { border-color:var(--el-color-primary); }
+.iv-strip .thumb img { width:100%; height:100%; object-fit:cover; }
+.nav-btn {
+  position:absolute; top:50%; transform: translateY(-50%); width:48px; height:48px; border-radius:50%;
+  background: rgba(255,255,255,.12); border:none; color:#fff; cursor:pointer; display:flex; align-items:center; justify-content:center;
+  backdrop-filter: blur(6px);
+}
+.nav-btn:hover { background: rgba(64,158,255,.5); }
+.nav-btn.prev { left: 24px; }
+.nav-btn.next { right: 24px; }
+:deep(.el-button) { --el-button-bg-color: #2a2a2a; --el-button-text-color: #fff; --el-button-border-color: #444; }
+</style>

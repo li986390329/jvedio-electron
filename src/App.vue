@@ -1,15 +1,11 @@
 <template>
+  <!-- #app 已在 main.css 中设为 flex-col + h-100%，此处直接渲染页面 -->
   <router-view />
 </template>
 
 <script setup lang="ts">
 </script>
 
-<style>
-html, body, #app {
-  height: 100%;
-  margin: 0;
-  padding: 0;
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
-}
+<style scoped>
+/* App 根不添加任何尺寸约束，所有全局约束统一在 styles/main.css 中处理 */
 </style>

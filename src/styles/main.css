@@ -13,11 +13,118 @@
   --color-accent-hover: #AD744C;
   --color-dark-bg: #1E1E1E;
   --color-dark-panel: #2D2D30;
+
+  /* 窗口控制栏尺寸：Electron titleBarOverlay 高 30px */
+  --titlebar-height: 30px;
+  /* Windows 原生控制钮区域宽 140px */
+  --window-controls-width: 140px;
 }
 
+/* ========== 核心 100% 链路，杜绝空白 ==========
+   经验：Electron 渲染进程使用 vw/vh 在缩放/标题栏场景下计算不准，
+   必须使用 html→body→#app→router-view→页面根容器 逐层 height:100%
+   配合 flex，避免"嵌入窗口"式四周留白。 */
 *, *::before, *::after { box-sizing: border-box; }
-html, body { margin: 0; padding: 0; overflow: hidden; height: 100%; width: 100%; }
-#app { width: 100vw; height: 100vh; overflow: hidden; }
+
+html, body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--window-bg);
+  color: var(--window-fg);
+  font-family: var(--font-family);
+}
+
+body { -webkit-font-smoothing: antialiased; }
+
+#app {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+/* 无边框窗口时，避免选择文本导致拖拽误触 */
+.no-select,
+.title-bar,
+.title-bar * {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* ====== 自定义标题栏 ====== */
+.title-bar {
+  height: var(--titlebar-height);
+  min-height: var(--titlebar-height);
+  max-height: var(--titlebar-height);
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  padding: 0 0 0 12px;
+  background: var(--window-bg);
+  color: var(--window-fg);
+  border-bottom: 1px solid var(--divider-color);
+  position: relative;
+  z-index: 9999;
+  -webkit-app-region: drag; /* 让标题栏参与原生拖动（平台适用） */
+}
+.title-bar .tb-drag {
+  flex: 1;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  -webkit-app-region: drag;
+  cursor: default;
+}
+.title-bar .tb-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--window-sub-fg);
+  letter-spacing: 0.5px;
+  pointer-events: none;
+}
+.title-bar .tb-extra {
+  display: flex;
+  align-items: center;
+  height: 100%;
+  padding: 0 6px;
+  gap: 4px;
+  -webkit-app-region: no-drag;
+}
+.title-bar .tb-controls {
+  display: flex;
+  align-items: stretch;
+  height: 100%;
+  flex-shrink: 0;
+  -webkit-app-region: no-drag;
+}
+.title-bar .tb-btn {
+  width: 46px;
+  height: 100%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: none;
+  outline: none;
+  color: var(--window-sub-fg);
+  cursor: pointer;
+  transition: background .15s, color .15s;
+}
+.title-bar .tb-btn:hover {
+  background: var(--sidebar-hover-bg);
+  color: var(--window-fg);
+}
+.title-bar .tb-btn.close:hover {
+  background: #E81123;
+  color: #fff;
+}
+html.dark .title-bar .tb-btn.close:hover { background: #C42B1C; }
+.title-bar .tb-btn svg { width: 12px; height: 12px; }
 
 /* 滚动条 */
 ::-webkit-scrollbar { width: 10px; height: 10px; }

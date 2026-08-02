@@ -1,7 +1,7 @@
 // CrawlerService：Node 原生实现爬虫（替代外部 DLL 插件）
 // 来源：Core/Net/VideoDownLoader.cs + Plugins/Crawler/* + Crawler/CrawlerServer.cs
 import axios, { AxiosRequestConfig } from 'axios'
-import * as cheerio from 'cheerio'
+import { builtinPlugins } from '../crawlers'
 
 export type WebType = 'bus' | 'db' | 'library' | 'fc2'
 
@@ -59,10 +59,10 @@ export interface CrawlerPlugin {
 
 export interface BatchProgress { current: number; total: number; currentVid: string }
 
-// ========== 默认 UA & 请求封装 ==========
-const DEFAULT_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+// ========== 默认 UA & 请求封装（兼容导出，供插件使用）==========
+export const DEFAULT_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
 
-function buildAxiosConfig(header: CrawlerHeader): AxiosRequestConfig {
+export function buildAxiosConfig(header: CrawlerHeader): AxiosRequestConfig {
   const cfg: AxiosRequestConfig = {
     timeout: (header.timeout ?? 10) * 1000,
     headers: {
@@ -71,13 +71,15 @@ function buildAxiosConfig(header: CrawlerHeader): AxiosRequestConfig {
       'Cache-Control': 'no-cache',
       ...(header.headers || {})
     } as any,
-    validateStatus: () => true, // 所有 HTTP 状态都通过，自行检查
+    validateStatus: () => true,
   }
   if (header.cookies) {
     (cfg.headers as any)['Cookie'] = header.cookies
   }
   if (header.ignoreCert) {
-    (cfg as any).httpsAgent = new (require('https').Agent)({ rejectUnauthorized: false })
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const https = require('https')
+    ;(cfg as any).httpsAgent = new https.Agent({ rejectUnauthorized: false })
   }
   if (header.proxy?.enabled && header.proxy.host) {
     cfg.proxy = header.proxy.type === 'http' ? {
@@ -88,7 +90,6 @@ function buildAxiosConfig(header: CrawlerHeader): AxiosRequestConfig {
         password: header.proxy.password || ''
       } : undefined
     } : undefined
-    // 🔍 SOCKS 代理需要 socks-proxy-agent，此处简化，有 HTTP 时使用
   }
   return cfg
 }
@@ -101,108 +102,16 @@ export function httpGet(url: string, header: CrawlerHeader = {}): Promise<{ data
   }).then(r => ({ data: r.data as string, status: r.status, headers: r.headers }))
 }
 
-// ========== JavBus 站实现（bus）🔍 ==========
-class JavBusPlugin implements CrawlerPlugin {
-  webType: WebType = 'bus'
-  baseUrl: string
-  pluginID: string = 'bus'
-  constructor(baseUrl = 'https://www.javbus.com') { this.baseUrl = baseUrl }
-
-  isAvailable(dataInfo: { vid: string }): string | null {
-    if (!dataInfo.vid) return 'VID is empty'
-    if (/^FC2/i.test(dataInfo.vid)) return 'FC2 not supported by bus'
-    return null
-  }
-
-  private detailUrl(vid: string): string {
-    return `${this.baseUrl}/${encodeURIComponent(vid.toUpperCase())}`
-  }
-
-  async getInfo(header: CrawlerHeader, dataInfo: { vid: string }): Promise<CrawlerResult> {
-    const logs: string[] = []
-    const url = this.detailUrl(dataInfo.vid)
-    logs.push(`GET ${url}`)
-    try {
-      const resp = await httpGet(url, header)
-      logs.push(`HTTP ${resp.status}`)
-      if (resp.status !== 200) {
-        return { success: false, error: `HTTP ${resp.status}`, logs, StatusCode: resp.status, WebUrl: url, WebType: this.webType }
-      }
-      const $ = cheerio.load(resp.data)
-      const info: CrawlerResult = {
-        success: true, logs,
-        WebUrl: url, WebType: this.webType,
-        DataCode: dataInfo.vid.toUpperCase(),
-        ActorNames: [], ActressImageUrl: [],
-        Genre: [], ExtraImageUrl: [],
-      }
-
-      info.Title = $('h3').first().text().trim() || undefined
-
-      // 大封面
-      const bigImg = $('.bigImage img').attr('src') || $('a.bigImage img').attr('src')
-      if (bigImg) info.BigImageUrl = bigImg
-
-      // 信息行：//div[@class="info"]/p
-      $('.info p').each((_, p) => {
-        const text = $(p).text().replace(/\s+/g, ' ').trim()
-        if (/^識別碼:/i.test(text)) info.DataCode = text.split(':')[1]?.trim() || info.DataCode
-        else if (/^發行日期:/i.test(text)) {
-          const d = text.split(':')[1]?.trim()
-          if (d) { info.ReleaseDate = d; const y = parseInt(d.slice(0, 4), 10); if (y >= 1900) info.Year = y }
-        } else if (/^長度:/i.test(text)) {
-          const m = text.match(/(\d+)/)
-          if (m) info.Duration = parseInt(m[1], 10)
-        } else if (/^導演:/i.test(text)) info.Director = text.split(':')[1]?.trim() || undefined
-        else if (/^製作商:/i.test(text)) info.Studio = $('p:contains("製作商") a').text().trim() || text.split(':')[1]?.trim() || undefined
-        else if (/^發行商:/i.test(text)) info.Series = $('p:contains("發行商") a').text().trim() || text.split(':')[1]?.trim() || undefined
-        else if (/^系列:/i.test(text)) info.Series = info.Series || $('p:contains("系列") a').text().trim() || text.split(':')[1]?.trim() || undefined
-        else if (/^評分:/i.test(text)) {
-          const m = text.match(/([\d.]+)/)
-          if (m) info.Rating = parseFloat(m[1])
-        }
-      })
-
-      // 类别（Genre）
-      $('p .genre, span.genre').each((_, g) => {
-        const t = $(g).text().trim()
-        if (t && info.Genre!.indexOf(t) === -1) info.Genre!.push(t)
-      })
-
-      // 演员
-      $('.star-name, .avatar-box a').each((_, el) => {
-        const name = $(el).text().trim()
-        if (name && !info.ActorNames!.includes(name)) info.ActorNames!.push(name)
-      })
-      $('.avatar-box img').each((_, el) => {
-        const src = $(el).attr('src')
-        if (src && /^https?:/.test(src) && !info.ActressImageUrl!.includes(src)) info.ActressImageUrl!.push(src)
-      })
-
-      // 缩略图（ExtraImage）
-      $('#sample-waterfall img, #sample-box img').each((_, el) => {
-        const src = $(el).attr('src')
-        if (src && /^https?:/.test(src)) info.ExtraImageUrl!.push(src)
-      })
-
-      if (!info.Title && !info.BigImageUrl) {
-        return { success: false, error: 'Page parse empty, maybe blocked or invalid VID', logs, WebUrl: url, WebType: this.webType }
-      }
-      return info
-    } catch (e: any) {
-      return { success: false, error: e?.message || String(e), logs, WebUrl: url, WebType: this.webType }
-    }
-  }
-}
-
 // ========== 服务层 ==========
 export class CrawlerService {
   private static instance: CrawlerService | null = null
   private plugins: Map<WebType, CrawlerPlugin> = new Map()
 
   private constructor() {
-    // 🔍 其他站点（db/library/fc2）按同样模式扩展，先实现 bus 一站
-    this.registerPlugin(new JavBusPlugin())
+    // 从独立目录 crawlers/ 加载内置插件
+    for (const p of builtinPlugins) {
+      this.registerPlugin(p)
+    }
   }
 
   static getInstance(): CrawlerService {
@@ -214,15 +123,31 @@ export class CrawlerService {
     this.plugins.set(p.webType, p)
   }
 
+  unregisterPlugin(webType: WebType): boolean {
+    return this.plugins.delete(webType)
+  }
+
   getPlugin(webType: WebType): CrawlerPlugin | undefined {
     return this.plugins.get(webType)
+  }
+
+  listPlugins(): CrawlerPlugin[] {
+    return Array.from(this.plugins.values())
   }
 
   listSupportedSites(): { site: WebType; name: string; version: string; enabled: boolean; pluginID: string; baseUrl: string }[] {
     const map: Record<WebType, string> = { bus: 'JavBus', db: 'JavDB', library: 'JavLibrary', fc2: 'FC2' }
     const result: any[] = []
     for (const p of this.plugins.values()) {
-      result.push({ site: p.webType, name: map[p.webType] || p.webType, version: '1.0.0', enabled: true, pluginID: p.pluginID, baseUrl: p.baseUrl })
+      const anyP = p as any
+      result.push({
+        site: p.webType,
+        name: map[p.webType] || anyP.name || p.webType,
+        version: anyP.version || '1.0.0',
+        enabled: true,
+        pluginID: p.pluginID,
+        baseUrl: p.baseUrl
+      })
     }
     return result
   }
@@ -230,7 +155,7 @@ export class CrawlerService {
   detectSiteByVID(vid: string): WebType | null {
     if (!vid) return null
     if (/^FC2/i.test(vid)) return 'fc2'
-    return 'bus' // 🔍 默认先试 bus
+    return 'bus'
   }
 
   async fetch(site: WebType, data: { vid: string; header?: CrawlerHeader }): Promise<CrawlerResult> {
@@ -243,9 +168,24 @@ export class CrawlerService {
   }
 
   async autoFetch(vid: string, header?: CrawlerHeader): Promise<CrawlerResult> {
-    const site = this.detectSiteByVID(vid)
-    if (!site) return { success: false, error: '无法识别站点' }
-    return this.fetch(site, { vid, header })
+    // 对每个 enabled 的插件按顺序尝试，成功一个立即返回
+    const order: WebType[] = ['bus', 'db', 'library', 'fc2']
+    const detected = this.detectSiteByVID(vid)
+    const tries: WebType[] = detected
+      ? [detected, ...order.filter(o => o !== detected)]
+      : order
+    const hdr = header || this.buildDefaultHeader()
+    let lastErr: CrawlerResult | null = null
+    for (const site of tries) {
+      const p = this.plugins.get(site)
+      if (!p) continue
+      const reason = p.isAvailable({ vid })
+      if (reason) continue
+      const r = await p.getInfo(hdr, { vid })
+      if (r.success) return r
+      lastErr = r
+    }
+    return lastErr || { success: false, error: `所有站点均未能抓取 VID=${vid}` }
   }
 
   async fetchBatch(items: { vid: string; webType?: WebType }[], header?: CrawlerHeader,
@@ -258,11 +198,13 @@ export class CrawlerService {
       onProgress?.({ current: i + 1, total: items.length, currentVid: it.vid })
       const webType: WebType = (it.webType as WebType) || this.detectSiteByVID(it.vid) || 'bus'
       try {
-        results.push(await this.fetch(webType, { vid: it.vid, header }))
+        const r = webType && it.webType
+          ? await this.fetch(webType, { vid: it.vid, header })
+          : await this.autoFetch(it.vid, header)
+        results.push(r)
       } catch (e: any) {
         results.push({ success: false, error: e?.message || String(e) })
       }
-      // 防封：两项之间延迟
       if (i < items.length - 1) {
         const [lo, hi] = perItemDelay
         const delay = lo + Math.random() * (hi - lo)
@@ -272,42 +214,31 @@ export class CrawlerService {
     return results
   }
 
-  /**
-   * 批量刮削 7 步（DownLoadTask.cs:411-498）：
-   *  1.getDataInfo → 2.checkDataInfo(写video+urlcode+SaveNfo) → 3.downloadPoster(50ms) →
-   *  4.downloadThumbnail(50ms) → 5.downloadActors → 6.downloadPreviews(500ms) → 7.完成(0-3000ms随机)
-   * 🔍 实际调用方（IPC/UI）按需要组合调用；此处仅暴露分步原子方法 + 完整 run()
-   */
   async downloadImage(url: string, savePath: string, opts?: { headers?: Record<string, string>; timeout?: number }): Promise<boolean> {
-    const { downloadManager } = require('./task/download-manager')
+    // 复用 download-service（避免循环依赖：运行时 require）
     try {
-      await new Promise<void>((resolve, reject) => {
-        const taskId = downloadManager.addImageDownload(url, savePath)
-        // 简化：轮询任务状态（最多 5min）
-        let tries = 0
-        const t = setInterval(() => {
-          tries++
-          const snap = downloadManager.listDownloads().find((s: any) => s.id === taskId)
-          if (!snap || snap.status === 2) { clearInterval(t); resolve() }  // Completed
-          else if (snap.status === 3 || snap.status === 4) { clearInterval(t); reject(new Error(snap.message || 'download failed')) }
-          else if (tries > 600) { clearInterval(t); reject(new Error('timeout')) }
-        }, 500)
+      // eslint-disable-next-line @typescript-eslint/no-var-requires
+      const { downloadService } = require('./download-service')
+      return await downloadService.downloadImage({
+        url, savePath,
+        headers: opts?.headers,
+        timeout: opts?.timeout,
+        skipExist: false
       })
-      const fs = require('fs')
-      return fs.existsSync(savePath) && fs.statSync(savePath).size > 0
     } catch {
       return false
     }
   }
 
   buildDefaultHeader(): CrawlerHeader {
-    const { ConfigService } = require('./config-service')
     try {
-      const proxyCfg = ConfigService.read('ProxyConfig')
+      // eslint-disable-next-line @typescript-eslint/no-var-requires
+      const { ConfigService } = require('./config-service')
+      const proxyCfg = ConfigService.read?.('ProxyConfig') ?? ConfigService.get?.('ProxyConfig', {}) ?? {}
       return {
         userAgent: DEFAULT_UA,
         timeout: proxyCfg.HttpTimeout || 10,
-        ignoreCert: ConfigService.get('WindowConfig.Settings.IgnoreCertVal', true),
+        ignoreCert: ConfigService.get?.('WindowConfig.Settings.IgnoreCertVal', true) ?? true,
         proxy: proxyCfg.ProxyMode === 2 && proxyCfg.Server ? {
           enabled: true,
           type: proxyCfg.ProxyType === 1 ? 'socks' : 'http',
