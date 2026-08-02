@@ -1,0 +1,105 @@
+/* ============================================================
+   Jvedio 样式变量（对齐 Element Plus 色板 + 原版 SuperControls）
+   02-主界面重构.md §B12
+   ============================================================ */
+
+:root {
+  /* ---------- Element Plus 原色板 ---------- */
+  --el-color-primary: #409EFF;
+  --el-color-primary-light-3: #79bbff;
+  --el-color-primary-light-5: #a0cfff;
+  --el-color-primary-light-7: #c6e2ff;
+  --el-color-primary-light-8: #d9ecff;
+  --el-color-primary-light-9: #ecf5ff;
+  --el-color-primary-dark-2: #337ecc;
+
+  --el-color-success: #67C23A;
+  --el-color-warning: #E6A23C;
+  --el-color-danger:  #F56C6C;
+  --el-color-info:    #909399;
+
+  /* ---------- 原版 Jvedio 专用色 ---------- */
+  --jvedio-play-btn:         #E07C4A;   /* 详情页播放按钮 */
+  --jvedio-play-btn-hover:   #AD744C;
+  --jvedio-hd-bg:            rgba(154,88,183,255);
+  --jvedio-hd-fg:            rgba(255,255,255,255);
+  --jvedio-translated-bg:    rgba(154,205,50,255);
+  --jvedio-new-bg:           rgba(255,165,0,255);
+  --jvedio-card-border:      #E4E7ED;
+
+  /* ---------- 窗口布局 ---------- */
+  --window-bg:            #FFFFFF;
+  --window-fg:            #333333;
+  --window-sub-fg:        #606266;
+  --window-muted-fg:      #909399;
+
+  /* 侧边栏 (Window_Main SidePanel) */
+  --sidebar-bg:           #F5F7FA;    /* 原版 SuperControls LeftPanelBg */
+  --sidebar-width:        200px;
+  --sidebar-width-max:    500px;
+  --sidebar-hover-bg:     #EBEEF5;
+  --sidebar-active-bg:    #ECF5FF;
+  --sidebar-active-fg:    #409EFF;
+  --sidebar-group-title-fg: #909399;
+
+  /* 顶部与底部 */
+  --tabbar-height:        30px;
+  --tabbar-bg:            #FFFFFF;
+  --tabbar-active-bg:     #ECF5FF;
+  --statusbar-height:     30px;
+  --statusbar-bg:         #F5F7FA;
+
+  /* 卡片 */
+  --card-radius:          10px;
+  --card-shadow:          0 2px 8px rgba(0,0,0,0.08);
+  --card-hover-shadow:    0 6px 20px rgba(0,0,0,0.12);
+  --card-width:           200px;     /* ImageWidth 默认 */
+  --card-margin:          10px;
+  --card-bg:              #FFFFFF;
+  --jvedio-star-color:    #F7BA2A;   /* 收藏星：ElementPlus Warning */
+  --toolbar-bg:           #FAFBFC;   /* Search/Toolbar 容器底 */
+
+  /* 通用 */
+  --splitter-width:       4px;
+  --divider-color:        #EBEEF5;
+  --overlay-bg:           rgba(0,0,0,0.4);
+  --drag-mask-bg:         rgba(64,158,255,0.12);
+
+  /* 字体 */
+  --font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue",
+                 "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+
+/* ========== 暗色模式（Element Plus dark） ========== */
+html.dark {
+  --window-bg:            #1E1E1E;
+  --window-fg:            #FFFFFF;
+  --window-sub-fg:        #DCDFE6;
+  --window-muted-fg:      #909399;
+  --sidebar-bg:           #2D2D30;
+  --sidebar-hover-bg:     #3E3E42;
+  --sidebar-active-bg:    #2B5278;
+  --sidebar-active-fg:    #79bbff;
+  --sidebar-group-title-fg: #909399;
+  --tabbar-bg:            #252526;
+  --tabbar-active-bg:     #2B5278;
+  --statusbar-bg:         #2D2D30;
+  --jvedio-card-border:   #3E3E42;
+  --card-shadow:          0 2px 8px rgba(0,0,0,0.5);
+  --card-hover-shadow:    0 6px 20px rgba(0,0,0,0.7);
+  --divider-color:        #3E3E42;
+  --card-bg:              #252526;
+  --toolbar-bg:           #252526;
+  --jvedio-star-color:    #F7BA2A;
+}
+
+/* ========== 全局辅助类 ========== */
+.flex { display: flex; }
+.flex-1 { flex: 1 1 auto; }
+.flex-center { display: flex; align-items: center; justify-content: center; }
+.flex-between { display: flex; align-items: center; justify-content: space-between; }
+.flex-col { display: flex; flex-direction: column; }
+.text-ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.text-clamp-2 { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.w-full { width: 100%; } .h-full { height: 100%; }
+.pointer-events-none { pointer-events: none; } .user-select-none { user-select: none; }

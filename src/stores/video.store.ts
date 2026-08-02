@@ -1,22 +1,282 @@
+/* ============================================================
+   VideoStore - 对应 VieModel_VideoList
+   02-主界面重构.md §B11
+   ============================================================ */
 import { defineStore } from 'pinia';
-import { ref, computed } from 'vue';
-export interface VideoItem { id: string; vid: string; title: string; poster?: string; }
+import { reactive, ref, computed } from 'vue';
+import type { Video, VideoListQuery } from '@/types/video';
+import type { SearchFieldKey, SortFieldKey, ShowImageMode, VideoItemDetail, VideoFilterState } from '@/types';
+import { useApi } from '@/composables/use-api';
+import { ElMessage } from 'element-plus';
+import { useDatabaseStore } from './database.store';
+import { VideoUtils } from '@/utils/video.utils';
+
+export interface SearchHistoryItem {
+  text: string;
+  field: SearchFieldKey;
+  time: number;
+}
 
 export const useVideoStore = defineStore('video', () => {
-  const videoList = ref<VideoItem[]>([]);
+  const { api, hasApi } = useApi();
+  const dbStore = useDatabaseStore();
+
+  /* ---------- state (对齐 VieModel_VideoList) ---------- */
+  const videoList = ref<Video[]>([]);
   const totalCount = ref(0);
-  const page = ref(1);
-  const pageSize = ref(24);
-  const selectedId = ref<string>('');
-  const keyword = ref('');
-  const currentVideo = computed(() => videoList.value.find(v => v.id === selectedId.value) || null);
+
+  // 当前选中条目 ID（卡片选中/播放）
+  const currentId = ref<number>(0);
+
+  // 分页
+  const currentPage = ref(1);
+  const pageSize = ref(48); // 默认 48（对齐 Element Plus pageSizes: [24,48,...]）
+
+  // UI 显示
+  const globalImageWidth = ref(300); // VideoConfig.GlobalImageWidth (150-800)
+  const showImageMode = ref<ShowImageMode>(1); // 1海报 2缩略 3表格 4GIF
+  const editMode = ref(false);
+
+  // 排序（旧 API，与 filters.sort/asc 互相映射）
+  const sortField = ref<SortFieldKey>('release');
+  const sortDescending = ref(true);
+
+  // 筛选/UI
+  const showFilter = ref(true);
+  const showActorGrid = ref(false);
+  const favoriteOnly = ref(false);
+
+  // 搜索（旧 API，与 filters 映射）
+  const searchText = ref('');
+  const searchField = ref<SearchFieldKey>('code');
+  const searchHistory = ref<SearchHistoryItem[]>([]);
+
+  // 加载
+  const loading = ref(false);
+  const error = ref<string | null>(null);
+
+  /* ---------- filters：面向 UI 层的结构化筛选（VideoToolbar / SearchBar / MainView / Pagination 绑定） ---------- */
+  const filters = reactive<VideoFilterState>({
+    keyword: '',
+    searchField: 'code',
+    sort: 'release',
+    asc: false,
+    watched: null,
+    fav: null,
+    rating: null,
+    actorId: null,
+    favoriteOnly: false,
+    page: 1,
+    pageSize: 48,
+  });
+
+  /* ---------- 双向同步：filters <-> 旧字段（兼容老代码） ---------- */
+  // filters -> 旧字段（单向写，保持旧 API 不被破坏但优先用 filters）
+  const syncFromFilters = (): void => {
+    currentPage.value = filters.page;
+    pageSize.value = filters.pageSize;
+    sortField.value = filters.sort;
+    sortDescending.value = !filters.asc;
+    searchText.value = filters.keyword;
+    searchField.value = filters.searchField;
+    favoriteOnly.value = filters.favoriteOnly;
+  };
+
+  /* ---------- computed ---------- */
   const totalPages = computed(() => Math.max(1, Math.ceil(totalCount.value / pageSize.value)));
+  const currentCount = computed(() => videoList.value.length);
 
-  function setList(list: VideoItem[], total: number) { videoList.value = list; totalCount.value = total; }
-  function setPage(p: number) { page.value = p; }
-  function select(id: string) { selectedId.value = id; }
-  function setKeyword(kw: string) { keyword.value = kw; }
-  async function loadList() { throw new Error('TODO'); }
+  /** 面向 UI 的 ViewModel 列表（VideoCard/VideoGrid 绑定） */
+  const list = computed<VideoItemDetail[]>(() => VideoUtils.toViewModelList(videoList.value as any));
 
-  return { videoList, totalCount, page, pageSize, selectedId, keyword, currentVideo, totalPages, setList, setPage, select, setKeyword, loadList };
+  /** 演示数据（无 Electron 环境时展示 8 个示例卡片） */
+  const DEMO_VIDEOS: Video[] = Array.from({ length: 8 }).map((_, i) => ({
+    DataID: 1000 + i,
+    DBId: dbStore.currentDbId || 1,
+    Title: [
+      '示例影片 - 家庭旅行纪录', '示例影片 - 自然风光合集',
+      '示例影片 - 生日聚会现场', '示例影片 - 年终总结大会',
+      '示例影片 - 产品发布会实况', '示例影片 - 婚礼跟拍精剪',
+      '示例影片 - 毕业纪念视频', '示例影片 - 户外运动集锦',
+    ][i] || `示例视频 #${i + 1}`,
+    Size: 2 ** 30 + i * 1024 * 1024 * 123,
+    Path: `D:/Demo/video-${i + 1}.mp4`,
+    Hash: '',
+    Country: '',
+    ReleaseDate: `2024-${String((i % 12) + 1).padStart(2, '0')}-15`,
+    ReleaseYear: 2024,
+    ViewCount: i * 7,
+    DataType: 0,
+    Rating: 0, RatingCount: 0, FavoriteCount: i % 3 === 0 ? 1 : 0,
+    Genre: i % 2 ? '纪录' : '生活',
+    Grade: +(Math.random() * 5).toFixed(1),
+    ViewDate: '',
+    FirstScanDate: '2024-01-01 00:00:00',
+    LastScanDate: '2024-06-15 12:00:00',
+    CreateDate: '2024-01-01 00:00:00',
+    UpdateDate: '2024-06-15 12:00:00',
+    PathExist: 1,
+    VID: `DEMO-${String(i + 1).padStart(3, '0')}`,
+    VideoType: 0,
+    Series: '', Director: '', Studio: '', Publisher: '',
+    Plot: '', Outline: '', Duration: 60 + i * 17,
+    SubSection: '', ImageUrls: '', WebType: '', WebUrl: '', ExtraInfo: '',
+    MVID: 2000 + i,
+    ActorNames: i % 4 === 0 ? '演员A, 演员B' : undefined,
+  }));
+
+  /* ---------- actions ---------- */
+
+  /** 构建 VideoListQuery（对齐 IPC 参数） */
+  function buildQuery(): VideoListQuery {
+    // 优先从 filters 同步到旧字段
+    syncFromFilters();
+
+    const [field, order] = (() => {
+      // SortDict 映射（SortFieldKey → metadata/video 表字段）
+      const m: Record<string, string> = {
+        default: 'DataID', release: 'ReleaseDate', id: 'DataID',
+        rating: 'Rating', hits: 'ViewCount', duration: 'Duration',
+        filesize: 'Size', actorCount: 'DataID', title: 'Title', random: 'RANDOM()',
+        // 兼容老枚举值
+        VID: 'VID', Grade: 'Grade', Size: 'Size',
+        LastScanDate: 'LastScanDate', FirstScanDate: 'FirstScanDate',
+        Title: 'Title', ViewCount: 'ViewCount', ReleaseDate: 'ReleaseDate',
+        Duration: 'Duration',
+      };
+      return [m[sortField.value] || 'DataID', sortDescending.value ? ('DESC' as const) : ('ASC' as const)];
+    })();
+
+    // 搜索字段映射
+    const fieldMap: Record<string, string | undefined> = {
+      code: 'VID', title: 'Title', actor: 'ActorName', director: 'Director',
+      studio: 'Studio', publisher: 'Publisher', label: 'LabelName', series: 'Series',
+      plot: 'Plot', path: 'Path',
+    };
+
+    const kw = filters.keyword.trim();
+
+    return {
+      dbId: dbStore.currentDbId || 0,
+      dataType: 0,
+      page: filters.page,
+      pageSize: filters.pageSize,
+      keyword: kw || undefined,
+      sortField: field,
+      sortOrder: order,
+      favoriteOnly: filters.favoriteOnly || filters.fav === 'only' || undefined,
+      actorId: filters.actorId || undefined,
+      filterField: kw ? (fieldMap[filters.searchField] || undefined) : undefined,
+      filterValue: kw ? kw : undefined,
+    };
+  }
+
+  /** 加载列表（真实IPC调用，失败则回退demo数据） */
+  async function loadList(): Promise<void> {
+    loading.value = true;
+    error.value = null;
+    try {
+      if (!hasApi || !api?.video) {
+        // Demo 模式
+        videoList.value = DEMO_VIDEOS;
+        totalCount.value = DEMO_VIDEOS.length;
+        return;
+      }
+      const q = buildQuery();
+      const resp: any = await api.video.list(q);
+      if (resp?.ok) {
+        videoList.value = resp.data?.list || [];
+        totalCount.value = resp.data?.total || 0;
+      } else {
+        error.value = resp?.error || '加载失败';
+        videoList.value = [];
+        totalCount.value = 0;
+      }
+    } catch (e: any) {
+      error.value = e?.message || String(e);
+      ElMessage.error(`加载视频列表失败：${error.value}`);
+      videoList.value = [];
+      totalCount.value = 0;
+    } finally {
+      loading.value = false;
+    }
+  }
+
+  function setPage(p: number): void {
+    if (p < 1 || p > totalPages.value || p === currentPage.value) return;
+    currentPage.value = p;
+    void loadList();
+  }
+
+  function setPageSize(n: number): void {
+    if (pageSize.value === n) return;
+    pageSize.value = n;
+    currentPage.value = 1;
+    void loadList();
+  }
+
+  function setSort(field: SortFieldKey | string, desc?: boolean): void {
+    if (sortField.value === field && typeof desc === 'undefined') {
+      sortDescending.value = !sortDescending.value;
+    } else {
+      sortField.value = field as SortFieldKey;
+      if (typeof desc === 'boolean') sortDescending.value = desc;
+    }
+    filters.sort = field as any;
+    filters.asc  = !(sortDescending.value);
+    void loadList();
+  }
+
+  function setViewMode(mode: ShowImageMode): void {
+    showImageMode.value = mode;
+  }
+
+  function setImageWidth(w: number): void {
+    globalImageWidth.value = Math.min(800, Math.max(150, w));
+  }
+
+  /** 执行搜索 + 保存历史 */
+  function doSearch(): void {
+    const kw = searchText.value.trim() || filters.keyword.trim();
+    const fd = (searchField.value || filters.searchField) as SearchFieldKey;
+    if (kw) {
+      const h = searchHistory.value.filter(x => !(x.text === kw && x.field === fd));
+      h.unshift({ text: kw, field: fd, time: Date.now() });
+      searchHistory.value = h.slice(0, 20);
+    }
+    filters.keyword = kw;
+    filters.searchField = fd;
+    currentPage.value = 1;
+    filters.page = 1;
+    void loadList();
+  }
+
+  function clearSearch(): void {
+    if (!searchText.value) return;
+    searchText.value = '';
+    currentPage.value = 1;
+    void loadList();
+  }
+
+  function toggleFavoriteOnly(): void {
+    favoriteOnly.value = !favoriteOnly.value;
+    currentPage.value = 1;
+    void loadList();
+  }
+
+  return {
+    // state
+    videoList, totalCount, currentPage, pageSize, totalPages, currentCount,
+    globalImageWidth, showImageMode, editMode,
+    sortField, sortDescending,
+    showFilter, showActorGrid, favoriteOnly,
+    searchText, searchField, searchHistory,
+    loading, error, currentId,
+    filters,
+    // computed
+    list,
+    // actions
+    loadList, setPage, setPageSize, setSort,
+    setViewMode, setImageWidth, doSearch, clearSearch, toggleFavoriteOnly,
+  };
 });

@@ -1,14 +1,213 @@
+/* ============================================================
+   AppStore - 对应 VieModel_Main + WindowConfig.Main
+   02-主界面重构.md §B11
+   ============================================================ */
 import { defineStore } from 'pinia';
-import { ref } from 'vue';
+import { reactive, ref, computed } from 'vue';
+import type { TabItem, TabType } from '@/types';
 
 export const useAppStore = defineStore('app', () => {
+  /* ---------- state ---------- */
   const isLoading = ref(false);
   const appVersion = ref('0.1.0');
   const appReady = ref(false);
   const hasLegacyData = ref(false);
 
+  // 窗口配置
+  const sideGridWidth = ref(200);   // Window_Main SideGridWidth，默认200
+  const showFilter = ref(true);     // FilterConfig 显示筛选
+  const showStatusBar = ref(true);  // Main.DisplayStatusBar
+  const themeDark = ref(false);     // false=亮 / true=暗（Element Plus dark）
+  const currentLanguage = ref('zh-CN');
+
+  // 主界面 UI 状态
+  const showSoft = ref(true);       // 空状态/欢迎页（无数据库时）
+  const dragInFile = ref(false);    // 拖入遮罩
+  const waiting = ref(false);       // 等待遮罩
+  const waitingMsg = ref('');
+  const showFirstRun = ref(false);  // 首次扫描提示
+
+  // Tab 系统（TabItemManager）
+  const tabItems = ref<TabItem[]>([]);
+  const currentTabIndex = ref(-1);
+
+  // 数据库选择
+  const currentDbId = ref<number>(0);
+  const databases = ref<any[]>([]);  // AppDatabase 列表
+
+  /* ---------- 设置（Element Plus / WindowConfig.Settings / VideoConfig / FilterConfig 的子集） ---------- */
+  /** 供 UI 层快速读取的设置快照（对应 settings.store + IPC 配置） */
+  const setting = reactive<{
+    blurThumbnail: boolean;
+    enableScroll: boolean;
+    showWatermark: boolean;
+    allowWpfInterop: boolean;
+    scanOnStart: boolean;
+  }>({
+    blurThumbnail: false,
+    enableScroll: true,
+    showWatermark: false,
+    allowWpfInterop: true,
+    scanOnStart: false,
+  });
+
+  /* ---------- computed ---------- */
+  const currentTab = computed<TabItem | null>(
+    () => (currentTabIndex.value >= 0 && tabItems.value[currentTabIndex.value]) || null
+  );
+
+  /* ---------- 窗口行为 ---------- */
   function setLoading(val: boolean) { isLoading.value = val; }
   function markReady() { appReady.value = true; }
 
-  return { isLoading, appVersion, appReady, hasLegacyData, setLoading, markReady };
+  function toggleTheme(dark?: boolean): void {
+    const next = typeof dark === 'boolean' ? dark : !themeDark.value;
+    themeDark.value = next;
+    const root = document.documentElement;
+    if (next) root.classList.add('dark'); else root.classList.remove('dark');
+    try {
+      if (window.api?.config) {
+        window.api.config.set('WindowConfig.Settings.CurrentLanguage', currentLanguage.value);
+      }
+    } catch {}
+  }
+
+  /* ---------- TabManager 方法（对应 TabItemManager.cs） ---------- */
+  function genTabId(): string {
+    return `tab_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  }
+
+  /** 新增 Tab（同名同类型的已存在则选中） */
+  function addTab(type: TabType, name: string, payload?: Record<string, any>, opts: { select?: boolean; pin?: boolean } = {}): number {
+    // 去重查找
+    const existIdx = tabItems.value.findIndex(t =>
+      t.type === type && t.name === name && JSON.stringify(t.payload || {}) === JSON.stringify(payload || {})
+    );
+    if (existIdx >= 0) {
+      if (opts.select !== false) selectTab(existIdx);
+      return existIdx;
+    }
+    const newItem: TabItem = {
+      id: genTabId(),
+      type, name,
+      selected: false,
+      pinned: !!opts.pin,
+      loading: false,
+      payload: payload || {},
+      createAt: Date.now(),
+    };
+    // Pinned 插入到 pinned 区域末尾，普通插入尾部
+    if (opts.pin) {
+      const lastPinned = [...tabItems.value].reverse().findIndex(t => t.pinned);
+      const insertIdx = lastPinned === -1 ? 0 : (tabItems.value.length - 1 - lastPinned + 1);
+      tabItems.value.splice(insertIdx, 0, newItem);
+    } else {
+      tabItems.value.push(newItem);
+    }
+    if (opts.select !== false) selectTab(tabItems.value.indexOf(newItem));
+    return tabItems.value.indexOf(newItem);
+  }
+
+  function selectTab(index: number): void {
+    if (index < 0 || index >= tabItems.value.length) return;
+    tabItems.value.forEach((t, i) => (t.selected = i === index));
+    currentTabIndex.value = index;
+  }
+
+  function closeTab(index: number): void {
+    if (index < 0 || index >= tabItems.value.length) return;
+    const tab = tabItems.value[index];
+    if (tab.pinned) return;  // 固定不能关
+    tabItems.value.splice(index, 1);
+    // 重选
+    if (currentTabIndex.value >= tabItems.value.length) {
+      currentTabIndex.value = tabItems.value.length - 1;
+    }
+    tabItems.value.forEach((t, i) => (t.selected = i === currentTabIndex.value));
+    if (tabItems.value.length === 0) {
+      currentTabIndex.value = -1;
+      showSoft.value = databases.value.length === 0;  // 没Tab且没库则显示欢迎页
+    }
+  }
+
+  function pinTab(index: number): void {
+    const t = tabItems.value[index];
+    if (!t) return;
+    t.pinned = !t.pinned;
+  }
+
+  /** 关闭除 pinned 和当前 index 之外的 Tab */
+  function closeOtherTabs(index: number): void {
+    const keep = tabItems.value[index];
+    tabItems.value = tabItems.value.filter((t, i) => t.pinned || i === index);
+    if (keep) selectTab(tabItems.value.indexOf(keep));
+  }
+
+  function closeLeftTabs(index: number): void {
+    const keep = tabItems.value.slice(index);
+    const pinnedBefore = tabItems.value.slice(0, index).filter(t => t.pinned);
+    tabItems.value = [...pinnedBefore, ...keep];
+  }
+
+  function closeRightTabs(index: number): void {
+    tabItems.value = tabItems.value.slice(0, index + 1).concat(
+      tabItems.value.slice(index + 1).filter(t => t.pinned)
+    );
+  }
+
+  function closeAllTabs(): void {
+    tabItems.value = tabItems.value.filter(t => t.pinned);
+    currentTabIndex.value = tabItems.value.length > 0 ? 0 : -1;
+    tabItems.value.forEach((t, i) => (t.selected = i === currentTabIndex.value));
+  }
+
+  function moveTabToFirst(index: number): void {
+    if (index <= 0) return;
+    const [t] = tabItems.value.splice(index, 1);
+    const insertAfter = tabItems.value.filter(x => x.pinned).length;
+    tabItems.value.splice(insertAfter, 0, t);
+  }
+
+  function moveTabToLast(index: number): void {
+    if (index >= tabItems.value.length - 1) return;
+    const [t] = tabItems.value.splice(index, 1);
+    tabItems.value.push(t);
+  }
+
+  /** 交换两个 Tab 位置（拖拽排序） */
+  function swapTabs(fromIdx: number, toIdx: number): void {
+    if (fromIdx === toIdx) return;
+    if (toIdx < 0 || toIdx >= tabItems.value.length) return;
+    // Pinned 区域不可越界（简单处理：若from是pinned，to必须也为pinned）
+    const from = tabItems.value[fromIdx];
+    const to = tabItems.value[toIdx];
+    if (from.pinned !== to.pinned) return;
+    const [item] = tabItems.value.splice(fromIdx, 1);
+    tabItems.value.splice(toIdx, 0, item);
+    // 重新定位 selected 的索引
+    const selIdx = tabItems.value.findIndex(t => t.selected);
+    currentTabIndex.value = selIdx;
+  }
+
+  /* ---------- 侧边栏 ---------- */
+  function setSideWidth(px: number): void {
+    sideGridWidth.value = Math.min(500, Math.max(120, Math.round(px)));
+  }
+
+  return {
+    // state
+    isLoading, appVersion, appReady, hasLegacyData,
+    sideGridWidth, showFilter, showStatusBar, themeDark, currentLanguage,
+    showSoft, dragInFile, waiting, waitingMsg, showFirstRun,
+    tabItems, currentTabIndex, currentDbId, databases,
+    setting,
+    // computed
+    currentTab,
+    // actions
+    setLoading, markReady, toggleTheme,
+    addTab, selectTab, closeTab, pinTab,
+    closeOtherTabs, closeLeftTabs, closeRightTabs, closeAllTabs,
+    moveTabToFirst, moveTabToLast, swapTabs,
+    setSideWidth,
+  };
 });

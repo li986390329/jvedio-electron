@@ -1,75 +1,380 @@
+<!--
+  主布局 MainView.vue（对齐 Window_Main.xaml 完整结构）
+  02-主界面重构.md §B1
+  三栏 Grid：[侧栏 200 | 分隔条 4 | 内容 *]
+  内容区 Column：30-TabBar | SearchBar | VideoToolbar | VideoGrid | 30-StatusBar
+  拖拽分隔条（可拖范围 140 ~ 500）
+-->
 <template>
-  <div class="main-view">
-    <div class="main-layout">
-      <aside class="side-bar">
-        <div class="side-header"><h3 class="logo-text">Jvedio</h3></div>
-        <el-divider style="margin:0" />
-        <div class="db-select">
-          <el-select placeholder="选择数据库" style="width:100%" size="small">
-            <el-option label="示例库" value="demo" />
-          </el-select>
-        </div>
-        <el-menu mode="vertical" :default-active="menuActive" class="side-menu">
-          <el-menu-item index="all"><el-icon><VideoCamera /></el-icon><span>全部视频</span></el-menu-item>
-          <el-menu-item index="actor"><el-icon><User /></el-icon><span>演员</span></el-menu-item>
-          <el-menu-item index="label"><el-icon><PriceTag /></el-icon><span>标签</span></el-menu-item>
-          <el-menu-item index="favorite"><el-icon><Star /></el-icon><span>收藏</span></el-menu-item>
-        </el-menu>
-      </aside>
-      <main class="content-area">
-        <div class="tab-bar">
-          <el-tabs type="card" class="main-tabs" closable>
-            <el-tab-pane label="全部视频" name="all" />
-          </el-tabs>
-        </div>
-        <div class="search-bar">
-          <el-input v-model="keyword" placeholder="搜索 VID / 标题 / 演员..." clearable style="width:360px">
-            <template #prefix><el-icon><Search /></el-icon></template>
-          </el-input>
-          <el-button type="primary" style="margin-left:12px"><el-icon style="margin-right:4px"><RefreshLeft /></el-icon>扫描</el-button>
-          <el-button><el-icon style="margin-right:4px"><Plus /></el-icon>新增</el-button>
-          <div style="flex:1"></div>
-          <el-radio-group v-model="viewMode" size="small">
-            <el-radio-button :value="0"><el-icon><Grid /></el-icon></el-radio-button>
-            <el-radio-button :value="3"><el-icon><List /></el-icon></el-radio-button>
-          </el-radio-group>
-        </div>
-        <div class="content-body">
-          <el-empty description="阶段 0 骨架：视频网格占位" />
-        </div>
-        <div class="status-bar">
-          <span class="status-left">共 0 条结果</span>
-          <span class="status-right">就绪</span>
-        </div>
-      </main>
+  <div class="main-view" :class="{ dark: appStore.themeDark }" @keydown="onKey">
+    <div class="root-horiz">
+      <!-- 侧栏 -->
+      <SideBar />
+
+      <!-- 分隔条 -->
+      <div
+        class="grid-splitter"
+        :class="{ dragging: isSplitting }"
+        @mousedown="onSplitterDown"
+        @dblclick="resetSplitter"
+        title="拖拽调节侧栏宽度，双击复位" />
+
+      <!-- 主内容 -->
+      <div class="content flex-col min-w-0 min-h-0 flex-1">
+        <!-- 未选库/无Tab空状态 -->
+        <template v-if="!appStore.currentDbId">
+          <EmptyDbHint @go-startup="router.push('/startup')" />
+        </template>
+
+        <template v-else>
+          <TabBar />
+
+          <SearchBar
+            v-model="videoStore.filters.keyword"
+            :field="videoStore.filters.searchField"
+            :history="searchHistory"
+            :suggestions="searchSug"
+            @search="onSearch"
+            @advanced="onAdvancedSearch"
+            @update:field="(v: any) => videoStore.filters.searchField = v" />
+
+          <VideoToolbar
+            v-model:viewMode="viewMode"
+            v-model:sort="videoStore.filters.sort"
+            v-model:asc="videoStore.filters.asc"
+            :is-edit="isEdit"
+            :watched-filter="videoStore.filters.watched"
+            :fav-filter="videoStore.filters.fav"
+            :rating-filter="videoStore.filters.rating"
+            :actor-list="actorList"
+            :actor-id="videoStore.filters.actorId"
+            @toggle-edit="isEdit = !isEdit"
+            @sort-change="onSortChange"
+            @filter-change="onFilterChange"
+            @filter-cmd="onFilterCmd"
+            @actor-change="(v: number | null) => (videoStore.filters.actorId = v); void videoStore.loadList()"
+            @refresh="refresh"
+            @scan-new="onScanNew"
+            @batch-fav="onBatchFav"
+            @batch-tag="onBatchTag"
+            @batch-delete="onBatchDelete" />
+
+          <!-- 内容主区域：根据 Tab.type 渲染 -->
+          <div class="work-area flex-1 min-w-0 min-h-0">
+            <!-- 视频/收藏/最近 -->
+            <VideoGrid
+              v-if="currentTabVideoList"
+              :list="currentTabVideoList"
+              :view-mode="viewMode"
+              :is-edit="isEdit"
+              :blur-nude="appStore.setting.blurThumbnail"
+              :is-searching="!!videoStore.filters.keyword"
+              :keyword="videoStore.filters.keyword"
+              @select="onCardSelect"
+              @open-detail="onOpenDetail"
+              @play="onPlayVideo"
+              @favorite="onFavChange" />
+
+            <!-- 演员 -->
+            <ActorListPlaceholder
+              v-else-if="currentTab?.type === 'GeoActor'"
+              :db-id="appStore.currentDbId"
+              @choose="onChooseActor" />
+
+            <!-- 标签/类型/系列/工作室/导演 -->
+            <LabelBrowser
+              v-else-if="currentTab?.type === 'GeoLabel'"
+              :classify="(currentTab?.payload?.classify as any) || 'Label'"
+              :db-id="appStore.currentDbId"
+              @select="onSelectClassify" />
+
+            <!-- 任务 -->
+            <TaskPanelPlaceholder v-else-if="currentTab?.type === 'GeoTask'" />
+
+            <!-- 无Tab空状态 -->
+            <EmptyTabHint v-else />
+          </div>
+
+          <!-- 分页 -->
+          <VideoPagination
+            v-if="currentTabVideoList && videoStore.totalCount > 0"
+            v-model:page="videoStore.filters.page"
+            v-model:page-size="videoStore.filters.pageSize"
+            :total="videoStore.totalCount"
+            @change="() => void videoStore.loadList()" />
+
+          <StatusBar
+            :total-count="videoStore.totalCount"
+            :filtered-count="videoStore.list.length"
+            :screenshot-count="0"
+            :scan-count="taskCount.scan"
+            :download-count="taskCount.download"
+            :import-count="taskCount.import"
+            :scrape-count="taskCount.scrape"
+            :export-count="0"
+            :jvedio-status="'Jvedio 未启动（可启动 WPF 实例）'"
+            @open-task="onOpenTask" />
+        </template>
+      </div>
     </div>
-    <el-button type="primary" link style="position:absolute;top:12px;right:16px;z-index:100" @click="goStart">← 返回启动页</el-button>
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch, shallowRef, nextTick } from 'vue';
 import { useRouter } from 'vue-router';
-import { VideoCamera, User, PriceTag, Star, Search, RefreshLeft, Plus, Grid, List } from '@element-plus/icons-vue';
+import { ElMessage, ElMessageBox } from 'element-plus';
+import { useAppStore } from '@/stores/app.store';
+import { useDatabaseStore } from '@/stores/database.store';
+import { useVideoStore } from '@/stores/video.store';
+
+import SideBar from '@/components/layout/SideBar.vue';
+import TabBar from '@/components/layout/TabBar.vue';
+import StatusBar from '@/components/layout/StatusBar.vue';
+import SearchBar from '@/components/video/SearchBar.vue';
+import VideoToolbar from '@/components/video/VideoToolbar.vue';
+import VideoGrid from '@/components/video/VideoGrid.vue';
+import VideoPagination from '@/components/video/VideoPagination.vue';
+import EmptyDbHint from '@/components/hints/EmptyDbHint.vue';
+import EmptyTabHint from '@/components/hints/EmptyTabHint.vue';
+import ActorListPlaceholder from '@/components/hints/ActorListPlaceholder.vue';
+import LabelBrowser from '@/components/hints/LabelBrowser.vue';
+import TaskPanelPlaceholder from '@/components/hints/TaskPanelPlaceholder.vue';
+
+import type { VideoViewMode, VideoItemDetail } from '@/types';
+
 const router = useRouter();
-const menuActive = ref('all');
-const keyword = ref('');
-const viewMode = ref(0);
-function goStart() { router.push('/startup'); }
+const appStore = useAppStore();
+const dbStore = useDatabaseStore();
+const videoStore = useVideoStore();
+
+const viewMode = ref<VideoViewMode>('grid');
+const isEdit = ref(false);
+const searchHistory = ref<string[]>([]);
+const searchSug = ref<{ value: string; field?: string; type?: 'hist' | 'suggest' }[]>([]);
+const actorList = ref<{ id: number; name: string; count?: number }[]>([]);
+const taskCount = ref({ scan: 0, download: 0, import: 0, scrape: 0 });
+
+/* ---------- 分隔条拖拽 ---------- */
+const isSplitting = ref(false);
+const splitStartX = ref(0);
+const splitStartW = ref(appStore.sideGridWidth);
+const MIN_W = 140;
+const MAX_W = 500;
+function onSplitterDown(e: MouseEvent): void {
+  isSplitting.value = true;
+  splitStartX.value = e.clientX;
+  splitStartW.value = appStore.sideGridWidth;
+  document.body.style.cursor = 'col-resize';
+  window.addEventListener('mousemove', onSplitterMove);
+  window.addEventListener('mouseup', onSplitterUp);
+}
+function onSplitterMove(e: MouseEvent): void {
+  if (!isSplitting.value) return;
+  const delta = e.clientX - splitStartX.value;
+  const w = Math.max(MIN_W, Math.min(MAX_W, splitStartW.value + delta));
+  appStore.setSideWidth(w);
+}
+function onSplitterUp(): void {
+  isSplitting.value = false;
+  document.body.style.cursor = '';
+  window.removeEventListener('mousemove', onSplitterMove);
+  window.removeEventListener('mouseup', onSplitterUp);
+}
+function resetSplitter(): void {
+  appStore.setSideWidth(200);
+}
+
+/* ---------- 当前Tab ---------- */
+const currentTab = computed(() => appStore.tabItems.find(t => t.selected) || null);
+/** 当前Tab 是否属于视频列表型（GeoVideo/GeoStar/GeoRecentPlay） */
+const isVideoListTab = computed(() =>
+  !!currentTab.value && ['GeoVideo', 'GeoStar', 'GeoRecentPlay'].includes(currentTab.value.type));
+
+const currentTabVideoList = computed<VideoItemDetail[]>(() =>
+  isVideoListTab.value ? videoStore.list : []);
+
+/* ---------- 数据加载 ---------- */
+async function refresh(): Promise<void> {
+  try {
+    await dbStore.loadDatabases();
+    await videoStore.loadList();
+    ElMessage.success('刷新完成');
+  } catch (e: any) {
+    ElMessage.error('刷新失败：' + (e?.message || e));
+  }
+}
+
+watch(() => appStore.tabItems.map(t => t.id + '_' + t.selected).join('|'),
+  async () => {
+    if (isVideoListTab.value && !videoStore.loading && videoStore.list.length === 0) {
+      await nextTick();
+      await videoStore.loadList();
+    }
+  }, { immediate: true });
+
+watch(() => appStore.currentDbId, id => {
+  if (id && dbStore.databases.length === 0) void dbStore.loadDatabases();
+  if (id) void videoStore.loadList();
+}, { immediate: true });
+
+/* ---------- Search 与筛选 ---------- */
+function onSearch(field: string, kw: string): void {
+  videoStore.filters.keyword = kw;
+  videoStore.filters.searchField = field as any;
+  videoStore.filters.page = 1;
+  if (kw && !searchHistory.value.includes(kw)) {
+    searchHistory.value = [kw, ...searchHistory.value].slice(0, 12);
+  }
+  void videoStore.loadList();
+}
+function onAdvancedSearch(): void {
+  ElMessage.info('高级搜索窗口：开发中');
+}
+function onSortChange(key: string, asc: boolean): void {
+  videoStore.filters.sort = key as any;
+  videoStore.filters.asc = asc;
+  videoStore.filters.page = 1;
+  void videoStore.loadList();
+}
+function onFilterChange(key: string, value: string | null): void {
+  switch (key) {
+    case 'watched': videoStore.filters.watched = value as any; break;
+    case 'fav':     videoStore.filters.fav = value as any;     break;
+    case 'rating':  videoStore.filters.rating = value;         break;
+  }
+  videoStore.filters.page = 1;
+  void videoStore.loadList();
+}
+function onFilterCmd(cmd: string): void {
+  if (cmd === 'clear') {
+    videoStore.filters.watched = null;
+    videoStore.filters.fav = null;
+    videoStore.filters.rating = null;
+    videoStore.filters.actorId = null;
+    videoStore.filters.keyword = '';
+    void videoStore.loadList();
+    return;
+  }
+  ElMessage.info(`筛选 ${cmd}：开发中`);
+}
+
+/* ---------- 卡片交互 ---------- */
+const _sel = shallowRef<VideoItemDetail | null>(null);
+function onCardSelect(v: VideoItemDetail): void {
+  _sel.value = v;
+  videoStore.currentId = v.Id;
+}
+function onOpenDetail(v: VideoItemDetail): void {
+  router.push({ name: 'Details', params: { id: v.Id } });
+}
+function onPlayVideo(v: VideoItemDetail): void {
+  if (!v.Path) { ElMessage.warning('该条目没有本地播放路径'); return; }
+  ElMessage.info(`调用播放器：${v.Path}`);
+}
+async function onFavChange(id: number, isFav: boolean): Promise<void> {
+  try {
+    // TODO: 持久化（调用IPC：metadata 更新 Grade 或 IsFavorite）
+    ElMessage.success(isFav ? '已添加收藏' : '已取消收藏');
+  } catch (e) {
+    ElMessage.error('操作失败');
+  }
+}
+
+/* ---------- 批量/扫描 ---------- */
+function onScanNew(): void {
+  ElMessageBox
+    .confirm(`准备为库「${dbStore.currentDatabase?.Name || ''}」执行「扫描新增（ID）」，是否继续？`,
+      '扫描新增', { confirmButtonText: '开始扫描', cancelButtonText: '取消', type: 'info' })
+    .then(() => { taskCount.value.scan += 3; ElMessage.success('扫描任务已入队（演示）'); })
+    .catch(() => { /* 取消 */ });
+}
+function onBatchFav(): void { ElMessage.info('批量收藏：开发中'); }
+function onBatchTag(): void { ElMessage.info('批量打标：开发中'); }
+async function onBatchDelete(): Promise<void> {
+  try {
+    await ElMessageBox.confirm('确认删除所选条目？（仅从库中移除，不删除源文件）', '批量删除', { type: 'warning' });
+    ElMessage.success('删除成功（演示）');
+    isEdit.value = false;
+  } catch (_) { /* 取消 */ }
+}
+function onChooseActor(actorId: number): void {
+  videoStore.filters.actorId = actorId;
+  // 打开"全部视频"Tab并筛选
+  const idx = appStore.addTab('GeoVideo', `演员 #${actorId} 的作品`, { actorId });
+  if (idx >= 0) void videoStore.loadList();
+}
+function onSelectClassify(classify: string, value: string): void {
+  const idx = appStore.addTab('GeoVideo', `${classify}: ${value}`, { classify, value });
+  if (idx >= 0) { videoStore.filters.page = 1; void videoStore.loadList(); }
+}
+function onOpenTask(kind: string): void {
+  if (kind === 'all') appStore.addTab('GeoTask', '任务面板', {});
+}
+
+/* ---------- 快捷键 ---------- */
+function onKey(e: KeyboardEvent): void {
+  // Ctrl/Cmd + F 搜索框聚焦
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+    e.preventDefault();
+    const el = document.querySelector('.searchbar .el-input__inner') as HTMLInputElement | null;
+    if (el) { el.focus(); el.select(); }
+  }
+  // Ctrl+E 切换编辑
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'e') {
+    e.preventDefault();
+    isEdit.value = !isEdit.value;
+  }
+  // F5 刷新
+  if (e.key === 'F5') { e.preventDefault(); void refresh(); }
+  // Esc 退出编辑 / 关闭当前 Tab
+  if (e.key === 'Escape') {
+    if (isEdit.value) { isEdit.value = false; return; }
+    appStore.closeTab(appStore.tabItems.findIndex(t => t.selected));
+  }
+}
+
+onMounted(async () => {
+  if (!appStore.currentDbId) {
+    // 未选库：提示跳转
+    try {
+      await dbStore.loadDatabases();
+      if (dbStore.visibleDatabases.length) {
+        appStore.currentDbId = dbStore.visibleDatabases[0].DBId;
+        dbStore.selectDatabase(appStore.currentDbId);
+      }
+    } catch (_) { /* 忽略 */ }
+  } else {
+    dbStore.selectDatabase(appStore.currentDbId);
+  }
+});
+onBeforeUnmount(() => { /* 清理：所有 listener 用 window.removeEventListener 已在 up 中处理 */ });
 </script>
 
 <style scoped>
-.main-view { position: relative; width: 100vw; height: 100vh; background: var(--el-bg-color); overflow: hidden; }
-.main-layout { display: flex; width: 100%; height: 100%; }
-.side-bar { width: 200px; min-width: 200px; background: var(--el-bg-color-page); border-right: 1px solid var(--el-border-color-lighter); display:flex; flex-direction: column; }
-.side-header { padding: 16px 20px; }
-.logo-text { margin: 0; font-size: 20px; font-weight: 700; color: var(--el-color-primary); }
-.db-select { padding: 12px; }
-.side-menu { border-right: none; flex: 1; }
-.content-area { flex: 1; display:flex; flex-direction: column; min-width: 0; }
-.tab-bar { height: 30px; flex-shrink: 0; border-bottom: 1px solid var(--el-border-color-lighter); padding: 0 8px; }
-.main-tabs :deep(.el-tabs__header) { margin: 0; border: none; }
-.search-bar { padding: 12px 16px; display:flex; align-items:center; gap:8px; border-bottom: 1px solid var(--el-border-color-lighter); }
-.content-body { flex: 1; overflow: auto; padding: 24px; }
-.status-bar { height: 30px; flex-shrink: 0; border-top: 1px solid var(--el-border-color-lighter); display:flex; align-items:center; justify-content:space-between; padding: 0 16px; font-size:12px; color: var(--el-text-color-secondary); background: var(--el-bg-color-page); }
+.main-view {
+  width: 100vw; height: 100vh;
+  overflow: hidden;
+  background: var(--window-bg);
+  color: var(--window-fg);
+}
+.root-horiz {
+  width: 100%; height: 100%;
+  display: flex;
+  align-items: stretch;
+  position: relative;
+}
+.content {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  background: var(--window-bg);
+}
+.work-area {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--window-bg);
+}
 </style>
