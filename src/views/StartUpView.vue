@@ -216,7 +216,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, watch } from 'vue';
+import { ref, computed, onMounted, watch, nextTick } from 'vue';
 import { useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import {
@@ -463,6 +463,16 @@ onMounted(async () => {
   // 首次进入启动页：调整窗口到启动页尺寸（800×480）
   if (hasApi) try { await api.window.resizeStartUp(); } catch {}
   void reload();
+
+  // 【问题 1】从主界面 EmptyDbHint 跳转过来的用户：自动打开「新建数据库」对话框
+  try {
+    if (appStore.startupAutoOpenCreate === true) {
+      // 清掉标记（防止后续每次进入都弹）
+      appStore.startupAutoOpenCreate = false;
+      await nextTick();
+      showCreate.value = true;
+    }
+  } catch {}
 });
 
 /* ---------- fake loading when switching to loading tab ---------- */

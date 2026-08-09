@@ -4,10 +4,26 @@ import { scanManager } from '../services/task/scan-manager'
 import type { ScanProgress, ScanTaskParams } from '../services/task/scan-manager'
 
 export function registerScanIpc(ipcMain: IpcMain, getMainWindow: () => BrowserWindow | null): void {
-  ipcMain.handle('scan:start', async (_event, params: ScanTaskParams & { scanPaths?: string[]; dbId?: number }) => {
+  ipcMain.handle('scan:start', async (_event, params: ScanTaskParams & { scanPaths?: string[]; dbId?: number; paths?: string[] }) => {
     try {
-      if (!params?.scanPaths?.length || typeof params.dbId !== 'number') {
-        return { ok: false, error: 'scanPaths (string[]) and dbId (number) are required' }
+      // 【问题 2/3 修复】同时兼容前端传的 paths（主流程）和 scanPaths（别名）
+      const scanPaths: string[] = Array.isArray(params?.scanPaths) && params.scanPaths.length
+        ? params.scanPaths
+        : Array.isArray(params?.paths) && (params as any).paths.length
+          ? (params as any).paths as string[]
+          : []
+
+      const dbId = typeof params?.dbId === 'number'
+        ? params.dbId
+        : (typeof (params as any)?.DBId === 'number' ? (params as any).DBId as number : NaN)
+
+      if (typeof dbId !== 'number' || Number.isNaN(dbId) || dbId <= 0) {
+        return { ok: false, error: 'dbId (正整数) 必填，请先选择或创建一个数据库' }
+      }
+      // 允许 scanPaths 为空（由 scan-manager 内部回落到 DB.ScanPath / Config 中的路径），
+      // 但若确实无任何路径也会在后续抛错，这里只做"字段存在"的宽松校验
+      if (!Array.isArray(scanPaths)) {
+        return { ok: false, error: 'scanPaths/paths 必须是字符串数组' }
       }
 
       if (scanManager.isRunning()) {
@@ -18,8 +34,8 @@ export function registerScanIpc(ipcMain: IpcMain, getMainWindow: () => BrowserWi
 
       void scanManager.start(
         {
-          scanPaths: params.scanPaths,
-          dbId: params.dbId,
+          scanPaths,
+          dbId,
           dataType: params.dataType ?? 0,
           minFileSize: params.minFileSize ?? 0,
           fetchVID: params.fetchVID ?? true,

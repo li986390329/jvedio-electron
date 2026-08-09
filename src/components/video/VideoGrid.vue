@@ -18,7 +18,12 @@
     <!-- 主体：网格/紧凑/列表 -->
     <div v-if="list.length"
       class="grid-inner"
-      :class="{ 'compact': viewMode==='compact-grid', 'list-mode': viewMode==='list' }">
+      :class="{
+        'view-grid': viewMode==='grid',
+        'compact':    viewMode==='compact-grid',
+        'list-mode':  viewMode==='list',
+        'view-timeline': viewMode==='timeline'
+      }">
 
       <!-- 网格 / 紧凑网格 -->
       <VideoCard
@@ -65,7 +70,7 @@
             <span class="col-title text-ellipsis" :title="it.Title">{{ it.Title || it.Title2 }}</span>
             <span class="col-star text-ellipsis">{{ it.ActorList.join(', ') }}</span>
             <span class="col-rate">
-              <el-rate v-model="it.Rating" disabled size="small" :max="10" />
+              <el-rate v-model="it.Rating" disabled size="small" :max="5" />
             </span>
             <span class="col-release">{{ formatDate(it.ReleaseDate) }}</span>
             <span class="col-fav">

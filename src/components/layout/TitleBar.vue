@@ -55,10 +55,22 @@ const props = withDefaults(defineProps<{
   title?: string;
   /** 是否允许双击切换最大化（默认 true） */
   toggleMaxOnDblClick?: boolean;
+  /**
+   * 【问题 D 新增】是否阻止默认的关闭窗口（window:close）行为。
+   * - true：点击 X 按钮只 emit('close-click')，由父组件决定下一步（比如 DetailsView 场景：router.back() 而不是关闭整个 Electron 窗口）
+   * - false/省略：默认行为 = 关闭整个 Electron 窗口
+   */
+  preventClose?: boolean;
 }>(), {
   title: 'Jvedio',
-  toggleMaxOnDblClick: true
+  toggleMaxOnDblClick: true,
+  preventClose: false,
 });
+
+const emit = defineEmits<{
+  /** 关闭按钮点击时触发（无论 preventClose 是否为 true），父组件可用来处理路由返回等自定义逻辑 */
+  (e: 'close-click'): void;
+}>();
 
 const { api, hasApi } = useApi();
 const isWin = computed(() => typeof navigator !== 'undefined' && /Win/.test(navigator.userAgent));
@@ -85,6 +97,12 @@ async function onMax() {
 }
 
 async function onClose() {
+  // 先通知父组件（无论是否 preventClose），让父组件有机会处理路由返回等
+  try { emit('close-click'); } catch {}
+  if (props.preventClose) {
+    // 父组件自定义关闭 → 不调 window:close 关整个 Electron 窗口
+    return;
+  }
   if (!hasApi) return;
   try { await api.window.close(); } catch {}
 }
@@ -116,7 +134,7 @@ function onMouseDown(e: MouseEvent) {
 onMounted(() => {
   syncMax();
   if (hasApi && api.window.onStateChange) {
-    unsubState = api.window.onStateChange((state) => {
+    unsubState = api.window.onStateChange((state: { maximized?: boolean }) => {
       if (typeof state.maximized === 'boolean') isMax.value = state.maximized;
     });
   }

@@ -25,7 +25,18 @@
       <div class="content flex-col min-w-0 min-h-0 flex-1">
         <!-- 未选库/无Tab空状态 -->
         <template v-if="!appStore.currentDbId">
-          <EmptyDbHint @go-startup="router.push('/startup')" />
+          <EmptyDbHint
+            @go-startup="router.push('/startup')"
+            @scan-new="onEmptyScanNew"
+            @create-database="onEmptyCreateDatabase" />
+        </template>
+
+        <!-- 已选库但是空库（Count=0）：也显示引导卡片，让用户从扫描新增/建库开始 -->
+        <template v-else-if="dbStore.currentDatabase && (Number(dbStore.currentDatabase.Count||0)===0) && videoStore.totalCount===0">
+          <EmptyDbHint
+            @go-startup="router.push('/startup')"
+            @scan-new="onScanNew"
+            @create-database="onEmptyCreateDatabase" />
         </template>
 
         <template v-else>
@@ -108,13 +119,13 @@
           <StatusBar
             :total-count="videoStore.totalCount"
             :filtered-count="videoStore.list.length"
-            :screenshot-count="0"
+            :screenshot-count="taskCount.screenshot"
             :scan-count="taskCount.scan"
             :download-count="taskCount.download"
             :import-count="taskCount.import"
             :scrape-count="taskCount.scrape"
-            :export-count="0"
-            :jvedio-status="'Jvedio 未启动（可启动 WPF 实例）'"
+            :export-count="taskCount.export"
+            jvedio-status="运行中"
             @open-task="onOpenTask" />
         </template>
       </div>
@@ -145,7 +156,7 @@ import ActorListPlaceholder from '@/components/hints/ActorListPlaceholder.vue';
 import LabelBrowser from '@/components/hints/LabelBrowser.vue';
 import TaskPanelPlaceholder from '@/components/hints/TaskPanelPlaceholder.vue';
 
-import type { VideoViewMode, VideoItemDetail } from '@/types';
+import type { VideoViewMode, VideoItemDetail, ShowImageMode } from '@/types';
 
 const router = useRouter();
 const appStore = useAppStore();
@@ -153,12 +164,32 @@ const dbStore = useDatabaseStore();
 const videoStore = useVideoStore();
 const { api, hasApi } = useApi();
 
-const viewMode = ref<VideoViewMode>('grid');
+/**
+ * 问题 C：showImageMode (1/2/3/4) ↔ viewMode ('grid'/'compact-grid'/'list'/'timeline') 双向映射
+ * 这样 VideoToolbar 切换视图按钮（绑定 viewMode）才能同步到全局 videoStore.showImageMode
+ */
+const IMAGE_MODE_TO_VIEW: Record<ShowImageMode, VideoViewMode> = {
+  1: 'grid', 2: 'compact-grid', 3: 'list', 4: 'timeline',
+} as const;
+const VIEW_TO_IMAGE_MODE: Record<string, ShowImageMode> = {
+  'grid': 1, 'compact-grid': 2, 'list': 3, 'timeline': 4,
+} as const;
+const viewMode = ref<VideoViewMode>(IMAGE_MODE_TO_VIEW[videoStore.showImageMode] || 'grid');
+watch(viewMode, vm => {
+  const im = VIEW_TO_IMAGE_MODE[vm] ?? 1;
+  if (videoStore.showImageMode !== im) videoStore.setViewMode(im);
+});
+watch(() => videoStore.showImageMode, im => {
+  const want = IMAGE_MODE_TO_VIEW[im as ShowImageMode] || 'grid';
+  if (viewMode.value !== want) viewMode.value = want;
+}, { immediate: true });
 const isEdit = ref(false);
 const searchHistory = ref<string[]>([]);
 const searchSug = ref<{ value: string; field?: string; type?: 'hist' | 'suggest' }[]>([]);
 const actorList = ref<{ id: number; name: string; count?: number }[]>([]);
-const taskCount = ref({ scan: 0, download: 0, import: 0, scrape: 0 });
+const taskCount = ref({ screenshot: 0, scan: 0, download: 0, import: 0, scrape: 0, export: 0 });
+// 进度回调的卸载函数（避免重复订阅）
+const taskUnsubs = ref<{ scan?: () => void; download?: () => void; crawler?: () => void; _scanC?: boolean }>({});
 
 /* ---------- 分隔条拖拽 ---------- */
 const isSplitting = ref(false);
@@ -212,15 +243,71 @@ async function refresh(): Promise<void> {
 
 watch(() => appStore.tabItems.map(t => t.id + '_' + t.selected).join('|'),
   async () => {
-    if (isVideoListTab.value && !videoStore.loading && videoStore.list.length === 0) {
+    // 【问题 B】有数据库但 Tab 列表为空 → 自动创建默认「全部视频」Tab，解决「进入主页默认空」
+    if (appStore.currentDbId && appStore.tabItems.length === 0) {
+      appStore.addTab('GeoVideo', '全部视频', { scope: 'AllVideos' }, { select: true, pin: true });
+      return;
+    }
+    // 【问题 F】Tab 切换时：从 payload 反写筛选条件到 videoStore.filters + favoriteOnly
+    //          （这样点击侧栏「我的收藏/最近/演员作品/分类」才会真实生效）
+    if (isVideoListTab.value && currentTab.value?.payload) {
+      applyTabPayloadToFilters(currentTab.value.payload);
+    }
+    if (isVideoListTab.value && !videoStore.loading) {
       await nextTick();
       await videoStore.loadList();
     }
   }, { immediate: true });
 
+/**
+ * 【问题 F】把 Tab.payload 的筛选条件同步到 videoStore.filters
+ * 支持的 payload 字段：scope='Favorite/RecentPlay/AllVideos' / actorId / classify / value
+ */
+function applyTabPayloadToFilters(payload: Record<string, any>): void {
+  if (!payload) return;
+  const scope = payload.scope as string | undefined;
+  // 默认：收藏态不强制、最近不强制
+  let fav: 'all' | 'only' | 'not' | null = videoStore.filters.fav;
+  if (scope === 'Favorite')      fav = 'only';
+  else if (scope === 'AllVideos') fav = null;
+  videoStore.filters.fav = fav;
+  // 兼容旧字段：favoriteOnly=true 时等同于 fav='only'
+  if (typeof payload.favoriteOnly === 'boolean') {
+    videoStore.filters.favoriteOnly = payload.favoriteOnly;
+  }
+  // 演员筛选
+  if (typeof payload.actorId === 'number' && payload.actorId > 0) {
+    videoStore.filters.actorId = payload.actorId;
+  } else if ('actorId' in payload && (payload.actorId == null || payload.actorId === 0)) {
+    videoStore.filters.actorId = null;
+  }
+  // 分类/标签/系列/工作室/导演 → 目前先写入 keyword 做 code/title 模糊匹配
+  if (typeof payload.value === 'string' && payload.value) {
+    videoStore.filters.keyword = payload.value;
+    videoStore.filters.searchField = (payload.classify === 'Actor') ? 'actor'
+      : (payload.classify === 'Label' || payload.classify === 'Genre') ? 'code'
+      : (payload.classify === 'Director') ? 'code'
+      : (payload.classify === 'Series') ? 'code'
+      : (payload.classify === 'Studio') ? 'code'
+      : (payload.classify === 'Publisher') ? 'code'
+      : 'code';
+  }
+  // 最近观看：watched='watched'
+  if (scope === 'RecentPlay') {
+    videoStore.filters.watched = 'watched';
+  }
+  videoStore.filters.page = 1;
+}
+
 watch(() => appStore.currentDbId, id => {
   if (id && dbStore.databases.length === 0) void dbStore.loadDatabases();
-  if (id) void videoStore.loadList();
+  if (id) {
+    // 切库时顺带保证有一个默认 Tab
+    if (appStore.tabItems.length === 0) {
+      appStore.addTab('GeoVideo', '全部视频', { scope: 'AllVideos' }, { select: true, pin: true });
+    }
+    void videoStore.loadList();
+  }
 }, { immediate: true });
 
 /* ---------- Search 与筛选 ---------- */
@@ -275,7 +362,21 @@ function onCardSelect(v: VideoItemDetail): void {
   _sel.value = v;
   videoStore.currentId = v.Id;
 }
-function onOpenDetail(v: VideoItemDetail): void {
+async function onOpenDetail(v: VideoItemDetail): Promise<void> {
+  // 按需求：单击图片 → 详情单开独立 BrowserWindow
+  // 先走 IPC：api.window.openDetails(videoId) 打开独立窗口；
+  // 非 Electron 环境(无 API) 兜底用路由跳转，保证纯浏览器预览可运行
+  if (hasApi) {
+    try {
+      const r = await api.window.openDetails(v.Id);
+      if (r && r.ok) return;
+      ElMessage.error('打开详情窗口失败：' + (r?.error || '未知错误'));
+    } catch (e) {
+      ElMessage.error('打开详情窗口失败：' + ((e as any)?.message || String(e)));
+    }
+    return;
+  }
+  // Fallback：纯浏览器环境 → 路由跳转（保持演示可用）
   router.push({ name: 'Details', params: { id: v.Id } });
 }
 async function onPlayVideo(v: VideoItemDetail): Promise<void> {
@@ -292,22 +393,156 @@ async function onPlayVideo(v: VideoItemDetail): Promise<void> {
   }
   ElMessage.info(`调用播放器：${v.Path}`);
 }
+/**
+ * 【问题 E】收藏/取消收藏：不再只是 ElMessage 提示，而是
+ *   1) 通过 api.video.update 持久化到 DB 的 metadata 表
+ *   2) 同步写回 videoStore.videoList[i].IsFavorite → UI 卡片的星标实时响应式更新
+ */
 async function onFavChange(id: number, isFav: boolean): Promise<void> {
   try {
-    // TODO: 持久化（调用IPC：metadata 更新 Grade 或 IsFavorite）
+    const dbId = appStore.currentDbId || dbStore.currentDbId;
+    // 优先写回当前 store 中的 videoList 对应项，让 UI 立刻刷新（乐观更新）
+    const idx = videoStore.videoList.findIndex((v: any) => Number(v.DataID ?? v.Id) === Number(id));
+    if (idx >= 0) {
+      const item: any = videoStore.videoList[idx];
+      item.IsFavorite = isFav ? 1 : 0;
+      // Grade 字段对齐旧版本：收藏常和 Grade 绑定（旧系统 FavoriteCount+Grade 并用）
+      // 收藏：无评分则补默认 Grade=4；取消：若此前为了收藏补的 Grade 则清零（避免假收藏残留计数）
+      if (isFav) {
+        item.FavoriteCount = 1;
+        if (!item.Grade) item.Grade = 4;
+      } else {
+        item.FavoriteCount = 0;
+        // 若此前 Grade 正是收藏默认的 4，则取消收藏后清零，避免侧栏计数仍然算收藏
+        if (item.Grade === 4) item.Grade = 0;
+      }
+    }
+    // 真实持久化到 IPC（dataID → DB 表的主键）
+    if (hasApi && api?.video?.update && dbId) {
+      const payload: any = {
+        IsFavorite: isFav ? 1 : 0,
+        FavoriteCount: isFav ? 1 : 0,
+      };
+      // 若存在 Grade 字段为 0 且设置收藏，则补个默认 Grade
+      if (isFav) payload.Grade = 4;
+      else payload.Grade = 0; // 取消收藏时也把 Grade 同步为 0，保持 UI/DB 计数一致
+      const r = await api.video.update(String(id), payload);
+      if (!r || !r.ok) {
+        // 持久化失败：回滚 UI 乐观更新
+        if (idx >= 0) {
+          const item: any = videoStore.videoList[idx];
+          item.IsFavorite = isFav ? 0 : 1;
+          item.FavoriteCount = isFav ? 0 : 1;
+          if (isFav && item.Grade === 4) item.Grade = 0;
+          else if (!isFav) item.Grade = 4;
+        }
+        ElMessage.error('收藏持久化失败：' + (r?.error || '未知错误'));
+        return;
+      }
+    }
     ElMessage.success(isFav ? '已添加收藏' : '已取消收藏');
-  } catch (e) {
-    ElMessage.error('操作失败');
+  } catch (e: any) {
+    ElMessage.error('收藏操作失败：' + (e?.message || String(e)));
   }
 }
 
 /* ---------- 批量/扫描 ---------- */
-function onScanNew(): void {
-  ElMessageBox
-    .confirm(`准备为库「${dbStore.currentDatabase?.Name || ''}」执行「扫描新增（ID）」，是否继续？`,
-      '扫描新增', { confirmButtonText: '开始扫描', cancelButtonText: '取消', type: 'info' })
-    .then(() => { taskCount.value.scan += 3; ElMessage.success('扫描任务已入队（演示）'); })
-    .catch(() => { /* 取消 */ });
+/**
+ * 问题 1：EmptyDbHint「扫描新增」按钮（未选库场景）—— 真实有响应：
+ *  - 若已有数据库列表 → 让用户先选一个（切第一个）再开始扫描
+ *  - 若完全无数据库 → 提示去启动页新建，并提供直接跳转 + 弹新建对话框入口
+ */
+async function onEmptyScanNew(): Promise<void> {
+  try {
+    if (dbStore.databases.length === 0) await dbStore.loadDatabases();
+  } catch {}
+  if (dbStore.databases.length === 0) {
+    try {
+      await ElMessageBox.confirm(
+        '当前还没有任何数据库，是否前往启动页创建一个数据库？',
+        '需要先创建数据库',
+        { confirmButtonText: '去启动页新建', cancelButtonText: '取消', type: 'info' }
+      );
+    } catch { return; }
+    // 跳转启动页，后续可在 StartUpView 根据参数（可选）直接打开新建对话框
+    router.push('/startup');
+    return;
+  }
+  // 有数据库 → 自动选择第一个并发起扫描
+  const first = dbStore.databases[0];
+  appStore.currentDbId = first.DBId;
+  dbStore.selectDatabase(first.DBId);
+  ElMessage.success(`已自动选择库「${first.Name}」，即将启动扫描...`);
+  await nextTick();
+  await onScanNew();
+}
+
+/**
+ * 问题 1：EmptyDbHint「新建数据库」按钮 —— 真实有响应：
+ *  跳到启动页并自动打开「新建数据库」对话框（通过 appStore.startupAutoOpenCreate 标记，由 StartUpView onMounted 读取）
+ */
+async function onEmptyCreateDatabase(): Promise<void> {
+  appStore.startupAutoOpenCreate = true;
+  router.push('/startup');
+}
+
+/**
+ * 问题 1：onScanNew 不再演示自增，而是真实调用 scan IPC 启动扫描任务
+ * 问题 6：扫描任务进度通过 scan.onProgress 更新 taskCount，底部 StatusBar 会真实反映
+ */
+async function onScanNew(): Promise<void> {
+  const dbId = appStore.currentDbId || dbStore.currentDbId;
+  if (!dbId) { ElMessage.warning('请先选择一个数据库'); return; }
+  if (!hasApi || !api?.scan) { ElMessage.warning('当前环境不支持扫描'); return; }
+  try {
+    await ElMessageBox.confirm(
+      `准备为库「${dbStore.currentDatabase?.Name || ''}」执行「扫描新增（ID）」，是否继续？`,
+      '扫描新增', { confirmButtonText: '开始扫描', cancelButtonText: '取消', type: 'info' }
+    );
+  } catch { return; }
+  try {
+    // 加载 ScanPath 列表（同 SideBar）
+    let paths: string[] = [];
+    const sp = dbStore.currentDatabase?.ScanPath;
+    if (typeof sp === 'string' && sp) {
+      try { paths = JSON.parse(sp); } catch { paths = [sp]; }
+    }
+    if (!Array.isArray(paths)) paths = [];
+    if (paths.length === 0 && api?.config) {
+      // 尝试从 Config 中取 ScanPaths.DB.xxx
+      try {
+        const saved = await api.config.get(`ScanPaths.DB.${dbId}`) as any;
+        if (typeof saved === 'string' && saved) paths = JSON.parse(saved);
+        else if (Array.isArray(saved)) paths = saved;
+      } catch {}
+    }
+    const resp = await api.scan.start({
+      dbId,
+      scanType: 'byId',
+      paths,
+      reScan: false,
+    });
+    if (resp?.ok) {
+      taskCount.value.scan += 1;
+      ElMessage.success('扫描任务已入队，请在任务面板/下方「扫描」按钮查看进度');
+      // 订阅一次 progress（若主进程支持 onProgress / onComplete）
+      try {
+        if (api.scan.onProgress && !taskUnsubs.value.scan) {
+          taskUnsubs.value.scan = api.scan.onProgress((p: any) => {
+            if (p && typeof p.done === 'number') taskCount.value.scan = p.done;
+          });
+        }
+        if (api.scan.onComplete && !taskUnsubs.value._scanC) {
+          // 占位：避免重复绑定
+          (taskUnsubs.value as any)._scanC = true;
+        }
+      } catch {}
+    } else {
+      ElMessage.error('扫描启动失败：' + (resp?.error || '未知错误'));
+    }
+  } catch (e: any) {
+    ElMessage.error('扫描启动异常：' + (e?.message || String(e)));
+  }
 }
 function onBatchFav(): void { ElMessage.info('批量收藏：开发中'); }
 function onBatchTag(): void { ElMessage.info('批量打标：开发中'); }
@@ -328,8 +563,51 @@ function onSelectClassify(classify: string, value: string): void {
   const idx = appStore.addTab('GeoVideo', `${classify}: ${value}`, { classify, value });
   if (idx >= 0) { videoStore.filters.page = 1; void videoStore.loadList(); }
 }
+/**
+ * 问题 6：底部状态栏「截图/扫描/下载/导入/补全/导出/任务面板」7 个入口全部打通：
+ *  - screenshot: 调 ffmpeg 批量截图 / 或打开任务面板过滤截图
+ *  - scan/download/import/scrape: 显示当前计数并跳任务面板 Tab
+ *  - export: 调 nfo 批量导出
+ *  - all: 直接打开任务面板 Tab
+ */
 function onOpenTask(kind: string): void {
-  if (kind === 'all') appStore.addTab('GeoTask', '任务面板', {});
+  const mapTitle: Record<string, string> = {
+    screenshot: '截图任务', scan: '扫描任务', download: '下载任务',
+    import: '导入任务',     scrape: '补全任务', export: '导出任务',
+  };
+  const counts: Record<string, number> = {
+    screenshot: taskCount.value.screenshot,
+    scan:       taskCount.value.scan,
+    download:   taskCount.value.download,
+    import:     taskCount.value.import,
+    scrape:     taskCount.value.scrape,
+    export:     taskCount.value.export,
+  };
+
+  switch (kind) {
+    case 'scan':
+    case 'download':
+    case 'import':
+    case 'scrape':
+    case 'screenshot':
+    case 'export': {
+      // 若主视图没有该类任务，则提示并打开任务面板
+      const title = mapTitle[kind] || '任务面板';
+      const cnt = counts[kind] || 0;
+      // 打开通用任务面板 + 附加筛选 payload
+      appStore.addTab('GeoTask', title, { filterKind: kind });
+      if (cnt === 0) {
+        ElMessage.info(`${title}：当前无进行中的任务（可从扫描/爬虫/下载工具栏触发）`);
+      } else {
+        ElMessage.success(`${title}：共 ${cnt} 个进行中的任务`);
+      }
+      break;
+    }
+    case 'all':
+    default:
+      appStore.addTab('GeoTask', '任务面板', {});
+      break;
+  }
 }
 
 /* ---------- 快捷键 ---------- */
@@ -369,8 +647,52 @@ onMounted(async () => {
   } else {
     dbStore.selectDatabase(appStore.currentDbId);
   }
+
+  /* ========== 问题 6：挂载任务进度监听，让底部 StatusBar 真实反映 ========== */
+  if (hasApi) {
+    try {
+      // 扫描进度
+      if (api.scan?.onProgress && typeof api.scan.onProgress === 'function') {
+        taskUnsubs.value.scan = api.scan.onProgress((p: any) => {
+          if (!p) return;
+          if (typeof p.done === 'number')  taskCount.value.scan   = p.done;
+          if (typeof p.total === 'number' && p.total > p.done) {
+            // 若有进行中的 + 已完成，则把 pending 也算上
+            taskCount.value.scan = Math.max(taskCount.value.scan, p.total - p.done + p.done);
+          }
+        });
+      }
+      // 下载进度
+      if (api.download?.onProgress && typeof api.download.onProgress === 'function') {
+        taskUnsubs.value.download = api.download.onProgress((list: any[]) => {
+          if (Array.isArray(list)) taskCount.value.download = list.length;
+        });
+      }
+      // 爬虫（补全）进度
+      if (api.crawler?.onProgress && typeof api.crawler.onProgress === 'function') {
+        taskUnsubs.value.crawler = api.crawler.onProgress((p: any) => {
+          if (!p) return;
+          if (typeof p.done === 'number') {
+            taskCount.value.scrape = Math.max(taskCount.value.scrape, p.done);
+          }
+          if (typeof p.total === 'number') {
+            taskCount.value.scrape = Math.max(taskCount.value.scrape, p.total);
+          }
+        });
+      }
+    } catch (_) { /* 绑定失败静默忽略 */ }
+  }
 });
-onBeforeUnmount(() => { /* 清理：所有 listener 用 window.removeEventListener 已在 up 中处理 */ });
+onBeforeUnmount(() => {
+  // 清理 IPC 进度订阅，避免内存泄漏
+  const subs = taskUnsubs.value as any;
+  Object.keys(subs).forEach(k => {
+    if (typeof subs[k] === 'function') {
+      try { subs[k](); } catch {}
+      delete subs[k];
+    }
+  });
+});
 </script>
 
 <style scoped>

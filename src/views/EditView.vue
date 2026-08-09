@@ -23,7 +23,7 @@
           <el-form-item label="用户评分">
             <el-rate v-model="form.Grade" :max="5" allow-half show-score text-color="#ff9900" />
             <span style="margin-left:10px;color:var(--window-muted-fg);">刮削评分：</span>
-            <el-rate v-model="form.Rating" :max="10" allow-half />
+            <el-rate v-model="form.Rating" :max="5" allow-half />
           </el-form-item>
           <el-form-item label="发行日期">
             <el-date-picker v-model="form.ReleaseDate" type="date" value-format="YYYY-MM-DD" placeholder="选择发行日期" style="width:100%" />
@@ -230,7 +230,12 @@ async function loadById(id: number) {
   try {
     if (hasApi) {
       const r: any = await api.video.get(String(id));
-      if (typeof r === 'object' && r && r.ok && r.data) Object.assign(form, r.data);
+      if (typeof r === 'object' && r && r.ok && r.data) {
+        Object.assign(form, r.data);
+        // 评分兼容：读取时若为 10 分制数据（>5）自动缩放到 5 分制，保持 UI 统一
+        const rawR = Number(form.Rating);
+        if (!isNaN(rawR) && rawR > 5) form.Rating = rawR / 2;
+      }
     }
   } finally { loading.value = false; }
 }

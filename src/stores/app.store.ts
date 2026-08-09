@@ -26,6 +26,8 @@ export const useAppStore = defineStore('app', () => {
   const waiting = ref(false);       // 等待遮罩
   const waitingMsg = ref('');
   const showFirstRun = ref(false);  // 首次扫描提示
+  // 【问题 1】从主页面 EmptyDbHint 跳启动页时，告诉 StartUpView 自动打开新建数据库对话框
+  const startupAutoOpenCreate = ref(false);
 
   // Tab 系统（TabItemManager）
   const tabItems = ref<TabItem[]>([]);
@@ -198,7 +200,7 @@ export const useAppStore = defineStore('app', () => {
     // state
     isLoading, appVersion, appReady, hasLegacyData,
     sideGridWidth, showFilter, showStatusBar, themeDark, currentLanguage,
-    showSoft, dragInFile, waiting, waitingMsg, showFirstRun,
+    showSoft, dragInFile, waiting, waitingMsg, showFirstRun, startupAutoOpenCreate,
     tabItems, currentTabIndex, currentDbId, databases,
     setting,
     // computed

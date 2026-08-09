@@ -6,18 +6,10 @@
        + Row1 内容：左 *（图片区 + 播放钮 + 缩略图带 200）+ 右 400（Tab "信息" / "视频信息"）
 --><template>
   <div class="details-root">
-    <TitleBar :title="currentVideo?.Title || currentVideo?.Code || '视频详情'">
-      <template #extra>
-        <el-button-group size="small" style="margin-right:8px;">
-          <el-button :icon="CaretLeft" @click="onPrev" title="上一部">上一部</el-button>
-          <el-button :icon="CaretRight" @click="onNext" title="下一部">下一部</el-button>
-        </el-button-group>
-        <el-radio-group v-model="imageMode" size="small">
-          <el-radio-button :value="0">封面</el-radio-button>
-          <el-radio-button :value="1">截图</el-radio-button>
-        </el-radio-group>
-      </template>
-    </TitleBar>
+    <TitleBar
+      :title="currentVideo?.Title || currentVideo?.Code || '视频详情'"
+      :prevent-close="true"
+      @close-click="onClose" />
 
     <div class="details-body" v-loading="loading">
       <!-- 左侧图片区域 -->
@@ -85,7 +77,7 @@
               <InfoRow label="时长" :value="formatDuration(currentVideo?.Duration)" />
               <InfoRow label="文件大小" :value="formatSize(currentVideo?.Size)" />
               <InfoRow label="评分" v-slot="{ value }">
-                <el-rate v-model="rating" :max="10" allow-half size="large" @change="onRateChange" />
+                <el-rate v-model="rating" :max="5" allow-half size="large" @change="onRateChange" />
               </InfoRow>
               <InfoRow label="标签戳" v-slot>
                 <el-space wrap>
@@ -105,12 +97,6 @@
             <div class="section">
               <div class="sec-title">剧情简介</div>
               <el-input v-model="plotText" type="textarea" :rows="4" resize="none" placeholder="暂无简介" />
-            </div>
-
-            <div class="section action-row">
-              <el-button :icon="RefreshRight" @click="onSyncInfo">同步信息</el-button>
-              <el-button :icon="EditPen" type="primary" @click="onEdit">编辑</el-button>
-              <el-button :icon="Close" @click="onClose">关闭</el-button>
             </div>
           </el-tab-pane>
 
@@ -152,6 +138,30 @@
         </el-tabs>
       </aside>
     </div>
+
+    <!-- 底部功能栏（从顶部移下来，确保可点击） -->
+    <div class="details-bottom-bar">
+      <div class="bottom-bar-left">
+        <el-button :icon="BackToMain" size="small" text @click="onClose" style="color:var(--window-fg)">
+          返回
+        </el-button>
+      </div>
+      <div class="bottom-bar-center">
+        <el-button-group size="small">
+          <el-button :icon="CaretLeft" @click="onPrev" title="上一部">上一部</el-button>
+          <el-button :icon="CaretRight" @click="onNext" title="下一部">下一部</el-button>
+        </el-button-group>
+        <el-radio-group v-model="imageMode" size="small" style="margin-left:12px;">
+          <el-radio-button :value="0">封面</el-radio-button>
+          <el-radio-button :value="1">截图</el-radio-button>
+        </el-radio-group>
+      </div>
+      <div class="bottom-bar-right">
+        <el-button :icon="RefreshRight" size="small" @click="onSyncInfo">同步信息</el-button>
+        <el-button :icon="EditPen" size="small" type="primary" @click="onEdit">编辑</el-button>
+        <el-button :icon="Close" size="small" @click="onClose">关闭</el-button>
+      </div>
+    </div>
   </div>
 </template>
 
@@ -161,12 +171,13 @@ import { useRoute, useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import {
   CaretLeft, CaretRight, VideoCamera, VideoPlay, StarFilled, User, Plus,
-  RefreshRight, EditPen, Close, FolderOpened, Loading
+  RefreshRight, EditPen, Close, FolderOpened, Loading, Back as BackToMain
 } from '@element-plus/icons-vue';
 import TitleBar from '@/components/layout/TitleBar.vue';
 import InfoRow from '@/components/common/InfoRow.vue';
 import { useApi } from '@/composables/use-api';
 import type { VideoItemDetail } from '@/types';
+import { VideoUtils } from '@/utils/video.utils';
 
 const route = useRoute();
 const router = useRouter();
@@ -214,17 +225,25 @@ async function loadDetail() {
   try {
     if (hasApi) {
       const r = await api.video.get(String(dataId.value));
-      if (r?.ok && r.data) currentVideo.value = r.data as VideoItemDetail;
+      if (r?.ok && r.data) {
+        // 【问题 D】DB 返回的是 flat Video 对象 → 必须通过 VideoUtils.toViewModel 转成 VideoItemDetail
+        //  否则 ActorList/GenreList/LabelList/Code(VID) 等展示字段都是 undefined，就成了「详情页无内容」
+        currentVideo.value = VideoUtils.toViewModel(r.data as any);
+      } else if (r && !r.ok) {
+        ElMessage.error('加载视频详情失败：' + (r.error || '未知错误'));
+      }
     } else {
       currentVideo.value = {
         Id: dataId.value, DataID: dataId.value, Code: `SSNI-${dataId.value}`, Title: '示例影片标题（未接入数据）',
-        ActorList: ['Actor A', 'Actor B'], GenreList: ['剧情'], Rating: 8, Grade: 4, Duration: 120,
+        ActorList: ['Actor A', 'Actor B'], GenreList: ['剧情'], Rating: 4, Grade: 4, Duration: 120,
         ReleaseDate: 20240101, Path: '', BigPicUrl: '', Studio: 'S1 NO.1 STYLE',
         Director: '某某导演', Series: '系列名', IsFavorite: true, Watched: false,
       } as any;
     }
     coverUrl.value = currentVideo.value?.BigPicUrl || '';
-    rating.value = currentVideo.value?.Rating || 0;
+    // 评分兼容：若返回的是 10 分制数据（>5），自动转为 5 分制
+    const rawRating = Number(currentVideo.value?.Rating ?? 0);
+    rating.value = rawRating > 5 ? rawRating / 2 : (isNaN(rawRating) ? 0 : rawRating);
     plotText.value = (currentVideo.value as any)?.Plot || '';
   } finally { loading.value = false; }
 }
@@ -247,7 +266,13 @@ function onPlay() {
 function onPrev() { ElMessage.info('上一部'); }
 function onNext() { ElMessage.info('下一部'); }
 function onEdit() { router.push({ name: 'Edit', params: { id: String(dataId.value) } }); }
-function onClose() { router.back(); }
+async function onClose() {
+  // 独立详情窗口：关闭当前 BrowserWindow；纯浏览器 Fallback：router.back()
+  if (hasApi) {
+    try { await api.window.close(); return; } catch (_) { /* 忽略，fallback 路由返回 */ }
+  }
+  router.back();
+}
 function onSyncInfo() { ElMessage.success('已启动同步信息任务（演示）'); }
 function onRateChange(v: number) { ElMessage.success(`已保存评分：${v}`); }
 function toggleFav(v: boolean) { if (currentVideo.value) currentVideo.value.IsFavorite = v; }
@@ -264,7 +289,8 @@ function onCopyFileName() { ElMessage.success('已复制文件名'); }
 
 onMounted(async () => {
   await loadDetail();
-  if (hasApi) try { await api.window.resizeMain(); } catch {}
+  // 独立详情窗口：主进程 createWindow/openDetails 时已经设置好窗口尺寸（1000x720 + 居中）
+  // 不要再调用 resizeMain（会强行改成 main 界面 1200x670），保留独立窗口原生尺寸
   watch(activeTab, (t) => { if (t === 'videoinfo') void loadVideoInfo(); }, { immediate: true });
 });
 watch(dataId, () => void loadDetail());
@@ -313,4 +339,32 @@ watch(dataId, () => void loadDetail());
 .loading-center { display:flex; align-items:center; gap:10px; padding:40px; color:var(--window-muted-fg); justify-content:center; }
 .loading-anim { animation:spin .9s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
+
+/* ========== 底部功能栏 ========== */
+.details-bottom-bar {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 16px;
+  background: var(--tabbar-bg, var(--window-bg));
+  border-top: 1px solid var(--divider-color);
+  min-height: 44px;
+  z-index: 10;
+}
+.bottom-bar-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.bottom-bar-center {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.bottom-bar-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
 </style>

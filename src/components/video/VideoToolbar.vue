@@ -11,26 +11,28 @@
   <div class="toolbar">
     <!-- 左：视图模式 + 筛选 -->
     <div class="group">
-      <el-tooltip content="网格视图">
-        <el-radio-button v-model="localViewMode" value="grid">
-          <el-icon :size="16"><Grid /></el-icon>
-        </el-radio-button>
-      </el-tooltip>
-      <el-tooltip content="紧凑网格">
-        <el-radio-button v-model="localViewMode" value="compact-grid">
-          <el-icon :size="16"><Menu /></el-icon>
-        </el-radio-button>
-      </el-tooltip>
-      <el-tooltip content="列表视图">
-        <el-radio-button v-model="localViewMode" value="list">
-          <el-icon :size="16"><Tickets /></el-icon>
-        </el-radio-button>
-      </el-tooltip>
-      <el-tooltip content="时间线">
-        <el-radio-button v-model="localViewMode" value="timeline">
-          <el-icon :size="16"><Clock /></el-icon>
-        </el-radio-button>
-      </el-tooltip>
+      <el-radio-group v-model="localViewMode" size="small" @change="onViewModeChange">
+        <el-tooltip content="网格视图">
+          <el-radio-button value="grid">
+            <el-icon :size="16"><Grid /></el-icon>
+          </el-radio-button>
+        </el-tooltip>
+        <el-tooltip content="紧凑网格">
+          <el-radio-button value="compact-grid">
+            <el-icon :size="16"><Menu /></el-icon>
+          </el-radio-button>
+        </el-tooltip>
+        <el-tooltip content="列表视图">
+          <el-radio-button value="list">
+            <el-icon :size="16"><Tickets /></el-icon>
+          </el-radio-button>
+        </el-tooltip>
+        <el-tooltip content="时间线">
+          <el-radio-button value="timeline">
+            <el-icon :size="16"><Clock /></el-icon>
+          </el-radio-button>
+        </el-tooltip>
+      </el-radio-group>
 
       <el-divider direction="vertical" style="margin: 0 10px" />
 
@@ -82,7 +84,7 @@
         </template>
       </el-dropdown>
 
-      <!-- 评分区间 -->
+      <!-- 评分区间（5分制） -->
       <el-dropdown trigger="click" @command="onFilterCmd('rating', $event)">
         <el-button size="small" :type="ratingFilter != null ? 'primary' : 'default'" plain>
           <el-icon style="margin-right:4px"><Star /></el-icon>
@@ -91,10 +93,10 @@
         <template #dropdown>
           <el-dropdown-menu>
             <el-dropdown-item command="all">全部评分</el-dropdown-item>
-            <el-dropdown-item command="0-5">0 ~ 5</el-dropdown-item>
-            <el-dropdown-item command="5-7">5 ~ 7</el-dropdown-item>
-            <el-dropdown-item command="7-9">7 ~ 9</el-dropdown-item>
-            <el-dropdown-item command="9-10">9 ~ 10</el-dropdown-item>
+            <el-dropdown-item command="0-2">0 ~ 2</el-dropdown-item>
+            <el-dropdown-item command="2-3">2 ~ 3</el-dropdown-item>
+            <el-dropdown-item command="3-4">3 ~ 4</el-dropdown-item>
+            <el-dropdown-item command="4-5">4 ~ 5</el-dropdown-item>
           </el-dropdown-menu>
         </template>
       </el-dropdown>
@@ -215,7 +217,10 @@ watch(() => props.sort,     v => localSort.value = v);
 watch(() => props.asc,      v => localAsc.value = v);
 watch(() => props.actorId,  v => localActorId.value = v);
 
-watch(localViewMode, v => emit('update:viewMode', v));
+function onViewModeChange(v: any): void {
+  localViewMode.value = v;
+  emit('update:viewMode', v as VideoViewMode);
+}
 
 const watchedLbl = computed(() => ({ all: '全部（观看）', watched: '仅已看', unwatched: '仅未看' } as const)[watchedFilter.value || 'all']);
 const ratingLbl = computed(() => !ratingFilter.value || ratingFilter.value === 'all' ? '评分：全部' : `评分 ${ratingFilter.value}`);

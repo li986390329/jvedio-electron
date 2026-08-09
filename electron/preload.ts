@@ -37,6 +37,8 @@ contextBridge.exposeInMainWorld('api', {
     startDrag: () => ipcRenderer.invoke('window:startDrag'),
     resizeStartUp: () => ipcRenderer.invoke('window:resizeStartUp'),
     resizeMain: () => ipcRenderer.invoke('window:resizeMain'),
+    /** 打开视频详情独立 BrowserWindow，入参 videoId，返回 {ok,id,error} */
+    openDetails: (videoId: string | number) => invokeSafe('window:openDetails', videoId),
     onStateChange: (callback: (state: { maximized?: boolean; fullscreen?: boolean }) => void) => {
       const handler = (_e: any, data: any) => callback(data);
       ipcRenderer.on('window:stateChange', handler);

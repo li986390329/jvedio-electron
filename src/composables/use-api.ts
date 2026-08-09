@@ -51,10 +51,13 @@ export function toPlain<T = any>(val: T): T {
 
 function wrapApiObject(obj: any): any {
   if (obj == null) return obj;
-  // 函数：对所有参数 toPlain，再调用原函数
+  // 函数：对参数做「智能安全化」
+  //   - 【问题 A 关键修复】callback 函数类型参数（订阅型 onProgress/onStateChange）必须原样保留
+  //     不能走 toPlain，否则 toPlain(function) 返回 null → preload 报 "callback is not a function"
+  //   - 非函数参数（Vue Proxy/Ref/Reactive 对象）照常 toPlain 剥离包装
   if (typeof obj === 'function') {
     return function (this: any, ...args: any[]) {
-      const safeArgs = args.map(a => toPlain(a));
+      const safeArgs = args.map(a => (typeof a === 'function' ? a : toPlain(a)));
       return obj.apply(this, safeArgs);
     };
   }

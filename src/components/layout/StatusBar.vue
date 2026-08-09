@@ -65,7 +65,7 @@ import { useAppStore } from '@/stores/app.store';
 import { useDatabaseStore } from '@/stores/database.store';
 import StatusChip from './StatusChip.vue';
 
-withDefaults(defineProps<{
+const props = withDefaults(defineProps<{
   height?: number;
   totalCount?: number;
   filteredCount?: number;
@@ -101,11 +101,9 @@ const dbName = computed(() => dbStore.currentDatabase?.Name || '（未选择数�
 const appVersion = computed(() => appStore.appVersion);
 
 const cpuColor = computed(() => {
-  const v = Number(cpu) || 0;
+  const v = Number(props.cpuPct) || 0;
   return v > 85 ? 'var(--el-color-danger)' : v > 60 ? 'var(--el-color-warning)' : 'var(--el-color-success)';
 });
-// 占位避免 warning
-const cpu = computed(() => ({} as any));
 </script>
 
 <style scoped>

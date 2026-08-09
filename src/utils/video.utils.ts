@@ -62,9 +62,20 @@ export const VideoUtils = {
       GenreList: genres,
       Series: v?.Series || '',
       LabelList: labels,
-      Rating: clamp(v?.Rating || v?.Grade || 0, 0, 10),
+      // 评分统一用 5 分制：10 分制数据除以 2，夹到 0~5
+      Rating: (() => {
+        const raw = Number(v?.Rating ?? v?.Grade ?? 0);
+        if (isNaN(raw)) return 0;
+        const scaled = raw > 5 ? raw / 2 : raw;
+        return clamp(scaled, 0, 5);
+      })(),
       Grade: clamp(v?.Grade || 0, 0, 5),
-      IsFavorite: !!(v?.IsFavorite ?? (v?.Grade ?? 0) > 0),
+      // IsFavorite 优先级：显式 IsFavorite 字段 > FavoriteCount>0 > Grade>=4（兼容老数据）
+      IsFavorite: !!(
+        (typeof v?.IsFavorite === 'boolean' ? v.IsFavorite : Number(v?.IsFavorite ?? 0) > 0) ||
+        (Number(v?.FavoriteCount ?? 0) > 0) ||
+        (Number(v?.Grade ?? 0) >= 4)
+      ),
       Watched: !!(v?.Watched ?? (v?.ViewCount ? v.ViewCount > 0 : false)),
       Progress: v?.Progress ? Number(v.Progress) : undefined,
       Size: size,

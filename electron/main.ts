@@ -1,5 +1,6 @@
 import { app, BrowserWindow, shell, ipcMain } from 'electron';
 import path from 'path';
+import url from 'url';
 import { registerIpcHandlers } from './ipc';
 import { DBConnection } from './db/connection';
 import { initializeAll } from './db/schema';
@@ -100,37 +101,111 @@ function createWindow(): void {
   });
 
   // 窗口控制 IPC（必须在创建窗口后注册前准备）
-  ipcMain.handle('window:minimize', () => {
-    const w = getMainWindow();
+  // —— 全部作用于"消息来源窗口"（senderWin）：详情窗口点击最小化/最大化/开始拖拽只影响自己，不影响主窗口
+  ipcMain.handle('window:minimize', (_e) => {
+    const w = BrowserWindow.fromWebContents(_e.sender) || getMainWindow();
     if (w && !w.isMinimized()) w.minimize();
     return true;
   });
-  ipcMain.handle('window:toggleMaximize', () => {
-    const w = getMainWindow();
+  ipcMain.handle('window:toggleMaximize', (_e) => {
+    const w = BrowserWindow.fromWebContents(_e.sender) || getMainWindow();
     if (!w) return false;
     if (w.isMaximized()) { w.unmaximize(); return false; }
     w.maximize(); return true;
   });
-  ipcMain.handle('window:isMaximized', () => {
-    const w = getMainWindow();
+  ipcMain.handle('window:isMaximized', (_e) => {
+    const w = BrowserWindow.fromWebContents(_e.sender) || getMainWindow();
     return !!w && w.isMaximized();
   });
-  ipcMain.handle('window:close', () => {
-    const w = getMainWindow();
-    if (w) w.close();
+  ipcMain.handle('window:close', (_e) => {
+    // 对"任意窗口"关闭：优先关掉 IPC 消息来源窗口（详情窗口等），否则关主窗口
+    const senderWin = BrowserWindow.fromWebContents(_e.sender);
+    const target = (senderWin && !senderWin.isDestroyed()) ? senderWin : getMainWindow();
+    if (target && !target.isDestroyed()) target.close();
     return true;
   });
+
+  /**
+   * 打开视频详情独立 BrowserWindow
+   * 约定 hash 路由：#/details/<videoId>
+   * - 复用同一份渲染入口（index.html），App.vue 通过 router-view 识别 path: '/details/:id'
+   * - 新窗口大小：960x720，父窗口为 main，用户关了主窗口后详情自动销毁
+   */
+  ipcMain.handle('window:openDetails', (_e, videoId: any) => {
+    const vid = String(videoId || '');
+    if (!vid) { return { ok: false, error: 'videoId 为空' }; }
+    try {
+      const isWin = process.platform === 'win32';
+      const isMac = process.platform === 'darwin';
+      const detailWin = new BrowserWindow({
+        width: 1000,
+        height: 720,
+        minWidth: 760,
+        minHeight: 520,
+        // 独立窗口：不设 parent，主窗口缩小/最小化不影响详情窗口
+        icon: path.join(process.env.PUBLIC!, 'favicon.ico'),
+        backgroundColor: '#FFFFFF',
+        show: false,
+        webPreferences: {
+          preload: path.join(__dirname, 'preload.js'),
+          nodeIntegration: false,
+          contextIsolation: true,
+          webSecurity: false,
+        },
+        frame: false,
+        titleBarStyle: isMac ? 'hiddenInset' : (isWin ? 'hidden' : 'default'),
+        titleBarOverlay: isWin ? {
+          color: '#FFFFFF',
+          symbolColor: '#333333',
+          height: 30,
+        } : undefined,
+        useContentSize: false,
+        hasShadow: true,
+        resizable: true,
+        maximizable: true,
+        minimizable: true,
+        fullscreenable: true,
+        transparent: false,
+      });
+
+      // 详情窗口也支持最大化/还原状态同步
+      detailWin.on('maximize', () => detailWin.webContents.send('window:stateChange', { maximized: true }));
+      detailWin.on('unmaximize', () => detailWin.webContents.send('window:stateChange', { maximized: false }));
+      detailWin.on('enter-full-screen', () => detailWin.webContents.send('window:stateChange', { fullscreen: true }));
+      detailWin.on('leave-full-screen', () => detailWin.webContents.send('window:stateChange', { fullscreen: false }));
+      detailWin.once('ready-to-show', () => detailWin.show());
+      detailWin.webContents.setWindowOpenHandler(({ url: u }) => {
+        if (u.startsWith('https:')) shell.openExternal(u);
+        return { action: 'deny' };
+      });
+
+      const targetRoute = `/details/${encodeURIComponent(vid)}`;
+      if (VITE_DEV_SERVER_URL) {
+        // 开发模式：直接在 hash 路由后拼接
+        const u = url.parse(VITE_DEV_SERVER_URL);
+        const hash = `#${targetRoute}`;
+        const finalUrl = url.format({ ...u, hash });
+        detailWin.loadURL(finalUrl);
+        detailWin.webContents.openDevTools({ mode: 'detach' });
+      } else {
+        // 生产模式：loadFile + hash
+        detailWin.loadFile(indexHtml, { hash: targetRoute });
+      }
+      return { ok: true, id: detailWin.id };
+    } catch (err: any) {
+      log.error('[Main] window:openDetails failed', err);
+      return { ok: false, error: String(err?.message || err) };
+    }
+  });
   ipcMain.handle('window:startDrag', (_e) => {
-    const w = getMainWindow() as any;
+    const w = (BrowserWindow.fromWebContents(_e.sender) || getMainWindow()) as any;
     if (w && !w.isMaximized() && !w.isFullScreen() && typeof w.startDragging === 'function') {
       w.startDragging();
     }
   });
-  ipcMain.handle('window:resizeStartUp', () => {
-    const w = getMainWindow();
+  ipcMain.handle('window:resizeStartUp', (_e) => {
+    const w = BrowserWindow.fromWebContents(_e.sender) || getMainWindow();
     if (w) {
-      // 使用 setContentSize 而非 setSize，确保内容区尺寸与 UI 设计稿一致（避免窗口边框/标题栏占用差异）
-      // 启动页：内容区 800x450（标题栏 30px + 内容 420px = 450）
       w.setMinimumSize(1000, 720);
       if (w.isMaximized()) w.unmaximize();
       w.setContentSize(1000, 720);
@@ -138,10 +213,9 @@ function createWindow(): void {
     }
     return true;
   });
-  ipcMain.handle('window:resizeMain', () => {
-    const w = getMainWindow();
+  ipcMain.handle('window:resizeMain', (_e) => {
+    const w = BrowserWindow.fromWebContents(_e.sender) || getMainWindow();
     if (w) {
-      // 主界面：内容区 1200x670（标题栏 30px + 内容 640px = 670）
       w.setMinimumSize(800, 500);
       if (w.isMaximized()) w.unmaximize();
       w.setContentSize(1200, 670);

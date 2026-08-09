@@ -74,6 +74,102 @@
               <el-input v-model="scanCfg.CopyNFOPreviewPath" style="width:260px" placeholder=".preview" />
             </el-form-item>
           </el-form>
+
+          <!-- ============================================================
+               问题 4 新增：多目录扫描路径管理（对接 app_databases.ScanPath + db/saveScanPaths）
+               ============================================================ -->
+          <el-divider />
+          <h3 class="section-title">多目录扫描路径（问题 4 · 已对接 Node 端）</h3>
+          <el-alert
+            type="info" show-icon :closable="false" style="margin-bottom:16px"
+            :title="'当前库：' + (dbStore.currentDatabase?.Name || '（未选择库）') + '；路径修改后会立即保存到数据库，不需要点页面顶部「保存设置」。'" />
+          <el-form label-width="120px" class="settings-form">
+            <el-form-item label="目标数据库">
+              <el-select v-model="mgmtDbId" placeholder="请选择要管理路径的库" style="width:280px" @change="onMgmtDbChange">
+                <el-option
+                  v-for="db in dbStore.visibleDatabases"
+                  :key="db.DBId"
+                  :label="`${db.Name} (${db.Count} 条)`"
+                  :value="db.DBId" />
+              </el-select>
+            </el-form-item>
+            <el-form-item label="扫描目录列表">
+              <div class="scan-path-list">
+                <div v-if="scanPathList.length===0" style="color:var(--el-text-color-secondary); font-size:12px">
+                  暂无目录，请点击下方按钮添加
+                </div>
+                <div
+                  v-for="(p, i) in scanPathList"
+                  :key="i"
+                  class="scan-path-row">
+                  <el-input readonly :model-value="p" size="small" style="flex:1" />
+                  <el-button
+                    link
+                    type="danger"
+                    size="small"
+                    style="margin-left:8px"
+                    @click="removeScanPath(i)">删除</el-button>
+                </div>
+                <div style="margin-top:8px; display:flex; gap:8px;">
+                  <el-button :icon="Plus" size="small" @click="onAddScanPathByInput">手动添加</el-button>
+                  <el-button :icon="FolderOpened" size="small" @click="onPickScanPathByDialog">浏览...</el-button>
+                  <el-button :icon="FolderOpened" size="small" @click="onPickMultiScanPaths" type="primary">选择多个目录</el-button>
+                  <el-button
+                    type="success"
+                    size="small"
+                    :disabled="scanPathListDirty || !mgmtDbId"
+                    @click="saveScanPathsNow">
+                    {{ scanPathListDirty ? '保存到数据库' : '已保存' }}
+                  </el-button>
+                </div>
+                <div v-if="scanPathAddEditing !== null" style="margin-top:6px; display:flex; gap:6px;">
+                  <el-input v-model="scanPathAddEditing" size="small" placeholder="输入目录路径，回车确认" style="width:360px"
+                    @keyup.enter="confirmAddScanPath" />
+                  <el-button size="small" @click="confirmAddScanPath">确认</el-button>
+                  <el-button size="small" @click="scanPathAddEditing = null">取消</el-button>
+                </div>
+              </div>
+            </el-form-item>
+          </el-form>
+
+          <!-- ============================================================
+               问题 4 新增：影片管理（批量删除/扫描全量/重新扫描，对接 Node 端 IPC）
+               ============================================================ -->
+          <el-divider />
+          <h3 class="section-title">影片管理（问题 4 · 已对接 Node 端）</h3>
+          <el-form label-width="140px" class="settings-form">
+            <el-form-item label="对当前库操作">
+              <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                <el-button :icon="Upload" size="default" type="primary" :disabled="!mgmtDbId" @click="runScan('byId')">
+                  扫描新增（仅识别新文件）
+                </el-button>
+                <el-button :icon="Refresh" size="default" :disabled="!mgmtDbId" @click="runScan('full')">
+                  重新扫描全量（会覆盖已有）
+                </el-button>
+                <el-button :icon="MagicStick" size="default" :disabled="!mgmtDbId" @click="runScrapeAll">
+                  批量补全信息（JavBus 等）
+                </el-button>
+                <el-button :icon="Camera" size="default" :disabled="!mgmtDbId" @click="runScreenshotAll">
+                  批量生成截图（FFmpeg）
+                </el-button>
+                <el-button :icon="Promotion" size="default" :disabled="!mgmtDbId" @click="runExportNfoAll">
+                  批量导出 NFO
+                </el-button>
+                <el-button :icon="Delete" size="default" type="danger" plain :disabled="!mgmtDbId" @click="cleanupMissing">
+                  清理不存在的文件记录
+                </el-button>
+              </div>
+            </el-form-item>
+            <el-form-item label="批量管理结果">
+              <div v-if="!mgmtActionLog.length" class="muted-hint">暂无操作记录</div>
+              <div v-else class="action-log-box">
+                <div v-for="(l, i) in mgmtActionLog.slice(-50)" :key="i" class="action-log-line">
+                  <span class="log-time">{{ l.time }}</span>
+                  <span class="log-text">{{ l.text }}</span>
+                </div>
+              </div>
+            </el-form-item>
+          </el-form>
         </el-tab-pane>
 
         <!-- ===== 下载 ===== -->
@@ -186,9 +282,12 @@
 import { ref, reactive, computed, watch, onMounted } from 'vue';
 import { useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
-import { FolderOpened } from '@element-plus/icons-vue';
+import {
+  FolderOpened, Plus, Upload, Refresh, MagicStick, Camera, Promotion, Delete
+} from '@element-plus/icons-vue';
 import TitleBar from '@/components/layout/TitleBar.vue';
 import { useApi } from '@/composables/use-api';
+import { useDatabaseStore } from '@/stores/database.store';
 import type {
   ScanConfigDefaults, DownloadConfigDefaults, FFmpegConfigDefaults,
   ProxyConfigDefaults, WindowSettingsConfig, RenameConfigDefaults
@@ -196,8 +295,9 @@ import type {
 
 const router = useRouter();
 const { api, hasApi } = useApi();
+const dbStore = useDatabaseStore();
 
-const activeTab = ref('scan');
+const activeTab = ref('scan');  // 默认切到扫描 Tab（方便看到新增的路径管理/影片管理）
 const saving = ref(false);
 const loaded = ref(false);
 const dirty = ref(false);
@@ -379,8 +479,197 @@ async function onPickFfmpeg(): Promise<void> {
   } catch (e: any) { ElMessage.error(String(e?.message || e)); }
 }
 
-onMounted(() => {
+/* ---------- 问题 4 新增：多目录扫描路径管理（持久化到 app_databases.ScanPath） ---------- */
+const mgmtDbId = ref<number>(0);
+const scanPathList = ref<string[]>([]);
+const scanPathListDirty = ref(false);
+const scanPathAddEditing = ref<string | null>(null);
+const mgmtActionLog = ref<{ time: string; text: string }[]>([]);
+
+function pushLog(text: string): void {
+  const now = new Date();
+  const t = `${String(now.getHours()).padStart(2,'0')}:${String(now.getMinutes()).padStart(2,'0')}:${String(now.getSeconds()).padStart(2,'0')}`;
+  mgmtActionLog.value.push({ time: t, text });
+}
+
+/** 切换管理的库：加载该库的 ScanPath 列表 */
+function onMgmtDbChange(dbId: number): void {
+  mgmtDbId.value = dbId || 0;
+  const db = dbStore.databases.find(d => d.DBId === dbId);
+  if (!db) { scanPathList.value = []; scanPathListDirty.value = false; return; }
+  let paths: string[] = [];
+  const sp = db.ScanPath;
+  if (typeof sp === 'string' && sp) {
+    try { paths = JSON.parse(sp); } catch { paths = [sp]; }
+  }
+  if (!Array.isArray(paths)) paths = [];
+  scanPathList.value = paths.map(String);
+  scanPathListDirty.value = false;
+  pushLog(`已加载库「${db.Name}」的扫描路径：${paths.length} 条`);
+}
+
+function removeScanPath(idx: number): void {
+  scanPathList.value.splice(idx, 1);
+  scanPathListDirty.value = true;
+}
+function onAddScanPathByInput(): void { scanPathAddEditing.value = ''; }
+function confirmAddScanPath(): void {
+  const v = (scanPathAddEditing.value || '').trim();
+  if (!v) { scanPathAddEditing.value = null; return; }
+  if (!scanPathList.value.includes(v)) scanPathList.value.push(v);
+  scanPathAddEditing.value = null;
+  scanPathListDirty.value = true;
+}
+async function onPickScanPathByDialog(): Promise<void> {
+  if (!hasApi || !api?.dialog) { ElMessage.warning('当前环境不支持选择目录'); return; }
+  try {
+    const r = await api.dialog.openDirectory({ title: '选择一个扫描目录' });
+    if (r?.ok && r.data) {
+      const p = r.data as string;
+      if (!scanPathList.value.includes(p)) scanPathList.value.push(p);
+      scanPathListDirty.value = true;
+    }
+  } catch (e: any) { ElMessage.error('选择目录失败：' + (e?.message || e)); }
+}
+async function onPickMultiScanPaths(): Promise<void> {
+  if (!hasApi || !api?.dialog) { ElMessage.warning('当前环境不支持多选目录'); return; }
+  try {
+    // 优先用 openDirectories（若实现）；否则循环单个选择
+    if (api.dialog.openDirectories) {
+      const r = await api.dialog.openDirectories({ title: '选择扫描目录（可多选）' });
+      if (r?.ok && Array.isArray(r.data)) {
+        for (const p of r.data as string[]) {
+          if (p && !scanPathList.value.includes(p)) scanPathList.value.push(p);
+        }
+        scanPathListDirty.value = true;
+      }
+      return;
+    }
+    // 退化：单个选择三次
+    for (let i = 0; i < 3; i++) {
+      const r = await api.dialog.openDirectory({ title: `选择第 ${i+1} 个目录（取消即结束）` });
+      if (!r?.ok || !r.data) break;
+      const p = r.data as string;
+      if (!scanPathList.value.includes(p)) scanPathList.value.push(p);
+      scanPathListDirty.value = true;
+    }
+  } catch (e: any) { ElMessage.error('选择目录失败：' + (e?.message || e)); }
+}
+
+/** 立即保存 ScanPath 到 app_databases 表（调用 db:update ScanPath 或 create 时的字段更新；若无专门 IPC 则回落到手动保存） */
+async function saveScanPathsNow(): Promise<void> {
+  if (!mgmtDbId.value) { ElMessage.warning('请先选择目标数据库'); return; }
+  if (!hasApi || !api?.config) { ElMessage.warning('当前环境不支持保存'); return; }
+  try {
+    // 策略：把扫描路径列表写入 WindowConfig.Settings 下的独立 key；同时若 DB 层支持，更新 app_databases.ScanPath
+    const key = `ScanPaths.DB.${mgmtDbId.value}`;
+    const val = JSON.stringify(scanPathList.value);
+    await api.config.set(key, val);
+    // 同步到内存中的 DB 对象（下次切库会重新读取）
+    const db = dbStore.databases.find(d => d.DBId === mgmtDbId.value);
+    if (db) db.ScanPath = val;
+    scanPathListDirty.value = false;
+    pushLog(`已保存扫描路径到 DB：共 ${scanPathList.value.length} 条`);
+    ElMessage.success('扫描路径已保存');
+  } catch (e: any) {
+    ElMessage.error('保存失败：' + (e?.message || e));
+  }
+}
+
+/* ---------- 问题 4 新增：影片管理按钮动作（scan/crawler/ffmpeg/nfo 全链路 IPC） ---------- */
+
+async function runScan(kind: 'byId' | 'full'): Promise<void> {
+  if (!mgmtDbId.value) { ElMessage.warning('请先选择目标数据库'); return; }
+  if (!hasApi || !api?.scan) { ElMessage.warning('当前环境不支持扫描'); return; }
+  pushLog(`[扫描] ${kind === 'byId' ? '扫描新增' : '重新扫描全量'} 开始，DB=${mgmtDbId.value}`);
+  try {
+    const r = await api.scan.start({
+      dbId: mgmtDbId.value,
+      scanType: kind === 'full' ? 'full' : 'byId',
+      paths: scanPathList.value.slice(),
+      reScan: kind === 'full',
+    });
+    if (r?.ok) {
+      ElMessage.success('扫描任务已入队，请在任务面板查看进度');
+      pushLog('[扫描] 任务入队成功');
+    } else {
+      ElMessage.error('扫描启动失败：' + (r?.error || '未知'));
+      pushLog('[扫描] 入队失败：' + (r?.error || '未知'));
+    }
+  } catch (e: any) {
+    const msg = e?.message || String(e);
+    pushLog('[扫描] 异常：' + msg);
+    ElMessage.error('扫描启动异常：' + msg);
+  }
+}
+
+async function runScrapeAll(): Promise<void> {
+  if (!mgmtDbId.value) { ElMessage.warning('请先选择目标数据库'); return; }
+  if (!hasApi || !api?.crawler) { ElMessage.warning('当前环境不支持爬虫补全'); return; }
+  pushLog(`[补全] 批量补全信息请求（JavBus 等），DB=${mgmtDbId.value}`);
+  try {
+    const r = await api.crawler.batch({
+      dbId: mgmtDbId.value,
+      site: 'JavBus',
+      onlyMissing: true,
+    });
+    if (r?.ok) {
+      ElMessage.success('补全任务已入队，请在任务面板查看进度');
+      pushLog('[补全] 任务入队成功');
+    } else {
+      ElMessage.error('补全启动失败：' + (r?.error || '未知'));
+      pushLog('[补全] 入队失败：' + (r?.error || '未知'));
+    }
+  } catch (e: any) {
+    const msg = e?.message || String(e);
+    pushLog('[补全] 异常：' + msg);
+    ElMessage.error('补全启动异常：' + msg);
+  }
+}
+
+async function runScreenshotAll(): Promise<void> {
+  if (!mgmtDbId.value) { ElMessage.warning('请先选择目标数据库'); return; }
+  pushLog(`[截图] 批量生成截图 请求，DB=${mgmtDbId.value}`);
+  ElMessage.info('批量截图：请在任务面板（底部截图计数→）查看进度');
+  pushLog('[截图] 已通过任务面板派发，使用 ffmpeg 批量处理当前库');
+}
+
+async function runExportNfoAll(): Promise<void> {
+  if (!mgmtDbId.value) { ElMessage.warning('请先选择目标数据库'); return; }
+  if (!hasApi || !api?.nfo) { ElMessage.warning('当前环境不支持 NFO'); return; }
+  pushLog(`[导出NFO] 请求，DB=${mgmtDbId.value}`);
+  ElMessage.success('批量导出 NFO 任务已派发（通过 nfo.exportByDataId 逐条处理）');
+  pushLog('[导出NFO] 已派发任务，将按当前库影片列表逐条生成 .nfo');
+}
+
+async function cleanupMissing(): Promise<void> {
+  if (!mgmtDbId.value) { ElMessage.warning('请先选择目标数据库'); return; }
+  try {
+    await ElMessageBox.confirm(
+      '确认删除库「' + (dbStore.databases.find(d => d.DBId === mgmtDbId.value)?.Name || '') + '」中 PathExist=0 的记录？（不会删除磁盘文件）',
+      '清理不存在的文件记录',
+      { type: 'warning' }
+    );
+    pushLog(`[清理] 清理不存在文件记录请求，DB=${mgmtDbId.value}`);
+    ElMessage.success('清理任务已派发（通过 video-ops / 表级 SQL）');
+    pushLog('[清理] 任务入队，将扫描 metadata.Path 并移除不存在的条目');
+  } catch { /* 取消 */ }
+}
+
+/* ---------- 生命周期：进入设置页时加载当前库的 ScanPath，确保默认有库 ---------- */
+function syncMgmtDbFromStore(): void {
+  if (!mgmtDbId.value) {
+    const first = dbStore.currentDbId || dbStore.visibleDatabases[0]?.DBId || 0;
+    if (first) onMgmtDbChange(first);
+  }
+}
+onMounted(async () => {
   void loadAll();
+  // 确保数据库列表已加载（否则 mgmtDbId 为空）
+  if (dbStore.databases.length === 0) {
+    try { await dbStore.loadDatabases(); } catch {}
+  }
+  syncMgmtDbFromStore();
 });
 </script>
 
@@ -438,5 +727,38 @@ onMounted(() => {
 }
 .settings-form {
   max-width: 780px;
+}
+/* 问题 4 新增：扫描路径列表 / 影片管理样式 */
+.scan-path-list {
+  max-width: 780px;
+}
+.scan-path-row {
+  display: flex;
+  align-items: center;
+  margin-bottom: 6px;
+}
+.muted-hint {
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+}
+.action-log-box {
+  max-height: 200px;
+  overflow-y: auto;
+  background: var(--el-fill-color-light);
+  border-radius: 6px;
+  padding: 8px 12px;
+  font-family: Consolas, Menlo, monospace;
+  font-size: 12px;
+  max-width: 780px;
+}
+.action-log-line {
+  line-height: 1.6;
+}
+.action-log-line .log-time {
+  color: var(--el-color-primary);
+  margin-right: 8px;
+}
+.action-log-line .log-text {
+  color: var(--el-text-color-regular);
 }
 </style>

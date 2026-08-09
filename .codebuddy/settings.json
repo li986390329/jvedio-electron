@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Write|Edit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"D:/JveEle/jvedio-electron/.codebuddy/skills/comet/scripts/comet-hook-router.mjs\" --platform \"codebuddy\" --project-root \"D:/JveEle/jvedio-electron\"",
+            "description": "Route each write to the selected Comet Native or Classic phase guard"
+          }
+        ]
+      }
+    ]
+  }
+}
