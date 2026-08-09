@@ -2,6 +2,7 @@
 // 来源：Core/Config/Base/AbstractConfig.cs:34-80 + ConfigManager.cs:67-157
 import { DBConnection } from '../db/connection'
 import type { AppConfigRepo } from '../db/repositories/app-config.repo'
+import { AppConfigRepo as _AppConfigRepoCls } from '../db/repositories/app-config.repo'
 
 // ========== 配置默认值（来源：Core/Config/Common/*.cs + WindowConfig/*.cs + Data/VideoConfig.cs ==========
 
@@ -315,9 +316,7 @@ export class ConfigService {
   private static getRepo(): AppConfigRepo {
     if (!this.repo) {
       const db = DBConnection.getConfigDB()
-      // 动态导入避免循环依赖
-      const { AppConfigRepo } = require('../db/repositories/app-config.repo')
-      this.repo = new AppConfigRepo(db)
+      this.repo = new _AppConfigRepoCls(db)
     }
     return this.repo!
   }

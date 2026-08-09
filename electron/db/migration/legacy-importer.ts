@@ -164,6 +164,38 @@ export class LegacyImporter {
       return false
     }
   }
+
+  /**
+   * 统一导入入口（实例方法，供 IPC 调用）
+   * 支持 copy / reference 两种模式；默认 copy（安全、不影响原文件）
+   */
+  async import(opts: {
+    datasPath: string
+    configsPath?: string
+    mode?: 'copy' | 'reference'
+    targetDir?: string
+  }): Promise<LegacyImportResult> {
+    const info: LegacyDBInfo = {
+      datasPath: opts.datasPath,
+      configPath: opts.configsPath || ''
+    }
+    if (!fs.existsSync(info.datasPath)) {
+      return { success: false, message: `数据库不存在: ${info.datasPath}` }
+    }
+    const mode = opts.mode || 'copy'
+    if (mode === 'reference') {
+      return LegacyImporter.importByReference(info)
+    }
+    const targetDir = opts.targetDir || path.join(app.getPath('userData'), 'legacy-import')
+    const result = LegacyImporter.importByCopy(info, targetDir)
+    // 复制模式额外尝试复制资源目录（与 datas 同目录下的图片子目录）
+    if (result.success && result.dataPath) {
+      const srcAssets = path.dirname(info.datasPath)
+      const dstAssets = path.dirname(result.dataPath)
+      LegacyImporter.copyLegacyAssets(srcAssets, dstAssets)
+    }
+    return result
+  }
 }
 
 /** 递归拷贝目录（simple，Node 16+ 可用 fs.cp，但兼容起见手写） */

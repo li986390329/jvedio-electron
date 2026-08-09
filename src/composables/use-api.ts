@@ -1,5 +1,88 @@
+/**
+ * useApi() - 渲染进程访问 Electron IPC 的统一入口
+ *
+ * 【关键防御】contextBridge.exposeInMainWorld 的函数参数在跨隔离世界时
+ * 会立即触发 Electron structured clone。若参数中包含 Vue Proxy/Ref/Reactive、
+ * 函数、Symbol、循环引用等，会直接抛出 "An object could not be cloned"，
+ * 且此时 preload 内部的包装逻辑（如 invokeSafe）还没机会执行。
+ * 因此必须在 Renderer 侧、调用 window.api.* 之前就把参数转为纯 JSON 对象。
+ */
+
+/* ---------- 安全序列化（Renderer 版） ---------- */
+
+type SafeJson =
+  | string | number | boolean | null
+  | SafeJson[]
+  | { [k: string]: SafeJson };
+
+/**
+ * 将任意值转换为可安全通过 contextBridge / IPC 克隆的纯 JSON 对象
+ * - 剥离 Vue Proxy / Ref / Reactive
+ * - 剔除 Function / Symbol / undefined / BigInt(→string)
+ * - 打断循环引用（try-catch 降级手动递归）
+ */
+export function toPlain<T = any>(val: T): T {
+  if (val === null || val === undefined) return val as any;
+  const t = typeof val;
+  if (t !== 'object') {
+    if (t === 'bigint') return (val as any).toString() as any;
+    if (t === 'symbol' || t === 'function') return null as any;
+    return val;
+  }
+  try {
+    // JSON round-trip：同时解决 Proxy 包装、undefined 字段、循环引用报错
+    return JSON.parse(JSON.stringify(val));
+  } catch {
+    // JSON 失败（循环引用等）时手动降级递归提取
+    try {
+      if (Array.isArray(val)) return (val as any[]).map(x => toPlain(x)) as any;
+      const out: Record<string, any> = {};
+      for (const k of Object.keys(val as object)) {
+        try { out[k] = toPlain((val as any)[k]); } catch { out[k] = null; }
+      }
+      return out as T;
+    } catch {
+      return null as any;
+    }
+  }
+}
+
+/* ---------- 深代理包装器：递归遍历 api，给每个叶子函数包一层 toPlain ---------- */
+
+function wrapApiObject(obj: any): any {
+  if (obj == null) return obj;
+  // 函数：对所有参数 toPlain，再调用原函数
+  if (typeof obj === 'function') {
+    return function (this: any, ...args: any[]) {
+      const safeArgs = args.map(a => toPlain(a));
+      return obj.apply(this, safeArgs);
+    };
+  }
+  // 对象/数组：递归
+  if (typeof obj === 'object') {
+    if (Array.isArray(obj)) return obj.map(x => wrapApiObject(x));
+    const wrapped: Record<string, any> = {};
+    for (const k of Object.keys(obj)) {
+      wrapped[k] = wrapApiObject(obj[k]);
+    }
+    return wrapped;
+  }
+  return obj;
+}
+
+/* ---------- 对外 API ---------- */
+
+let cachedWrappedApi: any = null;
+
 export function useApi() {
-  const api = window.api;
-  if (!api) console.warn('window.api not available — running in pure browser?');
-  return { api, hasApi: !!api };
+  const raw = (window as any).api;
+  if (!raw) {
+    console.warn('[useApi] window.api not available — running in pure browser?');
+    return { api: null as any, hasApi: false };
+  }
+  // 包装一次即可缓存：window.api 的结构是静态的
+  if (!cachedWrappedApi) {
+    cachedWrappedApi = wrapApiObject(raw);
+  }
+  return { api: cachedWrappedApi, hasApi: true };
 }

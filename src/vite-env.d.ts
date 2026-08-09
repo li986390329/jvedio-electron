@@ -100,6 +100,17 @@ interface ApiWindow {
     previewBatch: (dataIDs: (string | number)[], cfg: any) => Promise<any[]>;
     executeBatch: (items: any[]) => Promise<any[]>;
   };
+  // ========== 系统对话框 ==========
+  dialog: {
+    openDirectory: (opts?: { title?: string; defaultPath?: string }) => Promise<IpcResult<string | null>>;
+    openDirectories: (opts?: { title?: string; defaultPath?: string }) => Promise<IpcResult<string[]>>;
+    openFile: (opts?: { title?: string; defaultPath?: string; filters?: any[]; multi?: boolean }) => Promise<IpcResult<any>>;
+    saveFile: (opts?: any) => Promise<IpcResult<string | null>>;
+  };
+  // ========== 旧库导入 ==========
+  importLegacy: {
+    start: (opts: { datasPath: string; configsPath?: string; mode?: 'copy' | 'reference' }) => Promise<IpcResult<any>>;
+  };
 }
 declare global {
   interface Window { api: ApiWindow; }

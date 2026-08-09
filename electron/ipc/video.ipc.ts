@@ -1,6 +1,8 @@
 // video.ipc.ts：视频列表/详情/增删改 IPC
 import type { IpcMain } from 'electron'
 import { DBConnection } from '../db/connection'
+import { MetadataRepo as _MetadataRepoCls } from '../db/repositories/metadata.repo'
+import { MetadataVideoRepo as _MetadataVideoRepoCls } from '../db/repositories/metadata-video.repo'
 import type { MetadataRepo } from '../db/repositories/metadata.repo'
 import type { MetadataVideoRepo } from '../db/repositories/metadata-video.repo'
 import type { VideoListQuery } from '../../src/types/video'
@@ -8,12 +10,10 @@ import type { VideoListQuery } from '../../src/types/video'
 export function registerVideoIpc(ipcMain: IpcMain): void {
   function getRepos() {
     const db = DBConnection.getDatasDB()
-    const { MetadataRepo } = require('../db/repositories/metadata.repo')
-    const { MetadataVideoRepo } = require('../db/repositories/metadata-video.repo')
     return {
       db,
-      metadataRepo: new MetadataRepo(db) as MetadataRepo,
-      videoRepo: new MetadataVideoRepo(db) as MetadataVideoRepo,
+      metadataRepo: new _MetadataRepoCls(db) as MetadataRepo,
+      videoRepo: new _MetadataVideoRepoCls(db) as MetadataVideoRepo,
     }
   }
 

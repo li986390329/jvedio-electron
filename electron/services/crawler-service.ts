@@ -2,6 +2,8 @@
 // 来源：Core/Net/VideoDownLoader.cs + Plugins/Crawler/* + Crawler/CrawlerServer.cs
 import axios, { AxiosRequestConfig } from 'axios'
 import { builtinPlugins } from '../crawlers'
+import { downloadService as _downloadService } from './download-service'
+import { ConfigService as _ConfigService } from './config-service'
 
 export type WebType = 'bus' | 'db' | 'library' | 'fc2'
 
@@ -215,11 +217,9 @@ export class CrawlerService {
   }
 
   async downloadImage(url: string, savePath: string, opts?: { headers?: Record<string, string>; timeout?: number }): Promise<boolean> {
-    // 复用 download-service（避免循环依赖：运行时 require）
+    // 复用 download-service（静态 import，Vite 打包时会被分析）
     try {
-      // eslint-disable-next-line @typescript-eslint/no-var-requires
-      const { downloadService } = require('./download-service')
-      return await downloadService.downloadImage({
+      return await _downloadService.downloadImage({
         url, savePath,
         headers: opts?.headers,
         timeout: opts?.timeout,
@@ -232,13 +232,12 @@ export class CrawlerService {
 
   buildDefaultHeader(): CrawlerHeader {
     try {
-      // eslint-disable-next-line @typescript-eslint/no-var-requires
-      const { ConfigService } = require('./config-service')
-      const proxyCfg = ConfigService.read?.('ProxyConfig') ?? ConfigService.get?.('ProxyConfig', {}) ?? {}
+      const proxyCfg = (_ConfigService as any).read?.('ProxyConfig') ?? (_ConfigService as any).get?.('ProxyConfig', {}) ?? {}
+      const ignoreCert = (_ConfigService as any).get?.('WindowConfig.Settings.IgnoreCertVal', true)
       return {
         userAgent: DEFAULT_UA,
         timeout: proxyCfg.HttpTimeout || 10,
-        ignoreCert: ConfigService.get?.('WindowConfig.Settings.IgnoreCertVal', true) ?? true,
+        ignoreCert: ignoreCert === undefined ? true : !!ignoreCert,
         proxy: proxyCfg.ProxyMode === 2 && proxyCfg.Server ? {
           enabled: true,
           type: proxyCfg.ProxyType === 1 ? 'socks' : 'http',

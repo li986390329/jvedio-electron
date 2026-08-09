@@ -7,9 +7,13 @@ import { parseVID, stripSubsection, SUBSECTION_RE, normalizeVID } from '../utils
 import { DBConnection } from '../db/connection'
 import type { MetaData, MetadataVideo } from '../../src/types/video'
 import type { MetadataRepo } from '../db/repositories/metadata.repo'
+import { MetadataRepo as _MetadataRepoCls } from '../db/repositories/metadata.repo'
 import type { MetadataVideoRepo } from '../db/repositories/metadata-video.repo'
+import { MetadataVideoRepo as _MetadataVideoRepoCls } from '../db/repositories/metadata-video.repo'
 import type { ActorRepo } from '../db/repositories/actor.repo'
+import { ActorRepo as _ActorRepoCls } from '../db/repositories/actor.repo'
 import type { TagstampRepo } from '../db/repositories/tagstamp.repo'
+import { TagstampRepo as _TagstampRepoCls } from '../db/repositories/tagstamp.repo'
 
 // ========== 扩展名全量（来源 ScanTask.cs:24-25 DEFAULT_VIDEO_EXT/PICTURE_EXT）==========
 
@@ -69,16 +73,12 @@ export class ScanService {
 
   private getRepos(dbId: number) {
     const db = DBConnection.getDatasDB()
-    const { MetadataRepo } = require('../db/repositories/metadata.repo')
-    const { MetadataVideoRepo } = require('../db/repositories/metadata-video.repo')
-    const { ActorRepo } = require('../db/repositories/actor.repo')
-    const { TagstampRepo } = require('../db/repositories/tagstamp.repo')
     return {
       db,
-      metadataRepo: new MetadataRepo(db) as MetadataRepo,
-      videoRepo: new MetadataVideoRepo(db) as MetadataVideoRepo,
-      actorRepo: new ActorRepo(db) as ActorRepo,
-      tagRepo: new TagstampRepo(db) as TagstampRepo,
+      metadataRepo: new _MetadataRepoCls(db) as MetadataRepo,
+      videoRepo: new _MetadataVideoRepoCls(db) as MetadataVideoRepo,
+      actorRepo: new _ActorRepoCls(db) as ActorRepo,
+      tagRepo: new _TagstampRepoCls(db) as TagstampRepo,
     }
   }
 

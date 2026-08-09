@@ -1,0 +1,16 @@
+﻿<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<ScanPaths>
+  <DataBase Name="info">
+    <Path>H:\迅雷下载</Path>
+    <Path>G:\</Path>
+    <Path>E:\迅雷下载</Path>
+    <Path>D:\BaiduNetdiskDownload</Path>
+    <Path>D:\FileRecv</Path>
+  </DataBase>
+  <DataBase Name="h盘">
+    <Path>H:\</Path>
+  </DataBase>
+  <DataBase Name="hhhh">
+    <Path>H:\</Path>
+  </DataBase>
+</ScanPaths>

@@ -166,10 +166,11 @@
               {{ p }}
             </el-tag>
             <el-input
-              v-if="editingPath" v-model="editingPath" size="small" style="width:280px;margin-bottom:6px"
+              v-if="editingPath !== null" v-model="editingPath" size="small" style="width:280px;margin-bottom:6px"
               @keyup.enter="submitEditingPath"
               @blur="submitEditingPath" placeholder="输入路径后回车" />
-            <el-button text type="primary" size="small" :icon="Plus" @click="editingPath = ''">添加路径</el-button>
+            <el-button text type="primary" size="small" :icon="Plus" @click="onAddScanPath">添加路径</el-button>
+            <el-button text size="small" style="margin-left:8px" :icon="FolderOpened" @click="onPickScanDir">浏览...</el-button>
           </div>
         </el-form-item>
       </el-form>
@@ -180,24 +181,35 @@
     </el-dialog>
 
     <!-- ===== 恢复旧版数据 Dialog ===== -->
-    <el-dialog v-model="showRestore" title="恢复旧版 Jvedio 数据" width="520px">
+    <el-dialog v-model="showRestore" title="恢复旧版 Jvedio 数据" width="560px">
       <el-alert type="warning" show-icon :closable="false" style="margin-bottom:16px"
         title="恢复说明"
         :description="['自动查找旧版默认目录（如 %APPDATA%/Jvedio）中的 app_datas.sqlite / app_configs.sqlite。',
                        '可点击“选择文件”手动指定旧版数据库文件。'].join('\n')" />
       <el-space direction="vertical" style="width:100%">
         <el-descriptions :column="1" border size="small">
-          <el-descriptions-item label="查找位置">%APPDATA%\Jvedio\ 及 Documents 目录</el-descriptions-item>
+          <el-descriptions-item label="datas 文件">
+            <span v-if="restoreForm.datasPath" class="path-text">{{ restoreForm.datasPath }}</span>
+            <span v-else style="color:var(--el-text-color-secondary)">未选择（将尝试自动检测）</span>
+          </el-descriptions-item>
+          <el-descriptions-item label="configs 文件（可选）">
+            <span v-if="restoreForm.configsPath" class="path-text">{{ restoreForm.configsPath }}</span>
+            <span v-else style="color:var(--el-text-color-secondary)">未选择</span>
+          </el-descriptions-item>
           <el-descriptions-item label="导入方式"><el-tag type="success">复制模式（不修改原文件）</el-tag></el-descriptions-item>
         </el-descriptions>
         <div>
-          <el-button :icon="Search" @click="simulateRestore">自动检测</el-button>
-          <el-button :icon="FolderOpened" style="margin-left:8px">选择文件...</el-button>
+          <el-button :icon="Search" @click="onAutoDetectLegacy">自动检测</el-button>
+          <el-button :icon="FolderOpened" style="margin-left:8px" @click="onPickLegacyDatas">选择 datas 文件...</el-button>
+          <el-button :icon="Document" style="margin-left:8px" @click="onPickLegacyConfigs">选择 configs 文件...</el-button>
         </div>
+        <el-progress v-if="restoreRunning" :percentage="restoreProgress" :status="restoreProgress===100?'success':undefined" />
       </el-space>
       <template #footer>
-        <el-button @click="showRestore = false">取消</el-button>
-        <el-button type="primary" @click="simulateRestore">开始恢复</el-button>
+        <el-button @click="showRestore = false" :disabled="restoreRunning">取消</el-button>
+        <el-button type="primary" @click="doRestoreLegacy" :disabled="restoreRunning" :loading="restoreRunning">
+          {{ restoreRunning ? '恢复中...' : '开始恢复' }}
+        </el-button>
       </template>
     </el-dialog>
   </div>
@@ -209,11 +221,11 @@ import { useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import {
   VideoPlay, Film, Picture, FolderOpened, Loading, Search, Refresh,
-  Plus, Grid, MoreFilled, Right, RefreshLeft
+  Plus, Grid, MoreFilled, Right, RefreshLeft, Document
 } from '@element-plus/icons-vue';
 import { useAppStore } from '@/stores/app.store';
 import { useDatabaseStore } from '@/stores/database.store';
-import { useApi } from '@/composables/use-api';
+import { useApi, toPlain } from '@/composables/use-api';
 import TitleBar from '@/components/layout/TitleBar.vue';
 import type { AppDatabase } from '@/types/database';
 
@@ -302,6 +314,28 @@ function resetCreateForm(): void {
   createForm.value = { Name: '', DataType: 0, ScanPathList: [] };
   editingPath.value = null;
 }
+function onAddScanPath(): void {
+  editingPath.value = '';
+}
+async function onPickScanDir(): Promise<void> {
+  try {
+    if (!hasApi || !api?.dialog) {
+      editingPath.value = '';
+      return;
+    }
+    const resp = await api.dialog.openDirectory({ title: '选择扫描目录' });
+    if (resp?.ok && resp.data) {
+      const p = resp.data as string;
+      if (!createForm.value.ScanPathList.includes(p)) {
+        createForm.value.ScanPathList.push(p);
+      } else {
+        ElMessage.info('该路径已存在');
+      }
+    }
+  } catch (e: any) {
+    ElMessage.error(`选择目录失败：${e?.message || String(e)}`);
+  }
+}
 function submitEditingPath(): void {
   const v = editingPath.value?.trim();
   if (v && !createForm.value.ScanPathList.includes(v)) {
@@ -310,11 +344,27 @@ function submitEditingPath(): void {
   editingPath.value = null;
 }
 async function doCreate(): Promise<void> {
-  const id = await dbStore.createDatabase({
-    Name: createForm.value.Name,
-    DataType: createForm.value.DataType,
-    ScanPath: createForm.value.ScanPathList,
-  });
+  // 最上游第一道防线：先把 createForm（Vue ref Proxy）中的字段剥离为纯对象，
+  // 再传到 store，避免后续任何链路碰到 Vue Proxy 对象
+  const rawName = createForm.value.Name;
+  const rawDataType = createForm.value.DataType;
+  // ScanPathList 是 Vue 响应式数组 Proxy，必须做一次浅拷贝 + 深 JSON 化
+  const rawScanPathList = Array.isArray(createForm.value.ScanPathList)
+    ? [...createForm.value.ScanPathList]
+    : [];
+  const cfg = toPlain({
+    Name: String(rawName || '').trim(),
+    DataType: typeof rawDataType === 'number' ? rawDataType : 0,
+    ScanPath: rawScanPathList,
+  }) as { Name: string; ScanPath?: string | string[]; DataType?: number };
+  if (import.meta.env.DEV) {
+    // 开发模式下额外确认：ScanPath 已不再是 Proxy
+    // eslint-disable-next-line no-console
+    console.log('[StartUpView.doCreate] final cfg:', cfg,
+      'ScanPath.isArray:', Array.isArray(cfg.ScanPath),
+      'ScanPath[0] sample:', (cfg.ScanPath as any[])?.[0]);
+  }
+  const id = await dbStore.createDatabase(cfg);
   if (id) {
     ElMessage.success(`创建成功：${createForm.value.Name}`);
     dbStore.selectDatabase(id);
@@ -322,15 +372,90 @@ async function doCreate(): Promise<void> {
   }
 }
 
-/* ---------- 恢复 ---------- */
+/* ---------- 恢复旧版数据 ---------- */
 const showRestore = ref(false);
-async function simulateRestore(): Promise<void> {
-  activeTab.value = 'loading';
-  for (loadingPhase.value = 0; loadingPhase.value < phases.length; loadingPhase.value++) {
-    await new Promise(r => setTimeout(r, 400));
+const restoreForm = ref({ datasPath: '', configsPath: '' });
+const restoreRunning = ref(false);
+const restoreProgress = ref(0);
+
+async function onPickLegacyDatas(): Promise<void> {
+  try {
+    if (!hasApi || !api?.dialog) { ElMessage.warning('当前环境不支持文件选择'); return; }
+    const resp = await api.dialog.openFile({
+      title: '选择旧版 app_datas.sqlite',
+      filters: [{ name: 'SQLite 数据库', extensions: ['sqlite', 'sqlite3', 'db'] }, { name: '所有文件', extensions: ['*'] }]
+    });
+    if (resp?.ok && resp.data) restoreForm.value.datasPath = resp.data as string;
+  } catch (e: any) {
+    ElMessage.error(`选择文件失败：${e?.message || String(e)}`);
   }
-  ElMessage.success('模拟恢复完成，已刷新列表');
-  void reload();
+}
+
+async function onPickLegacyConfigs(): Promise<void> {
+  try {
+    if (!hasApi || !api?.dialog) { ElMessage.warning('当前环境不支持文件选择'); return; }
+    const resp = await api.dialog.openFile({
+      title: '选择旧版 app_configs.sqlite（可选）',
+      filters: [{ name: 'SQLite 数据库', extensions: ['sqlite', 'sqlite3', 'db'] }, { name: '所有文件', extensions: ['*'] }]
+    });
+    if (resp?.ok && resp.data) restoreForm.value.configsPath = resp.data as string;
+  } catch (e: any) {
+    ElMessage.error(`选择文件失败：${e?.message || String(e)}`);
+  }
+}
+
+function onAutoDetectLegacy(): void {
+  // 提示用户常见位置（渲染进程无法直接读 %APPDATA%，但可以建议）
+  ElMessage.info('请使用“选择 datas 文件...”手动浏览到以下位置：\n%APPDATA%\\Jvedio\\app_datas.sqlite');
+}
+
+async function doRestoreLegacy(): Promise<void> {
+  if (!restoreForm.value.datasPath) {
+    ElMessage.warning('请先选择 app_datas.sqlite 文件');
+    return;
+  }
+  try {
+    if (!hasApi || !api?.importLegacy) {
+      ElMessage.warning('当前环境不支持导入');
+      return;
+    }
+    restoreRunning.value = true;
+    restoreProgress.value = 10;
+    activeTab.value = 'loading';
+    // 先模拟几个阶段，同时调用真实 IPC
+    for (loadingPhase.value = 0; loadingPhase.value < phases.length; loadingPhase.value++) {
+      restoreProgress.value = Math.min(80, restoreProgress.value + 18);
+      await new Promise(r => setTimeout(r, 300));
+    }
+    const resp = await api.importLegacy.start({
+      datasPath: restoreForm.value.datasPath,
+      configsPath: restoreForm.value.configsPath || undefined,
+      mode: 'copy'
+    });
+    restoreProgress.value = 100;
+    if (resp?.ok) {
+      ElMessage.success('恢复成功，已刷新列表');
+      void reload();
+    } else {
+      ElMessage.error(`恢复失败：${resp?.error || '未知错误'}`);
+      activeTab.value = 'select';
+    }
+  } catch (e: any) {
+    ElMessage.error(`恢复失败：${e?.message || String(e)}`);
+    activeTab.value = 'select';
+  } finally {
+    restoreRunning.value = false;
+    setTimeout(() => { restoreProgress.value = 0; }, 800);
+  }
+}
+
+async function simulateRestore(): Promise<void> {
+  // 保留原函数兼容：直接走真实恢复流程（若无文件则提示）
+  if (!restoreForm.value.datasPath) {
+    ElMessage.info('请先选择旧版 datas 数据库文件，再点击开始恢复');
+    return;
+  }
+  await doRestoreLegacy();
 }
 
 /* ---------- 生命周期 ---------- */
@@ -496,4 +621,14 @@ html.dark .db-icon { background: linear-gradient(135deg, #2B5278, #1f2d3d); colo
 .loading-center { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 40px 0; color: var(--window-muted-fg); }
 
 .scan-path-edit { display: flex; flex-wrap: wrap; align-items: center; }
+.path-text {
+  display: inline-block;
+  max-width: 420px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: Consolas, monospace;
+  font-size: 12px;
+  color: var(--el-text-color-primary);
+}
 </style>

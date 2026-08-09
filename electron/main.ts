@@ -4,6 +4,50 @@ import { registerIpcHandlers } from './ipc';
 import { DBConnection } from './db/connection';
 import { initializeAll } from './db/schema';
 import { logService } from './services/log-service';
+import log from 'electron-log';
+
+/* ====== 全局日志初始化：确保 electron-log 主进程控制台 + 文件都输出 ======
+ * - 终端（stdout/stderr）默认只打 warn/error 及以上，显式开 info
+ * - 避免 electron-log 4.x 在某些版本中吞 info 级别的现象
+ * - 手动向 process.stdout 兜底一份，确保在任何终端（vite 启动/打包后）都可见
+ */
+try {
+  const level = (process.env.LOG_LEVEL || 'info').toLowerCase() as any;
+  // transports 配置
+  const transports = (log as any).transports || {};
+  if (transports.file) {
+    transports.file.level = level;
+  }
+  if (transports.console) {
+    transports.console.level = level;
+    transports.console.eol = '\n';
+    transports.console.format = '[{y}-{m}-{d} {h}:{i}:{s}.{ms}] [{level}] {text}';
+  }
+  // 兜底管道：捕获 log 事件，同步写 stdout
+  (log as any).hooks?.push?.((message: any) => {
+    try {
+      const line = `[${new Date().toISOString().replace('T',' ').slice(0,19)}] [${message?.level?.toUpperCase?.() || 'LOG'}] ${message?.data?.map((x: any)=>typeof x==='object'?JSON.stringify(x):String(x)).join(' ') || ''}`;
+      const stream = message?.level === 'error' ? process.stderr : process.stdout;
+      stream.write(line + '\n');
+    } catch {}
+    return message;
+  });
+  // 兼容老版本：尝试通过 afterLog hook
+  try {
+    const L: any = log;
+    if (!L._stdoutHooked) {
+      L._stdoutHooked = true;
+      const origInfo = L.info; const origWarn = L.warn; const origError = L.error;
+      const toLine = (lvl: string, args: any[]) => `[${new Date().toISOString().slice(0,19)}] [${lvl.toUpperCase()}] ${args.map(x=>typeof x==='object'?JSON.stringify(x):String(x)).join(' ')}`;
+      L.info = function(...a: any[]){ process.stdout.write(toLine('info',a)+'\n'); return origInfo.apply(L, a); };
+      L.warn = function(...a: any[]){ process.stdout.write(toLine('warn',a)+'\n'); return origWarn.apply(L, a); };
+      L.error= function(...a: any[]){ process.stderr.write(toLine('err', a)+'\n'); return origError.apply(L,a); };
+    }
+  } catch {}
+} catch {}
+// 打第一行标记，确认日志管道通
+log.info('[Main] Logger initialized; process.versions.electron=', process.versions.electron, 'pid=', process.pid);
+logService.info('Main', 'Logger initialized');
 
 process.env.DIST_ELECTRON = path.join(__dirname, '..');
 process.env.DIST = path.join(process.env.DIST_ELECTRON, '../dist');
@@ -87,9 +131,9 @@ function createWindow(): void {
     if (w) {
       // 使用 setContentSize 而非 setSize，确保内容区尺寸与 UI 设计稿一致（避免窗口边框/标题栏占用差异）
       // 启动页：内容区 800x450（标题栏 30px + 内容 420px = 450）
-      w.setMinimumSize(500, 360);
+      w.setMinimumSize(1000, 720);
       if (w.isMaximized()) w.unmaximize();
-      w.setContentSize(800, 450);
+      w.setContentSize(1000, 720);
       w.center();
     }
     return true;

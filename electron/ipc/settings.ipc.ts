@@ -1,7 +1,6 @@
-// settings.ipc.ts：config + magnet 通道
+// settings.ipc.ts：config + log 通道
 import type { IpcMain } from 'electron'
 import { ConfigService } from '../services/config-service'
-import { magnetService } from '../services/magnet-service'
 import { logService } from '../services/log-service'
 
 export function registerSettingsIpc(ipcMain: IpcMain): void {
@@ -29,26 +28,6 @@ export function registerSettingsIpc(ipcMain: IpcMain): void {
   ipcMain.handle('config:getAll', async () => {
     try {
       return { ok: true, data: ConfigService.getAll() }
-    } catch (e: any) {
-      return { ok: false, error: e?.message || String(e) }
-    }
-  })
-
-  // ========== magnet ==========
-  ipcMain.handle('magnet:copy', async (_e, magnetLink: string) => {
-    try {
-      if (!magnetLink) return { ok: false, error: 'magnetLink required' }
-      const ok = magnetService.copyToClipboard(magnetLink)
-      return { ok, error: ok ? undefined : 'Invalid magnet link' }
-    } catch (e: any) {
-      return { ok: false, error: e?.message || String(e) }
-    }
-  })
-
-  ipcMain.handle('magnet:parse', async (_e, magnetLink: string) => {
-    try {
-      if (!magnetLink) return { ok: false, error: 'magnetLink required' }
-      return { ok: true, data: magnetService.parseMagnet(magnetLink) }
     } catch (e: any) {
       return { ok: false, error: e?.message || String(e) }
     }

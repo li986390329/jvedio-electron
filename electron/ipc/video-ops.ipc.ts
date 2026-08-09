@@ -5,6 +5,7 @@
 import type { IpcMain } from 'electron';
 import * as VideoService from '../services/video-service';
 import { DBConnection } from '../db/connection';
+import { MetadataRepo as _MetadataRepoCls } from '../db/repositories/metadata.repo';
 
 export function registerVideoOpsIpc(ipcMain: IpcMain): void {
   ipcMain.handle('videoOps:play', async (_e, videoPath: string) => {
@@ -38,8 +39,7 @@ export function registerVideoOpsIpc(ipcMain: IpcMain): void {
     try {
       const id = typeof dataID === 'string' ? parseInt(dataID, 10) : dataID;
       if (isNaN(id)) return false;
-      const { MetadataRepo } = require('../db/repositories/metadata.repo');
-      const repo = new MetadataRepo(DBConnection.getDatasDB());
+      const repo = new _MetadataRepoCls(DBConnection.getDatasDB());
       repo.deleteByIds([id]);
       return true;
     } catch { return false; }
