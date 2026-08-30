@@ -1,8 +1,10 @@
 /* ============================================================
-   video-ops.ipc.ts - 视频操作 IPC（播放/路径/网页/删除）
+   video-ops.ipc.ts - 视频操作 IPC（播放/路径/网页/删除/复制）
    暴露到 preload: api.videoOps.*
    ============================================================ */
 import type { IpcMain } from 'electron';
+import * as fs from 'fs';
+import { clipboard } from 'electron';
 import * as VideoService from '../services/video-service';
 import { DBConnection } from '../db/connection';
 import { MetadataRepo as _MetadataRepoCls } from '../db/repositories/metadata.repo';
@@ -14,6 +16,26 @@ export function registerVideoOpsIpc(ipcMain: IpcMain): void {
       const ok = await VideoService.playVideo(videoPath);
       return ok;
     } catch (e: any) {
+      return false;
+    }
+  });
+
+  /**
+   * 复制文件到剪贴板（右键「复制文件(C)」）
+   * 文件存在 → 可粘贴进资源管理器/文件夹；同时写入路径文本以备粘贴到文本控件。
+   * 文件不存在 → 退化为仅复制路径文本。
+   */
+  ipcMain.handle('videoOps:copyFile', async (_e, videoPath: string) => {
+    try {
+      if (!videoPath) return false;
+      if (fs.existsSync(videoPath)) {
+        // files 字段在类型定义中未声明，但运行时 Electron 支持把真实文件写入剪贴板
+        clipboard.write({ text: videoPath, files: [videoPath] } as any);
+      } else {
+        clipboard.writeText(videoPath);
+      }
+      return true;
+    } catch {
       return false;
     }
   });

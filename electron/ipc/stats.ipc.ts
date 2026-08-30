@@ -1,0 +1,175 @@
+// stats.ipc.ts：侧栏导航计数 + 演员列表（带作品数）
+//
+// 背景：SideBar.vue 原先用 base*1.2 / max(3, base*0.4) 之类的**估算公式**算各分类数量，
+//       于是"演员列表"显示 7（实际 1）、"我的标签"显示 5（实际 0）这类凭空数字。
+//       这里改为从数据库真实聚合。
+import type { IpcMain } from 'electron'
+import { DBConnection } from '../db/connection'
+import { logService } from '../services/log-service'
+
+export interface SideStats {
+  AllVideoCount: number
+  FavoriteVideoCount: number
+  RecentWatchCount: number
+  AllActorCount: number
+  AllLabelCount: number
+  AllGenreCount: number
+  AllSeriesCount: number
+  AllStudioCount: number
+  AllDirectorCount: number
+}
+
+const EMPTY: SideStats = {
+  AllVideoCount: 0, FavoriteVideoCount: 0, RecentWatchCount: 0,
+  AllActorCount: 0, AllLabelCount: 0, AllGenreCount: 0,
+  AllSeriesCount: 0, AllStudioCount: 0, AllDirectorCount: 0,
+}
+
+const VIDEO_SCOPE = 'm.DataType=0'
+
+/** 标量聚合（COUNT / COUNT DISTINCT），返回 0 表示无数据或出错 */
+function scalar(db: any, sql: string, dbId: number): number {
+  try {
+    const row = db.prepare(sql).get(dbId) as { c: number } | undefined
+    return Number(row?.c ?? 0)
+  } catch (e: any) {
+    logService.warn('StatsIPC', `统计失败：${e?.message || e}\nSQL: ${sql}`)
+    return 0
+  }
+}
+
+/**
+ * 分隔符连接字段的去重计数（Genre 存的是 '动作 爱情 剧情' 这类用空格连接的串）
+ * SQL 拆串麻烦且不可靠，取回后在这里拆分去重。
+ */
+function distinctFromJoined(db: any, column: string, dbId: number): number {
+  try {
+    const rows = db.prepare(
+      `SELECT m.${column} AS v FROM metadata m
+       WHERE m.DBId=? AND ${VIDEO_SCOPE} AND m.${column} IS NOT NULL AND m.${column}<>''`
+    ).all(dbId) as { v: string }[]
+    const set = new Set<string>()
+    for (const r of rows) {
+      String(r.v).split(/[,，、;；\/\s]+/).map(s => s.trim()).filter(Boolean).forEach(s => set.add(s))
+    }
+    return set.size
+  } catch (e: any) {
+    logService.warn('StatsIPC', `去重统计失败(${column})：${e?.message || e}`)
+    return 0
+  }
+}
+
+/** metadata_video 上的单值字段去重计数 */
+function distinctFromVideo(db: any, column: string, dbId: number): number {
+  return scalar(db,
+    `SELECT COUNT(DISTINCT v.${column}) AS c FROM metadata_video v
+     INNER JOIN metadata m ON m.DataID=v.DataID
+     WHERE m.DBId=? AND ${VIDEO_SCOPE} AND v.${column} IS NOT NULL AND v.${column}<>''`,
+    dbId)
+}
+
+export function registerStatsIpc(ipcMain: IpcMain): void {
+  /** 侧栏各导航项的真实计数 */
+  ipcMain.handle('stats:side', async (_e, params?: { dbId?: number }): Promise<{ ok: boolean; data: SideStats; error?: string }> => {
+    const dbId = Number(params?.dbId) || 0
+    if (!dbId) return { ok: true, data: { ...EMPTY } }
+    try {
+      const db = DBConnection.getDatasDB()
+      // 收藏判定对齐 VideoUtils.toViewModel：FavoriteCount>0 > Grade>=4
+      // （metadata 表没有 IsFavorite 列，那是 ViewModel 合成的字段）
+      const stats: SideStats = {
+        AllVideoCount: scalar(db,
+          `SELECT COUNT(*) AS c FROM metadata m WHERE m.DBId=? AND ${VIDEO_SCOPE}`, dbId),
+        FavoriteVideoCount: scalar(db,
+          `SELECT COUNT(*) AS c FROM metadata m WHERE m.DBId=? AND ${VIDEO_SCOPE}
+             AND (m.FavoriteCount>0 OR m.Grade>=4)`, dbId),
+        RecentWatchCount: scalar(db,
+          `SELECT COUNT(*) AS c FROM metadata m WHERE m.DBId=? AND ${VIDEO_SCOPE}
+             AND m.ViewDate IS NOT NULL AND m.ViewDate<>''`, dbId),
+        AllActorCount: scalar(db,
+          `SELECT COUNT(DISTINCT m2a.ActorID) AS c FROM metadata_to_actor m2a
+             INNER JOIN metadata m ON m.DataID=m2a.DataID
+             WHERE m.DBId=? AND ${VIDEO_SCOPE}`, dbId),
+        AllLabelCount: scalar(db,
+          `SELECT COUNT(DISTINCT ml.LabelName) AS c FROM metadata_to_label ml
+             INNER JOIN metadata m ON m.DataID=ml.DataID
+             WHERE m.DBId=? AND ${VIDEO_SCOPE}`, dbId),
+        AllGenreCount: distinctFromJoined(db, 'Genre', dbId),
+        AllSeriesCount: distinctFromVideo(db, 'Series', dbId),
+        AllStudioCount: distinctFromVideo(db, 'Studio', dbId),
+        AllDirectorCount: distinctFromVideo(db, 'Director', dbId),
+      }
+      return { ok: true, data: stats }
+    } catch (e: any) {
+      logService.error('StatsIPC', `[stats:side] 异常：${e?.message || e}`)
+      return { ok: false, data: { ...EMPTY }, error: e?.message || String(e) }
+    }
+  })
+
+  /**
+   * 演员列表（带每位演员的作品数）
+   * 修复：渲染层原先调 window.api.actor.list，但 preload 从未暴露 api.actor，
+   *       所以演员页永远回退到 20 条写死的假数据。
+   */
+  ipcMain.handle('actor:list', async (_e, params?: {
+    dbId?: number; keyword?: string; page?: number; pageSize?: number
+  }): Promise<{ ok: boolean; data?: { total: number; list: any[] }; error?: string }> => {
+    try {
+      const dbId = Number(params?.dbId) || 0
+      const page = Math.max(1, Number(params?.page) || 1)
+      const pageSize = Math.max(1, Math.min(500, Number(params?.pageSize) || 200))
+      const kw = (params?.keyword || '').trim()
+      const db = DBConnection.getDatasDB()
+
+      // 作品数按当前库统计（同库的 metadata 关联数）
+      const countSql = `
+        SELECT m2a.ActorID, COUNT(*) AS c
+        FROM metadata_to_actor m2a
+        INNER JOIN metadata m ON m.DataID=m2a.DataID
+        WHERE m.DataType=0 ${dbId ? 'AND m.DBId=?' : ''}
+        GROUP BY m2a.ActorID`
+      const countRows = dbId
+        ? db.prepare(countSql).all(dbId) as { ActorID: number; c: number }[]
+        : db.prepare(countSql).all() as { ActorID: number; c: number }[]
+      const countMap = new Map<number, number>()
+      for (const r of countRows) countMap.set(Number(r.ActorID), Number(r.c))
+
+      // 只列出「当前库中有关联影片」的演员，避免显示与本库无关的演员
+      const where: string[] = ['m.DataType=0']
+      const args: any[] = []
+      if (dbId) { where.push('m.DBId=?'); args.push(dbId) }
+      if (kw) { where.push('ai.ActorName LIKE ?'); args.push(`%${kw}%`) }
+      const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : ''
+
+      const totalRow = db.prepare(`
+        SELECT COUNT(DISTINCT ai.ActorID) AS c
+        FROM actor_info ai
+        INNER JOIN metadata_to_actor m2a ON m2a.ActorID=ai.ActorID
+        INNER JOIN metadata m ON m.DataID=m2a.DataID
+        ${whereSql}
+      `).get(...args) as { c: number }
+
+      const rows = db.prepare(`
+        SELECT DISTINCT ai.ActorID, ai.ActorName, ai.Country, ai.Nation, ai.Birthday,
+               ai.Age, ai.Height, ai.Weight, ai.Cup, ai.Chest, ai.Waist, ai.Hipline,
+               ai.Gender, ai.Grade, ai.ImageUrl, ai.WebUrl, ai.WebType, ai.BirthPlace, ai.Hobby
+        FROM actor_info ai
+        INNER JOIN metadata_to_actor m2a ON m2a.ActorID=ai.ActorID
+        INNER JOIN metadata m ON m.DataID=m2a.DataID
+        ${whereSql}
+        ORDER BY ai.ActorName ASC
+        LIMIT ? OFFSET ?
+      `).all(...args, pageSize, (page - 1) * pageSize) as any[]
+
+      const list = rows.map(r => ({
+        ...r,
+        _count: countMap.get(Number(r.ActorID)) ?? 0,
+      }))
+
+      return { ok: true, data: { total: Number(totalRow?.c ?? 0), list } }
+    } catch (e: any) {
+      logService.error('StatsIPC', `[actor:list] 异常：${e?.message || e}`)
+      return { ok: false, error: e?.message || String(e) }
+    }
+  })
+}

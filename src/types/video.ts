@@ -51,8 +51,10 @@ export interface MetadataVideo {
 export interface Video extends MetaData, Partial<Omit<MetadataVideo, 'DataID'>> {
   // 运行时字段（不存 DB，由关联表聚合）
   ActorNames?: string        // 演员名，分隔符分隔
+  Label?: string             // 标签名聚合（逗号分隔，列表查询返回）
   LabelList?: string[]       // 标签列表
   TagIDs?: string            // 关联 tagstamp ID，分隔符分隔
+  MagnetCount?: number       // 磁链数（common_magnets 聚合）
 }
 
 /** 视频分页查询参数 */

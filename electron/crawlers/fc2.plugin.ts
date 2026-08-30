@@ -2,6 +2,7 @@
 import * as cheerio from 'cheerio'
 import type { CrawlerPlugin, CrawlerResult, CrawlerHeader, WebType } from '../services/crawler-service'
 import { HttpClient } from '../utils/http-client'
+import { logService } from '../services/log-service'
 
 export class FC2Plugin implements CrawlerPlugin {
   webType: WebType = 'fc2'
@@ -32,17 +33,24 @@ export class FC2Plugin implements CrawlerPlugin {
   }
 
   async getInfo(header: CrawlerHeader, dataInfo: { vid: string }): Promise<CrawlerResult> {
-    const logs: string[] = [`🔍 FC2 plugin (stub) for VID=${dataInfo.vid}`]
+    const logs: string[] = []
+    const push = (m: string): void => { logs.push(m); logService.info('CrawlerFc2', m) }
+    push(`🔍 FC2 plugin (stub) for VID=${dataInfo.vid}`)
     try {
       const url = this.detailUrl(dataInfo.vid)
-      logs.push(`GET ${url}`)
+      const t0 = Date.now()
+      push(`GET ${url}`)
       const resp = await HttpClient.get(url, {
         timeout: header.timeout, headers: header.headers,
-        userAgent: header.userAgent, ignoreCert: header.ignoreCert
+        userAgent: header.userAgent, ignoreCert: header.ignoreCert,
+        proxy: header.proxy,          // 【修复】代理配置必须传给 HttpClient
+        retries: 1
       })
-      logs.push(`HTTP ${resp.status}`)
+      push(`HTTP ${resp.status}（${Date.now() - t0}ms）`)
       const $ = cheerio.load(resp.data)
       const title = $('h1').first().text().trim()
+      if (title) push(`解析 Title=${title}`)
+      else push('FC2 plugin: detail parsing not implemented (stub)')
       return {
         success: !!title,
         error: title ? undefined : 'FC2 plugin: detail parsing not implemented (stub)',
@@ -51,6 +59,7 @@ export class FC2Plugin implements CrawlerPlugin {
         DataCode: this.extractContentId(dataInfo.vid)
       }
     } catch (e: any) {
+      push(`异常: ${e?.message || String(e)}`)
       return { success: false, error: e?.message || String(e), logs, WebType: this.webType }
     }
   }

@@ -603,19 +603,31 @@ async function runScan(kind: 'byId' | 'full'): Promise<void> {
   }
 }
 
+/**
+ * 批量补全：走 scrape 全链路（抓取 → 入库 → 下载图片）
+ * 【修复】此前调 api.crawler.batch，而该通道期望 { items:[{vid,webType}] }，
+ *        与这里传的 { dbId, site, onlyMissing } 不匹配，必然返回 'items required'；
+ *        且 crawler.batch 只抓信息不入库存、不下载图片。
+ */
 async function runScrapeAll(): Promise<void> {
   if (!mgmtDbId.value) { ElMessage.warning('请先选择目标数据库'); return; }
-  if (!hasApi || !api?.crawler) { ElMessage.warning('当前环境不支持爬虫补全'); return; }
-  pushLog(`[补全] 批量补全信息请求（JavBus 等），DB=${mgmtDbId.value}`);
+  if (!(hasApi && api?.scrape?.batch)) { ElMessage.warning('当前环境不支持刮削补全'); return; }
+  pushLog(`[补全] 批量刮削请求（自动选站，仅补全信息缺失项），DB=${mgmtDbId.value}`);
   try {
-    const r = await api.crawler.batch({
+    const r = await api.scrape.batch({
       dbId: mgmtDbId.value,
-      site: 'JavBus',
       onlyMissing: true,
+      downloadPreview: false,
     });
     if (r?.ok) {
-      ElMessage.success('补全任务已入队，请在任务面板查看进度');
-      pushLog('[补全] 任务入队成功');
+      const count = (r as any)?.data?.count ?? (r as any)?.count ?? 0;
+      if (!count) {
+        ElMessage.info((r as any)?.data?.message || '没有需要刮削的影片');
+        pushLog('[补全] 没有需要刮削的影片');
+        return;
+      }
+      ElMessage.success(`已入队 ${count} 个刮削任务，请在任务面板查看进度`);
+      pushLog(`[补全] 已入队 ${count} 个任务（并发2 / 间隔3s / 每5个暂停10s）`);
     } else {
       ElMessage.error('补全启动失败：' + (r?.error || '未知'));
       pushLog('[补全] 入队失败：' + (r?.error || '未知'));

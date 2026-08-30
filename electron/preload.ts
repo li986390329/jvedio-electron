@@ -43,6 +43,14 @@ contextBridge.exposeInMainWorld('api', {
       const handler = (_e: any, data: any) => callback(data);
       ipcRenderer.on('window:stateChange', handler);
       return () => ipcRenderer.removeListener('window:stateChange', handler);
+    },
+    /** 详情窗口点击演员 → 通知主窗口聚焦并筛选该演员（send，无返回值） */
+    showActorFromDetail: (name: string) => ipcRenderer.send('detail:showActor', name),
+    /** 主窗口订阅：详情窗口转发的「按演员筛选」指令 */
+    onNavActor: (callback: (payload: { actorId: number | null; name: string }) => void) => {
+      const handler = (_e: any, data: any) => callback(data);
+      ipcRenderer.on('nav:actor', handler);
+      return () => ipcRenderer.removeListener('nav:actor', handler);
     }
   },
 
@@ -56,9 +64,15 @@ contextBridge.exposeInMainWorld('api', {
   video: {
     list: (params: any) => invokeSafe('video:list', params),
     get: (id: string) => invokeSafe('video:get', id),
+    /** 详情页本地图片清单：{ big, small, extra[], screenshot[], gif }（file:// URL） */
+    images: (id: string) => invokeSafe('video:images', id),
+    /** 详情页上一部/下一部：{ prev, next } */
+    neighbors: (id: string) => invokeSafe('video:neighbors', id),
     update: (id: string, data: any) => invokeSafe('video:update', id, data),
     delete: (id: string) => invokeSafe('video:delete', id),
-    insert: (data: any) => invokeSafe('video:insert', data)
+    insert: (data: any) => invokeSafe('video:insert', data),
+    setLabels: (id: string, labels: string[]) => invokeSafe('video:setLabels', id, labels),
+    addToList: (id: string, listName: string) => invokeSafe('video:addToList', id, listName)
   },
   // ========== 扫描 ==========
   scan: {
@@ -76,13 +90,60 @@ contextBridge.exposeInMainWorld('api', {
     }
   },
   crawler: {
-    fetch: (params: any) => invokeSafe('crawler:fetch', params),
+    /** 带链路日志的 fetch：打印参数/耗时/结果，便于定位爬取卡点 */
+    fetch: async (params: any) => {
+      const t0 = Date.now()
+      console.log('[Crawler:Preload] → invoke crawler:fetch', JSON.stringify({ vid: params?.vid, webType: params?.webType }))
+      try {
+        const r = await invokeSafe('crawler:fetch', params)
+        console.log(`[Crawler:Preload] ← crawler:fetch 返回 耗时=${Date.now() - t0}ms ok=${r?.ok} error=${r?.error || '无'} logs=${(r?.data?.logs || []).length}条`)
+        if (r?.data?.logs?.length) console.log('[Crawler:Preload] 链路日志:\n' + (r.data.logs as string[]).map(l => '  ' + l).join('\n'))
+        return r
+      } catch (e: any) {
+        console.error(`[Crawler:Preload] ✗ crawler:fetch 异常 耗时=${Date.now() - t0}ms:`, e)
+        throw e
+      }
+    },
     batch: (params: any) => invokeSafe('crawler:batch', params),
     sites: () => invokeSafe('crawler:sites'),
     onProgress: (callback: (progress: any) => void) => {
       const handler = (_e: any, data: any) => callback(data);
       ipcRenderer.on('crawler:progress', handler);
       return () => ipcRenderer.removeListener('crawler:progress', handler);
+    }
+  },
+  // ========== 统计 / 演员（均从 DB 真实聚合，不再用估算公式）==========
+  stats: {
+    /** 侧栏各导航项真实计数（全部/收藏/最近观看/演员/标签/类型/系列/工作室/导演） */
+    side: (params: any) => invokeSafe('stats:side', params)
+  },
+  actor: {
+    /** 演员列表（带每位演员的作品数 _count） */
+    list: (params: any) => invokeSafe('actor:list', params)
+  },
+  // ========== 刮削全链路（抓取 → 入库 → 下载图片 → 演员 → 预览图）==========
+  scrape: {
+    /** 单条：传 dataId，或传 vid + dbId 由主进程回查 */
+    start: (params: any) => invokeSafe('scrape:start', params),
+    /** 批量：传 { dbId, onlyMissing, site } 或 { dataIds } */
+    batch: (params: any) => invokeSafe('scrape:batch', params),
+    list: () => invokeSafe('scrape:list'),
+    cancel: (params: any) => invokeSafe('scrape:cancel', params),
+    // 主 → 渲 事件
+    onProgress: (callback: (snapshot: any) => void) => {
+      const handler = (_e: any, data: any) => callback(data);
+      ipcRenderer.on('scrape:progress', handler);
+      return () => ipcRenderer.removeListener('scrape:progress', handler);
+    },
+    onInfoSaved: (callback: (payload: { dataId: number }) => void) => {
+      const handler = (_e: any, data: any) => callback(data);
+      ipcRenderer.on('scrape:infoSaved', handler);
+      return () => ipcRenderer.removeListener('scrape:infoSaved', handler);
+    },
+    onDone: (callback: (snapshot: any) => void) => {
+      const handler = (_e: any, data: any) => callback(data);
+      ipcRenderer.on('scrape:done', handler);
+      return () => ipcRenderer.removeListener('scrape:done', handler);
     }
   },
   ffmpeg: {
@@ -124,7 +185,8 @@ contextBridge.exposeInMainWorld('api', {
     openPath: (type: number, dataID: string) => invokeSafe('videoOps:openPath', type, dataID),
     openWeb: (url: string) => invokeSafe('videoOps:openWeb', url),
     deleteInfo: (dataID: string) => invokeSafe('videoOps:deleteInfo', dataID),
-    deleteFile: (filePath: string) => invokeSafe('videoOps:deleteFile', filePath)
+    deleteFile: (filePath: string) => invokeSafe('videoOps:deleteFile', filePath),
+    copyFile: (videoPath: string) => invokeSafe('videoOps:copyFile', videoPath)
   },
   // ========== NFO 导入/导出 ==========
   nfo: {

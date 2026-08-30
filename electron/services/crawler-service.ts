@@ -1,9 +1,10 @@
 // CrawlerService：Node 原生实现爬虫（替代外部 DLL 插件）
 // 来源：Core/Net/VideoDownLoader.cs + Plugins/Crawler/* + Crawler/CrawlerServer.cs
-import axios, { AxiosRequestConfig } from 'axios'
 import { builtinPlugins } from '../crawlers'
 import { downloadService as _downloadService } from './download-service'
 import { ConfigService as _ConfigService } from './config-service'
+import { logService } from './log-service'
+import { HttpClient } from '../utils/http-client'
 
 export type WebType = 'bus' | 'db' | 'library' | 'fc2'
 
@@ -64,44 +65,16 @@ export interface BatchProgress { current: number; total: number; currentVid: str
 // ========== 默认 UA & 请求封装（兼容导出，供插件使用）==========
 export const DEFAULT_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
 
-export function buildAxiosConfig(header: CrawlerHeader): AxiosRequestConfig {
-  const cfg: AxiosRequestConfig = {
-    timeout: (header.timeout ?? 10) * 1000,
-    headers: {
-      'User-Agent': header.userAgent || DEFAULT_UA,
-      'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8,ja;q=0.7',
-      'Cache-Control': 'no-cache',
-      ...(header.headers || {})
-    } as any,
-    validateStatus: () => true,
-  }
-  if (header.cookies) {
-    (cfg.headers as any)['Cookie'] = header.cookies
-  }
-  if (header.ignoreCert) {
-    // eslint-disable-next-line @typescript-eslint/no-var-requires
-    const https = require('https')
-    ;(cfg as any).httpsAgent = new https.Agent({ rejectUnauthorized: false })
-  }
-  if (header.proxy?.enabled && header.proxy.host) {
-    cfg.proxy = header.proxy.type === 'http' ? {
-      host: header.proxy.host,
-      port: header.proxy.port,
-      auth: header.proxy.username ? {
-        username: header.proxy.username,
-        password: header.proxy.password || ''
-      } : undefined
-    } : undefined
-  }
-  return cfg
-}
-
 export function httpGet(url: string, header: CrawlerHeader = {}): Promise<{ data: string; status: number; headers: any }> {
-  return axios.get(url, {
-    ...buildAxiosConfig(header),
-    responseType: 'text',
-    transformResponse: [(d) => d]
-  }).then(r => ({ data: r.data as string, status: r.status, headers: r.headers }))
+  // 统一走 HttpClient（保证代理/超时/重试/日志一致）
+  return HttpClient.get(url, {
+    timeout: header.timeout,
+    headers: header.cookies ? { Cookie: header.cookies, ...(header.headers || {}) } : header.headers,
+    userAgent: header.userAgent,
+    ignoreCert: header.ignoreCert,
+    proxy: header.proxy,
+    retries: 2
+  })
 }
 
 // ========== 服务层 ==========
@@ -157,36 +130,51 @@ export class CrawlerService {
   detectSiteByVID(vid: string): WebType | null {
     if (!vid) return null
     if (/^FC2/i.test(vid)) return 'fc2'
-    return 'bus'
+    return 'library'
   }
 
   async fetch(site: WebType, data: { vid: string; header?: CrawlerHeader }): Promise<CrawlerResult> {
+    const t0 = Date.now()
     const plugin = this.plugins.get(site)
-    if (!plugin) return { success: false, error: `Plugin ${site} not implemented` }
+    logService.info('CrawlerService', `[fetch] site=${site} vid=${data.vid}`)
+    if (!plugin) {
+      logService.error('CrawlerService', `[fetch] Plugin ${site} not implemented`)
+      return { success: false, error: `Plugin ${site} not implemented` }
+    }
     const reason = plugin.isAvailable({ vid: data.vid })
-    if (reason) return { success: false, error: reason }
+    if (reason) {
+      logService.warn('CrawlerService', `[fetch] ${site} 不可用：${reason}`)
+      return { success: false, error: reason }
+    }
     const header = data.header || this.buildDefaultHeader()
-    return plugin.getInfo(header, { vid: data.vid })
+    const r = await plugin.getInfo(header, { vid: data.vid })
+    logService.info('CrawlerService', `[fetch] ${site} vid=${data.vid} 结果=${r.success ? '成功' : '失败'} 耗时=${Date.now() - t0}ms${r.error ? ` 错误=${r.error}` : ''}`)
+    return r
   }
 
   async autoFetch(vid: string, header?: CrawlerHeader): Promise<CrawlerResult> {
     // 对每个 enabled 的插件按顺序尝试，成功一个立即返回
-    const order: WebType[] = ['bus', 'db', 'library', 'fc2']
+    const order: WebType[] = ['library','db','bus','fc2']
     const detected = this.detectSiteByVID(vid)
     const tries: WebType[] = detected
       ? [detected, ...order.filter(o => o !== detected)]
       : order
     const hdr = header || this.buildDefaultHeader()
+    logService.info('CrawlerService', `[autoFetch] vid=${vid} 尝试顺序=${tries.join(',')}`)
     let lastErr: CrawlerResult | null = null
     for (const site of tries) {
       const p = this.plugins.get(site)
       if (!p) continue
       const reason = p.isAvailable({ vid })
-      if (reason) continue
+      if (reason) { logService.debug('CrawlerService', `[autoFetch] ${site} 跳过：${reason}`); continue }
+      const t0 = Date.now()
+      logService.info('CrawlerService', `[autoFetch] 尝试 ${site} vid=${vid}`)
       const r = await p.getInfo(hdr, { vid })
+      logService.info('CrawlerService', `[autoFetch] ${site} 结果=${r.success ? '成功' : '失败'} 耗时=${Date.now() - t0}ms${r.error ? ` 错误=${r.error}` : ''}`)
       if (r.success) return r
       lastErr = r
     }
+    logService.error('CrawlerService', `[autoFetch] 所有站点均未能抓取 VID=${vid}，最后错误=${lastErr?.error || '未知'}`)
     return lastErr || { success: false, error: `所有站点均未能抓取 VID=${vid}` }
   }
 
@@ -195,6 +183,7 @@ export class CrawlerService {
     perItemDelay = [50, 3050] as [number, number]
   ): Promise<CrawlerResult[]> {
     const results: CrawlerResult[] = []
+    logService.info('CrawlerService', `[fetchBatch] 开始，共 ${items.length} 条`)
     for (let i = 0; i < items.length; i++) {
       const it = items[i]
       onProgress?.({ current: i + 1, total: items.length, currentVid: it.vid })
@@ -207,6 +196,7 @@ export class CrawlerService {
       } catch (e: any) {
         results.push({ success: false, error: e?.message || String(e) })
       }
+      logService.info('CrawlerService', `[fetchBatch] ${i + 1}/${items.length} vid=${it.vid} => ${results[i].success ? '成功' : '失败: ' + (results[i].error || '')}`)
       if (i < items.length - 1) {
         const [lo, hi] = perItemDelay
         const delay = lo + Math.random() * (hi - lo)
@@ -234,20 +224,24 @@ export class CrawlerService {
     try {
       const proxyCfg = (_ConfigService as any).read?.('ProxyConfig') ?? (_ConfigService as any).get?.('ProxyConfig', {}) ?? {}
       const ignoreCert = (_ConfigService as any).get?.('WindowConfig.Settings.IgnoreCertVal', true)
+      const proxyEnabled = proxyCfg.ProxyMode === 2 && proxyCfg.Server
+      const modeDesc = proxyCfg.ProxyMode === 2 ? '自定义' : proxyCfg.ProxyMode === 1 ? '系统（未实现自动转发，将直连）' : '关闭'
+      logService.info('CrawlerService', `[header] 代理模式=${proxyCfg.ProxyMode ?? 0}(${modeDesc}) Server=${proxyCfg.Server || '无'} HttpTimeout=${proxyCfg.HttpTimeout ?? '默认10'} => 代理${proxyEnabled ? '启用' : '未启用（直连）'}`)
       return {
         userAgent: DEFAULT_UA,
         timeout: proxyCfg.HttpTimeout || 10,
         ignoreCert: ignoreCert === undefined ? true : !!ignoreCert,
-        proxy: proxyCfg.ProxyMode === 2 && proxyCfg.Server ? {
+        proxy: proxyEnabled ? {
           enabled: true,
           type: proxyCfg.ProxyType === 1 ? 'socks' : 'http',
           host: proxyCfg.Server!,
-          port: proxyCfg.Port || 1080,
+          port: proxyCfg.Port || (proxyCfg.ProxyType === 1 ? 1080 : 8080),
           username: proxyCfg.UserName || undefined,
           password: proxyCfg.Password || undefined,
         } : undefined
       }
-    } catch {
+    } catch (e: any) {
+      logService.warn('CrawlerService', `[header] 读取配置失败，使用默认：${e?.message || e}`)
       return { userAgent: DEFAULT_UA, timeout: 10, ignoreCert: true }
     }
   }

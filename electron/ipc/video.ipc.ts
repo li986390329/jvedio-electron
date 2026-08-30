@@ -1,11 +1,16 @@
 // video.ipc.ts：视频列表/详情/增删改 IPC
 import type { IpcMain } from 'electron'
+import * as fs from 'fs'
+import * as path from 'path'
 import { DBConnection } from '../db/connection'
 import { MetadataRepo as _MetadataRepoCls } from '../db/repositories/metadata.repo'
 import { MetadataVideoRepo as _MetadataVideoRepoCls } from '../db/repositories/metadata-video.repo'
 import type { MetadataRepo } from '../db/repositories/metadata.repo'
 import type { MetadataVideoRepo } from '../db/repositories/metadata-video.repo'
 import type { VideoListQuery } from '../../src/types/video'
+import { resolveImagePath, findImageWithExt, getImageTypeDir } from '../utils/path-resolver'
+import { ImageType, PathType } from '../types/enums'
+import { ConfigService } from '../services/config-service'
 
 export function registerVideoIpc(ipcMain: IpcMain): void {
   function getRepos() {
@@ -60,6 +65,112 @@ export function registerVideoIpc(ipcMain: IpcMain): void {
     }
   })
 
+  /**
+   * 详情页需要的本地图片清单
+   * 对应原版 Window_Details.xaml 的 BigImage + ThumbGrid(ExtraImage / ScreenShot)
+   *
+   * 【修复】DetailsView 的 screenshots 数组此前从未被赋值，缩略图带永远不显示；
+   *        底部的「封面/截图」切换也没接任何数据。这里统一从落盘目录读取。
+   *
+   * @returns file:// URL（main.ts 已设 webSecurity:false，渲染层可直接用于 <img src>）
+   */
+  ipcMain.handle('video:images', async (_e, id: string | number) => {
+    const dataId = typeof id === 'string' ? parseInt(id, 10) : id
+    if (isNaN(dataId)) return { ok: false, error: 'invalid id' }
+    try {
+      const db = DBConnection.getDatasDB()
+      const row = db.prepare(`
+        SELECT m.Path, m.Hash, v.VID, v.ImageUrls
+        FROM metadata m LEFT JOIN metadata_video v ON v.DataID=m.DataID
+        WHERE m.DataID=?
+      `).get(dataId) as { Path: string; Hash: string; VID: string; ImageUrls: string } | undefined
+      if (!row) return { ok: false, error: 'Not found' }
+
+      const vid = (row.VID || '').trim()
+      const hash = (row.Hash || '').trim()
+      const videoPath = row.Path || ''
+      const nameKey = vid || hash
+      if (!nameKey) return { ok: true, data: { big: '', small: '', extra: [], screenshot: [], gif: '' } }
+
+      // 图片存储模式（C# Settings.PicPathMode）
+      let pathType: PathType = PathType.RelativeToApp
+      try {
+        const n = Number(ConfigService.get('WindowConfig.Settings.PicPathMode', PathType.RelativeToApp))
+        if (!isNaN(n)) pathType = n as PathType
+      } catch { /* 用默认 */ }
+
+      const toUrl = (p: string): string => p ? 'file:///' + p.replace(/\\/g, '/') : ''
+
+      /** 按候选扩展名模糊定位单张图（海报/缩略图/GIF） */
+      const pick = (imageType: ImageType): string => {
+        const base = resolveImagePath({ pathType, imageType, vid, hash, videoPath, ext: '' })
+        if (!base) return ''
+        const found = findImageWithExt(base)
+        return found ? toUrl(found) : ''
+      }
+
+      /** 列出目录内图片（预览图：ExtraPic/{VID}/；截图：ScreenShot/ 下以 VID 开头） */
+      const listDir = (dir: string, prefix?: string): string[] => {
+        try {
+          if (!fs.existsSync(dir)) return []
+          return fs.readdirSync(dir)
+            .filter(f => /\.(jpg|jpeg|png|webp|gif|bmp)$/i.test(f))
+            .filter(f => !prefix || f.toLowerCase().startsWith(prefix.toLowerCase()))
+            .sort((a, b) => a.localeCompare(b, 'en', { numeric: true }))
+            .map(f => toUrl(path.join(dir, f)))
+        } catch {
+          return []
+        }
+      }
+
+      const dataDir = videoPath ? path.dirname(videoPath) : ''
+      // 预览图：C# video.GetExtraImage() = ExtraPic/{VID}/
+      const extraDir = path.join(getImageTypeDir(pathType, ImageType.Preview, dataDir), nameKey)
+      // 截图：ScreenShot/ 下以 VID 打头（ScreenShot.cs 命名 {VID}_ScreenShot-01.jpg）
+      const shotDir = getImageTypeDir(pathType, ImageType.ScreenShot, dataDir)
+
+      return {
+        ok: true,
+        data: {
+          big: pick(ImageType.Big),
+          small: pick(ImageType.Small),
+          extra: listDir(extraDir),
+          screenshot: listDir(shotDir, nameKey),
+          gif: pick(ImageType.Gif),
+        },
+      }
+    } catch (e: any) {
+      return { ok: false, error: e?.message || String(e) }
+    }
+  })
+
+  /**
+   * 详情页「上一部 / 下一部」：同库内按 DataID 排序的相邻两条
+   * 独立详情窗口是新的渲染进程，拿不到主窗口的 pinia 列表，因此由主进程查询。
+   */
+  ipcMain.handle('video:neighbors', async (_e, id: string | number) => {
+    const dataId = typeof id === 'string' ? parseInt(id, 10) : id
+    if (isNaN(dataId)) return { ok: false, error: 'invalid id' }
+    try {
+      const db = DBConnection.getDatasDB()
+      const row = db.prepare(`SELECT DBId FROM metadata WHERE DataID=?`).get(dataId) as { DBId: number } | undefined
+      if (!row) return { ok: true, data: { prev: null, next: null } }
+      const prev = db.prepare(`
+        SELECT m.DataID, v.VID, m.Title FROM metadata m
+        LEFT JOIN metadata_video v ON v.DataID=m.DataID
+        WHERE m.DBId=? AND m.DataType=0 AND m.DataID<? ORDER BY m.DataID DESC LIMIT 1
+      `).get(row.DBId, dataId) as any
+      const next = db.prepare(`
+        SELECT m.DataID, v.VID, m.Title FROM metadata m
+        LEFT JOIN metadata_video v ON v.DataID=m.DataID
+        WHERE m.DBId=? AND m.DataType=0 AND m.DataID>? ORDER BY m.DataID ASC LIMIT 1
+      `).get(row.DBId, dataId) as any
+      return { ok: true, data: { prev: prev ?? null, next: next ?? null } }
+    } catch (e: any) {
+      return { ok: false, error: e?.message || String(e) }
+    }
+  })
+
   ipcMain.handle('video:update', async (_e, id: string | number, data: Record<string, any>) => {
     try {
       const dataId = typeof id === 'string' ? parseInt(id, 10) : id
@@ -68,6 +179,42 @@ export function registerVideoIpc(ipcMain: IpcMain): void {
       const { metadataRepo } = getRepos()
       metadataRepo.update(dataId, data)
       return { ok: true, data: metadataRepo.getById(dataId) }
+    } catch (e: any) {
+      return { ok: false, error: e?.message || String(e) }
+    }
+  })
+
+  /** 设置影片标签（全量覆盖 metadata_to_label） */
+  ipcMain.handle('video:setLabels', async (_e, id: string | number, labels: string[]) => {
+    try {
+      const dataId = typeof id === 'string' ? parseInt(id, 10) : id
+      if (isNaN(dataId)) return { ok: false, error: 'invalid id' }
+      const db = DBConnection.getDatasDB()
+      const tx = db.transaction(() => {
+        db.prepare('DELETE FROM metadata_to_label WHERE DataID=?').run(dataId)
+        for (const l of (labels || [])) {
+          const name = (l || '').trim()
+          if (name) db.prepare('INSERT OR IGNORE INTO metadata_to_label (DataID, LabelName) VALUES (?,?)').run(dataId, name)
+        }
+      })
+      tx()
+      return { ok: true }
+    } catch (e: any) {
+      return { ok: false, error: e?.message || String(e) }
+    }
+  })
+
+  /** 加入自定义「清单」（基于 datas 库自定义表 custom_list 持久化） */
+  ipcMain.handle('video:addToList', async (_e, id: string | number, listName: string) => {
+    try {
+      const dataId = typeof id === 'string' ? parseInt(id, 10) : id
+      const name = (listName || '').trim()
+      if (isNaN(dataId)) return { ok: false, error: 'invalid id' }
+      if (!name) return { ok: false, error: 'listName required' }
+      const db = DBConnection.getDatasDB()
+      db.prepare('CREATE TABLE IF NOT EXISTS custom_list (DataID INTEGER NOT NULL, ListName TEXT NOT NULL, PRIMARY KEY (DataID, ListName))').run()
+      db.prepare('INSERT OR IGNORE INTO custom_list (DataID, ListName) VALUES (?,?)').run(dataId, name)
+      return { ok: true }
     } catch (e: any) {
       return { ok: false, error: e?.message || String(e) }
     }

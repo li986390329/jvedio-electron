@@ -9,8 +9,10 @@ import log from 'electron-log';
 
 /* ====== 全局日志初始化：确保 electron-log 主进程控制台 + 文件都输出 ======
  * - 终端（stdout/stderr）默认只打 warn/error 及以上，显式开 info
- * - 避免 electron-log 4.x 在某些版本中吞 info 级别的现象
- * - 手动向 process.stdout 兜底一份，确保在任何终端（vite 启动/打包后）都可见
+ * - 【修复】此前额外挂了 log.hooks + 包装 log.info/warn/error 做「stdout 兜底」，
+ *   而 electron-log v5 的 hooks 是「每个 transport 各执行一次」（core/Logger.js:166-187），
+ *   再叠加 console transport 自身输出，导致同一条日志在终端被打印 4~8 次。
+ *   现在只配置 transport，输出唯一来源 = console transport。
  */
 try {
   const level = (process.env.LOG_LEVEL || 'info').toLowerCase() as any;
@@ -24,27 +26,6 @@ try {
     transports.console.eol = '\n';
     transports.console.format = '[{y}-{m}-{d} {h}:{i}:{s}.{ms}] [{level}] {text}';
   }
-  // 兜底管道：捕获 log 事件，同步写 stdout
-  (log as any).hooks?.push?.((message: any) => {
-    try {
-      const line = `[${new Date().toISOString().replace('T',' ').slice(0,19)}] [${message?.level?.toUpperCase?.() || 'LOG'}] ${message?.data?.map((x: any)=>typeof x==='object'?JSON.stringify(x):String(x)).join(' ') || ''}`;
-      const stream = message?.level === 'error' ? process.stderr : process.stdout;
-      stream.write(line + '\n');
-    } catch {}
-    return message;
-  });
-  // 兼容老版本：尝试通过 afterLog hook
-  try {
-    const L: any = log;
-    if (!L._stdoutHooked) {
-      L._stdoutHooked = true;
-      const origInfo = L.info; const origWarn = L.warn; const origError = L.error;
-      const toLine = (lvl: string, args: any[]) => `[${new Date().toISOString().slice(0,19)}] [${lvl.toUpperCase()}] ${args.map(x=>typeof x==='object'?JSON.stringify(x):String(x)).join(' ')}`;
-      L.info = function(...a: any[]){ process.stdout.write(toLine('info',a)+'\n'); return origInfo.apply(L, a); };
-      L.warn = function(...a: any[]){ process.stdout.write(toLine('warn',a)+'\n'); return origWarn.apply(L, a); };
-      L.error= function(...a: any[]){ process.stderr.write(toLine('err', a)+'\n'); return origError.apply(L,a); };
-    }
-  } catch {}
 } catch {}
 // 打第一行标记，确认日志管道通
 log.info('[Main] Logger initialized; process.versions.electron=', process.versions.electron, 'pid=', process.pid);
@@ -203,12 +184,17 @@ function createWindow(): void {
       w.startDragging();
     }
   });
+  /**
+   * 切到启动页：窗口收缩到启动页尺寸
+   * 【修复】此前设为 1000×720（比主界面还高），而启动页内容卡片是 880×560 居中，
+   *        四周就空出一圈；注释与实际数值也不一致。改为贴合内容卡片的 900×580。
+   */
   ipcMain.handle('window:resizeStartUp', (_e) => {
     const w = BrowserWindow.fromWebContents(_e.sender) || getMainWindow();
     if (w) {
-      w.setMinimumSize(1000, 720);
+      w.setMinimumSize(760, 480);
       if (w.isMaximized()) w.unmaximize();
-      w.setContentSize(1000, 720);
+      w.setContentSize(900, 580);
       w.center();
     }
     return true;
@@ -222,6 +208,25 @@ function createWindow(): void {
       w.center();
     }
     return true;
+  });
+
+  /**
+   * 详情窗口点击演员 → 通知主窗口聚焦并按该演员筛选其作品
+   * 详情窗口是独立渲染进程，无法直接操控主窗口的 pinia，
+   * 因此由主进程解析 actorId 后通过 webContents.send 推给主窗口。
+   */
+  ipcMain.on('detail:showActor', (_e, name: string) => {
+    const main = getMainWindow();
+    if (!main || main.isDestroyed()) return;
+    main.focus();
+    let actorId: number | null = null;
+    try {
+      const row = DBConnection.getDatasDB()
+        .prepare('SELECT ActorID FROM actor_info WHERE ActorName=? COLLATE NOCASE LIMIT 1')
+        .get(name) as { ActorID: number } | undefined;
+      actorId = row ? Number(row.ActorID) : null;
+    } catch { /* ignore */ }
+    main.webContents.send('nav:actor', { actorId, name });
   });
 
   // 就绪后显示，避免白屏闪烁

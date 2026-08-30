@@ -19,10 +19,28 @@ export function registerDatabaseIpc(ipcMain: IpcMain): void {
 
   ipcMain.handle('db:list', async () => {
     try {
+      const db = DBConnection.getDatasDB()
       const repo = getDbRepo()
       const list = repo.list()
-      log.info(TAG, 'db:list count=', list?.length || 0)
-      return ipcOk(list)
+      // 【修复】app_databases.Count 在建库时被初始化为 0，且此前 updateCount() 从未被调用，
+      //        导致启动页始终显示「共 0 条」而库里实际已有数据。
+      //        这里在读取列表时，对每个库按 metadata 真实条数重算并持久化 Count。
+      const refreshed = (list || []).map((d: any) => {
+        try {
+          const row = db.prepare(
+            'SELECT COUNT(*) AS c FROM metadata WHERE DBId=? AND DataType=?'
+          ).get(d.DBId, d.DataType ?? 0) as { c: number }
+          const cnt = Number(row?.c ?? 0)
+          if (cnt !== Number(d.Count)) {
+            repo.updateCount(d.DBId, d.DataType ?? 0)
+          }
+          return { ...d, Count: cnt }
+        } catch {
+          return d
+        }
+      })
+      log.info(TAG, 'db:list count=', refreshed?.length || 0)
+      return ipcOk(refreshed)
     } catch (e) {
       log.error(TAG, 'db:list failed', e)
       return ipcErr(e)

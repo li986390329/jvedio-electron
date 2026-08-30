@@ -27,11 +27,30 @@
             <span class="ctx-shortcut">S</span>
           </div>
 
-          <!-- 高级同步（子菜单占位） -->
-          <div class="ctx-item has-sub">
+          <!-- 高级同步（子菜单） -->
+          <div
+            class="ctx-item has-sub"
+            @mouseenter="showAdvSyncSub = true"
+            @mouseleave="showAdvSyncSub = false">
             <el-icon :size="16"><RefreshRight /></el-icon>
             <span class="ctx-label">高级同步</span>
             <span class="ctx-arrow">▸</span>
+            <Transition name="ctx-fade">
+              <div v-if="showAdvSyncSub" class="ctx-submenu">
+                <div class="ctx-item" @click.stop="emit('advSync', { downloadPreview: false })">
+                  <el-icon :size="14"><Document /></el-icon>
+                  <span class="ctx-label">仅同步信息</span>
+                </div>
+                <div class="ctx-item" @click.stop="emit('advSync', { downloadPreview: true })">
+                  <el-icon :size="14"><Picture /></el-icon>
+                  <span class="ctx-label">完整同步（含图片）</span>
+                </div>
+                <div class="ctx-item" @click.stop="emit('advSync', { downloadPreview: true, force: true })">
+                  <el-icon :size="14"><RefreshRight /></el-icon>
+                  <span class="ctx-label">强制重新同步</span>
+                </div>
+              </div>
+            </Transition>
           </div>
 
           <div class="ctx-divider" />
@@ -43,11 +62,30 @@
             <span class="ctx-shortcut">U</span>
           </div>
 
-          <!-- 扩展功能 -->
-          <div class="ctx-item has-sub">
+          <!-- 扩展功能（子菜单） -->
+          <div
+            class="ctx-item has-sub"
+            @mouseenter="showExtSub = true"
+            @mouseleave="showExtSub = false">
             <el-icon :size="16"><SetUp /></el-icon>
-            <span class="ctx-label">扩展功能(W)</span>
+            <span class="ctx-label">扩展功能</span>
             <span class="ctx-arrow">▸</span>
+            <Transition name="ctx-fade">
+              <div v-if="showExtSub" class="ctx-submenu">
+                <div class="ctx-item" @click.stop="emit('extNfo')">
+                  <el-icon :size="14"><DocumentCopy /></el-icon>
+                  <span class="ctx-label">生成 NFO</span>
+                </div>
+                <div class="ctx-item" @click.stop="emit('extCopyPath')">
+                  <el-icon :size="14"><Link /></el-icon>
+                  <span class="ctx-label">复制路径到剪贴板</span>
+                </div>
+                <div class="ctx-item" @click.stop="emit('extOpenLocation')">
+                  <el-icon :size="14"><FolderOpened /></el-icon>
+                  <span class="ctx-label">在资源管理器打开</span>
+                </div>
+              </div>
+            </Transition>
           </div>
 
           <!-- 加入清单 -->
@@ -136,15 +174,19 @@ import {
   Refresh, RefreshRight, Edit, SetUp, List, PriceTag,
   FolderOpened, Folder, Picture, Link, CopyDocument,
   Delete, WarningFilled, DeleteFilled,
+  Document, DocumentCopy,
 } from '@element-plus/icons-vue';
 
 const visible = ref(false);
 const pos = ref({ x: 0, y: 0 });
 const menuRef = ref<HTMLElement | null>(null);
 const showOpenLocSub = ref(false);
+const showAdvSyncSub = ref(false);
+const showExtSub = ref(false);
 
 const emit = defineEmits<{
   sync: [];
+  advSync: [opts: { downloadPreview: boolean; force?: boolean }];
   edit: [];
   addToList: [];
   tagManage: [];
@@ -154,6 +196,9 @@ const emit = defineEmits<{
   clearInfo: [];
   deleteInfo: [];
   deleteFile: [];
+  extNfo: [];
+  extCopyPath: [];
+  extOpenLocation: [];
   close: [];
 }>();
 
@@ -161,6 +206,8 @@ function open(x: number, y: number): void {
   pos.value = { x, y };
   visible.value = true;
   showOpenLocSub.value = false;
+  showAdvSyncSub.value = false;
+  showExtSub.value = false;
   // 确保菜单不超出视口
   nextTick(() => {
     if (!menuRef.value) return;
@@ -175,6 +222,8 @@ function open(x: number, y: number): void {
 function close(): void {
   visible.value = false;
   showOpenLocSub.value = false;
+  showAdvSyncSub.value = false;
+  showExtSub.value = false;
   emit('close');
 }
 

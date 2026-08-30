@@ -9,6 +9,13 @@ const META_FIELDS = `m.DataID,m.DBId,m.Title,m.Size,m.Path,m.Hash,m.Country,m.Re
   m.ViewDate,m.FirstScanDate,m.LastScanDate,m.CreateDate,m.UpdateDate,m.PathExist`
 const VIDEO_FIELDS = `v.MVID,v.VID,v.VideoType,v.Series,v.Director,v.Studio,v.Publisher,
   v.Plot,v.Outline,v.Duration,v.SubSection,v.ImageUrls,v.WebType,v.WebUrl,v.ExtraInfo`
+// 关联表聚合字段（对齐原版 VideoMapper.SelectFields 的 Label/TagIDs）
+// 供前端 toViewModel 组装 ActorList/LabelList/HasSubtitleCn/IsHD/MagnetCount
+const AGG_FIELDS = `
+  (SELECT GROUP_CONCAT(DISTINCT LabelName) FROM metadata_to_label WHERE DataID=m.DataID) AS Label,
+  (SELECT GROUP_CONCAT(DISTINCT TagID) FROM metadata_to_tagstamp WHERE DataID=m.DataID) AS TagIDs,
+  (SELECT GROUP_CONCAT(ai.ActorName, ',') FROM metadata_to_actor m2a INNER JOIN actor_info ai ON ai.ActorID=m2a.ActorID WHERE m2a.DataID=m.DataID) AS ActorNames,
+  (SELECT COUNT(*) FROM common_magnets cm WHERE cm.DataID=m.DataID) AS MagnetCount`
 
 export class MetadataRepo {
   constructor(private db: Database.Database) {}
@@ -62,7 +69,7 @@ export class MetadataRepo {
     const totalRow = this.db.prepare(countSql).get(args) as { c: number }
     const total = totalRow.c
 
-    const listSql = `SELECT ${META_FIELDS},${VIDEO_FIELDS}
+    const listSql = `SELECT ${META_FIELDS},${VIDEO_FIELDS},${AGG_FIELDS}
       FROM metadata m LEFT JOIN metadata_video v ON v.DataID=m.DataID
       ${whereSql} ORDER BY ${sortField} ${sortOrder} LIMIT @limit OFFSET @offset`
     const list = this.db.prepare(listSql).all({ ...args, limit, offset }) as Video[]
@@ -71,7 +78,7 @@ export class MetadataRepo {
 
   // ========== 单条查询（附带演员表） ==========
   getById(dataId: number): Video | undefined {
-    const sql = `SELECT ${META_FIELDS},${VIDEO_FIELDS} FROM metadata m
+    const sql = `SELECT ${META_FIELDS},${VIDEO_FIELDS},${AGG_FIELDS} FROM metadata m
       LEFT JOIN metadata_video v ON v.DataID=m.DataID
       WHERE m.DataID=?`
     const row = this.db.prepare(sql).get(dataId) as Video | undefined

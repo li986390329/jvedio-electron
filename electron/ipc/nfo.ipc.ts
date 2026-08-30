@@ -5,6 +5,7 @@
 import type { IpcMain } from 'electron';
 import * as NfoService from '../services/nfo-service';
 import type { NfoParsedData } from '../services/nfo-service';
+import { saveNfoForDataId } from '../services/scrape-task';
 import * as path from 'path';
 import * as fs from 'fs';
 import { DBConnection } from '../db/connection';
@@ -38,45 +39,18 @@ export function registerNfoIpc(ipcMain: IpcMain): void {
     }
   });
 
-  /** 根据视频 DataID 导出/更新 NFO（从 DB 读取元数据写回 .nfo） */
+  /**
+   * 根据视频 DataID 导出/更新 NFO（从 DB 读取元数据写回 .nfo）
+   * 【修复】旧实现查询了 metadata.OriginalTitle / actor / actor_relation / genre_relation /
+   *         tag_relation / label_relation 等本库 schema 中不存在的表与列，异常被 catch 吞成 false，
+   *         NFO 导出实际从未生效。改为调用 saveNfoForDataId（按实际 schema 查询）。
+   */
   ipcMain.handle('nfo:exportByDataId', async (_e, dataID: string | number): Promise<boolean> => {
     try {
       const id = typeof dataID === 'string' ? parseInt(dataID, 10) : dataID;
       if (isNaN(id)) return false;
       const db = DBConnection.getDatasDB();
-      const row = db.prepare(`
-        SELECT m.Path, m.Title, m.OriginalTitle, m.SortTitle, m.SetName as 'set',
-               m.Studio, m.Year, m.ReleaseDate, m.Premiered, m.Tagline,
-               m.Outline, m.Plot, m.Runtime, m.Director, m.VID as num,
-               m.Rating, m.CustomRating, m.WebType, m.BigPicUrl as poster,
-               m.SmallPicUrl as thumb
-        FROM metadata m LEFT JOIN metadata_video mv ON mv.DataID=m.DataID
-        WHERE m.DataID=?
-      `).get(id) as any;
-      if (!row || !row.Path) return false;
-      // 同目录同名 .nfo
-      const videoExt = path.extname(row.Path);
-      const nfoPath = row.Path.replace(new RegExp(`\\${videoExt}$`), '.nfo');
-      // 读取演员、标签、Genre（联表）
-      const actors = db.prepare(`
-        SELECT a.Name as name, ar.Role as role, a.ThumbsUrl as thumb
-        FROM actor a JOIN actor_relation ar ON ar.ActorID=a.ActorID
-        WHERE ar.DataID=? ORDER BY ar.SortNo
-      `).all(id) as any[];
-      const genres = (db.prepare('SELECT GenreName FROM genre_relation WHERE DataID=?').all(id) as any[])
-        .map((g: any) => g.GenreName);
-      const tags = (db.prepare('SELECT TagName FROM tag_relation WHERE DataID=?').all(id) as any[])
-        .map((t: any) => t.TagName);
-      const labels = (db.prepare('SELECT LabelName FROM label_relation WHERE DataID=?').all(id) as any[])
-        .map((l: any) => l.LabelName);
-      const data: Partial<NfoParsedData> = {
-        ...row,
-        actors: actors.length ? actors : undefined,
-        genre: genres.length ? genres : undefined,
-        tag: tags.length ? tags : undefined,
-        label: labels.length ? labels : undefined,
-      };
-      return NfoService.saveNfo(nfoPath, data);
+      return saveNfoForDataId(db, id);
     } catch (e) {
       return false;
     }

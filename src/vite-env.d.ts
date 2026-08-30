@@ -20,6 +20,10 @@ interface ApiWindow {
     resizeStartUp: () => Promise<boolean>;
     resizeMain: () => Promise<boolean>;
     onStateChange: (callback: (state: WindowStateChange) => void) => () => void;
+    /** 详情窗口点击演员 → 通知主窗口聚焦并筛选该演员作品（send） */
+    showActorFromDetail: (name: string) => void;
+    /** 主窗口订阅：详情窗口转发的「按演员筛选」指令 */
+    onNavActor: (callback: (payload: { actorId: number | null; name: string }) => void) => () => void;
   };
 
   db: {
@@ -31,9 +35,34 @@ interface ApiWindow {
   video: {
     list: (p: any) => Promise<IpcResult<{ total: number; list: any[] }>>;
     get: (i: string) => Promise<IpcResult<any>>;
+    /** 详情页本地图片清单（file:// URL）：海报/缩略图/预览图/截图/GIF */
+    images: (i: string) => Promise<IpcResult<{
+      big: string; small: string; extra: string[]; screenshot: string[]; gif: string;
+    }>>;
+    /** 详情页上一部/下一部 */
+    neighbors: (i: string) => Promise<IpcResult<{
+      prev: { DataID: number } | null; next: { DataID: number } | null;
+    }>>;
     update: (i: string, d: any) => Promise<IpcResult<any>>;
     delete: (i: string) => Promise<IpcResult>;
     insert: (d: any) => Promise<IpcResult<any>>;
+    /** 设置影片的标签（全量覆盖 metadata_to_label） */
+    setLabels: (i: string, labels: string[]) => Promise<IpcResult<any>>;
+    /** 加入/移出「清单」（基于 config 持久化的自定义清单） */
+    addToList: (i: string, listName: string) => Promise<IpcResult<any>>;
+  };
+  /** 侧栏导航项真实计数（由主进程对整库 SQL 聚合） */
+  stats: {
+    side: (p: { dbId: number }) => Promise<IpcResult<{
+      AllVideoCount: number; FavoriteVideoCount: number; RecentWatchCount: number;
+      AllActorCount: number; AllLabelCount: number; AllGenreCount: number;
+      AllSeriesCount: number; AllStudioCount: number; AllDirectorCount: number;
+    }>>;
+  };
+  /** 演员列表（带每位演员的作品数 _count） */
+  actor: {
+    list: (p: { dbId?: number; keyword?: string; page?: number; pageSize?: number }) =>
+      Promise<IpcResult<{ total: number; list: any[] }>>;
   };
   scan: {
     start: (p: any) => Promise<void>;
@@ -46,6 +75,30 @@ interface ApiWindow {
     batch: (p: any) => Promise<IpcResult<any[]>>;
     sites: () => Promise<IpcResult<any[]>>;
     onProgress: (cb: (p: any) => void) => () => void;
+  };
+  /**
+   * 刮削全链路：抓取 → 入库 → 下载图片 → 演员 → 预览图
+   * 只抓信息不入库请用 crawler.*
+   */
+  scrape: {
+    /** 单条：{ dataId } 或 { vid, dbId }；返回 { ok, taskId, dataId } */
+    start: (p: {
+      dataId?: number; vid?: string; dbId?: number;
+      site?: string; webType?: string;
+      overrideInfo?: boolean; downloadPreview?: boolean;
+    }) => Promise<IpcResult<{ taskId: string; dataId: number }>>;
+    /** 批量：{ dbId, onlyMissing, site } 或 { dataIds } */
+    batch: (p: {
+      dbId?: number; dataIds?: number[];
+      site?: string; webType?: string;
+      onlyMissing?: boolean; overrideInfo?: boolean;
+      downloadPreview?: boolean; limit?: number;
+    }) => Promise<IpcResult<{ taskIds: string[]; count: number; message?: string }>>;
+    list: () => Promise<IpcResult<any[]>>;
+    cancel: (p: { taskId?: string; all?: boolean }) => Promise<IpcResult<boolean>>;
+    onProgress: (cb: (s: any) => void) => () => void;
+    onInfoSaved: (cb: (p: { dataId: number }) => void) => () => void;
+    onDone: (cb: (s: any) => void) => () => void;
   };
   ffmpeg: {
     screenshot: (p: any) => Promise<IpcResult<string[]>>;

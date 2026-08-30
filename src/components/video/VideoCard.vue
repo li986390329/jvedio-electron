@@ -116,6 +116,7 @@
     <VideoContextMenu
       ref="ctxMenuRef"
       @sync="ctxSync"
+      @adv-sync="ctxSync"
       @edit="ctxEdit"
       @add-to-list="ctxAddToList"
       @tag-manage="ctxTagManage"
@@ -124,7 +125,10 @@
       @copy-file="ctxCopyFile"
       @clear-info="ctxClearInfo"
       @delete-info="ctxDeleteInfo"
-      @delete-file="ctxDeleteFile" />
+      @delete-file="ctxDeleteFile"
+      @ext-nfo="ctxExtNfo"
+      @ext-copy-path="ctxExtCopyPath"
+      @ext-open-location="ctxExtOpenLocation" />
   </div>
 </template>
 
@@ -161,9 +165,10 @@ const emit = defineEmits<{
   play: [v: VideoItemDetail];
   favorite: [vid: number, isFav: boolean];
   'toggle-edit': [id: number, checked: boolean];
+  /** 刮削完成且已写库，父级可据此刷新列表 */
+  scraped: [dataId: number];
 }>();
 
-console.log("video", JSON.stringify(props.video))
 const router = useRouter();
 const { api, hasApi } = useApi();
 const ctxMenuRef = ref<InstanceType<typeof VideoContextMenu> | null>(null);
@@ -232,26 +237,130 @@ function onCtxMenu(e: MouseEvent): void {
 function onCheckedChange(): void { emit('toggle-edit', props.video.Id, _checked.value); }
 
 /* ---------- 右键菜单操作 ---------- */
-const dataIdStr = computed(() => String(props.video.DataID ?? props.video.Id));
+/** 番号（VID/Code），用于刮削识别 */
+const dataIdStr = computed(() => String(props.video.VID || props.video.Code || '').trim());
+/** 数据库主键 DataID，所有写库/打开类 IPC 都必须用这个，不能用 VID */
+const dataId = computed(() => Number(props.video.Id ?? props.video.DataID ?? 0));
+export type WebType = 'bus' | 'db' | 'library' | 'fc2'
 
-async function ctxSync(): Promise<void> {
-  if (hasApi && api?.crawler?.fetch) {
-    try {
-      const r = await api.crawler.fetch({ dataID: dataIdStr.value });
-      if (r?.ok) { ElMessage.success('同步信息完成'); return; }
-      ElMessage.error('同步失败：' + (r?.error || '未知错误'));
-    } catch (e: any) { ElMessage.error('同步异常：' + (e?.message || e)); }
+/**
+ * 右键「同步信息」：走完整刮削链路（抓取 → 入库 → 下载海报/缩略图/演员头像）
+ * 【修复】此前只调 crawler.fetch（仅抓取、不入库、不下载图片），
+ *        同步成功也只弹个 toast，数据库和界面都不会有任何变化。
+ */
+async function ctxSync(opts?: { downloadPreview?: boolean; force?: boolean }): Promise<void> {
+  const vid = dataIdStr.value;
+  const myDataId = dataId.value;
+  const t0 = Date.now();
+  if (!vid) { ElMessage.warning('该视频没有可用的番号/VID，无法同步'); return; }
+  if (!(hasApi && api?.scrape?.start)) {
+    ElMessage.info('当前环境不支持刮削（缺少 scrape IPC）');
     return;
   }
-  ElMessage.info('同步信息（演示）');
+
+  const loadingMsg = ElMessage({
+    type: 'info',
+    message: `正在同步 ${vid} …（含入库与下载图片，详细日志见主进程终端 / 日志文件）`,
+    duration: 0,   // 由 finally 手动关闭，避免任务长跑时提示提前消失
+  });
+
+  // 监听本次任务的进度/完成事件（按 dataId 过滤）
+  let settled = false;
+  const offProgress = api.scrape?.onProgress?.((s: any) => {
+    if (Number(s?.dataId) !== myDataId) return;
+    // ElMessage 的 MessageHandler 不支持就地改文案，进度只写控制台（可展开查看各阶段）
+    console.log(`[Sync] ${vid} ${s?.progress ?? 0}% ${s?.message || ''}`);
+  });
+  const offDone = api.scrape?.onDone?.((s: any) => {
+    if (Number(s?.dataId) !== myDataId) return;
+    settled = true;
+    cleanup();
+    loadingMsg.close();
+    const dur = Date.now() - t0;
+    if (s?.success) {
+      ElMessage.success(`同步完成（${(dur / 1000).toFixed(1)}s）`);
+      emit('scraped', myDataId);
+    } else {
+      ElMessage.error(`同步失败：${s?.message || '未知错误'}`);
+    }
+  });
+  function cleanup(): void {
+    try { offProgress?.() } catch {}
+    try { offDone?.() } catch {}
+  }
+
+  try {
+    const r = await api.scrape.start({
+      dataId: myDataId || undefined,
+      vid,
+      dbId: undefined,
+      downloadPreview: opts?.downloadPreview ?? false,
+      force: opts?.force ?? false,
+    });
+    if (!r?.ok) {
+      settled = true;
+      cleanup();
+      loadingMsg.close();
+      ElMessage.error('同步启动失败：' + (r?.error || '未知错误'));
+      return;
+    }
+    // 兜底：60s 后无论是否收到 done 事件都收掉提示，防止事件丢失时卡住
+    setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      loadingMsg.close();
+      ElMessage.warning(`同步 ${vid} 仍在进行中，请在任务面板查看进度`);
+    }, 60000);
+  } catch (e: any) {
+    settled = true;
+    cleanup();
+    loadingMsg.close();
+    ElMessage.error('同步异常：' + (e?.message || e));
+  }
 }
 function ctxEdit(): void { emit('open-detail', props.video); }
-function ctxAddToList(): void { ElMessage.info('加入清单：开发中'); }
-function ctxTagManage(): void { ElMessage.info('标签管理：开发中'); }
+/** 加入清单：弹出输入框 → 持久化到 custom_list（video:addToList） */
+async function ctxAddToList(): Promise<void> {
+  try {
+    const { value } = await ElMessageBox.prompt('输入清单名称（如：想看、已下载）', '加入清单', {
+      confirmButtonText: '加入', cancelButtonText: '取消',
+      inputPattern: /\S+/, inputErrorMessage: '名称不能为空',
+    });
+    const name = (value || '').trim();
+    if (!name) return;
+    if (hasApi && api?.video?.addToList) {
+      const r: any = await api.video.addToList(String(dataId.value), name);
+      if (r?.ok) { ElMessage.success(`已加入清单「${name}」`); return; }
+      ElMessage.error('加入清单失败：' + (r?.error || '未知错误'));
+      return;
+    }
+    ElMessage.info(`加入清单「${name}」（演示）`);
+  } catch { /* 取消 */ }
+}
+/** 标签管理：逗号分隔 → 全量覆盖 metadata_to_label（video:setLabels） */
+async function ctxTagManage(): Promise<void> {
+  const current = (props.video.LabelList || []).join('，');
+  try {
+    const { value } = await ElMessageBox.prompt('输入标签，多个用逗号 / 、分隔', '标签管理', {
+      confirmButtonText: '保存', cancelButtonText: '取消', inputValue: current,
+    });
+    const tags = (value || '')
+      .split(/[，,、]/).map(s => s.trim()).filter(Boolean);
+    if (hasApi && api?.video?.setLabels) {
+      const r: any = await api.video.setLabels(String(dataId.value), tags);
+      if (r?.ok) { ElMessage.success('标签已更新'); emit('scraped', dataId.value); return; }
+      ElMessage.error('标签保存失败：' + (r?.error || '未知错误'));
+      return;
+    }
+    ElMessage.info(`标签：${tags.join('，') || '（清空）'}（演示）`);
+  } catch { /* 取消 */ }
+}
 function ctxOpenLocation(type: string): void {
+  // 注意：openPath 按 DataID 回查路径，必须传 dataId（不能用 VID）
   if (hasApi && api?.videoOps?.openPath) {
     const t = type === 'image' ? 1 : 0;
-    api.videoOps.openPath(t, dataIdStr.value);
+    api.videoOps.openPath(t, String(dataId.value));
     return;
   }
   ElMessage.info(`打开${type === 'image' ? '图片' : '视频'}目录（演示）`);
@@ -262,20 +371,24 @@ function ctxOpenWeb(): void {
   if (hasApi && api?.videoOps?.openWeb) { api.videoOps.openWeb(url); return; }
   ElMessage.info(`打开网址：${url}`);
 }
-function ctxCopyFile(): void {
+/** 复制文件：把文件本身放进剪贴板（可粘贴进资源管理器），同时写入路径文本 */
+async function ctxCopyFile(): Promise<void> {
   if (!props.video.Path) { ElMessage.warning('没有文件路径'); return; }
-  if (hasApi) {
-    // 通过 IPC 复制文件路径到剪贴板
-    ElMessage.success('已复制文件路径');
+  if (hasApi && api?.videoOps?.copyFile) {
+    const ok = await api.videoOps.copyFile(props.video.Path);
+    if (ok) { ElMessage.success('已复制文件到剪贴板'); return; }
+    ElMessage.error('复制失败');
     return;
   }
-  ElMessage.info(`复制文件：${props.video.Path}`);
+  // 非 Electron 环境兜底：复制路径文本
+  try { await navigator.clipboard.writeText(props.video.Path); ElMessage.success('已复制路径'); }
+  catch { ElMessage.info(`复制文件：${props.video.Path}`); }
 }
 function ctxClearInfo(): void {
   ElMessageBox.confirm('确认清空该视频的所有信息？', '清空信息', { type: 'warning' })
     .then(() => {
       if (hasApi && api?.video?.update) {
-        api.video.update(dataIdStr.value, { Title: '', VID: '', Director: '', Series: '', Studio: '', Publisher: '', Plot: '' });
+        api.video.update(String(dataId.value), { Title: '', VID: '', Director: '', Series: '', Studio: '', Publisher: '', Plot: '' });
         ElMessage.success('已清空信息');
       } else {
         ElMessage.info('清空信息（演示）');
@@ -288,12 +401,39 @@ async function ctxDeleteInfo(): Promise<void> {
     await ElMessageBox.confirm('确认删除该视频信息？（仅从库中移除，不删除源文件）', '删除信息', { type: 'warning' });
   } catch { return; }
   if (hasApi && api?.videoOps?.deleteInfo) {
-    const ok = await api.videoOps.deleteInfo(dataIdStr.value);
+    const ok = await api.videoOps.deleteInfo(String(dataId.value));
     if (ok) { ElMessage.success('已删除信息'); return; }
     ElMessage.error('删除失败');
     return;
   }
   ElMessage.info('删除信息（演示）');
+}
+/** 扩展功能：生成 NFO */
+async function ctxExtNfo(): Promise<void> {
+  if (hasApi && api?.nfo?.exportByDataId) {
+    const r: any = await api.nfo.exportByDataId(String(dataId.value));
+    if (r?.ok) { ElMessage.success('NFO 已生成'); return; }
+    ElMessage.error('生成 NFO 失败：' + (r?.error || '未知错误'));
+    return;
+  }
+  ElMessage.info('生成 NFO（演示）');
+}
+/** 扩展功能：复制路径到剪贴板 */
+async function ctxExtCopyPath(): Promise<void> {
+  const p = props.video.Path || '';
+  if (!p) { ElMessage.warning('没有文件路径'); return; }
+  try { await navigator.clipboard.writeText(p); ElMessage.success('已复制路径'); }
+  catch { ElMessage.info(`路径：${p}`); }
+}
+/** 扩展功能：在资源管理器打开所在位置 */
+async function ctxExtOpenLocation(): Promise<void> {
+  if (hasApi && api?.videoOps?.openPath) {
+    const ok = await api.videoOps.openPath(0, String(dataId.value));
+    if (ok) return;
+    ElMessage.error('打开所在位置失败');
+    return;
+  }
+  ElMessage.info('在资源管理器打开（演示）');
 }
 async function ctxDeleteFile(): Promise<void> {
   if (!props.video.Path) { ElMessage.warning('没有文件路径'); return; }
@@ -355,8 +495,10 @@ async function ctxDeleteFile(): Promise<void> {
 .card-cover {
   width: 100%;
   height: 100%;
-  object-fit: cover;
+  object-fit: contain; /* 【修复】完整展示海报，不再被 cover 裁切 */
+  object-position: center;
   display: block;
+  background: var(--el-color-info-light-9, #f4f4f5); /* contain 留白区底色，避免突兀 */
   transition: transform .3s ease;
 }
 .video-card:hover .card-cover {

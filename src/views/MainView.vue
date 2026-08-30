@@ -2,7 +2,7 @@
   主布局 MainView.vue（对齐 Window_Main.xaml 完整结构）
   02-主界面重构.md §B1
   三栏 Grid：[侧栏 200 | 分隔条 4 | 内容 *]
-  内容区 Column：30-TabBar | SearchBar | VideoToolbar | VideoGrid | 30-StatusBar
+  内容区 Column：30-TabBar | VideoToolbar（含搜索） | VideoGrid | 30-StatusBar
   拖拽分隔条（可拖范围 140 ~ 500）
 -->
 <template>
@@ -42,25 +42,26 @@
         <template v-else>
           <TabBar />
 
-          <SearchBar
-            v-model="videoStore.filters.keyword"
-            :field="videoStore.filters.searchField"
-            :history="searchHistory"
-            :suggestions="searchSug"
-            @search="onSearch"
-            @advanced="onAdvancedSearch"
-            @update:field="(v: any) => videoStore.filters.searchField = v" />
-
+          <!--
+            单行工具栏：搜索（字段+关键词）+ 视图模式 + 排序 + 筛选面板 + 操作
+            【重构】原 MainView 依次渲染 SearchBar 与 VideoToolbar 两个组件，
+            两者都 flex-wrap:wrap，窗口稍窄就折成四行，且"高级搜索"与"更多筛选"重复。
+            现合并进 VideoToolbar 一处。
+          -->
           <VideoToolbar
             v-model:viewMode="viewMode"
             v-model:sort="videoStore.filters.sort"
             v-model:asc="videoStore.filters.asc"
+            v-model:keyword="videoStore.filters.keyword"
+            v-model:searchField="videoStore.filters.searchField"
             :is-edit="isEdit"
             :watched-filter="videoStore.filters.watched"
             :fav-filter="videoStore.filters.fav"
             :rating-filter="videoStore.filters.rating"
             :actor-list="actorList"
             :actor-id="videoStore.filters.actorId"
+            :history="searchHistory"
+            :suggestions="searchSug"
             @toggle-edit="isEdit = !isEdit"
             @sort-change="onSortChange"
             @filter-change="onFilterChange"
@@ -70,7 +71,9 @@
             @scan-new="onScanNew"
             @batch-fav="onBatchFav"
             @batch-tag="onBatchTag"
-            @batch-delete="onBatchDelete" />
+            @batch-delete="onBatchDelete"
+            @search="onSearch"
+            @advanced="onAdvancedSearch" />
 
           <!-- 内容主区域：根据 Tab.type 渲染 -->
           <div class="work-area flex-1 min-w-0 min-h-0">
@@ -86,7 +89,8 @@
               @select="onCardSelect"
               @open-detail="onOpenDetail"
               @play="onPlayVideo"
-              @favorite="onFavChange" />
+              @favorite="onFavChange"
+              @scraped="onScraped" />
 
             <!-- 演员 -->
             <ActorListPlaceholder
@@ -146,7 +150,7 @@ import TitleBar from '@/components/layout/TitleBar.vue';
 import SideBar from '@/components/layout/SideBar.vue';
 import TabBar from '@/components/layout/TabBar.vue';
 import StatusBar from '@/components/layout/StatusBar.vue';
-import SearchBar from '@/components/video/SearchBar.vue';
+// SearchBar 已合并进 VideoToolbar（单行工具栏），此处不再单独引入
 import VideoToolbar from '@/components/video/VideoToolbar.vue';
 import VideoGrid from '@/components/video/VideoGrid.vue';
 import VideoPagination from '@/components/video/VideoPagination.vue';
@@ -231,6 +235,15 @@ const currentTabVideoList = computed<VideoItemDetail[]>(() =>
   isVideoListTab.value ? videoStore.list : []);
 
 /* ---------- 数据加载 ---------- */
+/** 单条刮削完成（已写库）：静默重载列表，让卡片显示新标题/封面，不打扰用户 */
+async function onScraped(_dataId: number): Promise<void> {
+  try {
+    await videoStore.loadList();
+  } catch (e: any) {
+    console.warn('[MainView] 刮削后刷新列表失败：', e?.message || e);
+  }
+}
+
 async function refresh(): Promise<void> {
   try {
     await dbStore.loadDatabases();
@@ -278,6 +291,10 @@ function applyTabPayloadToFilters(payload: Record<string, any>): void {
   // 演员筛选
   if (typeof payload.actorId === 'number' && payload.actorId > 0) {
     videoStore.filters.actorId = payload.actorId;
+    // 清空会叠加导致结果为空的其他筛选
+    videoStore.filters.keyword = '';
+    videoStore.filters.fav = null;
+    videoStore.filters.watched = null;
   } else if ('actorId' in payload && (payload.actorId == null || payload.actorId === 0)) {
     videoStore.filters.actorId = null;
   }
@@ -554,11 +571,35 @@ async function onBatchDelete(): Promise<void> {
   } catch (_) { /* 取消 */ }
 }
 function onChooseActor(actorId: number): void {
+  // 【修复】此前往只设 actorId，但 keyword/fav/watched 等筛选仍可能残留，
+  //         与 actorId 叠加后把该演员的影片过滤成 0 → 显示「数据库是空的」。
+  //         这里先清空会相互冲突的筛选条件，只保留 actorId。
+  videoStore.filters.keyword = '';
+  videoStore.filters.searchField = 'code';
+  videoStore.filters.fav = null;
+  videoStore.filters.watched = null;
+  videoStore.filters.favoriteOnly = false;
   videoStore.filters.actorId = actorId;
   // 打开"全部视频"Tab并筛选
   const idx = appStore.addTab('GeoVideo', `演员 #${actorId} 的作品`, { actorId });
   if (idx >= 0) void videoStore.loadList();
 }
+/**
+ * 【问题 3 收尾】详情窗口点击演员后，主进程通过 nav:actor 把
+ * { actorId, name } 推回来，这里聚焦主窗口并按该演员筛选其作品 Tab。
+ *  - 能解析到 ActorID → 复用 onChooseActor（按 actorId 精确筛选）
+ *  - 解析不到（演员库中无此名）→ 退化为按名字搜索
+ */
+function onNavActor(payload: { actorId: number | null; name: string }): void {
+  const actorId = payload?.actorId;
+  if (typeof actorId === 'number' && actorId > 0) {
+    onChooseActor(actorId);
+  } else if (payload?.name) {
+    onSearch('actor', payload.name);
+  }
+}
+// nav:actor 订阅的卸载函数（避免重复订阅 / 内存泄漏）
+let navActorUnsub: (() => void) | null = null;
 function onSelectClassify(classify: string, value: string): void {
   const idx = appStore.addTab('GeoVideo', `${classify}: ${value}`, { classify, value });
   if (idx >= 0) { videoStore.filters.page = 1; void videoStore.loadList(); }
@@ -680,6 +721,10 @@ onMounted(async () => {
           }
         });
       }
+      // 【问题 3 收尾】订阅详情窗口发起的「按演员筛选」跳转
+      if (api.window?.onNavActor && typeof api.window.onNavActor === 'function') {
+        navActorUnsub = api.window.onNavActor(onNavActor);
+      }
     } catch (_) { /* 绑定失败静默忽略 */ }
   }
 });
@@ -692,6 +737,11 @@ onBeforeUnmount(() => {
       delete subs[k];
     }
   });
+  // 清理 nav:actor 订阅（详情窗口跳转）
+  if (typeof navActorUnsub === 'function') {
+    try { navActorUnsub(); } catch {}
+    navActorUnsub = null;
+  }
 });
 </script>
 

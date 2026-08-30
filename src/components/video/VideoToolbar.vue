@@ -1,158 +1,173 @@
 <!--
   视频工具栏 VideoToolbar.vue（对齐 Window_Main:780-930 与 VieModel_VideoList 字段）
   02-主界面重构.md §B4
-  - 视图模式：4 种（网格/紧凑/列表/时间线）
-  - 排序：10 种（默认/发行日期倒序/ID/评分/热度/时长/大小/演员数/标题/随机）
-  - 编辑开关
-  - 筛选下拉（观看状态/评级/分级/时长/大小/收藏/带播放路径/有中字/发行日期）
-  - 演员切换下拉
+
+  【重构】原先 MainView 依次渲染 SearchBar + VideoToolbar 两个组件，
+  两者都带 flex-wrap:wrap，窗口稍窄就折成 4 行（下拉筛选 / 搜索框 / 搜索+高级搜索 / 各类筛选），
+  重复入口也多（"高级搜索"与"更多筛选"并存、独立的三个筛选下拉）。
+  现合并为**单行工具栏**：
+    ① 搜索（字段下拉 + 关键词，Enter 即搜，去掉冗余的"搜索"按钮）
+    ② 视图模式  ③ 排序  ④ 筛选面板（观看/收藏/评分/演员 聚合一处，带激活计数）
+    ⑤ 右侧操作（编辑 / 刷新 / 扫描新增）
+  窗口过窄时最多折成两行，不再出现四行堆叠。
 -->
 <template>
   <div class="toolbar">
-    <!-- 左：视图模式 + 筛选 -->
-    <div class="group">
-      <el-radio-group v-model="localViewMode" size="small" @change="onViewModeChange">
-        <el-tooltip content="网格视图">
-          <el-radio-button value="grid">
-            <el-icon :size="16"><Grid /></el-icon>
-          </el-radio-button>
-        </el-tooltip>
-        <el-tooltip content="紧凑网格">
-          <el-radio-button value="compact-grid">
-            <el-icon :size="16"><Menu /></el-icon>
-          </el-radio-button>
-        </el-tooltip>
-        <el-tooltip content="列表视图">
-          <el-radio-button value="list">
-            <el-icon :size="16"><Tickets /></el-icon>
-          </el-radio-button>
-        </el-tooltip>
-        <el-tooltip content="时间线">
-          <el-radio-button value="timeline">
-            <el-icon :size="16"><Clock /></el-icon>
-          </el-radio-button>
-        </el-tooltip>
-      </el-radio-group>
-
-      <el-divider direction="vertical" style="margin: 0 10px" />
-
-      <!-- 编辑开关 -->
-      <el-tooltip :content="isEdit ? '退出编辑模式' : '进入编辑模式（批量选择）'">
-        <el-button :type="isEdit ? 'primary' : 'default'" :plain="isEdit" size="small" @click="$emit('toggle-edit')">
-          <el-icon style="margin-right:4px"><EditPen /></el-icon>{{ isEdit ? '编辑中' : '编辑' }}
-        </el-button>
-      </el-tooltip>
-
-      <el-divider direction="vertical" style="margin: 0 10px" />
-
-      <!-- 排序 -->
-      <span class="lbl">排序</span>
-      <el-select v-model="localSort" size="small" class="w-140" @change="onSortChange">
-        <el-option v-for="s in sortFields" :key="s.key" :label="s.label" :value="s.key" />
+    <!-- ===== ① 搜索：字段下拉 + 关键词 ===== -->
+    <div class="search-group">
+      <el-select v-model="localField" size="small" class="field-sel" @change="doSearch">
+        <el-option v-for="f in fields" :key="f.key" :label="f.label" :value="f.key">
+          <div class="fld-opt">
+            <el-icon :size="13" style="margin-right:6px;color:var(--el-color-primary)"><component :is="f.icon" /></el-icon>
+            <span>{{ f.label }}</span>
+          </div>
+        </el-option>
       </el-select>
-      <el-button size="small" circle text :icon="localAsc ? Top : Bottom" @click="toggleAsc" :title="localAsc ? '升序' : '降序'" />
 
-      <el-divider direction="vertical" style="margin: 0 10px" />
-
-      <!-- 筛选：观看状态 -->
-      <el-dropdown trigger="click" @command="onFilterCmd('watched', $event)">
-        <el-button size="small" :type="watchedFilter != null ? 'success' : 'default'" plain>
-          <el-icon style="margin-right:4px"><View /></el-icon>
-          {{ watchedLbl }}
-        </el-button>
-        <template #dropdown>
-          <el-dropdown-menu>
-            <el-dropdown-item command="all">全部（观看）</el-dropdown-item>
-            <el-dropdown-item command="watched">已看</el-dropdown-item>
-            <el-dropdown-item command="unwatched">未看</el-dropdown-item>
-          </el-dropdown-menu>
+      <el-autocomplete
+        v-model="localKeyword"
+        class="kw-input"
+        size="small"
+        :fetch-suggestions="fetchSug"
+        :placeholder="`搜索${currentFieldLabel}…（Enter 确认）`"
+        clearable
+        :debounce="180"
+        @select="onSelectSug"
+        @keyup.enter="doSearch"
+        @clear="doSearch">
+        <template #prefix>
+          <el-icon color="var(--window-muted-fg)"><Search /></el-icon>
         </template>
-      </el-dropdown>
-
-      <!-- 筛选：收藏 -->
-      <el-dropdown trigger="click" @command="onFilterCmd('fav', $event)">
-        <el-button size="small" :type="favFilter ? 'warning' : 'default'" plain>
-          <el-icon style="margin-right:4px"><Star /></el-icon>
-          {{ favFilter ? '仅收藏' : '收藏：全部' }}
-        </el-button>
-        <template #dropdown>
-          <el-dropdown-menu>
-            <el-dropdown-item command="all">全部</el-dropdown-item>
-            <el-dropdown-item command="only">仅收藏</el-dropdown-item>
-            <el-dropdown-item command="not">仅未收藏</el-dropdown-item>
-          </el-dropdown-menu>
+        <template #default="{ item }">
+          <div class="sug-row">
+            <el-icon v-if="item.type==='hist'" :size="13" style="margin-right:6px;color:var(--el-color-info)"><Clock /></el-icon>
+            <el-icon v-else :size="13" style="margin-right:6px;color:var(--el-color-primary)"><Promotion /></el-icon>
+            <span class="text-ellipsis">{{ item.value }}</span>
+          </div>
         </template>
-      </el-dropdown>
-
-      <!-- 评分区间（5分制） -->
-      <el-dropdown trigger="click" @command="onFilterCmd('rating', $event)">
-        <el-button size="small" :type="ratingFilter != null ? 'primary' : 'default'" plain>
-          <el-icon style="margin-right:4px"><Star /></el-icon>
-          {{ ratingLbl }}
-        </el-button>
-        <template #dropdown>
-          <el-dropdown-menu>
-            <el-dropdown-item command="all">全部评分</el-dropdown-item>
-            <el-dropdown-item command="0-2">0 ~ 2</el-dropdown-item>
-            <el-dropdown-item command="2-3">2 ~ 3</el-dropdown-item>
-            <el-dropdown-item command="3-4">3 ~ 4</el-dropdown-item>
-            <el-dropdown-item command="4-5">4 ~ 5</el-dropdown-item>
-          </el-dropdown-menu>
-        </template>
-      </el-dropdown>
-
-      <!-- 更多筛选 -->
-      <el-dropdown trigger="click">
-        <el-button size="small" plain>
-          <el-icon style="margin-right:4px"><Filter /></el-icon>更多
-        </el-button>
-        <template #dropdown>
-          <el-dropdown-menu>
-            <el-dropdown-item @click="$emit('filter-cmd', 'path')"><el-icon style="margin-right:6px"><FolderOpened /></el-icon>有本地播放路径</el-dropdown-item>
-            <el-dropdown-item @click="$emit('filter-cmd', 'subtitle')"><el-icon style="margin-right:6px"><ChatDotRound /></el-icon>带中文字幕</el-dropdown-item>
-            <el-dropdown-item @click="$emit('filter-cmd', 'duration')"><el-icon style="margin-right:6px"><Timer /></el-icon>按时长筛选</el-dropdown-item>
-            <el-dropdown-item @click="$emit('filter-cmd', 'size')"><el-icon style="margin-right:6px"><Coin /></el-icon>按文件大小筛选</el-dropdown-item>
-            <el-dropdown-item divided @click="$emit('filter-cmd', 'clear')"><el-icon style="margin-right:6px"><RefreshRight /></el-icon>清空全部筛选</el-dropdown-item>
-          </el-dropdown-menu>
-        </template>
-      </el-dropdown>
-
-      <el-divider direction="vertical" style="margin: 0 10px" />
-
-      <!-- 演员切换 -->
-      <el-tooltip content="演员切换：随机浏览某演员作品">
-        <el-select
-          v-model="localActorId"
-          placeholder="演员切换"
-          size="small"
-          filterable
-          clearable
-          class="w-180"
-          @change="(v: any) => $emit('actor-change', v as number | null)">
-          <el-option v-for="a in actorList" :key="a.id" :label="`${a.name}  ${a.count ? '('+a.count+')' : ''}`" :value="a.id" />
-        </el-select>
-      </el-tooltip>
+      </el-autocomplete>
     </div>
 
-    <!-- 右：批量操作（编辑态可用） -->
-    <div class="group">
-      <template v-if="isEdit">
-        <el-button size="small" type="primary" plain @click="$emit('batch-fav')"><el-icon style="margin-right:4px"><Star /></el-icon>批量收藏</el-button>
-        <el-button size="small" type="warning" plain @click="$emit('batch-tag')"><el-icon style="margin-right:4px"><PriceTag /></el-icon>批量打标</el-button>
-        <el-button size="small" type="danger" plain @click="$emit('batch-delete')"><el-icon style="margin-right:4px"><Delete /></el-icon>批量删除</el-button>
+    <!-- ===== ② 视图模式 ===== -->
+    <el-radio-group v-model="localViewMode" size="small" class="view-modes" @change="onViewModeChange">
+      <el-tooltip content="网格视图"  ><el-radio-button value="grid">        <el-icon :size="15"><Grid /></el-icon>    </el-radio-button></el-tooltip>
+      <el-tooltip content="紧凑网格"  ><el-radio-button value="compact-grid"><el-icon :size="15"><Menu /></el-icon>    </el-radio-button></el-tooltip>
+      <el-tooltip content="列表视图"  ><el-radio-button value="list">        <el-icon :size="15"><Tickets /></el-icon> </el-radio-button></el-tooltip>
+      <el-tooltip content="时间线"    ><el-radio-button value="timeline">    <el-icon :size="15"><Clock /></el-icon>   </el-radio-button></el-tooltip>
+    </el-radio-group>
+
+    <!-- ===== ③ 排序 ===== -->
+    <el-select v-model="localSort" size="small" class="sort-sel" @change="onSortChange">
+      <el-option v-for="s in sortFields" :key="s.key" :label="s.label" :value="s.key" />
+    </el-select>
+    <el-tooltip :content="localAsc ? '当前升序，点击切降序' : '当前降序，点击切升序'">
+      <el-button size="small" circle text :icon="localAsc ? Top : Bottom" @click="toggleAsc" />
+    </el-tooltip>
+
+    <!-- ===== ④ 筛选（聚合） ===== -->
+    <el-dropdown trigger="click" :hide-on-click="false" placement="bottom-start">
+      <el-button size="small" plain :type="activeFilterCount ? 'primary' : 'default'">
+        <el-icon style="margin-right:4px"><Filter /></el-icon>
+        筛选<template v-if="activeFilterCount"> · {{ activeFilterCount }}</template>
+      </el-button>
+      <template #dropdown>
+        <div class="filter-panel" @click.stop>
+          <div class="fp-row">
+            <span class="fp-lbl">观看</span>
+            <el-radio-group v-model="watchedVal" size="small" @change="emitFilter('watched', $event)">
+              <el-radio-button value="all">全部</el-radio-button>
+              <el-radio-button value="watched">已看</el-radio-button>
+              <el-radio-button value="unwatched">未看</el-radio-button>
+            </el-radio-group>
+          </div>
+
+          <div class="fp-row">
+            <span class="fp-lbl">收藏</span>
+            <el-radio-group v-model="favVal" size="small" @change="emitFilter('fav', $event)">
+              <el-radio-button value="all">全部</el-radio-button>
+              <el-radio-button value="only">仅收藏</el-radio-button>
+              <el-radio-button value="not">未收藏</el-radio-button>
+            </el-radio-group>
+          </div>
+
+          <div class="fp-row">
+            <span class="fp-lbl">评分</span>
+            <el-select v-model="ratingVal" size="small" class="fp-sel" @change="emitFilter('rating', $event)">
+              <el-option label="全部评分" value="all" />
+              <el-option label="0 ~ 2" value="0-2" />
+              <el-option label="2 ~ 3" value="2-3" />
+              <el-option label="3 ~ 4" value="3-4" />
+              <el-option label="4 ~ 5" value="4-5" />
+            </el-select>
+          </div>
+
+          <div class="fp-row">
+            <span class="fp-lbl">演员</span>
+            <el-select
+              v-model="localActorId"
+              size="small"
+              class="fp-sel"
+              filterable
+              clearable
+              placeholder="全部演员"
+              @change="(v: any) => $emit('actor-change', (v ?? null) as number | null)">
+              <el-option v-for="a in actorList" :key="a.id"
+                :label="a.count ? `${a.name} (${a.count})` : a.name" :value="a.id" />
+            </el-select>
+          </div>
+
+          <div class="fp-foot">
+            <el-button link size="small" @click="$emit('advanced')">
+              <el-icon style="margin-right:4px"><Search /></el-icon>高级搜索
+            </el-button>
+            <el-button link size="small" type="danger" @click="clearFilters">
+              <el-icon style="margin-right:4px"><RefreshRight /></el-icon>清空筛选
+            </el-button>
+          </div>
+        </div>
       </template>
-      <template v-else>
-        <el-button size="small" plain @click="$emit('refresh')"><el-icon style="margin-right:4px"><RefreshRight /></el-icon>刷新</el-button>
-        <el-button size="small" type="primary" plain @click="$emit('scan-new')"><el-icon style="margin-right:4px"><Upload /></el-icon>扫描新增</el-button>
-      </template>
-    </div>
+    </el-dropdown>
+
+    <div class="spacer" />
+
+    <!-- ===== ⑤ 右侧操作 ===== -->
+    <template v-if="isEdit">
+      <el-button size="small" type="primary" plain @click="$emit('batch-fav')">
+        <el-icon style="margin-right:4px"><Star /></el-icon>批量收藏
+      </el-button>
+      <el-button size="small" type="warning" plain @click="$emit('batch-tag')">
+        <el-icon style="margin-right:4px"><PriceTag /></el-icon>打标
+      </el-button>
+      <el-button size="small" type="danger"  plain @click="$emit('batch-delete')">
+        <el-icon style="margin-right:4px"><Delete /></el-icon>删除
+      </el-button>
+    </template>
+
+    <el-tooltip :content="isEdit ? '退出编辑模式' : '进入编辑模式（批量选择）'">
+      <el-button :type="isEdit ? 'primary' : 'default'" :plain="isEdit" size="small" @click="$emit('toggle-edit')">
+        <el-icon style="margin-right:4px"><EditPen /></el-icon>{{ isEdit ? '编辑中' : '编辑' }}
+      </el-button>
+    </el-tooltip>
+
+    <el-tooltip content="刷新列表">
+      <el-button size="small" circle plain @click="$emit('refresh')">
+        <el-icon :size="15"><RefreshRight /></el-icon>
+      </el-button>
+    </el-tooltip>
+
+    <el-button size="small" type="primary" plain @click="$emit('scan-new')">
+      <el-icon style="margin-right:4px"><Upload /></el-icon>扫描新增
+    </el-button>
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
-import { Grid, Menu, Tickets, Clock, EditPen, Top, Bottom, View, Star, Filter, FolderOpened, ChatDotRound, Timer, Coin, RefreshRight, PriceTag, Delete, Upload } from '@element-plus/icons-vue';
-import type { SortField, VideoViewMode } from '@/types';
+import {
+  Grid, Menu, Tickets, Clock, EditPen, Top, Bottom, Filter, Star,
+  RefreshRight, PriceTag, Delete, Upload, Search, Promotion,
+} from '@element-plus/icons-vue';
+import type { SortField, VideoViewMode, SearchField } from '@/types';
 
 const props = withDefaults(defineProps<{
   viewMode?: VideoViewMode;
@@ -165,6 +180,12 @@ const props = withDefaults(defineProps<{
   actorList?: Array<{ id: number; name: string; count?: number }>;
   actorId?: number | null;
   sortFields?: SortField[];
+  /* ---- 搜索（由原独立 SearchBar 合并而来）---- */
+  keyword?: string;
+  searchField?: string;
+  history?: string[];
+  suggestions?: Array<{ value: string; field?: string; type?: 'hist' | 'suggest' }>;
+  fields?: SearchField[];
 }>(), {
   viewMode: 'grid',
   sort: 'default',
@@ -174,6 +195,8 @@ const props = withDefaults(defineProps<{
   favFilter: null,
   ratingFilter: null,
   actorId: null,
+  keyword: '',
+  searchField: 'code',
   sortFields: () => ([
     { key: 'default',     label: '默认排序' },
     { key: 'release',     label: '发行日期' },
@@ -186,12 +209,25 @@ const props = withDefaults(defineProps<{
     { key: 'title',       label: '标题（拼音）' },
     { key: 'random',      label: '随机排序' },
   ]) as SortField[],
+  fields: () => ([
+    { key: 'code',      label: '番号 / VID', hint: '例如 SSNI-001', icon: 'CreditCard' },
+    { key: 'title',     label: '标题',       hint: '中日英匹配',   icon: 'Document' },
+    { key: 'actor',     label: '演员',       hint: '支持模糊名',   icon: 'User' },
+    { key: 'director',  label: '导演',       hint: '导演名',       icon: 'EditPen' },
+    { key: 'studio',    label: '制作组',     hint: '制作公司',     icon: 'OfficeBuilding' },
+    { key: 'publisher', label: '发行商',     hint: '发行公司',     icon: 'Briefcase' },
+    { key: 'label',     label: '标签',       hint: '自定义标签',   icon: 'CollectionTag' },
+    { key: 'series',    label: '系列',       hint: '所属系列',     icon: 'Link' },
+    { key: 'plot',      label: '剧情简介',   hint: '全文搜索',     icon: 'Reading' },
+  ]) as SearchField[],
 });
 
 const emit = defineEmits<{
   'update:viewMode': [v: VideoViewMode];
   'update:sort': [v: string];
   'update:asc':  [v: boolean];
+  'update:keyword': [v: string];
+  'update:searchField': [v: string];
   'toggle-edit': [];
   'sort-change': [key: string, asc: boolean];
   'filter-change': [key: string, value: string | null];
@@ -202,50 +238,155 @@ const emit = defineEmits<{
   'batch-fav': [];
   'batch-tag': [];
   'batch-delete': [];
+  'search': [field: string, kw: string];
+  'advanced': [];
 }>();
 
+/* ---------- 本地状态（回写 props） ---------- */
 const localViewMode = ref<VideoViewMode>(props.viewMode);
-const localSort = ref(props.sort);
-const localAsc = ref(props.asc);
-const watchedFilter = computed(() => props.watchedFilter);
-const favFilter = computed(() => props.favFilter);
-const ratingFilter = computed(() => props.ratingFilter);
-const localActorId = ref<number | null>(props.actorId);
+const localSort     = ref(props.sort);
+const localAsc      = ref(props.asc);
+const localActorId  = ref<number | null>(props.actorId);
+const localKeyword  = ref(props.keyword);
+const localField    = ref(props.searchField);
 
-watch(() => props.viewMode, v => localViewMode.value = v);
-watch(() => props.sort,     v => localSort.value = v);
-watch(() => props.asc,      v => localAsc.value = v);
-watch(() => props.actorId,  v => localActorId.value = v);
+const watchedVal = ref(props.watchedFilter ?? 'all');
+const favVal     = ref(props.favFilter ?? 'all');
+const ratingVal  = ref(props.ratingFilter ?? 'all');
 
+watch(() => props.viewMode,   v => localViewMode.value = v);
+watch(() => props.sort,       v => localSort.value = v);
+watch(() => props.asc,        v => localAsc.value = v);
+watch(() => props.actorId,    v => localActorId.value = v);
+watch(() => props.keyword,    v => localKeyword.value = v);
+watch(() => props.searchField,v => localField.value = v);
+watch(() => props.watchedFilter, v => watchedVal.value = v ?? 'all');
+watch(() => props.favFilter,     v => favVal.value = v ?? 'all');
+watch(() => props.ratingFilter,  v => ratingVal.value = v ?? 'all');
+
+/* ---------- 视图 / 排序 ---------- */
 function onViewModeChange(v: any): void {
   localViewMode.value = v;
   emit('update:viewMode', v as VideoViewMode);
 }
+function toggleAsc(): void {
+  localAsc.value = !localAsc.value;
+  emit('update:asc', localAsc.value);
+  emit('sort-change', localSort.value, localAsc.value);
+}
+function onSortChange(v: string): void {
+  emit('update:sort', v);
+  emit('sort-change', v, localAsc.value);
+}
 
-const watchedLbl = computed(() => ({ all: '全部（观看）', watched: '仅已看', unwatched: '仅未看' } as const)[watchedFilter.value || 'all']);
-const ratingLbl = computed(() => !ratingFilter.value || ratingFilter.value === 'all' ? '评分：全部' : `评分 ${ratingFilter.value}`);
+/* ---------- 筛选 ---------- */
+const activeFilterCount = computed(() => {
+  let n = 0;
+  if (watchedVal.value && watchedVal.value !== 'all') n++;
+  if (favVal.value && favVal.value !== 'all') n++;
+  if (ratingVal.value && ratingVal.value !== 'all') n++;
+  if (localActorId.value != null) n++;
+  return n;
+});
 
-function toggleAsc(): void { localAsc.value = !localAsc.value; emit('update:asc', localAsc.value); emit('sort-change', localSort.value, localAsc.value); }
-function onSortChange(v: string): void { emit('update:sort', v); emit('sort-change', v, localAsc.value); }
+function emitFilter(key: string, val: string | null): void {
+  emit('filter-change', key, val === 'all' ? null : val);
+}
 
-function onFilterCmd(key: string, val: string): void {
-  const mapped = val === 'all' ? null : val;
-  emit('filter-change', key, mapped);
+function clearFilters(): void {
+  watchedVal.value = 'all';
+  favVal.value = 'all';
+  ratingVal.value = 'all';
+  localActorId.value = null;
+  emit('filter-cmd', 'clear');
+}
+
+/* ---------- 搜索 ---------- */
+const currentFieldLabel = computed(
+  () => props.fields?.find(f => f.key === localField.value)?.label ?? '关键词'
+);
+function doSearch(): void {
+  emit('update:keyword', localKeyword.value);
+  emit('update:searchField', localField.value);
+  emit('search', localField.value, (localKeyword.value || '').trim());
+}
+function onSelectSug(item: any): void {
+  localKeyword.value = item.value;
+  doSearch();
+}
+function fetchSug(q: string, cb: (items: any[]) => void): void {
+  const k = q.trim().toLowerCase();
+  const arr: any[] = [];
+  for (const h of props.history || []) {
+    if (arr.length >= 5) break;
+    if (!k || h.toLowerCase().includes(k)) arr.push({ value: h, type: 'hist' as const });
+  }
+  for (const s of props.suggestions || []) {
+    if (arr.length >= 10) break;
+    if (!k || s.value.toLowerCase().includes(k)) arr.push({ ...s, type: s.type || 'suggest' });
+  }
+  cb(arr);
 }
 </script>
 
 <style scoped>
 .toolbar {
-  display: flex; align-items: center; justify-content: space-between;
+  display: flex;
+  align-items: center;
+  gap: 8px;
   padding: 8px 12px;
   background: var(--toolbar-bg);
   border-bottom: 1px solid var(--divider-color);
+  min-height: 46px;
+  /* 允许在最窄窗口下折行，但元素更紧凑后通常只占一行 */
   flex-wrap: wrap;
-  gap: 8px;
-  min-height: 48px;
 }
-.group { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.lbl { font-size: 12px; color: var(--window-muted-fg); }
-.w-140 { width: 140px; }
-.w-180 { width: 180px; }
+
+/* ① 搜索：占据弹性宽度，把右侧按钮推到末尾 */
+.search-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 260px;
+  min-width: 220px;
+  max-width: 420px;
+}
+.field-sel { width: 116px; flex-shrink: 0; }
+.kw-input  { flex: 1; min-width: 120px; }
+
+/* ②③④ 固定宽度，不参与伸缩，避免挤压换行 */
+.view-modes { flex-shrink: 0; }
+.sort-sel   { width: 116px; flex-shrink: 0; }
+
+.spacer { flex: 1 1 auto; min-width: 0; }
+
+.fld-opt { display: flex; align-items: center; width: 100%; }
+.sug-row { display: flex; align-items: center; font-size: 13px; padding: 2px 0; }
+
+/* 筛选面板 */
+.filter-panel {
+  padding: 10px 12px 8px;
+  min-width: 280px;
+}
+.fp-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.fp-lbl {
+  width: 34px;
+  flex-shrink: 0;
+  font-size: 12px;
+  color: var(--window-muted-fg);
+}
+.fp-sel { flex: 1; min-width: 0; }
+.fp-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 4px;
+  padding-top: 8px;
+  border-top: 1px solid var(--divider-color);
+}
 </style>

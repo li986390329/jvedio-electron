@@ -511,18 +511,18 @@ html.dark .startup-root {
 }
 
 .startup-window {
-  /* 居中且自适应：max 100% 填满 startup-root 减去标题栏的剩余区域 */
-  width: min(100%, 880px);
-  height: min(100%, 560px);
-  max-height: 100%;
-  margin: auto;
+  /* 【修复】此前是「居中卡片 + margin:auto + 圆角阴影」，
+     窗口(1000×720)比卡片(880×560)大，四周就白空出一圈，看起来像内容没铺满窗口。
+     无边框自绘窗口下，启动页内容应当直接铺满标题栏以下的全部区域。 */
+  width: 100%;
+  height: 100%;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
   background: var(--window-bg);
-  border-radius: 14px;
   display: grid;
   grid-template-columns: 240px 1fr;
   overflow: hidden;
-  box-shadow: 0 18px 60px rgba(0,0,0,0.15);
-  border: 1px solid var(--divider-color);
 }
 
 /* ===== 左侧 ===== */

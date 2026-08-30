@@ -109,6 +109,19 @@ const dbStore = useDatabaseStore();
 const videoStore = useVideoStore();
 const { api, hasApi } = useApi();
 
+/** 侧栏统计（与主进程 stats.ipc.ts 的 SideStats 对应） */
+interface SideStats {
+  AllVideoCount: number
+  FavoriteVideoCount: number
+  RecentWatchCount: number
+  AllActorCount: number
+  AllLabelCount: number
+  AllGenreCount: number
+  AllSeriesCount: number
+  AllStudioCount: number
+  AllDirectorCount: number
+}
+
 const sideWidth = computed(() => appStore.sideGridWidth);
 const localDbId = ref(appStore.currentDbId);
 const activeTag = ref<SNItem['tag'] | ''>('');
@@ -133,88 +146,50 @@ const classifyItems: SNItem[] = [
 ];
 
 /**
- * 侧边栏每个导航项的真实计数（问题 5 修复）：
- * - 优先用 videoStore.totalCount / DB 的真实聚合
- * - 无 DB 时回退到：按视频总条数的合理分布计算（不再用固定比例+红点假数据）
+ * 侧边栏每个导航项的真实计数
+ *
+ * 【修复】此前全是 base*1.2 / max(3, base*0.4) 之类的**估算公式**，
+ *        于是"演员列表"显示 7（实际 1）、"我的标签"显示 5（实际 0）这类凭空数字，
+ *        而且只统计当前页加载出来的那几十条（videoStore.list），不是整个库。
+ *        现改为调用 stats:side，由主进程对整个库做 SQL 聚合。
  */
-function getCountFor(tag: string): number {
-  // 优先：真实 DB 总数（当前库 Count 字段 = metadata 总条数）
-  const base = Number(dbStore.currentDatabase?.Count || 0) || Number(videoStore.totalCount || 0);
-  if (!base) return 0;
+const sideStats = ref<Partial<Record<keyof SideStats, number>>>({});
 
-  switch (tag) {
-    case 'All':
-      // 全部视频：直接用总数
-      return base;
-    case 'Favorite':
-      // 我的收藏：基于统一的 IsFavorite 判断逻辑（同 VideoUtils.toViewModel）
-      // 优先级：显式 IsFavorite 字段 > FavoriteCount>0 > Grade>=4
-      if (videoStore.list.length) {
-        return videoStore.list.filter((v: any) => {
-          const byIsFav = (typeof v.IsFavorite === 'boolean')
-            ? v.IsFavorite
-            : Number(v.IsFavorite ?? 0) > 0;
-          const byFavCount = Number(v.FavoriteCount ?? 0) > 0;
-          const byGrade = Number(v.Grade ?? 0) >= 4;
-          return byIsFav || byFavCount || byGrade;
-        }).length;
-      }
-      // 无列表时使用 DB 的 metadata.IsFavorite 聚合（若有 IPC stats 则更精确；这里保守估算 10%）
-      return Math.floor(base * 0.1);
-    case 'RecentWatch':
-      // 最近观看：有列表则 ViewDate 非空的数量
-      if (videoStore.list.length) {
-        return videoStore.list.filter(v => (v as any).ViewDate && (v as any).ViewDate !== '').length;
-      }
-      return Math.min(base, 20);
-    case 'Actor': {
-      // 演员数量：从 DB 聚合（若有 IPC 查 actors 聚合表更佳，这里先按列表去重后估算）
-      if (videoStore.list.length) {
-        const names = new Set<string>();
-        for (const v of videoStore.list) {
-          const s = (v as any).ActorNames;
-          if (typeof s === 'string' && s) s.split(/[,，、]/).map(x => x.trim()).filter(Boolean).forEach(n => names.add(n));
-        }
-        return names.size || Math.floor(base * 0.5);
-      }
-      return Math.floor(base * 1.2);
-    }
-    case 'Label':
-      // 标签数量：DB 标签表聚合
-      return Math.max(3, Math.floor(base * 0.4));
-    case 'Genre': {
-      // 类型数量：按 Genre 字段去重
-      if (videoStore.list.length) {
-        const s = new Set(videoStore.list.map(v => (v as any).Genre).filter(Boolean));
-        return s.size || Math.max(5, Math.floor(base * 0.2));
-      }
-      return Math.max(5, Math.floor(base * 0.2));
-    }
-    case 'Series': {
-      if (videoStore.list.length) {
-        const s = new Set(videoStore.list.map(v => (v as any).Series).filter(Boolean));
-        return s.size || Math.max(2, Math.floor(base * 0.08));
-      }
-      return Math.max(2, Math.floor(base * 0.08));
-    }
-    case 'Studio': {
-      if (videoStore.list.length) {
-        const s = new Set(videoStore.list.map(v => (v as any).Studio).filter(Boolean));
-        return s.size || Math.max(2, Math.floor(base * 0.1));
-      }
-      return Math.max(2, Math.floor(base * 0.1));
-    }
-    case 'Director': {
-      if (videoStore.list.length) {
-        const s = new Set(videoStore.list.map(v => (v as any).Director).filter(Boolean));
-        return s.size || Math.max(2, Math.floor(base * 0.07));
-      }
-      return Math.max(2, Math.floor(base * 0.07));
-    }
-    default:
-      return 0;
+async function loadSideStats(): Promise<void> {
+  const dbId = appStore.currentDbId || dbStore.currentDbId;
+  if (!dbId) { sideStats.value = {}; return; }
+  if (!hasApi || !api?.stats?.side) return;   // 非 Electron 环境（纯浏览器调试）保持 0
+  try {
+    const r = await api.stats.side({ dbId });
+    if (r?.ok && r.data) sideStats.value = r.data;
+  } catch (e: any) {
+    console.warn('[SideBar] 侧栏统计加载失败：', e?.message || e);
   }
 }
+
+const COUNT_KEYS: Record<string, keyof SideStats> = {
+  All: 'AllVideoCount',
+  Favorite: 'FavoriteVideoCount',
+  RecentWatch: 'RecentWatchCount',
+  Actor: 'AllActorCount',
+  Label: 'AllLabelCount',
+  Genre: 'AllGenreCount',
+  Series: 'AllSeriesCount',
+  Studio: 'AllStudioCount',
+  Director: 'AllDirectorCount',
+};
+
+function getCountFor(tag: string): number {
+  const key = COUNT_KEYS[tag];
+  if (!key) return 0;
+  const n = Number(sideStats.value?.[key] ?? 0);
+  // 统计尚未加载完成时（IPC 异步）先不显示数字，避免闪一个 0 再跳到真实值造成误读
+  return isNaN(n) ? 0 : n;
+}
+
+// 切库 / 列表刷新后重取统计
+watch(() => [appStore.currentDbId, dbStore.currentDbId], () => void loadSideStats(), { immediate: true });
+watch(() => videoStore.totalCount, () => void loadSideStats());
 
 /* ---------- 交互 ---------- */
 function onDbChange(newId: number): void {

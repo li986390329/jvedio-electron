@@ -309,6 +309,25 @@ export const CONFIG_DEFAULTS: AllConfigKeys = {
 
 export type ConfigKeyName = keyof AllConfigKeys
 
+/**
+ * 切分点路径键：配置名本身可能含点（'WindowConfig.Settings'），
+ * 因此按「最长已知配置名」匹配，而不是简单地按第一个点切。
+ * 例：'WindowConfig.Settings.PicPathMode' → { name:'WindowConfig.Settings', path:['PicPathMode'] }
+ *     'ScanConfig.MinFileSize'            → { name:'ScanConfig',           path:['MinFileSize'] }
+ */
+function splitConfigKey(key: string): { name: string; path: string[] } {
+  let best = ''
+  for (const n of Object.keys(CONFIG_DEFAULTS)) {
+    if ((key === n || key.startsWith(n + '.')) && n.length > best.length) best = n
+  }
+  if (best) {
+    const rest = key.slice(best.length)
+    return { name: best, path: rest ? rest.slice(1).split('.') : [] }
+  }
+  const parts = key.split('.')
+  return { name: parts[0], path: parts.slice(1) }
+}
+
 export class ConfigService {
   private static repo: AppConfigRepo | null = null
   private static cache: Partial<AllConfigKeys> = {}
@@ -358,12 +377,17 @@ export class ConfigService {
 
   /**
    * 读取单个键（支持点路径如 'ScanConfig.MinFileSize'）
+   *
+   * 【修复】配置名本身就可能含点（'WindowConfig.Settings'、'WindowConfig.Main' …），
+   * 此前一律按「第一个点」切分，于是 read('WindowConfig') 恒为 undefined，
+   * 导致 'WindowConfig.Settings.PicPathMode' 之类永远只能拿到调用方传入的默认值，
+   * 用户的设置（图片路径模式、保存 NFO、忽略证书、标题为空时下载…）形同虚设。
+   * 改为按「最长已知配置名」切分。
    */
   static get<T = any>(key: string, def?: T): T {
-    const parts = key.split('.')
-    if (parts.length >= 2) {
-      const [cfgName, ...rest] = parts
-      const cfg = this.read(cfgName as ConfigKeyName)
+    const { name, path: rest } = splitConfigKey(key)
+    if (rest.length) {
+      const cfg = this.read(name as ConfigKeyName) as any
       let result: any = cfg
       for (const p of rest) {
         if (result === undefined || result === null) break
@@ -372,26 +396,25 @@ export class ConfigService {
       return (result === undefined || result === null ? def : result) as T
     }
     // 整体配置
-    const all = this.read(key as ConfigKeyName)
+    const all = this.read(name as ConfigKeyName)
     return (all ?? def) as unknown as T
   }
 
   /** 设置单个键 */
   static set(key: string, value: any): void {
-    const parts = key.split('.')
-    if (parts.length >= 2) {
-      const [cfgName, ...rest] = parts
-      const cfg = this.read(cfgName as ConfigKeyName) as any
+    const { name, path: rest } = splitConfigKey(key)
+    if (rest.length) {
+      const cfg = this.read(name as ConfigKeyName) as any
       let target = cfg
       for (let i = 0; i < rest.length - 1; i++) {
         if (!target[rest[i]]) target[rest[i]] = {}
         target = target[rest[i]]
       }
       target[rest[rest.length - 1]] = value
-      this.save(cfgName as ConfigKeyName, cfg)
+      this.save(name as ConfigKeyName, cfg)
       return
     }
-    this.save(key as ConfigKeyName, value)
+    this.save(name as ConfigKeyName, value)
   }
 
   /**

@@ -16,7 +16,6 @@ export interface LogEntry {
 export class LogService {
   private static initialized = false
   private static instance: LogService | null = null
-  private static stdoutHooked = false
 
   private constructor() {
     this.ensureInitialized()
@@ -44,73 +43,23 @@ export class LogService {
       const consoleLevel = this.isDebugBuild() ? 'debug' : 'info'
       log.transports.file.level = fileLevel
       log.transports.console.level = consoleLevel
-      try { (log.transports.console as any).eol = '\n' } catch {}
+      // 【修复】重复日志：electron-log 的 console transport 本身就会写终端，
+      // 此前额外挂了 hooks + 包装 log.info/warn/error，导致每条日志被打印 3~8 次。
+      // hooks 在 electron-log v5 中是「每个 transport 各执行一次」（core/Logger.js:166-187），
+      // 因此这里统一交由 console transport 输出，不再叠加任何自定义 stdout 管道。
       try {
-        (log.transports.console as any).format =
-          '[{y}-{m}-{d} {h}:{i}:{s}.{ms}] [{level}] {text}'
+        const consoleTransport: any = log.transports.console
+        if (consoleTransport) {
+          if (typeof consoleTransport.level === 'boolean') consoleTransport.level = consoleLevel
+          consoleTransport.eol = '\n'
+          consoleTransport.format = '[{y}-{m}-{d} {h}:{i}:{s}.{ms}] [{level}] {text}'
+        }
       } catch {}
       log.transports.file.maxSize = 10 * 1024 * 1024 // 10MB 单文件
-
-      // 兜底管道：捕获 log 事件，同步写 process.stdout/stderr，确保终端一定能看到
-      this.hookStdoutFallback()
 
       LogService.initialized = true
     } catch (e) {
       console.error('LogService init failed:', e)
-    }
-  }
-
-  /**
-   * 在 electron-log 的 hook 或原始方法上挂一层，确保每次 log 都同步写 stdout/stderr
-   * 避免某些 electron-log 版本或 transports 配置下，console 被吞
-   */
-  private hookStdoutFallback(): void {
-    if (LogService.stdoutHooked) return
-    LogService.stdoutHooked = true
-    try {
-      const L: any = log
-      // 方案一：通过 hooks 数组（electron-log 5.x 风格）
-      if (Array.isArray(L.hooks)) {
-        L.hooks.push((message: any) => {
-          try {
-            const line = this.formatForStdout(message)
-            const stream = message?.level === 'error' ? process.stderr : process.stdout
-            stream.write(line + '\n')
-          } catch {}
-          return message
-        })
-      }
-      // 方案二：直接包装原 info/warn/error 方法，确保不丢
-      const wrap = (lvl: 'debug' | 'info' | 'warn' | 'error', orig: any) => {
-        return function(this: any, ...args: any[]) {
-          try {
-            const line = `[${new Date().toISOString().slice(0,19)}] [${lvl.toUpperCase()}] ${
-              args.map(x => typeof x === 'object' ? JSON.stringify(x) : String(x)).join(' ')
-            }`
-            const stream = lvl === 'error' ? process.stderr : process.stdout
-            stream.write(line + '\n')
-          } catch {}
-          return orig.apply(this, args)
-        }
-      }
-      if (typeof (L as any).info === 'function') (L as any).info  = wrap('info',  (L as any).info)
-      if (typeof (L as any).warn === 'function') (L as any).warn  = wrap('warn',  (L as any).warn)
-      if (typeof (L as any).error=== 'function') (L as any).error = wrap('error', (L as any).error)
-      if (typeof (L as any).debug=== 'function') (L as any).debug = wrap('debug', (L as any).debug)
-    } catch {}
-  }
-
-  private formatForStdout(message: any): string {
-    try {
-      const ts = new Date().toISOString().replace('T', ' ').slice(0, 19)
-      const lvl = (message?.level || 'LOG').toUpperCase()
-      const data = Array.isArray(message?.data) ? message.data : []
-      const text = data.map((x: any) =>
-        typeof x === 'object' ? JSON.stringify(x) : String(x)
-      ).join(' ')
-      return `[${ts}] [${lvl}] ${text}`
-    } catch {
-      return String(message)
     }
   }
 

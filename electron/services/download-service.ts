@@ -4,7 +4,7 @@ import * as path from 'path'
 import * as fs from 'fs'
 import { app } from 'electron'
 import { downloadManager } from './task/download-manager'
-import { HttpClient } from '../utils/http-client'
+import { HttpClient, type HttpClientOptions } from '../utils/http-client'
 import { resolveImagePath, IMAGE_TYPE_DIRS } from '../utils/path-resolver'
 import { ImageType, PathType } from '../types/enums'
 
@@ -20,6 +20,8 @@ export interface DownloadImageOptions {
   timeout?: number
   skipExist?: boolean
   pathType?: PathType
+  proxy?: HttpClientOptions['proxy']
+  onError?: (msg: string) => void
 }
 
 export interface BatchDownloadResult {
@@ -65,13 +67,18 @@ function resolveSavePath(opts: Required<Pick<DownloadImageOptions, 'imageType'>>
     return path.join(base, sub, nameNoExt + ext.toLowerCase())
   }
 
-  // 预览图：如果指定了 fileName（如 preview-01），用指定名称
-  if ((opts.imageType === ImageType.Preview || opts.imageType === ImageType.ScreenShot) && opts.fileName) {
+  // 预览图 / 截图：按 VID 分子目录（对应 C# video.GetExtraImage() = ExtraPic/{VID}/）
+  // 【修复】此前直接落 ExtraPic/{fileName}，所有影片的预览图会互相覆盖
+  if (opts.imageType === ImageType.Preview || opts.imageType === ImageType.ScreenShot) {
     const base = picDir()
     const sub = IMAGE_TYPE_DIRS[opts.imageType]
-    const ext = path.extname(opts.fileName) || '.jpg'
-    const nameNoExt = path.basename(opts.fileName, ext)
-    return path.join(base, sub, nameNoExt + ext.toLowerCase())
+    const ext = opts.fileName ? (path.extname(opts.fileName) || '.jpg') : '.jpg'
+    const nameNoExt = opts.fileName
+      ? path.basename(opts.fileName, path.extname(opts.fileName))
+      : (opts.vid || opts.hash || 'unnamed')
+    const group = opts.vid || opts.hash || ''
+    const dir = group ? path.join(base, sub, group) : path.join(base, sub)
+    return path.join(dir, nameNoExt + ext.toLowerCase())
   }
 
   return resolveImagePath({
@@ -121,9 +128,11 @@ export class DownloadService {
       return await HttpClient.downloadImage(opts.url, savePath, {
         timeout: opts.timeout ?? 30,
         headers: opts.headers,
+        proxy: opts.proxy,
         retries: 2
       })
-    } catch {
+    } catch (e: any) {
+      opts.onError?.(e?.message || String(e))
       return false
     }
   }

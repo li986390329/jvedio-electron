@@ -22,7 +22,10 @@ export const VideoUtils = {
       (v?.GenreList as any) ||
       (v?.Genre ? String(v.Genre).split(/[,，、;；\/\s]+/).filter(Boolean) : []) ||
       [];
-    const labels: string[] = (v?.LabelList as any) || [];
+    const labels: string[] =
+      (v?.LabelList as any) ||
+      (v?.Label ? String(v.Label).split(/[,，、;；\/\s]+/).filter(Boolean) : []) ||
+      [];
     const tags: number[] =
       v?.TagIDs
         ? String(v.TagIDs)
@@ -63,8 +66,9 @@ export const VideoUtils = {
       Series: v?.Series || '',
       LabelList: labels,
       // 评分统一用 5 分制：10 分制数据除以 2，夹到 0~5
+      // 刮削评分(Rating 0~10)为 0/空时回退用户评分(Grade 0~5)，保证展示与数据源一致
       Rating: (() => {
-        const raw = Number(v?.Rating ?? v?.Grade ?? 0);
+        const raw = Number(v?.Rating) || Number(v?.Grade) || 0;
         if (isNaN(raw)) return 0;
         const scaled = raw > 5 ? raw / 2 : raw;
         return clamp(scaled, 0, 5);

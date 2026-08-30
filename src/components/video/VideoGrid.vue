@@ -40,7 +40,8 @@
         @open-detail="$emit('open-detail', $event)"
         @play="$emit('play', $event)"
         @favorite="(vid:number, isFav:boolean) => $emit('favorite', vid, isFav)"
-        @toggle-edit="onToggleEdit" />
+        @toggle-edit="onToggleEdit"
+        @scraped="(id:number) => $emit('scraped', id)" />
 
       <!-- 列表视图 -->
       <div v-if="viewMode==='list'" class="list-table">
@@ -151,6 +152,8 @@ const emit = defineEmits<{
   favorite: [vid: number, isFav: boolean];
   'toggle-edit': [id: number, checked: boolean];
   'edit-action': [action: string];
+  /** 某条刮削完成并已写库 */
+  scraped: [dataId: number];
 }>();
 
 /* ---------- 多选 ---------- */
@@ -227,11 +230,15 @@ function formatDate(d?: number | string): string {
 .grid-inner.view-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  /* 关键修复：auto 轨道在容器高度不足时会停在 min-content，导致卡片被压缩成"长条"；
+     显式用 max-content 让行高按卡片完整内容（封面+信息区）撑开，溢出交给滚动 */
+  grid-auto-rows: max-content;
   gap: 14px 10px;
 }
 .grid-inner.compact {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  grid-auto-rows: max-content;
   gap: 10px 8px;
 }
 

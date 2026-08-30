@@ -4,6 +4,7 @@ import { registerVideoIpc } from './video.ipc';
 import { registerVideoOpsIpc } from './video-ops.ipc';
 import { registerScanIpc } from './scan.ipc';
 import { registerCrawlerIpc } from './crawler.ipc';
+import { registerScrapeIpc } from './scrape.ipc';
 import { registerSettingsIpc } from './settings.ipc';
 import { registerFfmpegIpc } from './ffmpeg.ipc';
 import { registerTaskIpc } from './task.ipc';
@@ -12,6 +13,7 @@ import { registerRenameIpc } from './rename.ipc';
 import { registerMagnetIpc } from './magnet.ipc';
 import { registerDownloadIpc } from './download.ipc';
 import { registerDialogIpc } from './dialog.ipc';
+import { registerStatsIpc } from './stats.ipc';
 
 export function registerIpcHandlers(ipcMain: IpcMain, getMainWindow: () => BrowserWindow | null = () => null): void {
   registerDatabaseIpc(ipcMain);
@@ -19,6 +21,7 @@ export function registerIpcHandlers(ipcMain: IpcMain, getMainWindow: () => Brows
   registerVideoOpsIpc(ipcMain);
   registerScanIpc(ipcMain, getMainWindow);
   registerCrawlerIpc(ipcMain, getMainWindow);
+  registerScrapeIpc(ipcMain, getMainWindow);
   registerSettingsIpc(ipcMain);
   registerFfmpegIpc(ipcMain);
   registerTaskIpc(ipcMain, getMainWindow);
@@ -27,4 +30,5 @@ export function registerIpcHandlers(ipcMain: IpcMain, getMainWindow: () => Brows
   registerMagnetIpc(ipcMain);
   registerDownloadIpc(ipcMain, getMainWindow);
   registerDialogIpc(ipcMain, getMainWindow);
+  registerStatsIpc(ipcMain);
 }

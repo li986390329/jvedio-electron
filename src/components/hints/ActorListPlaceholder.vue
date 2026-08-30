@@ -13,6 +13,7 @@
         </el-input>
       </div>
       <div class="right">
+        <span v-if="total" class="count-tip">共 {{ total }} 位演员</span>
         <el-radio-group v-model="viewMode" size="small">
           <el-radio-button value="grid"><el-icon><Grid /></el-icon></el-radio-button>
           <el-radio-button value="list"><el-icon><List /></el-icon></el-radio-button>
@@ -20,7 +21,17 @@
       </div>
     </div>
 
-    <el-empty v-if="!actors.length" description="暂无演员数据，请先扫描/导入影片" :image-size="120" />
+    <div v-if="loading" class="state-tip">
+      <el-icon :size="30" class="is-loading"><Loading /></el-icon>
+      <p>正在加载演员…</p>
+    </div>
+
+    <el-empty
+      v-else-if="!actors.length"
+      :description="keyword.trim()
+        ? `没有匹配「${keyword.trim()}」的演员`
+        : '本库还没有演员数据，扫描或刮削影片后自动生成（演员由刮削链路写入 actor_info）'"
+      :image-size="120" />
 
     <div v-else-if="viewMode==='grid'" class="grid">
       <div v-for="a in actors" :key="a.ActorID" class="actor-card" @click="$emit('choose', a.ActorID)">
@@ -69,9 +80,10 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
-import { Search, Grid, List, User } from '@element-plus/icons-vue';
+import { computed, onMounted, ref, watch } from 'vue';
+import { Search, Grid, List, User, Loading } from '@element-plus/icons-vue';
 import type { ActorInfo } from '@/types/actor';
+import { useApi } from '@/composables/use-api';
 
 const props = defineProps<{ dbId: number }>();
 defineEmits<{ choose: [actorId: number] }>();
@@ -79,38 +91,43 @@ defineEmits<{ choose: [actorId: number] }>();
 const keyword = ref('');
 const viewMode = ref<'grid' | 'list'>('grid');
 
-/* ---------- 演示数据：无IPC时展示20个样例 ---------- */
-const raw = ref<ActorInfo[]>([]);
-const SAMPLE = ['三上悠亚','深田咏美','桥本有菜','相泽南','桃乃木香奈','伊藤舞雪','坂道美琉','七泽米亚',
-  '明里紬','松本一香','日向真凛','新有菜','七森莉莉','未步奈奈','石川澪','宫岛芽衣',
-  '神木丽','儿玉七海','东云圣罗','希岛爱理'];
-function demo(): ActorInfo[] {
-  return SAMPLE.map((n, i) => ({
-    ActorID: 1000 + i,
-    ActorName: n,
-    Country: 'JP', Nation: '日本', BirthPlace: '', Birthday: '',
-    Age: 20 + (i % 15), BloodType: ['A','B','O','AB'][i % 4],
-    Height: 150 + (i * 3) % 30, Weight: 40 + (i % 15), Gender: 1, Hobby: '',
-    Cup: ['A','B','C','D','E','F','G'][i % 7], Chest: 80 + (i * 2) % 20, Waist: 55 + (i % 10), Hipline: 80 + (i % 15),
-    WebType: '', WebUrl: '', Grade: 5 - (i % 5), ExtraInfo: '',
-    CreateDate: '', UpdateDate: '', ImageUrl: '',
-    _count: 20 + ((i * 7) % 160),
-  } as ActorInfo & { _count: number }));
+/**
+ * 【修复】原先调 window.api.actor.list，但 preload 从未暴露 api.actor，
+ *        于是永远走进下面 20 条写死的 SAMPLE 假数据 —— 库里真实演员一个都不显示。
+ *        现在走新加的 actor:list IPC，从 actor_info 真实读取并附带作品数。
+ */
+const raw = ref<Array<ActorInfo & { _count: number }>>([]);
+const loading = ref(false);
+const total = ref(0);
+
+async function loadActors(): Promise<void> {
+  const { api, hasApi } = useApi();
+  if (!hasApi || !api?.actor?.list) return;   // 非 Electron 环境保持空列表，不再造假数据
+  loading.value = true;
+  try {
+    const r = await api.actor.list({ dbId: props.dbId, pageSize: 500 });
+    if (r?.ok && r.data) {
+      raw.value = (r.data.list || []) as Array<ActorInfo & { _count: number }>;
+      total.value = Number(r.data.total || raw.value.length);
+    } else {
+      raw.value = [];
+      total.value = 0;
+    }
+  } catch (e: any) {
+    console.warn('[ActorList] 演员列表加载失败：', e?.message || e);
+    raw.value = [];
+  } finally {
+    loading.value = false;
+  }
 }
 
-onMounted(async () => {
-  try {
-    // TODO: IPC: actor.list(dbId)
-    // @ts-ignore fallback
-    if (window.api?.actor?.list) raw.value = await window.api.actor.list(props.dbId);
-  } catch (_) { /* ignore */ }
-  if (!raw.value.length) raw.value = demo();
-});
+onMounted(() => { void loadActors(); });
+watch(() => props.dbId, () => { void loadActors(); });
 
 const actors = computed(() => {
   if (!keyword.value.trim()) return raw.value;
   const k = keyword.value.trim().toLowerCase();
-  return raw.value.filter(a => a.ActorName.toLowerCase().includes(k));
+  return raw.value.filter(a => (a.ActorName || '').toLowerCase().includes(k));
 });
 </script>
 
@@ -122,7 +139,15 @@ const actors = computed(() => {
 .min-w-0 { min-width: 0; }
 .min-h-0 { min-height: 0; }
 .overflow-auto { overflow: auto; }
-.toolbar-row { display:flex; align-items:center; justify-content: space-between; }
+.toolbar-row { display:flex; align-items:center; justify-content: space-between; gap: 10px; }
+.count-tip { font-size: 12px; color: var(--window-muted-fg); margin-right: 4px; }
+.state-tip {
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 10px; padding: 48px 0; color: var(--window-muted-fg); font-size: 13px;
+}
+.state-tip p { margin: 0; }
+.is-loading { animation: spin 1s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
 .grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));

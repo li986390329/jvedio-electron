@@ -21,6 +21,9 @@ export abstract class BaseManager<T extends AbstractTask> {
   protected historyMax: number = 200
   protected abstract taskType: string
 
+  /** 任务结束（完成/失败/取消）钩子，子类可覆写以推送通知。在移入历史前触发 */
+  protected onTaskFinished?(task: T): void
+
   constructor(dispatcher: TaskDispatcher<T>) {
     this.dispatcher = dispatcher
   }
@@ -39,6 +42,7 @@ export abstract class BaseManager<T extends AbstractTask> {
 
   private moveToHistory(task: T): void {
     this.currentTasks.delete(task.id)
+    try { this.onTaskFinished?.(task) } catch { /* 通知失败不影响任务流转 */ }
     this.historyTasks.push(task)
     if (this.historyTasks.length > this.historyMax) {
       this.historyTasks.shift()
