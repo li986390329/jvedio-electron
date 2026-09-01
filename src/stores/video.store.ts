@@ -66,6 +66,8 @@ export const useVideoStore = defineStore('video', () => {
     rating: null,
     actorId: null,
     favoriteOnly: false,
+    classify: null,
+    classifyValue: null,
     page: 1,
     pageSize: 48,
   });
@@ -155,19 +157,24 @@ export const useVideoStore = defineStore('video', () => {
     };
 
     const kw = filters.keyword.trim();
+    // 演员名搜索走专门的 actorName 过滤（metadata 没有 m.ActorName 列）
+    const isActorSearch = filters.searchField === 'actor'
 
     return {
       dbId: dbStore.currentDbId || 0,
       dataType: 0,
       page: filters.page,
       pageSize: filters.pageSize,
-      keyword: kw || undefined,
+      keyword: (!isActorSearch && kw) ? kw : undefined,
       sortField: field,
       sortOrder: order,
       favoriteOnly: filters.favoriteOnly || filters.fav === 'only' || undefined,
       actorId: filters.actorId || undefined,
-      filterField: kw ? (fieldMap[filters.searchField] || undefined) : undefined,
-      filterValue: kw ? kw : undefined,
+      classify: filters.classify || undefined,
+      classifyValue: filters.classifyValue || undefined,
+      actorName: isActorSearch ? (kw || undefined) : undefined,
+      filterField: (!isActorSearch && kw) ? (fieldMap[filters.searchField] || undefined) : undefined,
+      filterValue: (!isActorSearch && kw) ? kw : undefined,
     };
   }
 

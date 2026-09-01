@@ -1,11 +1,12 @@
 // 扫描管理器 ScanManager
 // 不进并发池，直接 run()（来源 Core/Tasks/ScanManager.cs）
 import { EventEmitter } from 'events'
-import { AbstractTask } from './task-dispatcher'
+import { AbstractTask, TaskStatus } from './task-dispatcher'
 import { scanService } from '../scan-service'
+import { scrapeManager } from './scrape-manager'
 
 export interface ScanProgress {
-  phase: 'scan' | 'parse' | 'import' | 'nfo' | 'notimport' | 'failfno' | 'done'
+  phase: 'scan' | 'parse' | 'import' | 'nfo' | 'notimport' | 'sync' | 'failfno' | 'done'
   progress: number      // 0-100
   message: string
   currentFile?: string
@@ -13,6 +14,22 @@ export interface ScanProgress {
   newAdded?: number
   updated?: number
   skipped?: number
+  /** 阶段7（自动同步）已排入刮削队列的条数 */
+  syncedQueued?: number
+}
+
+/** 「扫描后自动同步」的刮削参数 */
+export interface ScanAutoSyncOptions {
+  /** 是否覆盖已有信息（默认 false，只补缺失） */
+  overrideInfo?: boolean
+  /** 是否下载预览图（默认 false，仅下载海报/缩略图/演员头像） */
+  downloadPreview?: boolean
+  /** 指定站点（javbus/javdb/javlibrary/fc2），不指定则自动选站 */
+  site?: string
+  /** 最多同步多少条，0/空表示不限 */
+  limit?: number
+  /** true=只同步本次新增的条目；false=同步库内所有未同步条目（默认） */
+  onlyNew?: boolean
 }
 
 export interface ScanTaskParams {
@@ -22,12 +39,19 @@ export interface ScanTaskParams {
   minFileSize?: number
   fetchVID?: boolean
   scanNfo?: boolean
+  /** 扫描入库后是否自动把未同步影片投进刮削队列 */
+  autoSync?: boolean
+  autoSyncOptions?: ScanAutoSyncOptions
 }
 
 export class ScanTask extends AbstractTask {
   params: ScanTaskParams
   emitter: EventEmitter
-  result = { totalFound: 0, newAdded: 0, updated: 0, skipped: 0, failed: 0, duration: 0 }
+  result = {
+    totalFound: 0, newAdded: 0, updated: 0, skipped: 0, failed: 0, duration: 0,
+    /** 扫描完成后自动排入刮削队列的条数 */
+    syncedQueued: 0,
+  }
 
   constructor(params: ScanTaskParams, id?: string) {
     super(id)
@@ -131,31 +155,105 @@ export class ScanTask extends AbstractTask {
       this.emitProgress({ phase: 'nfo', progress: 80, message: '跳过 NFO 导入' })
     }
 
-    // 阶段5: 处理未导入 (80-90)
+    // 阶段5: 处理未导入 (80-85)
     this.emitProgress({ phase: 'notimport', progress: 80, message: '记录未导入原因...' })
     try {
       scanService.handleNotImport(importResult.notImported, this.params.dbId)
-      this.emitProgress({ phase: 'notimport', progress: 90, message: '未导入记录已保存' })
+      this.emitProgress({ phase: 'notimport', progress: 85, message: '未导入记录已保存' })
     } catch {
-      this.emitProgress({ phase: 'notimport', progress: 90, message: '未导入记录跳过' })
+      this.emitProgress({ phase: 'notimport', progress: 85, message: '未导入记录跳过' })
     }
 
-    // 阶段6: 失败文件 (90-100)
-    this.emitProgress({ phase: 'failfno', progress: 90, message: '生成报告...' })
+    // 阶段6: 扫描后自动同步（把未同步影片投进刮削队列）(85-95)
+    this.result.syncedQueued = this.autoSyncUnscraped(importResult.newDataIds, importResult.updatedDataIds)
+
+    // 阶段7: 生成报告 (95-100)
+    this.emitProgress({ phase: 'failfno', progress: 95, message: '生成报告...' })
     this.result.duration = Date.now() - startedAt
+    const syncTip = this.result.syncedQueued > 0 ? `，已加入同步队列 ${this.result.syncedQueued} 条` : ''
     this.emitProgress({
       phase: 'done', progress: 100,
-      message: `扫描完成: 新增${this.result.newAdded}，更新${this.result.updated}，跳过${this.result.skipped}，失败${this.result.failed}，耗时${(this.result.duration / 1000).toFixed(1)}s`,
+      message: `扫描完成: 新增${this.result.newAdded}，更新${this.result.updated}，跳过${this.result.skipped}，失败${this.result.failed}${syncTip}，耗时${(this.result.duration / 1000).toFixed(1)}s`,
       totalFound: this.result.totalFound, newAdded: this.result.newAdded,
-      updated: this.result.updated, skipped: this.result.skipped
+      updated: this.result.updated, skipped: this.result.skipped,
+      syncedQueued: this.result.syncedQueued,
     })
-    this.log(`Scan done: found=${this.result.totalFound} added=${this.result.newAdded} updated=${this.result.updated} skipped=${this.result.skipped} failed=${this.result.failed}`)
+    this.log(`Scan done: found=${this.result.totalFound} added=${this.result.newAdded} updated=${this.result.updated} skipped=${this.result.skipped} failed=${this.result.failed} syncedQueued=${this.result.syncedQueued}`)
   }
+
+  /**
+   * 【扫描新增 → 自动同步】
+   * 扫描入库只是把文件清单写进库，标题/封面/演员这些元数据还是空的，
+   * 这里在扫描收尾时把「信息缺失」的条目直接投进给 ScrapeManager，
+   * 用户点一次「扫描新增」就能打通"入库 → 刮削 → 下载图片"整条链路。
+   * @returns 实际排入刮削队列的条数
+   */
+  private autoSyncUnscraped(newDataIds: number[], updatedDataIds: number[]): number {
+    if (!this.params.autoSync) {
+      this.emitProgress({ phase: 'sync', progress: 90, message: '已跳过自动同步', syncedQueued: 0 })
+      return 0
+    }
+    try {
+      const opts = this.params.autoSyncOptions || {}
+      const dbId = this.params.dbId
+
+      // 只同步本次新增 → 在新增集合里挑未同步的；否则扫全库未同步条目
+      const scopeIds = opts.onlyNew
+        ? [...new Set([...(newDataIds || []), ...(updatedDataIds || [])])]
+        : undefined
+      let ids = scanService.filterUnsyncedDataIds(dbId, scopeIds)
+
+      // 只同步本次新增时，若这批都已同步过（比如重复扫描），则不再重复投递
+      if (opts.limit && opts.limit > 0) ids = ids.slice(0, Math.floor(opts.limit))
+      if (!ids.length) {
+        this.emitProgress({ phase: 'sync', progress: 92, message: '无需要同步的影片（信息均已完整）', syncedQueued: 0 })
+        return 0
+      }
+
+      const webType = normalizeSite(opts.site)
+      const taskIds = scrapeManager.startBatch(ids.map(dataId => ({
+        dataId,
+        dbId,
+        webType,
+        overrideInfo: opts.overrideInfo ?? false,
+        downloadPreview: opts.downloadPreview ?? false,
+      })))
+
+      this.emitProgress({
+        phase: 'sync', progress: 95,
+        message: `已把 ${taskIds.length} 条未同步影片加入同步队列，进度见任务面板`,
+        syncedQueued: taskIds.length,
+      })
+      this.log(`AutoSync: queued ${taskIds.length} scrape task(s)`)
+      return taskIds.length
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e)
+      this.log(`AutoSync异常: ${msg}`)
+      this.emitProgress({ phase: 'sync', progress: 95, message: `自动同步失败：${msg}`, syncedQueued: 0 })
+      return 0
+    }
+  }
+}
+
+/** 站点显示名 → webType（与主进程 scrape.ipc 的别名表保持一致） */
+export function normalizeSite(site?: string): 'bus' | 'db' | 'library' | 'fc2' | undefined {
+  if (!site) return undefined
+  const key = String(site).toLowerCase().replace(/[\s_-]/g, '')
+  const map: Record<string, 'bus' | 'db' | 'library' | 'fc2'> = {
+    javbus: 'bus', bus: 'bus',
+    javdb: 'db', db: 'db',
+    javlibrary: 'library', library: 'library',
+    fc2: 'fc2', fc2adult: 'fc2',
+  }
+  return map[key]
 }
 
 export class ScanManager {
   private static instance: ScanManager | null = null
   private currentTask: ScanTask | null = null
+  /** 历史扫描任务（任务面板需要看到已结束的扫描，不能只在运行时可见） */
+  private historyTasks: ScanTask[] = []
+  private historyMax = 30
 
   private constructor() {}
 
@@ -175,12 +273,20 @@ export class ScanManager {
     try {
       await task.run()
     } finally {
-      // 清理引用，但保留结果供查询
+      // 扫描结束（完成/失败/取消）后移入历史，任务面板仍可查看
+      this.pushHistory(task)
+      // 清理当前引用，但保留结果供查询
       setTimeout(() => {
         if (this.currentTask === task) this.currentTask = null
       }, 60_000)
     }
     return task.result
+  }
+
+  private pushHistory(task: ScanTask): void {
+    if (this.historyTasks.some(t => t.id === task.id)) return
+    this.historyTasks.unshift(task)
+    if (this.historyTasks.length > this.historyMax) this.historyTasks.length = this.historyMax
   }
 
   cancel(): void {
@@ -191,10 +297,9 @@ export class ScanManager {
     return this.currentTask
   }
 
+  /** 当前 + 历史（新在前） */
   listTasks() {
-    if (!this.currentTask) return []
-    const t = this.currentTask
-    return [{
+    const snap = (t: ScanTask) => ({
       id: t.id,
       title: t.title,
       progress: t.progress,
@@ -203,8 +308,28 @@ export class ScanManager {
       message: t.message,
       success: t.success,
       elapsedMs: t.elapsedMs,
-      type: 'scan'
-    }]
+      type: 'scan',
+    })
+    const list = this.currentTask ? [snap(this.currentTask)] : []
+    for (const t of this.historyTasks) {
+      if (this.currentTask?.id === t.id) continue
+      list.push(snap(t))
+    }
+    return list
+  }
+
+  /** 只保留未完成的历史（任务面板「清空已完成」用） */
+  clearFinished(): number {
+    const before = this.historyTasks.length
+    this.historyTasks = this.historyTasks.filter(t =>
+      t.status === TaskStatus.Pending || t.status === TaskStatus.Running)
+    return before - this.historyTasks.length
+  }
+
+  /** 任务日志（任务面板「查看日志」用） */
+  getTaskLogs(id: string): string[] {
+    if (this.currentTask?.id === id) return this.currentTask.logs
+    return this.historyTasks.find(t => t.id === id)?.logs ?? []
   }
 }
 

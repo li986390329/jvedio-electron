@@ -1,10 +1,21 @@
-// scan.ipc.ts：扫描 IPC（scan:start/cancel + 事件推送 scan:progress/scan:complete）
+// scan.ipc.ts：扫描 IPC（scan:start/cancel + scan:new + 事件推送 scan:progress/scan:complete）
 import type { BrowserWindow, IpcMain } from 'electron'
-import { scanManager } from '../services/task/scan-manager'
+import { scanManager, normalizeSite } from '../services/task/scan-manager'
 import type { ScanProgress, ScanTaskParams } from '../services/task/scan-manager'
+import { scrapeManager } from '../services/task/scrape-manager'
+import { scanService } from '../services/scan-service'
+import { logService } from '../services/log-service'
+
+/** 防止「扫描新增」并发：它是同步查询+入队，瞬间完成后才允许下一次 */
+let scanningNew = false
 
 export function registerScanIpc(ipcMain: IpcMain, getMainWindow: () => BrowserWindow | null): void {
-  ipcMain.handle('scan:start', async (_event, params: ScanTaskParams & { scanPaths?: string[]; dbId?: number; paths?: string[] }) => {
+  ipcMain.handle('scan:start', async (_event, params: ScanTaskParams & {
+    scanPaths?: string[]; dbId?: number; paths?: string[];
+    /** 扫描入库后自动同步未同步影片（默认 false，由前端显式开启） */
+    autoSync?: boolean;
+    autoSyncOptions?: { overrideInfo?: boolean; downloadPreview?: boolean; site?: string; limit?: number; onlyNew?: boolean };
+  }) => {
     try {
       // 【问题 2/3 修复】同时兼容前端传的 paths（主流程）和 scanPaths（别名）
       const scanPaths: string[] = Array.isArray(params?.scanPaths) && params.scanPaths.length
@@ -31,6 +42,8 @@ export function registerScanIpc(ipcMain: IpcMain, getMainWindow: () => BrowserWi
       }
 
       const win = getMainWindow()
+      const autoSync = !!params?.autoSync
+      logService.info('ScanIPC', `[scan:start] DB=${dbId} 路径数=${scanPaths.length} autoSync=${autoSync}`)
 
       void scanManager.start(
         {
@@ -39,7 +52,9 @@ export function registerScanIpc(ipcMain: IpcMain, getMainWindow: () => BrowserWi
           dataType: params.dataType ?? 0,
           minFileSize: params.minFileSize ?? 0,
           fetchVID: params.fetchVID ?? true,
-          scanNfo: params.scanNfo ?? true
+          scanNfo: params.scanNfo ?? true,
+          autoSync,
+          autoSyncOptions: params.autoSyncOptions,
         },
         (p: ScanProgress) => {
           if (win && !win.isDestroyed()) {
@@ -49,15 +64,18 @@ export function registerScanIpc(ipcMain: IpcMain, getMainWindow: () => BrowserWi
               phase: p.phase,
               currentFile: p.currentFile,
               totalFound: p.totalFound, newAdded: p.newAdded,
-              updated: p.updated, skipped: p.skipped
+              updated: p.updated, skipped: p.skipped,
+              syncedQueued: p.syncedQueued,
             })
           }
         }
       ).then((result) => {
+        logService.info('ScanIPC', `[scan:complete] 新增${result.newAdded} 更新${result.updated} 跳过${result.skipped} 同步入队${result.syncedQueued}`)
         if (win && !win.isDestroyed()) {
           win.webContents.send('scan:complete', { ok: true, result })
         }
       }).catch((e) => {
+        logService.error('ScanIPC', `[scan:fail] ${e?.message || e}`)
         if (win && !win.isDestroyed()) {
           win.webContents.send('scan:complete', { ok: false, error: e?.message || String(e) })
         }
@@ -74,6 +92,75 @@ export function registerScanIpc(ipcMain: IpcMain, getMainWindow: () => BrowserWi
       scanManager.cancel()
       return { ok: true }
     } catch (e: any) {
+      return { ok: false, error: e?.message || String(e) }
+    }
+  })
+
+  /**
+   * scan:new —— 扫描新增（仅库内未同步影片，自动同步）
+   * 与 scan:start（遍历文件系统）不同：
+   *  1. 不扫描目录，只查询库中「信息缺失」的影片（WebUrl/ImageUrls/Title 为空）；
+   *  2. 查询到后立刻把这批未同步影片投进刮削队列「自动同步内容」；
+   *  3. 弹窗里配置的是「同步项的参数」（站点 / 覆盖 / 预览图 / 上限）。
+   * 进度通过 scan:progress / scan:complete 推送，复用 ScanProgressDialog + 任务面板。
+   */
+  ipcMain.handle('scan:new', async (_event, params: {
+    dbId: number;
+    site?: string;
+    overrideInfo?: boolean;
+    downloadPreview?: boolean;
+    limit?: number;
+  }) => {
+    try {
+      const dbId = typeof params?.dbId === 'number' ? params.dbId : NaN
+      if (typeof dbId !== 'number' || Number.isNaN(dbId) || dbId <= 0) {
+        return { ok: false, error: 'dbId (正整数) 必填，请先选择或创建一个数据库' }
+      }
+      if (scanningNew) {
+        return { ok: false, error: '已有「扫描新增」任务在运行' }
+      }
+      const win = getMainWindow()
+      scanningNew = true
+      const emit = (p: Record<string, any>) => {
+        if (win && !win.isDestroyed()) win.webContents.send('scan:progress', p)
+      }
+      try {
+        // 阶段1: 扫描未同步影片（仅查库，不碰文件系统）
+        emit({ phase: 'find', progress: 10, msg: '正在扫描未同步影片...' })
+        let ids = scanService.filterUnsyncedDataIds(dbId)
+        const limit = typeof params.limit === 'number' && params.limit > 0 ? Math.floor(params.limit) : 0
+        if (limit > 0 && ids.length > limit) ids = ids.slice(0, limit)
+        emit({ phase: 'find', progress: 50, msg: `找到 ${ids.length} 部未同步影片`, totalFound: ids.length })
+
+        if (!ids.length) {
+          emit({ phase: 'done', progress: 100, msg: '没有需要同步的影片（库中影片均已同步）', syncedQueued: 0, totalFound: 0 })
+          if (win && !win.isDestroyed()) {
+            win.webContents.send('scan:complete', { ok: true, result: { newAdded: 0, skipped: 0, syncedQueued: 0 } })
+          }
+          return { ok: true, syncedQueued: 0 }
+        }
+
+        // 阶段2: 自动同步（投进刮削队列，进度在任务面板实时可见）
+        emit({ phase: 'sync', progress: 70, msg: '正在自动同步未同步影片...' })
+        const webType = normalizeSite(params.site)
+        const taskIds = scrapeManager.startBatch(ids.map(dataId => ({
+          dataId,
+          dbId,
+          webType,
+          overrideInfo: !!params.overrideInfo,
+          downloadPreview: !!params.downloadPreview,
+        })))
+        emit({ phase: 'sync', progress: 90, msg: `已将 ${taskIds.length} 部影片加入同步队列`, syncedQueued: taskIds.length })
+        emit({ phase: 'done', progress: 100, msg: `扫描新增完成：已加入 ${taskIds.length} 条同步任务`, syncedQueued: taskIds.length, totalFound: ids.length })
+        if (win && !win.isDestroyed()) {
+          win.webContents.send('scan:complete', { ok: true, result: { newAdded: 0, skipped: 0, syncedQueued: taskIds.length } })
+        }
+        return { ok: true, syncedQueued: taskIds.length }
+      } finally {
+        scanningNew = false
+      }
+    } catch (e: any) {
+      scanningNew = false
       return { ok: false, error: e?.message || String(e) }
     }
   })

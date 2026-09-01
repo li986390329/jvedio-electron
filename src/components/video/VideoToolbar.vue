@@ -131,21 +131,51 @@
     <div class="spacer" />
 
     <!-- ===== ⑤ 右侧操作 ===== -->
+    <el-dropdown
+      v-if="isEdit"
+      trigger="click"
+      placement="bottom-end"
+      :disabled="!selectedCount && !unsyncedCount"
+      @command="onSyncCommand">
+      <el-button size="small" type="success" plain :disabled="!selectedCount && !unsyncedCount">
+        <el-icon style="margin-right:4px"><Download /></el-icon>
+        批量同步
+        <el-icon style="margin-left:2px"><ArrowDown /></el-icon>
+      </el-button>
+      <template #dropdown>
+        <el-dropdown-menu>
+          <el-dropdown-item command="selected" :disabled="!selectedCount">
+            同步选中的 {{ selectedCount }} 条
+          </el-dropdown-item>
+          <el-dropdown-item command="pageUnsynced" :disabled="!unsyncedCount">
+            同步本页未同步（{{ unsyncedCount }}）
+          </el-dropdown-item>
+          <el-dropdown-item command="allUnsynced" divided>
+            同步全库未同步影片…
+          </el-dropdown-item>
+          <el-dropdown-item command="taskPanel">打开任务面板</el-dropdown-item>
+        </el-dropdown-menu>
+      </template>
+    </el-dropdown>
+
     <template v-if="isEdit">
-      <el-button size="small" type="primary" plain @click="$emit('batch-fav')">
+      <el-button size="small" type="primary" plain :disabled="!selectedCount" @click="$emit('batch-fav')">
         <el-icon style="margin-right:4px"><Star /></el-icon>批量收藏
       </el-button>
-      <el-button size="small" type="warning" plain @click="$emit('batch-tag')">
+      <el-button size="small" type="warning" plain :disabled="!selectedCount" @click="$emit('batch-tag')">
         <el-icon style="margin-right:4px"><PriceTag /></el-icon>打标
       </el-button>
-      <el-button size="small" type="danger"  plain @click="$emit('batch-delete')">
+      <el-button size="small" type="danger"  plain :disabled="!selectedCount" @click="$emit('batch-delete')">
         <el-icon style="margin-right:4px"><Delete /></el-icon>删除
       </el-button>
     </template>
 
-    <el-tooltip :content="isEdit ? '退出编辑模式' : '进入编辑模式（批量选择）'">
+    <el-badge v-if="isEdit && selectedCount" :value="selectedCount" :max="999" type="primary" class="sel-badge">
+      <span />
+    </el-badge>
+    <el-tooltip :content="isEdit ? '退出批量选择模式' : '进入批量选择（Ctrl+E；Ctrl/Shift+点击卡片可快捷多选）'">
       <el-button :type="isEdit ? 'primary' : 'default'" :plain="isEdit" size="small" @click="$emit('toggle-edit')">
-        <el-icon style="margin-right:4px"><EditPen /></el-icon>{{ isEdit ? '编辑中' : '编辑' }}
+        <el-icon style="margin-right:4px"><EditPen /></el-icon>{{ isEdit ? '选择中' : '批量选择' }}
       </el-button>
     </el-tooltip>
 
@@ -165,7 +195,7 @@
 import { computed, ref, watch } from 'vue';
 import {
   Grid, Menu, Tickets, Clock, EditPen, Top, Bottom, Filter, Star,
-  RefreshRight, PriceTag, Delete, Upload, Search, Promotion,
+  RefreshRight, PriceTag, Delete, Upload, Search, Promotion, Download, ArrowDown,
 } from '@element-plus/icons-vue';
 import type { SortField, VideoViewMode, SearchField } from '@/types';
 
@@ -180,6 +210,10 @@ const props = withDefaults(defineProps<{
   actorList?: Array<{ id: number; name: string; count?: number }>;
   actorId?: number | null;
   sortFields?: SortField[];
+  /* ---- 批量选择（SelectionStore 透传，供按钮禁用/徽标）---- */
+  selectedCount?: number;
+  /** 当前页「信息未同步」条数 */
+  unsyncedCount?: number;
   /* ---- 搜索（由原独立 SearchBar 合并而来）---- */
   keyword?: string;
   searchField?: string;
@@ -195,6 +229,8 @@ const props = withDefaults(defineProps<{
   favFilter: null,
   ratingFilter: null,
   actorId: null,
+  selectedCount: 0,
+  unsyncedCount: 0,
   keyword: '',
   searchField: 'code',
   sortFields: () => ([
@@ -235,11 +271,13 @@ const emit = defineEmits<{
   'actor-change': [id: number | null];
   'refresh': [];
   'scan-new': [];
+  'batch-sync': [scope?: 'selected' | 'pageUnsynced' | 'allUnsynced'];
   'batch-fav': [];
   'batch-tag': [];
   'batch-delete': [];
   'search': [field: string, kw: string];
   'advanced': [];
+  'open-task': [kind: string];
 }>();
 
 /* ---------- 本地状态（回写 props） ---------- */
@@ -277,6 +315,13 @@ function toggleAsc(): void {
 function onSortChange(v: string): void {
   emit('update:sort', v);
   emit('sort-change', v, localAsc.value);
+}
+
+/* ---------- 批量同步下拉 ---------- */
+function onSyncCommand(cmd: string | number | object): void {
+  const c = String(cmd);
+  if (c === 'taskPanel') { emit('open-task', 'scrape'); return; }
+  emit('batch-sync', c as 'selected' | 'pageUnsynced' | 'allUnsynced');
 }
 
 /* ---------- 筛选 ---------- */
@@ -359,6 +404,10 @@ function fetchSug(q: string, cb: (items: any[]) => void): void {
 .sort-sel   { width: 116px; flex-shrink: 0; }
 
 .spacer { flex: 1 1 auto; min-width: 0; }
+
+/* 批量选择徽标：紧贴「批量选择」按钮左侧 */
+.sel-badge { display: inline-flex; align-items: center; margin-right: -4px; }
+.sel-badge :deep(.el-badge__content) { height: 16px; line-height: 16px; padding: 0 5px; border: none; }
 
 .fld-opt { display: flex; align-items: center; width: 100%; }
 .sug-row { display: flex; align-items: center; font-size: 13px; padding: 2px 0; }

@@ -45,6 +45,9 @@ export function registerVideoIpc(ipcMain: IpcMain): void {
         gradeTo: params.gradeTo,
         filterField: params.filterField,
         filterValue: params.filterValue,
+        classify: params.classify,
+        classifyValue: params.classifyValue,
+        actorName: params.actorName,
       }
       const result = metadataRepo.list(q)
       return { ok: true, data: result }
@@ -263,6 +266,54 @@ export function registerVideoIpc(ipcMain: IpcMain): void {
       const { metadataRepo } = getRepos()
       metadataRepo.markWatched(dataId)
       return { ok: true }
+    } catch (e: any) {
+      return { ok: false, error: e?.message || String(e) }
+    }
+  })
+
+  /**
+   * 分类浏览聚合：返回 { name, count }[]（类型/系列/工作室/导演/标签/出版商）
+   * 供 LabelBrowser 展示真实分类（此前因 video.classify 未实现而显示假数据）
+   */
+  ipcMain.handle('video:classify', async (_e, params: { dbId?: number; classify?: string }) => {
+    try {
+      const dbId = Number(params?.dbId) || 0
+      const classify = params?.classify
+      if (!dbId || !classify) return { ok: false, error: 'dbId & classify required' }
+      const db = DBConnection.getDatasDB()
+      const out: { name: string; count: number }[] = []
+      if (classify === 'Genre') {
+        // 类型以空格分隔存储，按空格切分后聚合
+        const rows = db.prepare(`SELECT Genre FROM metadata WHERE DBId=? AND DataType=0 AND Genre<>''`).all(dbId) as { Genre: string }[]
+        const map = new Map<string, number>()
+        for (const r of rows) {
+          for (const g of (r.Genre || '').split(/\s+/).map(s => s.trim()).filter(Boolean)) {
+            map.set(g, (map.get(g) || 0) + 1)
+          }
+        }
+        for (const [name, count] of map) out.push({ name, count })
+      } else if (classify === 'Label') {
+        const rows = db.prepare(`
+          SELECT l.LabelName AS name, COUNT(*) AS count
+          FROM metadata_to_label l JOIN metadata m ON m.DataID=l.DataID
+          WHERE m.DBId=? AND m.DataType=0 GROUP BY l.LabelName ORDER BY count DESC
+        `).all(dbId) as { name: string; count: number }[]
+        for (const r of rows) out.push({ name: r.name, count: Number(r.count) })
+      } else {
+        const col =
+          classify === 'Series' ? 'Series' :
+          classify === 'Studio' ? 'Studio' :
+          classify === 'Director' ? 'Director' :
+          classify === 'Publisher' ? 'Publisher' : ''
+        if (!col) return { ok: false, error: 'unknown classify: ' + classify }
+        const rows = db.prepare(`
+          SELECT v.${col} AS name, COUNT(*) AS count
+          FROM metadata m JOIN metadata_video v ON v.DataID=m.DataID
+          WHERE m.DBId=? AND m.DataType=0 AND v.${col}<>'' GROUP BY v.${col} ORDER BY count DESC
+        `).all(dbId) as { name: string; count: number }[]
+        for (const r of rows) out.push({ name: r.name, count: Number(r.count) })
+      }
+      return { ok: true, data: out }
     } catch (e: any) {
       return { ok: false, error: e?.message || String(e) }
     }

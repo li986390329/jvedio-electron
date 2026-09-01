@@ -8,6 +8,9 @@ import { clipboard } from 'electron';
 import * as VideoService from '../services/video-service';
 import { DBConnection } from '../db/connection';
 import { MetadataRepo as _MetadataRepoCls } from '../db/repositories/metadata.repo';
+import { resolveImagePath, findImageWithExt } from '../utils/path-resolver';
+import { ImageType, PathType } from '../types/enums';
+import { ConfigService } from '../services/config-service';
 
 export function registerVideoOpsIpc(ipcMain: IpcMain): void {
   ipcMain.handle('videoOps:play', async (_e, videoPath: string) => {
@@ -40,17 +43,75 @@ export function registerVideoOpsIpc(ipcMain: IpcMain): void {
     }
   });
 
+  /**
+   * 解析某条影片的「大图」真实文件路径（按 VID/Hash，复用与 video:images 相同的图片解析逻辑）
+   * 找不到则返回 ''
+   */
+  function resolveBigImagePath(dataId: number): string {
+    const db = DBConnection.getDatasDB();
+    const row = db.prepare(`
+      SELECT m.Path, m.Hash, v.VID FROM metadata m
+      LEFT JOIN metadata_video v ON v.DataID=m.DataID WHERE m.DataID=?
+    `).get(dataId) as { Path: string; Hash: string; VID: string } | undefined;
+    if (!row) return '';
+    const vid = (row.VID || '').trim();
+    const hash = (row.Hash || '').trim();
+    const videoPath = row.Path || '';
+    const nameKey = vid || hash;
+    if (!nameKey) return '';
+    let pathType: number = PathType.RelativeToApp;
+    try {
+      const n = Number(ConfigService.get('WindowConfig.Settings.PicPathMode', PathType.RelativeToApp));
+      if (!isNaN(n)) pathType = n;
+    } catch { /* 用默认 */ }
+    const base = resolveImagePath({ pathType, imageType: ImageType.Big, vid, hash, videoPath, ext: '' });
+    if (!base) return '';
+    return findImageWithExt(base);
+  }
+
+  /**
+   * 打开某类文件所在路径/文件
+   * OpenPathType: Video=0, Poster=1, Thumbnail=2, Preview=3, ScreenShot=4, Gif=5
+   * 图片类（1/2）→ 解析真实图片文件后打开其所在文件夹；视频类（0）→ 定位视频文件
+   */
   ipcMain.handle('videoOps:openPath', async (_e, type: number, dataID: string | number) => {
     try {
       const id = typeof dataID === 'string' ? parseInt(dataID, 10) : dataID;
       if (isNaN(id)) return false;
+      if (type === 1 || type === 2) {
+        // 图片：先解析真实图片文件，再打开所在文件夹
+        const img = resolveBigImagePath(id);
+        if (!img) return false;
+        return VideoService.openPathByType(0, img);
+      }
       const db = DBConnection.getDatasDB();
-      const row = db.prepare('SELECT Path, BigPicUrl, SmallPicUrl FROM metadata m LEFT JOIN metadata_video mv ON mv.DataID=m.DataID WHERE m.DataID=?').get(id) as any;
-      if (!row) return false;
-      // 简单模式：默认打开视频 Path
-      let filePath = row.Path;
-      if (type === 1 || type === 2) filePath = row.BigPicUrl || row.SmallPicUrl;
-      return VideoService.openPathByType(type, filePath || '');
+      const row = db.prepare('SELECT Path FROM metadata WHERE DataID=?').get(id) as { Path: string } | undefined;
+      if (!row || !row.Path) return false;
+      return VideoService.openPathByType(type, row.Path);
+    } catch {
+      return false;
+    }
+  });
+
+  /** 在资源管理器中打开影片大图所在文件夹（右键「打开位置 → 图片目录」） */
+  ipcMain.handle('videoOps:openImageFolder', async (_e, dataID: string | number) => {
+    try {
+      const id = typeof dataID === 'string' ? parseInt(dataID, 10) : dataID;
+      if (isNaN(id)) return false;
+      const img = resolveBigImagePath(id);
+      if (!img) return false;
+      return VideoService.openPathByType(0, img);
+    } catch {
+      return false;
+    }
+  });
+
+  /** 复制文件路径文本到剪贴板（右键「扩展功能 → 复制路径到剪贴板」） */
+  ipcMain.handle('videoOps:copyPath', async (_e, filePath: string) => {
+    try {
+      if (!filePath) return false;
+      clipboard.writeText(filePath);
+      return true;
     } catch {
       return false;
     }

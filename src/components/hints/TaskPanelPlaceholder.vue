@@ -1,83 +1,163 @@
-<!-- 任务面板（占位）：截图/扫描/下载/导入/补全/导出6种任务 -->
+<!--
+  任务面板：实时展示「同步(补全)/扫描/下载/截图」等任务，并支持操作。
+  数据源统一走 task.store（事件驱动实时刷新 + 轮询兜底），避免与各页面重复订阅。
+  支持：取消（进行中）/ 重试（失败或取消）/ 移除（面板隐藏）/ 全部取消 / 清空已完成 / 查看日志。
+-->
 <template>
   <div class="task-panel w-full h-full min-w-0 min-h-0 flex-col flex">
-    <div class="tabs-wrap">
-      <el-tabs v-model="kind" size="small">
-        <el-tab-pane name="all"      label="全部任务" />
+    <div class="tp-head">
+      <el-tabs v-model="kind" size="small" class="tp-tabs">
+        <el-tab-pane name="all"        label="全部任务" />
         <el-tab-pane name="screenshot" label="截图" />
         <el-tab-pane name="scan"       label="扫描" />
         <el-tab-pane name="download"   label="下载" />
-        <el-tab-pane name="import"     label="导入" />
         <el-tab-pane name="scrape"     label="补全" />
+        <el-tab-pane name="import"     label="导入" />
         <el-tab-pane name="export"     label="导出" />
       </el-tabs>
+      <div class="tp-actions">
+        <el-button size="small" text :icon="Refresh" :loading="taskStore.loading" @click="taskStore.refresh()">刷新</el-button>
+        <el-button size="small" text type="warning" :icon="Close" :disabled="!taskStore.hasActive" @click="onCancelAll">全部取消</el-button>
+        <el-button size="small" text type="info" :icon="Delete" :disabled="!taskStore.finishedCount" @click="onClearFinished">清空已完成</el-button>
+      </div>
     </div>
+
     <div class="body flex-1 min-h-0 overflow-auto p-10">
       <el-table :data="filtered" stripe height="100%">
         <el-table-column label="状态" width="96" align="center">
           <template #default="{row}">
-            <el-tag size="small" :type="tagType(row.state)" effect="light" round>{{ stateText(row.state) }}</el-tag>
+            <el-tag size="small" :type="tagType(row.status)" effect="light" round>{{ stateText(row.status) }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="类型" width="100">
+        <el-table-column label="类型" width="90">
           <template #default="{row}">{{ kindLabel(row.kind) }}</template>
         </el-table-column>
-        <el-table-column prop="name" label="任务名" min-width="260" show-overflow-tooltip />
-        <el-table-column label="进度" min-width="200">
+        <el-table-column label="任务名" min-width="240" show-overflow-tooltip>
           <template #default="{row}">
-            <el-progress :percentage="row.progress" :status="progStatus(row.state)" :stroke-width="6" />
+            <span>{{ row.name }}</span>
+            <span v-if="row.vid" class="vid-chip">{{ row.vid }}</span>
           </template>
         </el-table-column>
-        <el-table-column prop="createdAt" label="创建时间" width="170" />
-        <el-table-column label="操作" width="140" align="right">
+        <el-table-column label="进度" min-width="180">
           <template #default="{row}">
-            <el-button v-if="row.state==='running'" size="small" text type="warning" @click="row.state='paused'">暂停</el-button>
-            <el-button v-if="row.state==='paused'"  size="small" text type="primary" @click="row.state='running'">继续</el-button>
-            <el-button v-if="row.state==='done'"    size="small" text type="success" @click="openResult(row)">查看</el-button>
-            <el-button size="small" text type="danger" @click="remove(row)">移除</el-button>
+            <el-progress :percentage="row.progress" :status="progStatus(row.status)" :stroke-width="6" />
+          </template>
+        </el-table-column>
+        <el-table-column label="说明" min-width="180" show-overflow-tooltip>
+          <template #default="{row}">
+            <span class="msg-cell">{{ row.message || '—' }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="耗时" width="90" align="center">
+          <template #default="{row}">{{ fmtElapsed(row.elapsedMs) }}</template>
+        </el-table-column>
+        <el-table-column label="操作" width="200" align="right">
+          <template #default="{row}">
+            <el-button
+              v-if="row.status === 0 || row.status === 1"
+              size="small" text type="warning"
+              @click="onCancel(row)">取消</el-button>
+            <el-button
+              v-if="canRetry(row)"
+              size="small" text type="primary"
+              @click="onRetry(row)">重试</el-button>
+            <el-button size="small" text type="info" @click="onShowLog(row)">日志</el-button>
+            <el-button size="small" text type="danger" @click="taskStore.remove(row.key)">移除</el-button>
           </template>
         </el-table-column>
       </el-table>
-      <el-empty v-if="!filtered.length" description="暂无任务" />
+      <el-empty v-if="!filtered.length" :description="taskStore.loaded ? '暂无任务' : '加载中...'" />
     </div>
+
+    <el-dialog v-model="logVisible" title="任务日志" width="620px" append-to-body>
+      <pre class="log-pre">{{ logText }}</pre>
+    </el-dialog>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { ElMessage } from 'element-plus';
+import { Refresh, Close, Delete } from '@element-plus/icons-vue';
+import { useTaskStore } from '@/stores/task.store';
+import type { TaskItem } from '@/stores/task.store';
 
-const kind = ref('all');
-type K = 'screenshot'|'scan'|'download'|'import'|'scrape'|'export';
-type S = 'pending'|'running'|'paused'|'done'|'fail';
-interface TaskRow { id:number; kind:K; name:string; progress:number; state:S; createdAt:string; }
+const props = withDefaults(defineProps<{
+  /** 从 Tab payload 带入的初始分类（如点击状态栏「补全」进入时只看补全任务） */
+  filterKind?: string;
+}>(), { filterKind: '' });
 
-const rows = ref<TaskRow[]>([]);
-const LABELS: Record<K,string> = { screenshot:'截图', scan:'扫描', download:'下载', import:'导入', scrape:'补全', export:'导出' };
-function kindLabel(k:K){ return LABELS[k]; }
-function stateText(s:S){ return ({pending:'等待中',running:'进行中',paused:'已暂停',done:'完成',fail:'失败'} as const)[s]; }
-const TAG_TYPES = {pending:'info',running:'primary',paused:'warning',done:'success',fail:'danger'} as const;
-function tagType(s:S): (typeof TAG_TYPES)[S] { return TAG_TYPES[s]; }
-const PROG_TYPES = {pending:'',running:'warning',paused:'warning',done:'success',fail:'exception'} as const;
-function progStatus(s:S): ''|'success'|'warning'|'exception' { return PROG_TYPES[s]; }
+const VALID_KINDS = ['all', 'screenshot', 'scan', 'download', 'scrape', 'import', 'export'];
+const kind = ref(VALID_KINDS.includes(props.filterKind) ? props.filterKind : 'all');
 
-onMounted(() => {
-  if (rows.value.length) return;
-  const sample: TaskRow[] = [
-    { id:1, kind:'scan',       name:'扫描新增 - D:/Video/New',          progress:62, state:'running', createdAt:'2025-01-01 10:12'},
-    { id:2, kind:'scrape',     name:'补全封面信息 (50部)',              progress:30, state:'running', createdAt:'2025-01-01 10:14'},
-    { id:3, kind:'download',   name:'下载缩略图 SSNI-001 ~ SSNI-050',   progress:100,state:'done',    createdAt:'2024-12-30 20:15'},
-    { id:4, kind:'screenshot', name:'生成预览图 100部',                 progress:40, state:'paused',  createdAt:'2024-12-30 22:00'},
-    { id:5, kind:'export',     name:'导出 HTML 目录',                    progress:100,state:'done',    createdAt:'2024-12-28 16:00'},
-    { id:6, kind:'import',     name:'从旧版 Jvedio 导入演员数据',        progress:15, state:'fail',    createdAt:'2024-12-28 14:00'},
-  ];
-  rows.value = sample;
-});
+const taskStore = useTaskStore();
+let stop: (() => void) | null = null;
 
-const filtered = computed(() => kind.value === 'all' ? rows.value : rows.value.filter(r => r.kind === kind.value));
+/* ---------- 文案/样式映射 ---------- */
+const LABELS: Record<string, string> = {
+  screenshot: '截图', scan: '扫描', download: '下载',
+  import: '导入', scrape: '补全', export: '导出',
+};
+function kindLabel(k: string): string { return LABELS[k] || k; }
+const STATE_TEXT = ['等待中', '进行中', '已完成', '失败', '已取消'] as const;
+function stateText(s: number): string { return STATE_TEXT[s] ?? '未知'; }
+const TAG_TYPES = ['info', 'primary', 'success', 'danger', 'warning'] as const;
+function tagType(s: number): 'info' | 'primary' | 'success' | 'danger' | 'warning' {
+  return TAG_TYPES[s] ?? 'info';
+}
+function progStatus(s: number): '' | 'success' | 'warning' | 'exception' {
+  if (s === 2) return 'success';
+  if (s === 3) return 'exception';
+  if (s === 4) return 'warning';
+  return '';
+}
+function fmtElapsed(ms?: number): string {
+  if (!ms || ms < 0) return '—';
+  const s = Math.floor(ms / 1000);
+  if (s < 60) return `${s}s`;
+  return `${Math.floor(s / 60)}m${s % 60}s`;
+}
 
-function openResult(r: TaskRow){ ElMessage.success(`打开任务结果：${r.name}`); }
-function remove(r: TaskRow){ rows.value = rows.value.filter(x => x.id !== r.id); }
+const filtered = computed(() =>
+  kind.value === 'all'
+    ? taskStore.visibleTasks
+    : taskStore.visibleTasks.filter(t => t.kind === kind.value)
+);
+
+function canRetry(row: TaskItem): boolean {
+  if (row.status !== 3 && row.status !== 4) return false;
+  return row.kind === 'download' || row.kind === 'scrape';
+}
+
+async function onCancel(row: TaskItem): Promise<void> {
+  const ok = await taskStore.cancel(row.id, row.kind);
+  ElMessage[ok ? 'success' : 'error'](ok ? '已发送取消请求' : (taskStore.lastError || '取消失败'));
+}
+async function onRetry(row: TaskItem): Promise<void> {
+  const ok = await taskStore.retry(row);
+  ElMessage[ok ? 'success' : 'error'](ok ? '已重新提交任务' : (taskStore.lastError || '重试失败'));
+}
+async function onCancelAll(): Promise<void> {
+  const ok = await taskStore.cancelAll();
+  ElMessage[ok ? 'success' : 'warning'](ok ? '已请求取消全部任务' : '全部取消失败');
+}
+async function onClearFinished(): Promise<void> {
+  const n = await taskStore.clearFinished();
+  ElMessage.success(`已清理 ${n} 条已完成/失败/取消的记录`);
+}
+
+/* ---------- 日志 ---------- */
+const logVisible = ref(false);
+const logText = ref('');
+async function onShowLog(row: TaskItem): Promise<void> {
+  logVisible.value = true;
+  logText.value = '加载中...';
+  const lines = await taskStore.logsOf(row.id);
+  logText.value = lines.length ? lines.join('\n') : '（该任务没有日志）';
+}
+
+onMounted(() => { stop = taskStore.start(); });
+onBeforeUnmount(() => { if (stop) { stop(); stop = null; } });
 </script>
 
 <style scoped>
@@ -90,5 +170,24 @@ function remove(r: TaskRow){ rows.value = rows.value.filter(x => x.id !== r.id);
 .min-h-0 { min-height: 0; }
 .overflow-auto { overflow: auto; }
 .p-10 { padding: 10px; }
-.tabs-wrap { padding: 8px 12px 0; border-bottom: 1px solid var(--divider-color); background: var(--tabbar-bg); flex-shrink: 0; }
+.tp-head {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 8px; flex-shrink: 0;
+  padding: 4px 12px 0; border-bottom: 1px solid var(--divider-color); background: var(--tabbar-bg);
+}
+.tp-tabs { flex: 1; min-width: 0; }
+.tp-tabs :deep(.el-tabs__header) { margin-bottom: 0; }
+.tp-actions { flex-shrink: 0; display: flex; align-items: center; gap: 4px; }
+.vid-chip {
+  display: inline-block; margin-left: 8px; padding: 1px 6px;
+  border-radius: 4px; font-size: 11px; font-weight: 700;
+  color: var(--el-color-primary); background: var(--el-color-primary-light-8);
+}
+.msg-cell { font-size: 12px; color: var(--window-muted-fg); }
+.log-pre {
+  max-height: 50vh; overflow: auto; margin: 0;
+  font-family: ui-monospace, Consolas, monospace; font-size: 12px; line-height: 1.6;
+  background: #0b0d10; color: #d4d4d4; border-radius: 8px; padding: 10px 14px;
+  white-space: pre-wrap; word-break: break-all;
+}
 </style>

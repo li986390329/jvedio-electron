@@ -5,15 +5,34 @@
 -->
 <template>
   <div class="video-grid-container" :class="['view-' + viewMode]">
-    <!-- 工具栏内的编辑态汇总条 -->
-    <div v-if="isEdit && selectedIds.size" class="edit-banner">
-      <el-icon :size="16"><EditPen /></el-icon>
-      <span>已选 {{ selectedIds.size }} 项</span>
-      <el-button size="small" type="primary" plain @click="$emit('edit-action', 'tag')">批量打标</el-button>
-      <el-button size="small" type="warning" plain @click="$emit('edit-action', 'move')">移动到</el-button>
-      <el-button size="small" type="danger" plain @click="$emit('edit-action', 'delete')">删除</el-button>
-      <el-button size="small" text @click="clearSelection">清空选择</el-button>
-    </div>
+  <!-- 批量操作条：进入选择模式即常驻，实时显示选中数与批量入口 -->
+  <div v-if="isEdit" class="edit-banner">
+    <el-icon :size="16"><EditPen /></el-icon>
+    <span class="sel-count">已选 <b>{{ selection.count }}</b> 项</span>
+    <el-divider direction="vertical" />
+    <el-button size="small" text @click="onSelectAll">全选本页</el-button>
+    <el-button size="small" text @click="onInvert">反选本页</el-button>
+    <el-button size="small" text @click="onSelectUnsynced">
+      <el-icon style="margin-right:3px"><MagicStick /></el-icon>选择未同步
+    </el-button>
+    <el-button size="small" text @click="onClearSel">清空选择</el-button>
+
+    <div class="banner-spacer" />
+
+    <el-button size="small" type="success" plain :disabled="!selection.count" @click="$emit('edit-action', 'sync')">
+      <el-icon style="margin-right:4px"><Refresh /></el-icon>批量同步
+    </el-button>
+    <el-button size="small" type="primary" plain :disabled="!selection.count" @click="$emit('edit-action', 'tag')">
+      <el-icon style="margin-right:4px"><PriceTag /></el-icon>批量打标
+    </el-button>
+    <el-button size="small" plain :disabled="!selection.count" @click="$emit('edit-action', 'fav')">
+      <el-icon style="margin-right:4px"><Star /></el-icon>批量收藏
+    </el-button>
+    <el-button size="small" type="warning" plain :disabled="!selection.count" @click="$emit('edit-action', 'move')">移动到</el-button>
+    <el-button size="small" type="danger"  plain :disabled="!selection.count" @click="$emit('edit-action', 'delete')">
+      <el-icon style="margin-right:4px"><Delete /></el-icon>删除
+    </el-button>
+  </div>
 
     <!-- 主体：网格/紧凑/列表 -->
     <div v-if="list.length"
@@ -28,14 +47,15 @@
       <!-- 网格 / 紧凑网格 -->
       <VideoCard
         v-if="viewMode === 'grid' || viewMode === 'compact-grid'"
-        v-for="it in list"
+        v-for="(it, idx) in list"
         :key="it.Id"
         :video="it"
         :radius="cardRadius"
         :aspect="aspect"
         :blur-nude="blurNude"
         :is-edit="isEdit"
-        :checked="selectedIds.has(it.Id)"
+        :checked="selection.isSelected(it.Id)"
+        :index="idx"
         @click="onCardClick(it)"
         @open-detail="$emit('open-detail', $event)"
         @play="$emit('play', $event)"
@@ -46,7 +66,9 @@
       <!-- 列表视图 -->
       <div v-if="viewMode==='list'" class="list-table">
         <div class="list-header">
-          <span class="col-check"><el-checkbox v-model="allChecked" size="small" :indeterminate="partChecked" @change="checkAll" /></span>
+          <span class="col-check">
+            <el-checkbox v-if="isEdit" v-model="allChecked" size="small" :indeterminate="partChecked" @change="checkAll" />
+          </span>
           <span class="col-cover">封面</span>
           <span class="col-code">编号</span>
           <span class="col-title">标题</span>
@@ -57,12 +79,18 @@
           <span class="col-watched">已看</span>
         </div>
         <el-scrollbar class="list-body">
-          <div v-for="it in list" :key="it.Id"
+          <div v-for="(it, idx) in list" :key="it.Id"
             class="list-row"
-            :class="{ checked: selectedIds.has(it.Id) }"
+            :class="{ checked: selection.isSelected(it.Id) }"
             @click="onCardClick(it)"
             @dblclick="$emit('open-detail', it)">
-            <span class="col-check"><el-checkbox v-model="checkedMap[it.Id]" size="small" @change.stop="onToggleEdit(it.Id, checkedMap[it.Id])" /></span>
+            <span class="col-check">
+              <el-checkbox
+                v-if="isEdit"
+                :model-value="selection.isSelected(it.Id)"
+                size="small"
+                @change.stop="onToggleEdit(it.Id, !selection.isSelected(it.Id), { index: idx, shift: ($event as any)?.shiftKey })" />
+            </span>
             <span class="col-cover">
               <img v-if="it.SmallPicUrl" :src="it.SmallPicUrl" loading="lazy" class="mini-cover" />
               <el-icon v-else color="var(--window-muted-fg)"><VideoCamera /></el-icon>
@@ -117,12 +145,13 @@
 </template>
 
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue';
-import { EditPen, VideoCamera, Star, Select } from '@element-plus/icons-vue';
+import { computed, ref, watch } from 'vue';
+import { EditPen, VideoCamera, Star, Select, MagicStick, Refresh, PriceTag, Delete } from '@element-plus/icons-vue';
 import VideoCard from './VideoCard.vue';
 import EmptyState from './EmptyState.vue';
 import type { VideoItemDetail, VideoViewMode } from '@/types';
 import { VideoUtils } from '@/utils/video.utils';
+import { useSelectionStore } from '@/stores/selection.store';
 
 const props = withDefaults(defineProps<{
   list: VideoItemDetail[];
@@ -150,45 +179,85 @@ const emit = defineEmits<{
   'open-detail': [v: VideoItemDetail];
   play: [v: VideoItemDetail];
   favorite: [vid: number, isFav: boolean];
-  'toggle-edit': [id: number, checked: boolean];
+  'toggle-edit': [id: number, checked: boolean, mods?: { index?: number; shift?: boolean; ctrl?: boolean }];
   'edit-action': [action: string];
   /** 某条刮削完成并已写库 */
   scraped: [dataId: number];
+  /** 未同步条数变化（供工具栏徽标） */
+  'unsynced-count': [n: number];
 }>();
 
-/* ---------- 多选 ---------- */
-const selectedIds = reactive<Set<number>>(new Set());
-const checkedMap = reactive<Record<number, boolean>>({});
+/* ---------- 多选（全局 SelectionStore，跨页/跨 Tab 保持） ---------- */
+const selection = useSelectionStore();
+const unsyncedCount = ref(0);
 
-watch(() => props.list, l => {
-  // 重新同步 checkedMap
-  l.forEach(it => { if (!(it.Id in checkedMap)) checkedMap[it.Id] = false; });
-});
+/** 「未同步」判定：标题 / 网页地址 / 图片地址任一为空（与后端 filterUnsyncedDataIds 同口径） */
+function isUnsynced(it: VideoItemDetail): boolean {
+  const raw: any = it.raw || {};
+  const title = String(it.Title || '').trim();
+  const webUrl = String(raw.WebUrl ?? '').trim();
+  const imageUrls = String(raw.ImageUrls ?? '').trim();
+  return !title || !webUrl || !imageUrls;
+}
+
+const unsyncedIds = computed(() => props.list.filter(isUnsynced).map(it => it.Id));
+
+watch(unsyncedIds, ids => {
+  unsyncedCount.value = ids.length;
+  emit('unsynced-count', ids.length);
+}, { immediate: true });
 
 const partChecked = computed(() => {
   const total = props.list.length;
   if (!total) return false;
-  const c = props.list.filter(it => selectedIds.has(it.Id)).length;
+  const c = props.list.filter(it => selection.isSelected(it.Id)).length;
   return c > 0 && c < total;
 });
 const allChecked = computed({
-  get: () => props.list.length > 0 && props.list.every(it => selectedIds.has(it.Id)),
+  get: () => props.list.length > 0 && props.list.every(it => selection.isSelected(it.Id)),
   set: _v => { /* 通过 checkAll 方法设置 */ },
 });
 function checkAll(val: boolean): void {
-  props.list.forEach(it => onToggleEdit(it.Id, val));
+  if (val) selection.selectAll(props.list.map(it => it.Id));
+  else selection.deselectAll(props.list.map(it => it.Id));
 }
-function clearSelection(): void {
-  props.list.forEach(it => { checkedMap[it.Id] = false; });
-  selectedIds.clear();
+function onSelectAll(): void { selection.selectAll(props.list.map(it => it.Id)); }
+function onInvert(): void { selection.invert(props.list.map(it => it.Id)); }
+function onSelectUnsynced(): void {
+  const ids = unsyncedIds.value;
+  if (!ids.length) return;
+  selection.selectAll(ids);
 }
-function onToggleEdit(id: number, val: boolean): void {
-  checkedMap[id] = val;
-  if (val) selectedIds.add(id); else selectedIds.delete(id);
+function onClearSel(): void { selection.deselectAll(props.list.map(it => it.Id)); }
+function clearSelection(): void { selection.clear(); }
+
+/**
+ * 勾选变化
+ * - Shift：以锚点为起点的区间多选
+ * - 普通：单条取反，并把该位置设为新锚点
+ */
+function onToggleEdit(id: number, val: boolean, mods?: { index?: number; shift?: boolean; ctrl?: boolean }): void {
+  if (mods?.shift && typeof mods.index === 'number') {
+    selection.selectRange(props.list.map(it => it.Id), mods.index);
+  } else {
+    selection.toggle(id, val);
+  }
+  if (typeof mods?.index === 'number') selection.setAnchor(mods.index);
   emit('toggle-edit', id, val);
 }
 
-function onCardClick(it: VideoItemDetail): void { emit('select', it); }
+/* 供父级（MainView 批量操作）读取/控制选中集 */
+defineExpose({
+  getSelectedIds: () => selection.ids(),
+  getUnsyncedIds: () => unsyncedIds.value,
+  selectAll: () => onSelectAll(),
+  selectUnsynced: () => onSelectUnsynced(),
+  clearSelection,
+});
+
+function onCardClick(it: VideoItemDetail): void {
+  emit('select', it);
+}
 
 /* ---------- 列表辅助 ---------- */
 function rateRef(it: VideoItemDetail) { return { value: it.Rating || 0 }; }
@@ -211,7 +280,7 @@ function formatDate(d?: number | string): string {
 }
 .edit-banner {
   flex-shrink: 0;
-  display: flex; align-items: center; gap: 10px;
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px;
   padding: 8px 14px;
   background: var(--el-color-primary-light-8);
   border: 1px solid var(--el-color-primary-light-6);
@@ -221,6 +290,8 @@ function formatDate(d?: number | string): string {
   font-size: 13px;
   font-weight: 600;
 }
+.edit-banner .sel-count b { font-size: 15px; margin: 0 2px; }
+.edit-banner .banner-spacer { flex: 1 1 auto; min-width: 8px; }
 
 .grid-inner {
   flex: 1; min-height: 0; min-width: 0;

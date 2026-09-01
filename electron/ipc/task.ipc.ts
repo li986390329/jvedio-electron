@@ -1,17 +1,72 @@
-// task.ipc.ts：任务调度 IPC（task:list/cancel/restart）
+// task.ipc.ts：任务调度 IPC（task:list / cancel / restart / stats / cancelAll / clearFinished / logs）
+// 说明：刮削（同步）任务由 scrape.ipc 的 scrape:list 单独提供（含 dataId/vid），
+//       这里只汇总 下载 / 截图 / 扫描 三类，两者在渲染层按 key=`type:id` 合并去重。
 import type { BrowserWindow, IpcMain } from 'electron'
 import { downloadManager } from '../services/task/download-manager'
 import { screenshotManager } from '../services/task/screenshot-manager'
 import { scanManager } from '../services/task/scan-manager'
+import { scrapeManager } from '../services/task/scrape-manager'
+import { logService } from '../services/log-service'
+
+/** 任务状态：0 等待 1 进行 2 完成 3 失败 4 取消 */
+type StatusKey = 'pending' | 'running' | 'completed' | 'failed' | 'canceled'
+
+const STATUS_KEY: StatusKey[] = ['pending', 'running', 'completed', 'failed', 'canceled']
+
+interface StatBucket {
+  total: number
+  pending: number
+  running: number
+  completed: number
+  failed: number
+  canceled: number
+}
+
+function emptyBucket(): StatBucket {
+  return { total: 0, pending: 0, running: 0, completed: 0, failed: 0, canceled: 0 }
+}
+
+function accumulate(bucket: StatBucket, status: unknown): void {
+  const key = STATUS_KEY[Number(status)]
+  if (!key) return
+  bucket.total++
+  bucket[key]++
+}
 
 export function registerTaskIpc(ipcMain: IpcMain, _getMainWindow: () => BrowserWindow | null): void {
-  // 汇总所有管理器的任务
+  // 汇总「下载 / 截图 / 扫描」三类任务（扫描含历史，任务面板才能看到已结束的扫描）
   ipcMain.handle('task:list', async () => {
     try {
       const downloads = downloadManager.listDownloads()
       const screenshots = screenshotManager.listTasks()
       const scans = scanManager.listTasks()
       return { ok: true, data: [...downloads, ...screenshots, ...scans] }
+    } catch (e: any) {
+      return { ok: false, error: e?.message || String(e) }
+    }
+  })
+
+  /** 全量统计：总数 + 各状态 + 各类型，状态栏/任务面板汇总条用 */
+  ipcMain.handle('task:stats', async () => {
+    try {
+      const all: any[] = [
+        ...(downloadManager.listDownloads() as any[]),
+        ...(screenshotManager.listTasks() as any[]),
+        ...(scanManager.listTasks() as any[]),
+        ...(scrapeManager.listScrapeSnapshots() as any[]),
+      ]
+      const byKind: Record<string, StatBucket> = {
+        scan: emptyBucket(), scrape: emptyBucket(),
+        download: emptyBucket(), screenshot: emptyBucket(),
+      }
+      const overall = emptyBucket()
+      for (const t of all) {
+        const rawKind = String(t?.type || '').toLowerCase()
+        const kind = byKind[rawKind] ? rawKind : 'download'
+        accumulate(byKind[kind], t?.status)
+        accumulate(overall, t?.status)
+      }
+      return { ok: true, data: { ...overall, byKind } }
     } catch (e: any) {
       return { ok: false, error: e?.message || String(e) }
     }
@@ -25,11 +80,61 @@ export function registerTaskIpc(ipcMain: IpcMain, _getMainWindow: () => BrowserW
         scanManager.cancel()
         return { ok: true }
       }
+      // 刮削（同步）任务
+      if (scrapeManager.cancelTask(taskId)) return { ok: true }
       // 下载任务
       if (downloadManager.cancelDownload(taskId)) return { ok: true }
       // 截图任务
       if (screenshotManager.cancelTask(taskId)) return { ok: true }
       return { ok: false, error: 'Task not found' }
+    } catch (e: any) {
+      return { ok: false, error: e?.message || String(e) }
+    }
+  })
+
+  /** 全部取消：扫描 + 刮削 + 下载 + 截图 */
+  ipcMain.handle('task:cancelAll', async () => {
+    try {
+      if (scanManager.isRunning()) scanManager.cancel()
+      scrapeManager.cancelAll()
+      downloadManager.cancelAll()
+      screenshotManager.cancelAll()
+      logService.info('TaskIPC', '[task:cancelAll] 已请求取消全部任务')
+      return { ok: true }
+    } catch (e: any) {
+      return { ok: false, error: e?.message || String(e) }
+    }
+  })
+
+  /** 清空已完成/失败/取消的历史记录（不影响正在跑的任务） */
+  ipcMain.handle('task:clearFinished', async () => {
+    try {
+      let cleared = 0
+      cleared += scanManager.clearFinished()
+      // BaseManager 提供的"移除已完成"只清 Completed/Failed，补清 Canceled
+      const beforeD = (downloadManager.listDownloads() as any[]).length
+      downloadManager.removeCompleted()
+      cleared += beforeD - (downloadManager.listDownloads() as any[]).length
+      const beforeS = (screenshotManager.listTasks() as any[]).length
+      screenshotManager.removeCompleted()
+      cleared += beforeS - (screenshotManager.listTasks() as any[]).length
+      return { ok: true, cleared }
+    } catch (e: any) {
+      return { ok: false, error: e?.message || String(e) }
+    }
+  })
+
+  /** 任务日志（任务面板「查看日志」） */
+  ipcMain.handle('task:logs', async (_e, taskId: string) => {
+    try {
+      if (!taskId) return { ok: false, error: 'taskId required' }
+      const logs =
+        scanManager.getTaskLogs(taskId) ||
+        scrapeManager.getTaskLogs(taskId) ||
+        downloadManager.getTaskLogs(taskId) ||
+        screenshotManager.getTaskLogs(taskId) ||
+        []
+      return { ok: true, data: logs }
     } catch (e: any) {
       return { ok: false, error: e?.message || String(e) }
     }

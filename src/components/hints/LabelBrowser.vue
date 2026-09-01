@@ -34,13 +34,18 @@
           :show-text="false" />
       </div>
     </div>
-    <el-empty v-else description="暂无分类数据" />
+    <div v-else-if="loading" class="state-tip">
+      <el-icon :size="28" class="is-loading"><Loading /></el-icon>
+      <p>正在加载{{ classifyLabel }}…</p>
+    </div>
+    <el-empty v-else :description="emptyTip" :image-size="110" />
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
-import { Search } from '@element-plus/icons-vue';
+import { computed, onMounted, ref, watch } from 'vue';
+import { Search, Loading } from '@element-plus/icons-vue';
+import { useApi } from '@/composables/use-api';
 
 const props = withDefaults(defineProps<{
   classify: 'Label' | 'Genre' | 'Series' | 'Studio' | 'Director';
@@ -51,6 +56,7 @@ defineEmits<{ select: [classify: string, value: string] }>();
 const kw = ref('');
 const sort = ref<'count' | 'name'>('count');
 const list = ref<{ name: string; count: number }[]>([]);
+const loading = ref(false);
 
 const CLS_NAMES: Record<string, string> = {
   Label: '我的标签', Genre: '类型', Series: '系列', Studio: '工作室', Director: '导演',
@@ -61,28 +67,32 @@ const CLS_COLOR: Record<string, 'primary' | 'success' | 'warning' | 'info' | 'da
 
 const classifyLabel = computed(() => CLS_NAMES[props.classify] || '分类');
 const tagColor = computed(() => CLS_COLOR[props.classify] || 'info');
-
-onMounted(async () => {
-  try {
-    // TODO: IPC: video.classify(dbId, classify) -> {name,count}[]
-    // @ts-ignore
-    if (window.api?.video?.classify) list.value = await window.api.video.classify(props.dbId, props.classify);
-  } catch (_) { /* ignore */ }
-  if (!list.value.length) list.value = demo();
+const emptyTip = computed(() => {
+  if (loading.value) return '加载中…';
+  return props.classify === 'Label'
+    ? '暂无标签数据，可在影片右键「标签管理」中添加'
+    : `暂无${classifyLabel.value}数据，刮削影片后自动生成`;
 });
 
-function demo(): { name: string; count: number }[] {
-  const prefix = { Label: '标签', Genre: '类型', Series: '系列', Studio: 'S', Director: '监督' } as const;
-  const NAMES = ['精选','高清','中字','剧情','单体','多人','制服','OL','女教师','护士',
-    '美少女','清纯','辣妹','人妻','姐姐','妹妹','出道作','VR','4K','无码','喜剧','悬疑','爱情','动作'];
-  return NAMES.map((n, i) => ({
-    name: props.classify === 'Studio' ? `${prefix[props.classify]}${100 + i}` :
-          props.classify === 'Series' ? `${n}系列`      :
-          props.classify === 'Director' ? `${n}${prefix[props.classify]}` :
-          props.classify === 'Genre' ? n : `${n}${prefix[props.classify]}`,
-    count: 1 + ((i * 13) % 180),
-  }));
+const { api, hasApi } = useApi();
+
+async function load(): Promise<void> {
+  // Vue 在不同 GeoLabel tab 间复用同一组件实例，onMounted 只会触发一次，
+  // 因此必须依赖父级传入的 classify/dbId 变化来重新加载
+  loading.value = true;
+  list.value = [];
+  try {
+    if (hasApi && api?.video?.classify) {
+      const resp: any = await api.video.classify({ dbId: props.dbId, classify: props.classify });
+      const arr = resp?.data ?? (Array.isArray(resp) ? resp : null);
+      if (Array.isArray(arr)) list.value = arr as { name: string; count: number }[];
+    }
+  } catch (_) { /* ignore */ }
+  finally { loading.value = false; }
 }
+
+onMounted(() => void load());
+watch(() => [props.classify, props.dbId], () => void load());
 
 const maxCount = computed(() => Math.max(1, ...list.value.map(c => c.count)));
 const filtered = computed(() => {
@@ -138,4 +148,14 @@ const filtered = computed(() => {
   padding: 1px 8px; border-radius: 999px;
 }
 .text-ellipsis { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; min-width:0; }
+.state-tip {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 60px 0;
+  color: var(--window-muted-fg, #909399);
+  font-size: 13px;
+}
 </style>

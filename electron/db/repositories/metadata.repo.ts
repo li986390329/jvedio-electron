@@ -43,6 +43,30 @@ export class MetadataRepo {
       where.push('EXISTS (SELECT 1 FROM metadata_to_label l2m WHERE l2m.DataID=m.DataID AND l2m.LabelName=@labelName)')
       args.labelName = q.labelName
     }
+    // 分类筛选（类型/系列/工作室/导演/标签/出版商）
+    if (q.classify && q.classifyValue) {
+      const cv = `%${q.classifyValue}%`
+      switch (q.classify) {
+        case 'Genre':
+          // 类型以空格分隔存储，用 LIKE 模糊匹配
+          where.push('m.Genre LIKE @cv'); args.cv = cv; break
+        case 'Label':
+          where.push('EXISTS (SELECT 1 FROM metadata_to_label l2m WHERE l2m.DataID=m.DataID AND l2m.LabelName=@cvExact)')
+          args.cvExact = q.classifyValue; break
+        case 'Series':
+          where.push('v.Series=@cvExact'); args.cvExact = q.classifyValue; break
+        case 'Studio':
+          where.push('v.Studio=@cvExact'); args.cvExact = q.classifyValue; break
+        case 'Director':
+          where.push('v.Director=@cvExact'); args.cvExact = q.classifyValue; break
+        case 'Publisher':
+          where.push('v.Publisher=@cvExact'); args.cvExact = q.classifyValue; break
+      }
+    }
+    if (q.actorName && q.actorName.trim()) {
+      where.push(`EXISTS (SELECT 1 FROM metadata_to_actor a2m2 INNER JOIN actor_info ai2 ON ai2.ActorID=a2m2.ActorID WHERE a2m2.DataID=m.DataID AND ai2.ActorName LIKE @an)`)
+      args.an = `%${q.actorName.trim()}%`
+    }
     if (q.tagId) {
       where.push('EXISTS (SELECT 1 FROM metadata_to_tagstamp t2m WHERE t2m.DataID=m.DataID AND t2m.TagID=@tagId)')
       args.tagId = q.tagId

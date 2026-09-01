@@ -77,6 +77,11 @@ export interface VideoListQuery {
   releaseYearTo?: number
   gradeFrom?: number
   gradeTo?: number
+  // 分类筛选（类型/系列/工作室/导演/标签）：按 classify 字段精确/模糊匹配
+  classify?: string
+  classifyValue?: string
+  // 按演员名模糊匹配（详情页演员跳转兜底）
+  actorName?: string
 }
 
 export interface VideoListResult {

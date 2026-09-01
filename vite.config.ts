@@ -9,6 +9,11 @@ export default defineConfig({
     electron({
       main: {
         entry: 'electron/main.ts',
+        onstart(args) {
+          const dbgPort = process.env.JVEDIO_DEBUG_PORT
+          if (dbgPort) args.startup(['.', '--no-sandbox', `--remote-debugging-port=${dbgPort}`])
+          else args.startup()
+        },
         vite: {
           build: {
             outDir: 'dist-electron',

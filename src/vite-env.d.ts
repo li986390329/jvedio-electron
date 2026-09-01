@@ -9,6 +9,15 @@ declare module '*.vue' {
 export type WindowStateChange = { maximized?: boolean; fullscreen?: boolean };
 export type IpcResult<T = any> = { ok: boolean; data?: T; error?: string };
 
+/** 任务统计（task:stats 返回） */
+export type TaskStatBucket = {
+  total: number; pending: number; running: number;
+  completed: number; failed: number; canceled: number;
+};
+export type TaskStats = TaskStatBucket & {
+  byKind: Record<'scan' | 'scrape' | 'download' | 'screenshot', TaskStatBucket>;
+};
+
 interface ApiWindow {
   // ========== 窗口控制 ==========
   window: {
@@ -65,7 +74,15 @@ interface ApiWindow {
       Promise<IpcResult<{ total: number; list: any[] }>>;
   };
   scan: {
-    start: (p: any) => Promise<void>;
+    start: (p: any) => Promise<IpcResult<{ taskId?: string }>>;
+    /** 扫描新增：仅库内未同步影片 → 自动同步（无需目录） */
+    new: (p: {
+      dbId: number;
+      site?: string;
+      overrideInfo?: boolean;
+      downloadPreview?: boolean;
+      limit?: number;
+    }) => Promise<IpcResult<{ syncedQueued?: number }>>;
     cancel: () => Promise<boolean>;
     onProgress: (cb: (p: any) => void) => () => void;
     onComplete: (cb: (r: any) => void) => () => void;
@@ -123,10 +140,19 @@ interface ApiWindow {
     wait: (p: any) => Promise<IpcResult<boolean>>;
     onProgress: (cb: (list: any[]) => void) => () => void;
   };
+  /** 任务状态桶：各状态计数 */
   task: {
-    list: () => Promise<any[]>;
-    cancel: (i: string) => Promise<boolean>;
-    restart: (i: string) => Promise<boolean>;
+    list: () => Promise<{ ok: boolean; data?: any[]; error?: string }>;
+    cancel: (i: string) => Promise<{ ok: boolean; error?: string }>;
+    restart: (i: string) => Promise<{ ok: boolean; error?: string }>;
+    /** 全量统计 */
+    stats: () => Promise<IpcResult<TaskStats>>;
+    /** 取消全部进行中/等待中的任务 */
+    cancelAll: () => Promise<IpcResult<boolean>>;
+    /** 清空已完成/失败/取消的历史记录 */
+    clearFinished: () => Promise<IpcResult<{ cleared: number }>>;
+    /** 任务日志 */
+    logs: (i: string) => Promise<IpcResult<string[]>>;
   };
   // ========== 视频操作 ==========
   videoOps: {

@@ -61,6 +61,10 @@ export interface ImportResult {
   updated: number
   skipped: number
   notImported: { file: string; reason: NotImportReason }[]
+  /** 本次新入库的 DataID（供「扫描后自动同步」投喂刮削队列） */
+  newDataIds: number[]
+  /** 本次复用/更新路径的 DataID（可能仍是未同步的老条目） */
+  updatedDataIds: number[]
 }
 
 // 查找 DB 中已存在项（用于去重）
@@ -180,7 +184,10 @@ export class ScanService {
   // ========== 4. 去重 + 入库（ScanTask.cs:250-378 HandleImport）==========
   handleImport(items: (ParsedFile | null)[], dbId: number): ImportResult {
     const validItems = items.filter((x): x is ParsedFile => x !== null)
-    const result: ImportResult = { newAdded: 0, updated: 0, skipped: 0, notImported: [] }
+    const result: ImportResult = {
+      newAdded: 0, updated: 0, skipped: 0, notImported: [],
+      newDataIds: [], updatedDataIds: [],
+    }
 
     // 先记录显式跳过（Size 过小等）
     for (const it of validItems) {
@@ -273,6 +280,7 @@ export class ScanService {
             }
             result.updated++
             it.reuseDataId = sameVIDMatch.DataID
+            result.updatedDataIds.push(sameVIDMatch.DataID)
             // 给后续流程用：更新索引
             sameVIDMatch.Path = it.filePath
             sameVIDMatch.Size = it.fileSize
@@ -291,6 +299,7 @@ export class ScanService {
           DataID: newId, Path: it.filePath, Size: it.fileSize, SubSection: it.subSection, VID: it.vid
         }])
         result.newAdded++
+        result.newDataIds.push(newId)
         continue
       }
 
@@ -316,6 +325,7 @@ export class ScanService {
             })
             result.updated++
             it.reuseDataId = sameHash.DataID
+            result.updatedDataIds.push(sameHash.DataID)
             sameHash.Path = it.filePath
             continue
           } catch {}
@@ -328,6 +338,7 @@ export class ScanService {
           DataID: newId, Path: it.filePath, Hash: it.hash
         }])
         result.newAdded++
+        result.newDataIds.push(newId)
         continue
       }
 
@@ -337,9 +348,37 @@ export class ScanService {
       const newId = this.insertOne(metadataRepo, it, dbId, now)
       this.postInsert(db, actorRepo, tagRepo, newId, it)
       result.newAdded++
+      result.newDataIds.push(newId)
     }
 
     return result
+  }
+
+  /**
+   * 筛选出「信息未同步」的 DataID
+   * 判定口径沿用 C# Video.ToDownload()：Title / WebUrl / ImageUrls 任一为空
+   * @param dataIds 限定范围；不传则扫全库（仍受 dbId 约束）
+   */
+  filterUnsyncedDataIds(dbId: number, dataIds?: number[]): number[] {
+    const db = DBConnection.getDatasDB()
+    const where = [
+      'm.DBId=@dbId',
+      'm.DataType=0',
+      "v.VID IS NOT NULL AND v.VID<>''",
+      "(m.Title IS NULL OR m.Title='' OR v.WebUrl IS NULL OR v.WebUrl='' OR v.ImageUrls IS NULL OR v.ImageUrls='')",
+    ]
+    if (Array.isArray(dataIds) && dataIds.length) {
+      where.push(`m.DataID IN (${dataIds.map(n => Number(n)).filter(n => n > 0).join(',')})`)
+    }
+    const sql = `SELECT m.DataID FROM metadata m
+      INNER JOIN metadata_video v ON v.DataID=m.DataID
+      WHERE ${where.join(' AND ')}
+      ORDER BY m.DataID DESC`
+    try {
+      return (db.prepare(sql).all({ dbId }) as { DataID: number }[]).map(r => Number(r.DataID))
+    } catch {
+      return []
+    }
   }
 
   private insertOne(metadataRepo: MetadataRepo, it: ParsedFile, dbId: number, now: string): number {

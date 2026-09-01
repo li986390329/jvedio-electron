@@ -23,8 +23,8 @@
       'checked': _checked,
     }"
     :style="{ '--card-radius': radius + 'px' }"
-    @click="onCardBodyClick"
-    @dblclick="$emit('open-detail', video)"
+    @click="onCardBodyClick($event)"
+    @dblclick="onCardDblClick"
     @contextmenu.prevent="onCtxMenu($event)">
 
     <!-- ====== 1. 图片区（顶部） ====== -->
@@ -65,9 +65,7 @@
       <!-- 编辑态 勾选框 -->
       <label v-if="isEdit" class="corner-check">
         <el-checkbox v-model="_checked" size="large" @change.stop="onCheckedChange" />
-      </label>
-
-      <!-- 标签戳：未看/已看/中字 -->
+      </label>      <!-- 标签戳：未看/已看/中字 -->
       <div class="card-stamps">
         <span v-if="video.Watched" class="stamp watched">已看</span>
         <span v-else class="stamp unwatched">未看</span>
@@ -142,6 +140,7 @@ import {
 import type { VideoItemDetail } from '@/types';
 import { VideoUtils } from '@/utils/video.utils';
 import { useApi } from '@/composables/use-api';
+import { useSelectionStore } from '@/stores/selection.store';
 import VideoContextMenu from './VideoContextMenu.vue';
 
 const props = withDefaults(defineProps<{
@@ -151,6 +150,8 @@ const props = withDefaults(defineProps<{
   aspect?: string;
   isEdit?: boolean;
   checked?: boolean;
+  /** 在当前列表中的索引（Shift 区间多选用） */
+  index?: number;
 }>(), {
   blurNude: false,
   radius: 12,
@@ -164,13 +165,14 @@ const emit = defineEmits<{
   'open-detail': [v: VideoItemDetail];
   play: [v: VideoItemDetail];
   favorite: [vid: number, isFav: boolean];
-  'toggle-edit': [id: number, checked: boolean];
+  'toggle-edit': [id: number, checked: boolean, mods?: { index?: number; shift?: boolean; ctrl?: boolean }];
   /** 刮削完成且已写库，父级可据此刷新列表 */
   scraped: [dataId: number];
 }>();
 
 const router = useRouter();
 const { api, hasApi } = useApi();
+const selection = useSelectionStore();
 const ctxMenuRef = ref<InstanceType<typeof VideoContextMenu> | null>(null);
 
 /* ---------- 封面 URL（BigPicUrl → SmallPicUrl 兜底） ---------- */
@@ -217,10 +219,40 @@ function formatRating(r: number | null | undefined): string {
 }
 
 /* ---------- 交互 ---------- */
-function onCardBodyClick(): void {
+function toggleChecked(mods?: { index?: number; shift?: boolean; ctrl?: boolean }): void {
+  _checked.value = !_checked.value;
+  emit('toggle-edit', props.video.Id, _checked.value, {
+    index: props.index,
+    shift: mods?.shift,
+    ctrl: mods?.ctrl,
+  });
+}
+function onCardBodyClick(e: MouseEvent): void {
+  // 编辑态：点卡片即勾选；按住 Shift 走区间多选
+  if (props.isEdit) { toggleChecked({ shift: e.shiftKey }); return; }
+  // 非编辑态：Ctrl/Cmd + 单击 = 快捷勾选，不必先进入选择模式
+  if (e.ctrlKey || e.metaKey) {
+    e.preventDefault();
+    selection.toggle(props.video.Id);
+    selection.setAnchor(props.index ?? -1);
+    return;
+  }
   emit('click', props.video);
 }
-function onCoverClick(): void {
+function onCardDblClick(): void {
+  if (props.isEdit) return;
+  emit('open-detail', props.video);
+}
+function onCoverClick(e: MouseEvent): void {
+  // 编辑态下点击图片 = 勾选/取消，而不是打开详情窗口
+  if (props.isEdit) { toggleChecked({ shift: e.shiftKey }); return; }
+  // Ctrl/Cmd + 单击图片同样只勾选
+  if (e.ctrlKey || e.metaKey) {
+    e.preventDefault();
+    selection.toggle(props.video.Id);
+    selection.setAnchor(props.index ?? -1);
+    return;
+  }
   // 单击图片 = 打开独立详情窗口（按最新需求："单击图片进入视频详情窗口，独立窗口"）
   emit('open-detail', props.video);
 }
@@ -234,7 +266,12 @@ function onCtxMenu(e: MouseEvent): void {
   e.stopPropagation();
   ctxMenuRef.value?.open(e.clientX, e.clientY);
 }
-function onCheckedChange(): void { emit('toggle-edit', props.video.Id, _checked.value); }
+function onCheckedChange(e: any): void {
+  emit('toggle-edit', props.video.Id, _checked.value, {
+    index: props.index,
+    shift: !!e?.shiftKey,
+  });
+}
 
 /* ---------- 右键菜单操作 ---------- */
 /** 番号（VID/Code），用于刮削识别 */
@@ -356,14 +393,28 @@ async function ctxTagManage(): Promise<void> {
     ElMessage.info(`标签：${tags.join('，') || '（清空）'}（演示）`);
   } catch { /* 取消 */ }
 }
-function ctxOpenLocation(type: string): void {
+async function ctxOpenLocation(type: string): Promise<void> {
   // 注意：openPath 按 DataID 回查路径，必须传 dataId（不能用 VID）
-  if (hasApi && api?.videoOps?.openPath) {
-    const t = type === 'image' ? 1 : 0;
-    api.videoOps.openPath(t, String(dataId.value));
+  if (!hasApi || !api?.videoOps) {
+    ElMessage.info(`打开${type === 'image' ? '图片' : '视频'}所在位置（演示）`);
     return;
   }
-  ElMessage.info(`打开${type === 'image' ? '图片' : '视频'}目录（演示）`);
+  try {
+    let ok = false;
+    if (type === 'image') {
+      // 图片：解析真实大图文件后打开其所在文件夹
+      ok = await api.videoOps.openImageFolder(String(dataId.value));
+    } else {
+      ok = await api.videoOps.openPath(0, String(dataId.value));
+    }
+    if (ok) {
+      ElMessage.success(type === 'image' ? '已打开图片所在文件夹' : '已在资源管理器中定位视频');
+    } else {
+      ElMessage.warning('未找到对应文件，可能尚未下载图片或视频已被移动');
+    }
+  } catch {
+    ElMessage.error('打开位置失败');
+  }
 }
 function ctxOpenWeb(): void {
   const url = props.video.raw?.WebUrl || '';
@@ -422,6 +473,12 @@ async function ctxExtNfo(): Promise<void> {
 async function ctxExtCopyPath(): Promise<void> {
   const p = props.video.Path || '';
   if (!p) { ElMessage.warning('没有文件路径'); return; }
+  if (hasApi && api?.videoOps?.copyPath) {
+    const ok = await api.videoOps.copyPath(p);
+    if (ok) { ElMessage.success('已复制路径到剪贴板'); return; }
+    ElMessage.error('复制失败');
+    return;
+  }
   try { await navigator.clipboard.writeText(p); ElMessage.success('已复制路径'); }
   catch { ElMessage.info(`路径：${p}`); }
 }

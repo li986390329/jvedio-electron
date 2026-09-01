@@ -212,6 +212,9 @@ export interface VideoFilterState {
   rating: string | null; // e.g. "7-9"
   actorId: number | null;
   favoriteOnly: boolean;
+  // 分类筛选（类型/系列/工作室/导演/标签）
+  classify: string | null;
+  classifyValue: string | null;
   page: number;
   pageSize: number;
 }

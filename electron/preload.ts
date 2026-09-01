@@ -72,12 +72,16 @@ contextBridge.exposeInMainWorld('api', {
     delete: (id: string) => invokeSafe('video:delete', id),
     insert: (data: any) => invokeSafe('video:insert', data),
     setLabels: (id: string, labels: string[]) => invokeSafe('video:setLabels', id, labels),
-    addToList: (id: string, listName: string) => invokeSafe('video:addToList', id, listName)
+    addToList: (id: string, listName: string) => invokeSafe('video:addToList', id, listName),
+    /** 分类浏览聚合：{ name, count }[]（类型/系列/工作室/导演/标签） */
+    classify: (params: any) => invokeSafe('video:classify', params)
   },
   // ========== 扫描 ==========
   scan: {
     start: (params: any) => invokeSafe('scan:start', params),
     cancel: () => invokeSafe('scan:cancel'),
+    /** 扫描新增：仅库内未同步影片 → 自动同步（弹窗里配同步项参数，无需目录） */
+    new: (params: any) => invokeSafe('scan:new', params),
     onProgress: (callback: (progress: any) => void) => {
       const handler = (_e: any, data: any) => callback(data);
       ipcRenderer.on('scan:progress', handler);
@@ -177,7 +181,15 @@ contextBridge.exposeInMainWorld('api', {
   task: {
     list: () => invokeSafe('task:list'),
     cancel: (taskId: string) => invokeSafe('task:cancel', taskId),
-    restart: (taskId: string) => invokeSafe('task:restart', taskId)
+    restart: (taskId: string) => invokeSafe('task:restart', taskId),
+    /** 全量统计：{ total, running, pending, completed, failed, canceled, byKind } */
+    stats: () => invokeSafe('task:stats'),
+    /** 取消所有进行中/等待中的任务 */
+    cancelAll: () => invokeSafe('task:cancelAll'),
+    /** 清空已完成/失败/取消的历史记录 */
+    clearFinished: () => invokeSafe('task:clearFinished'),
+    /** 任务日志 */
+    logs: (taskId: string) => invokeSafe('task:logs', taskId)
   },
   // ========== 视频操作（播放/路径/复制/删除） ==========
   videoOps: {
@@ -186,7 +198,9 @@ contextBridge.exposeInMainWorld('api', {
     openWeb: (url: string) => invokeSafe('videoOps:openWeb', url),
     deleteInfo: (dataID: string) => invokeSafe('videoOps:deleteInfo', dataID),
     deleteFile: (filePath: string) => invokeSafe('videoOps:deleteFile', filePath),
-    copyFile: (videoPath: string) => invokeSafe('videoOps:copyFile', videoPath)
+    copyFile: (videoPath: string) => invokeSafe('videoOps:copyFile', videoPath),
+    copyPath: (filePath: string) => invokeSafe('videoOps:copyPath', filePath),
+    openImageFolder: (dataID: string | number) => invokeSafe('videoOps:openImageFolder', dataID)
   },
   // ========== NFO 导入/导出 ==========
   nfo: {
