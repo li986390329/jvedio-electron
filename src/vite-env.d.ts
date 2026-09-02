@@ -72,6 +72,24 @@ interface ApiWindow {
   actor: {
     list: (p: { dbId?: number; keyword?: string; page?: number; pageSize?: number }) =>
       Promise<IpcResult<{ total: number; list: any[] }>>;
+    /** 同步演员信息：逐演员抓取资料 → 写库 → 下载头像 */
+    sync: (p: {
+      dbId?: number;
+      actorIds?: number[];
+      site?: string;
+      onlyMissing?: boolean;
+      options?: { site?: string; downloadImage?: boolean; overrideInfo?: boolean };
+    }) => Promise<IpcResult<{
+      total: number; success: number; failed: number; skipped: number;
+      updatedFields: number; imageCount: number; results: any[]; canceled?: boolean;
+    }>>;
+    /** 取消正在进行的演员同步（主循环检测后停止） */
+    cancel: () => Promise<IpcResult<any>>;
+    /** 订阅演员同步进度事件（真实事件驱动，不轮询） */
+    onSyncProgress: (cb: (p: {
+      phase: 'start' | 'fetch' | 'item' | 'done' | 'error';
+      current?: number; total?: number; name?: string; ok?: boolean; message?: string;
+    }) => void) => () => void;
   };
   scan: {
     start: (p: any) => Promise<IpcResult<{ taskId?: string }>>;

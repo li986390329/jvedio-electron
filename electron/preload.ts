@@ -123,7 +123,18 @@ contextBridge.exposeInMainWorld('api', {
   },
   actor: {
     /** 演员列表（带每位演员的作品数 _count） */
-    list: (params: any) => invokeSafe('actor:list', params)
+    list: (params: any) => invokeSafe('actor:list', params),
+    /** 同步演员信息：逐演员抓取资料 → 写库 → 下载头像，过程通过 actor:syncProgress 事件推送 */
+    sync: (params: any) => invokeSafe('actor:sync', params),
+    /** 取消正在进行的演员同步 */
+    cancel: () => invokeSafe('actor:cancel'),
+    /** 订阅演员同步进度事件 */
+    onSyncProgress: (callback: (p: any) => void) => {
+      if (typeof callback !== 'function') return () => {}
+      const handler = (_e: unknown, p: any) => callback(p)
+      ipcRenderer.on('actor:syncProgress', handler)
+      return () => ipcRenderer.removeListener('actor:syncProgress', handler)
+    }
   },
   // ========== 刮削全链路（抓取 → 入库 → 下载图片 → 演员 → 预览图）==========
   scrape: {

@@ -16,8 +16,8 @@ import { defineStore } from 'pinia';
 import { computed, ref } from 'vue';
 import { useApi } from '@/composables/use-api';
 
-/** 任务类型：scrape=同步/补全，scan=扫描，download=下载，screenshot=截图 */
-export type TaskKind = 'scrape' | 'scan' | 'download' | 'screenshot' | 'import' | 'export';
+/** 任务类型：scrape=同步/补全，scan=扫描，download=下载，screenshot=截图，actor=演员同步 */
+export type TaskKind = 'scrape' | 'scan' | 'download' | 'screenshot' | 'import' | 'export' | 'actor';
 
 /** 任务状态：0 等待 1 进行 2 完成 3 失败 4 取消 */
 export type TaskStatusCode = 0 | 1 | 2 | 3 | 4;
@@ -50,7 +50,7 @@ export interface TaskStats extends TaskStatBucket {
   byKind: Record<'scan' | 'scrape' | 'download' | 'screenshot', TaskStatBucket>;
 }
 
-const KIND_ORDER: TaskKind[] = ['scrape', 'scan', 'download', 'screenshot', 'import', 'export'];
+const KIND_ORDER: TaskKind[] = ['scrape', 'scan', 'download', 'screenshot', 'import', 'export', 'actor'];
 
 function emptyStats(): TaskStats {
   const bucket = () => ({ total: 0, pending: 0, running: 0, completed: 0, failed: 0, canceled: 0 });
@@ -139,6 +139,10 @@ export const useTaskStore = defineStore('task', () => {
       const merged: TaskItem[] = [];
       for (const s of (taskResp?.data || [])) merged.push(snapToItem(s, 'download'));
       for (const s of (scrapeResp?.data || [])) merged.push(snapToItem(s, 'scrape'));
+      // 保留客户端产生的任务（演员同步等：主进程无对应列表接口，仅由事件驱动落盘）
+      const keepActors = tasks.value.filter(t => t.kind === 'actor');
+      const keptKeys = new Set(merged.map(t => t.key));
+      for (const t of keepActors) if (!keptKeys.has(t.key)) merged.push(t);
       sortTasks(merged);
       tasks.value = merged;
       if (statsResp?.ok && statsResp.data) stats.value = statsResp.data as TaskStats;
@@ -178,9 +182,10 @@ export const useTaskStore = defineStore('task', () => {
   async function cancel(taskId: string, kind?: TaskKind): Promise<boolean> {
     if (!hasApi) return false;
     try {
-      const r: any = kind === 'scrape'
-        ? await api.scrape?.cancel?.({ taskId })
-        : await api.task?.cancel?.(taskId);
+      let r: any;
+      if (kind === 'scrape') r = await api.scrape?.cancel?.({ taskId });
+      else if (kind === 'actor') r = await api.actor?.cancel?.();
+      else r = await api.task?.cancel?.(taskId);
       if (r?.ok) { void refresh(); return true; }
       // 刮削任务可能已被 task:cancel 处理，这里再试一次
       if (kind === 'scrape') {
@@ -199,8 +204,9 @@ export const useTaskStore = defineStore('task', () => {
     if (!hasApi || !api?.task?.cancelAll) return false;
     try {
       const r: any = await api.task.cancelAll();
-      // 刮削队列走独立管理器，单独再取消一次
+      // 刮削队列走独立管理器，单独再取消一次；演员同步为客户端可取消的后端循环
       try { await api.scrape?.cancel?.({ all: true }); } catch { /* ignore */ }
+      try { await api.actor?.cancel?.(); } catch { /* ignore */ }
       void refresh();
       return !!r?.ok;
     } catch (e: any) {
@@ -236,9 +242,9 @@ export const useTaskStore = defineStore('task', () => {
     if (!hasApi || !api?.task?.clearFinished) return 0;
     try {
       const r: any = await api.task.clearFinished();
-      // 刮削历史由主进程 ScrapeManager 持有，这里只在前端隐藏已结束的刮削行
+      // 已结束的刮削/演员同步行仅前端隐藏（演员同步无主进程列表，需本地清理）
       for (const t of tasks.value) {
-        if (t.kind === 'scrape' && t.status >= 2) hiddenKeys.value.add(t.key);
+        if ((t.kind === 'scrape' || t.kind === 'actor') && t.status >= 2) hiddenKeys.value.add(t.key);
       }
       void refresh();
       return Number(r?.data?.cleared) || 0;
@@ -270,6 +276,8 @@ export const useTaskStore = defineStore('task', () => {
   const unsubs: Array<() => void> = [];
   let evtTimer: ReturnType<typeof setTimeout> | null = null;
   let refCount = 0;
+  /** 演员同步每次运行分配一个稳定 runId，使同一次同步的多条进度事件合并为面板里的一行任务 */
+  let actorRunId = 'actor-0';
 
   /** 事件抖动合并：主进程高频推进度时，最多每 300ms 全量刷新一次 */
   function scheduleRefresh(delay = 300): void {
@@ -299,6 +307,30 @@ export const useTaskStore = defineStore('task', () => {
           if (typeof api.scan?.onProgress === 'function') unsubs.push(api.scan.onProgress(() => scheduleRefresh(500)));
           if (typeof api.scan?.onComplete === 'function') unsubs.push(api.scan.onComplete(() => scheduleRefresh(0)));
           if (typeof api.download?.onProgress === 'function') unsubs.push(api.download.onProgress(() => scheduleRefresh(600)));
+          // 演员同步：主进程通过 actor:syncProgress 推送，事件驱动合并为面板里的一行任务
+          if (typeof api.actor?.onSyncProgress === 'function') {
+            unsubs.push(api.actor.onSyncProgress((e: any) => {
+              if (!e || !e.phase) return;
+              if (e.phase === 'start') actorRunId = `actor-${Date.now()}`;
+              const phase = e.phase as string;
+              const isEnd = phase === 'done' || phase === 'error' || phase === 'canceled';
+              const progress = e.total
+                ? Math.round((Number(e.current) || 0) / Number(e.total) * 100)
+                : (phase === 'done' || phase === 'canceled' ? 100 : 0);
+              upsertFromSnapshot({
+                id: actorRunId,
+                type: 'actor',
+                title: phase === 'start' ? `同步演员信息（${e.total ?? 0} 位）` : '同步演员信息',
+                progress: Math.max(0, Math.min(100, progress)),
+                status: phase === 'done' ? 2 : phase === 'error' ? 3 : phase === 'canceled' ? 4 : 1,
+                running: !isEnd,
+                success: phase === 'done',
+                message: [e.name ? `「${e.name}」` : '', e.message || ''].filter(Boolean).join('') || '',
+                elapsedMs: 0,
+              }, 'actor');
+              scheduleRefresh(600);
+            }));
+          }
         } catch { /* 事件缺失时仅靠轮询 */ }
       }
     }

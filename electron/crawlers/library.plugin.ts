@@ -4,7 +4,7 @@
 //   - 唯一命中 → 服务端直接返回详情页（含 #video_title）
 //   - 多命中   → 返回 .videothumblist 列表页，取识别码精确匹配（否则首条）后再抓详情页
 import * as cheerio from 'cheerio'
-import type { CrawlerPlugin, CrawlerResult, CrawlerHeader, WebType } from '../services/crawler-service'
+import type { CrawlerPlugin, CrawlerResult, CrawlerHeader, WebType, ActorCrawlResult } from '../services/crawler-service'
 import { HttpClient } from '../utils/http-client'
 import { logService } from '../services/log-service'
 
@@ -276,6 +276,93 @@ export class JavLibraryPlugin implements CrawlerPlugin {
       const dur = Date.now() - t0
       push(`[异常] 请求失败（${dur}ms）：${e?.message || String(e)}`)
       return { success: false, error: e?.message || String(e), logs, WebType: this.webType, DataCode: vid }
+    }
+  }
+
+  // ========== 演员资料抓取（同步演员信息功能，对标 C# ActorInfo 字段）==========
+  private starSearchUrl(name: string): string {
+    return `${this.baseUrl}/cn/vl_searchbyid.php?keyword=${encodeURIComponent(name)}`
+  }
+
+  /** 解析 vl_star.php 演员详情页：头像 + 生平字段（.person_info 表格） */
+  private parseStarPage($: ReturnType<typeof cheerio.load>, url: string): ActorCrawlResult {
+    const result: ActorCrawlResult = { success: true, webUrl: url, webType: this.webType }
+    const img = $('.person_img img').first().attr('src') || $('#video_jacket_img').attr('src')
+    if (img) result.imageUrl = /^https?:/i.test(img) ? img : `https:${img}`
+
+    // .person_info 表格形如：<tr><td>生日</td><td>1990-01-01</td></tr>
+    $('.person_info tr, table.person_info tr, .person_info_box tr').each((_, tr) => {
+      const label = $(tr).find('td').first().text().trim()
+      const val = $(tr).find('td').last().text().trim()
+      if (!label || !val) return
+      if (/生日|誕生日|birth/i.test(label)) result.birthday = val.replace(/[年月]/g, '-').replace(/\//g, '-').trim()
+      else if (/血型|blood/i.test(label)) result.bloodType = val.replace(/[^ABO]/gi, '').toUpperCase().trim()
+      else if (/身[長长]|height/i.test(label)) {
+        const m = val.match(/(\d{2,3})/); if (m) result.height = parseInt(m[1], 10)
+      } else if (/体[重裏]|weight/i.test(label)) {
+        const m = val.match(/(\d{2,3})/); if (m) result.weight = parseInt(m[1], 10)
+      } else if (/罩杯|cup/i.test(label)) result.cup = val.replace(/[^A-Za-z]/g, '').toUpperCase().slice(0, 1)
+      else if (/国籍|country/i.test(label)) result.country = val.trim()
+      else if (/出生地|birthplace/i.test(label)) result.birthplace = val.trim()
+      else if (/爱好|hobby/i.test(label)) result.hobby = val.trim()
+    })
+    return result
+  }
+
+  async getActorInfo(header: CrawlerHeader, data: { name: string }): Promise<ActorCrawlResult> {
+    const logs: string[] = []
+    const name = (data.name || '').trim()
+    const t0 = Date.now()
+    const push = (m: string): void => { logs.push(m); logService.info('CrawlerLibrary', m) }
+    const requestHeaders = this.buildHeaders(header)
+
+    if (!name) return { success: false, error: '演员名为空', logs, webType: this.webType }
+    push(`[演员] 开始抓取 name=${name} 站点=${this.baseUrl}`)
+
+    try {
+      // 第一步：搜索，尝试从结果里定位该演员的 star 链接
+      const searchUrl = this.starSearchUrl(name)
+      push(`[演员] 搜索 GET ${searchUrl}`)
+      const resp = await HttpClient.get(searchUrl, {
+        timeout: header.timeout, headers: requestHeaders,
+        userAgent: header.userAgent, ignoreCert: header.ignoreCert, proxy: header.proxy, retries: 1,
+      })
+      if (resp.status !== 200) {
+        return { success: false, error: `HTTP ${resp.status}`, logs, webUrl: searchUrl, webType: this.webType }
+      }
+      const $ = cheerio.load(resp.data)
+      let starHref: string | null = null
+      let bestScore = 0
+      $('a[href*="vl_star.php"]').each((_, a) => {
+        const t = $(a).text().trim()
+        const href = $(a).attr('href') || ''
+        if (!/vl_star\.php/.test(href)) return
+        if (t === name) { starHref = href; bestScore = 3; return false }
+        if (t && t.toLowerCase().includes(name.toLowerCase())) { if (bestScore < 2) { starHref = href; bestScore = 2 } }
+        if (bestScore < 1) starHref = href
+      })
+      if (!starHref) {
+        push(`[演员] 未找到匹配的演员链接（站点可能无该演员或被反爬）`)
+        return { success: false, error: `JavLibrary: 未找到演员 ${name}`, logs, webUrl: searchUrl, webType: this.webType }
+      }
+      const starUrl = this.absUrl(starHref, searchUrl)
+      push(`[演员] 命中演员详情：${starUrl}`)
+      const d = await HttpClient.get(starUrl, {
+        timeout: header.timeout, headers: requestHeaders,
+        userAgent: header.userAgent, ignoreCert: header.ignoreCert, proxy: header.proxy, retries: 1,
+      })
+      if (d.status !== 200) {
+        return { success: false, error: `HTTP ${d.status}`, logs, webUrl: starUrl, webType: this.webType }
+      }
+      const result = this.parseStarPage(cheerio.load(d.data), starUrl)
+      result.logs = logs
+      result.name = name
+      push(`[演员] 抓取完成：头像=${result.imageUrl ? '有' : '无'} 身高=${result.height ?? '-'} 生日=${result.birthday ?? '-'} 耗时=${Date.now() - t0}ms`)
+      return result
+    } catch (e: any) {
+      const dur = Date.now() - t0
+      push(`[演员异常] ${dur}ms：${e?.message || String(e)}`)
+      return { success: false, error: e?.message || String(e), logs, webType: this.webType }
     }
   }
 }

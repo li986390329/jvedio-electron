@@ -12,6 +12,7 @@
         <el-tab-pane name="scan"       label="扫描" />
         <el-tab-pane name="download"   label="下载" />
         <el-tab-pane name="scrape"     label="补全" />
+        <el-tab-pane name="actor"      label="演员" />
         <el-tab-pane name="import"     label="导入" />
         <el-tab-pane name="export"     label="导出" />
       </el-tabs>
@@ -54,7 +55,7 @@
         <el-table-column label="操作" width="200" align="right">
           <template #default="{row}">
             <el-button
-              v-if="row.status === 0 || row.status === 1"
+              v-if="canCancel(row)"
               size="small" text type="warning"
               @click="onCancel(row)">取消</el-button>
             <el-button
@@ -87,7 +88,7 @@ const props = withDefaults(defineProps<{
   filterKind?: string;
 }>(), { filterKind: '' });
 
-const VALID_KINDS = ['all', 'screenshot', 'scan', 'download', 'scrape', 'import', 'export'];
+const VALID_KINDS = ['all', 'screenshot', 'scan', 'download', 'scrape', 'actor', 'import', 'export'];
 const kind = ref(VALID_KINDS.includes(props.filterKind) ? props.filterKind : 'all');
 
 const taskStore = useTaskStore();
@@ -96,7 +97,7 @@ let stop: (() => void) | null = null;
 /* ---------- 文案/样式映射 ---------- */
 const LABELS: Record<string, string> = {
   screenshot: '截图', scan: '扫描', download: '下载',
-  import: '导入', scrape: '补全', export: '导出',
+  import: '导入', scrape: '补全', export: '导出', actor: '演员',
 };
 function kindLabel(k: string): string { return LABELS[k] || k; }
 const STATE_TEXT = ['等待中', '进行中', '已完成', '失败', '已取消'] as const;
@@ -127,6 +128,10 @@ const filtered = computed(() =>
 function canRetry(row: TaskItem): boolean {
   if (row.status !== 3 && row.status !== 4) return false;
   return row.kind === 'download' || row.kind === 'scrape';
+}
+/** 取消：进行中/等待中的任务均可取消（任务/刮削/演员已分别接入对应的 cancel 通道） */
+function canCancel(row: TaskItem): boolean {
+  return row.status === 0 || row.status === 1;
 }
 
 async function onCancel(row: TaskItem): Promise<void> {

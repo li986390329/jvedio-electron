@@ -14,6 +14,7 @@ import { registerMagnetIpc } from './magnet.ipc';
 import { registerDownloadIpc } from './download.ipc';
 import { registerDialogIpc } from './dialog.ipc';
 import { registerStatsIpc } from './stats.ipc';
+import { registerActorIpc } from './actor.ipc';
 
 export function registerIpcHandlers(ipcMain: IpcMain, getMainWindow: () => BrowserWindow | null = () => null): void {
   registerDatabaseIpc(ipcMain);
@@ -31,4 +32,5 @@ export function registerIpcHandlers(ipcMain: IpcMain, getMainWindow: () => Brows
   registerDownloadIpc(ipcMain, getMainWindow);
   registerDialogIpc(ipcMain, getMainWindow);
   registerStatsIpc(ipcMain);
+  registerActorIpc(ipcMain, getMainWindow);
 }

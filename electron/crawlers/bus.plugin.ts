@@ -1,7 +1,7 @@
 // JavBus 站点爬虫插件（独立文件，主服务通过 CrawlerPlugin 接口加载）
 // 来源：Document/爬虫插件示例/bus/* + 旧版 crawler-service.ts 中内联实现
 import * as cheerio from 'cheerio'
-import type { CrawlerPlugin, CrawlerResult, CrawlerHeader, WebType } from '../services/crawler-service'
+import type { CrawlerPlugin, CrawlerResult, CrawlerHeader, WebType, ActorCrawlResult } from '../services/crawler-service'
 import { HttpClient } from '../utils/http-client'
 import { logService } from '../services/log-service'
 
@@ -111,6 +111,99 @@ export class JavBusPlugin implements CrawlerPlugin {
       const dur = Date.now() - t0
       push(`[异常] 请求失败（${dur}ms）：${e?.message || String(e)}`)
       return { success: false, error: e?.message || String(e), logs, WebUrl: url, WebType: this.webType }
+    }
+  }
+
+  // ========== 演员资料抓取（同步演员信息功能，对标 C# ActorInfo 字段）==========
+  private actressUrl(name: string): string {
+    return `${this.baseUrl}/actresses/${encodeURIComponent(name)}`
+  }
+
+  async getActorInfo(header: CrawlerHeader, data: { name: string }): Promise<ActorCrawlResult> {
+    const logs: string[] = []
+    const name = (data.name || '').trim()
+    const t0 = Date.now()
+    const push = (m: string): void => { logs.push(m); logService.info('CrawlerBus', m) }
+
+    if (!name) {
+      return { success: false, error: '演员名为空', logs, webType: this.webType }
+    }
+    const url = this.actressUrl(name)
+    push(`[演员] 开始抓取 name=${name} URL=${url}`)
+
+    const reqHeaders: Record<string, string> = {
+      'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+      'Accept-Language': 'zh-CN,zh;q=0.9,ja;q=0.8,en;q=0.7',
+      'Referer': `${this.baseUrl}/`,
+      ...(header.headers || {}),
+    }
+    if (header.cookies) reqHeaders['Cookie'] = header.cookies
+
+    try {
+      const resp = await HttpClient.get(url, {
+        timeout: header.timeout,
+        headers: reqHeaders,
+        userAgent: header.userAgent,
+        ignoreCert: header.ignoreCert,
+        proxy: header.proxy,
+        retries: 2,
+      })
+      push(`[演员] HTTP ${resp.status}（${Date.now() - t0}ms，${String(resp.data).length}B）`)
+      if (resp.status !== 200) {
+        return { success: false, error: `HTTP ${resp.status}`, logs, webUrl: url, webType: this.webType }
+      }
+
+      const $ = cheerio.load(resp.data)
+      const result: ActorCrawlResult = {
+        success: true, logs, name, webUrl: url, webType: this.webType,
+      }
+
+      // 头像：.avatar-box img（JavBus 演员页大图）
+      const img = $('.avatar-box img').first().attr('src') || $('a.avatar-box img').first().attr('src')
+      if (img) result.imageUrl = /^https?:/i.test(img) ? img : `${this.baseUrl}${img}`
+      if (result.imageUrl) push(`[演员] 头像=${result.imageUrl}`)
+
+      // 生平字段：JavBus 演员页偶有 <p class="bio"> / <div class="info"> 文本，
+      // 这里做尽力而为的解析（字段缺失时保持未定义，由调用方决定是否覆盖）
+      const text = $('.info, .bio, .profile, #waterfall .avatar-box + div').first().text().replace(/\s+/g, ' ').trim()
+      if (text) {
+        const tryNum = (re: RegExp): number | undefined => {
+          const m = text.match(re)
+          if (m) { const n = parseInt(m[1], 10); if (!isNaN(n)) return n }
+          return undefined
+        }
+        const height = tryNum(/(\d{2,3})\s*cm/i)
+        if (height) result.height = height
+        const weight = tryNum(/(\d{2,3})\s*kg/i)
+        if (weight) result.weight = weight
+        const age = tryNum(/(\d{2})\s*岁/i)
+        if (age) result.age = age
+        const m = text.match(/罩杯[:：]?\s*([A-Za-z])/i) || text.match(/([A-Z])\s*cup/i)
+        if (m) result.cup = m[1].toUpperCase()
+        const bt = text.match(/血型[:：]?\s*([ABOAB]+)/i)
+        if (bt) result.bloodType = bt[1].toUpperCase()
+        const bd = text.match(/生日[:：]?\s*(\d{4}[-/年]\d{1,2}[-/月]\d{1,2})/)
+        if (bd) result.birthday = bd[1].replace(/[年月]/g, '-').replace(/\//g, '-')
+        const bp = text.match(/出生[地地][:：]?\s*([^\s;；]+)/)
+        if (bp) result.birthplace = bp[1].trim()
+        const c = text.match(/国籍[:：]?\s*([^\s;；]+)/)
+        if (c) result.country = c[1].trim()
+        const h = text.match(/爱好[:：]?\s*([^\s;；]+)/)
+        if (h) result.hobby = h[1].trim()
+      }
+
+      if (!result.imageUrl) {
+        push(`[演员] 仅找到生平文本或未解析到头像，按成功返回（字段：${JSON.stringify({
+          height: result.height, weight: result.weight, cup: result.cup,
+          bloodType: result.bloodType, birthday: result.birthday,
+        })})`)
+      }
+      push(`[演员] 抓取完成 耗时=${Date.now() - t0}ms`)
+      return result
+    } catch (e: any) {
+      const dur = Date.now() - t0
+      push(`[演员异常] ${dur}ms：${e?.message || String(e)}`)
+      return { success: false, error: e?.message || String(e), logs, webUrl: url, webType: this.webType }
     }
   }
 }

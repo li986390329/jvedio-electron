@@ -52,12 +52,55 @@ export interface CrawlerResult {
   Magnets?: { Link: string; Title: string; Size?: number }[]
 }
 
+export interface ActorCrawlResult {
+  success: boolean
+  error?: string
+  logs?: string[]
+  /** 演员名（站点侧标准化后的名字） */
+  name?: string
+  /** 头像远程地址 */
+  imageUrl?: string
+  /** 生日，形如 1990-01-01 */
+  birthday?: string
+  /** 年龄 */
+  age?: number
+  /** 身高 cm */
+  height?: number
+  /** 体重 kg */
+  weight?: number
+  /** 血型，如 A/B/O/AB */
+  bloodType?: string
+  /** 罩杯，单字母 A~Z */
+  cup?: string
+  /** 国家 */
+  country?: string
+  /** 民族 */
+  nation?: string
+  /** 出生地 */
+  birthplace?: string
+  /** 爱好 */
+  hobby?: string
+  /** 性别：1 女 2 男 0 未知（与数据库 Gender 枚举对齐） */
+  gender?: number
+  /** 三围，形如 "B-W-H" */
+  measurements?: string
+  /** 站点演员页 URL */
+  webUrl?: string
+  /** 来源站点 */
+  webType?: string
+}
+
 export interface CrawlerPlugin {
   webType: WebType
   baseUrl: string
   pluginID: string
   isAvailable(dataInfo: { vid: string }): string | null
   getInfo(header: CrawlerHeader, dataInfo: { vid: string }): Promise<CrawlerResult>
+  /**
+   * 按演员名抓取演员资料（头像 + 生平字段）。
+   * 可选实现：未实现的站点不会入选 autoFetch 的演员抓取候选。
+   */
+  getActorInfo?(header: CrawlerHeader, data: { name: string }): Promise<ActorCrawlResult>
 }
 
 export interface BatchProgress { current: number; total: number; currentVid: string }
@@ -176,6 +219,37 @@ export class CrawlerService {
     }
     logService.error('CrawlerService', `[autoFetch] 所有站点均未能抓取 VID=${vid}，最后错误=${lastErr?.error || '未知'}`)
     return lastErr || { success: false, error: `所有站点均未能抓取 VID=${vid}` }
+  }
+
+  async fetchActor(site: WebType | 'auto', name: string, header?: CrawlerHeader): Promise<ActorCrawlResult> {
+    const hdr = header || this.buildDefaultHeader()
+    const t0 = Date.now()
+    const tries: WebType[] = site === 'auto'
+      ? (['library', 'db', 'bus', 'fc2'] as WebType[])
+      : [site]
+    logService.info('CrawlerService', `[fetchActor] name=${name} 尝试顺序=${tries.join(',')}`)
+    let lastErr: ActorCrawlResult | null = null
+    for (const s of tries) {
+      const p = this.plugins.get(s)
+      if (!p || typeof p.getActorInfo !== 'function') {
+        logService.debug('CrawlerService', `[fetchActor] ${s} 不支持演员抓取，跳过`)
+        continue
+      }
+      const t1 = Date.now()
+      logService.info('CrawlerService', `[fetchActor] 尝试 ${s} name=${name}`)
+      try {
+        const r = await p.getActorInfo(hdr, { name })
+        if (r.success) {
+          logService.info('CrawlerService', `[fetchActor] ${s} 成功 name=${name} 耗时=${Date.now() - t1}ms`)
+          return r
+        }
+        lastErr = r
+      } catch (e: any) {
+        lastErr = { success: false, error: e?.message || String(e) }
+      }
+    }
+    logService.error('CrawlerService', `[fetchActor] 所有站点均未能抓取演员=${name}，最后错误=${lastErr?.error || '未知'}`)
+    return lastErr || { success: false, error: `所有站点均未能抓取演员=${name}` }
   }
 
   async fetchBatch(items: { vid: string; webType?: WebType }[], header?: CrawlerHeader,
