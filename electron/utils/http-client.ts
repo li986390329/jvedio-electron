@@ -1,6 +1,9 @@
 // HttpClient：网络请求封装（axios + 代理/超时/UA/重试）
 // 来源：Core/Net/ + CrawlerHeader.cs + CrawlerServer.cs:128-152
 import axios, { AxiosInstance, AxiosRequestConfig, AxiosResponse } from 'axios'
+// electron.net 基于 Chromium 网络栈，与渲染进程 fetch 行为一致：
+// 自动复用系统/会话代理、使用浏览器级 TLS 指纹，可绕过部分站点对直连 Node 客户端的 ECONNRESET / TLS 拦截。
+import { app, net, session } from 'electron'
 import * as fs from 'fs'
 import * as path from 'path'
 import * as dns from 'dns'
@@ -42,6 +45,8 @@ export interface HttpClientOptions {
   retries?: number          // 重试次数，默认 2
   retryDelay?: number       // 重试间隔 ms，默认 1000
   dnsPrecheck?: boolean     // 是否在直连时先做 DNS 预检，默认 true
+  /** 取消信号：传入后，在途请求可被立即中止（用于批量刮削取消） */
+  signal?: AbortSignal
 }
 
 const DEFAULT_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
@@ -170,6 +175,168 @@ async function withRetry<T>(
   throw lastErr
 }
 
+// ============ Electron net 传输层（浏览器网络栈，与渲染进程 fetch 同源）============
+// 为什么需要：Node 的 https 客户端（axios 默认）访问境外 AV 站等常被重置连接
+// （ECONNRESET）或被 TLS 指纹拦截，而渲染进程 fetch 正常——两者差异就在网络栈。
+// electron.net 同样基于 Chromium 网络栈，自动使用系统/会话代理、浏览器级 TLS 指纹，
+// 行为与渲染进程 fetch 一致，可解决“主进程直连超时 / ECONNRESET”。
+// 仅当显式配置了自定义代理（ProxyMode=2）时退回 axios（net 不走自定义代理参数）。
+
+let certVerifyDisabled = false
+function ensureCertVerifyDisabled(): void {
+  if (certVerifyDisabled) return
+  try {
+    session.defaultSession?.setCertificateVerifyProc((_req: any, cb: (r: number) => void) => {
+      try { cb(0) } catch { /* ignore */ }
+    })
+    certVerifyDisabled = true
+    logService.debug('HttpClient', '[net] 已关闭默认会话证书校验（ignoreCert）')
+  } catch (e: any) {
+    logService.warn('HttpClient', `[net] 设置证书校验失败：${e?.message || e}`)
+  }
+}
+
+function absUrl(loc: string, base: string): string {
+  try { return new URL(loc, base).toString() } catch { return loc }
+}
+
+/** 判断是否为取消错误（AbortSignal 触发或显式中止） */
+function isAbortError(e: unknown): boolean {
+  if (!e) return false
+  const msg = e instanceof Error ? e.message : String(e)
+  return /已被取消|已取消|abort|AbortError|ERR_ABORTED/i.test(msg)
+}
+
+// ============ 主进程 net 代理配置 ============
+// 关键：net.request 使用 session.defaultSession，而本应用启动时从未配置过它的代理，
+// 导致主进程走直连（日本 AV 站等会被 GFW 重置 → ERR_CONNECTION_RESET）。
+// 渲染进程 fetch 能通，是因为 Chromium 默认读取系统代理。这里把同样的代理规则
+// 显式应用到 defaultSession，使 net 与渲染进程对齐。
+let proxyConfigured = false
+
+/**
+ * 依据应用代理配置初始化 defaultSession 代理：
+ * - ProxyMode 0(无)/1(系统)：统一走「系统代理」——渲染进程能通即依赖它；
+ * - ProxyMode 2(自定义)：按 http/socks 规则配置，并注册代理鉴权回调。
+ * 传入 force=true 可重新应用（如用户修改代理设置后）。
+ */
+export async function configureNetProxy(
+  cfg: { ProxyMode?: number; ProxyType?: number; Server?: string | null; Port?: number; UserName?: string | null; Password?: string | null },
+  force = false,
+): Promise<void> {
+  if (proxyConfigured && !force) return
+  proxyConfigured = true
+  const mode = cfg?.ProxyMode ?? 1
+  try {
+    if (mode === 2 && cfg.Server) {
+      const type = cfg.ProxyType === 1 ? 'socks' : 'http'
+      const port = cfg.Port || (type === 'socks' ? 1080 : 8080)
+      const rules = `${type}=${cfg.Server}:${port}`
+      await session.defaultSession.setProxy({ proxyRules: rules, proxyBypassRules: 'localhost,127.0.0.1' })
+      logService.info('HttpClient', `[net] 代理已应用(自定义)：${rules}`)
+      if (cfg.UserName) {
+        try {
+          app.removeAllListeners('login')
+          app.on('login', (_event: any, _wc: any, _req: any, _authInfo: any, callback: (u: string, p: string) => void) => {
+            try { callback(cfg.UserName || '', cfg.Password || '') } catch { /* ignore */ }
+          })
+        } catch { /* ignore */ }
+      }
+    } else {
+      // 0=None 或 1=System：都切到系统代理。主进程默认直连会被 GFW 重置，
+      // 显式用系统代理即与渲染进程 fetch 行为对齐。
+      await session.defaultSession.setProxy({ mode: 'system' })
+      logService.info('HttpClient', '[net] 代理已应用(系统/直连回退) mode=system')
+    }
+  } catch (e: any) {
+    logService.warn('HttpClient', `[net] 代理配置失败：${e?.message || e}`)
+  }
+}
+
+/** net 请求头（UA / 语言 + 调用方自定义头） */
+function netHeaders(opts: HttpClientOptions): Record<string, string> {
+  return {
+    'User-Agent': opts.userAgent || DEFAULT_UA,
+    'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8,ja;q=0.7',
+    ...(opts.headers || {}),
+  }
+}
+
+interface NetResp { status: number; headers: Record<string, string[]>; data: Buffer }
+
+/** 单次 net 请求（带超时与取消信号，超时/取消则 abort 并 reject） */
+function oneNetRequest(
+  url: string, method: string, headers: Record<string, string>, body: string | undefined, timeoutMs: number,
+  signal?: AbortSignal,
+): Promise<NetResp> {
+  return new Promise((resolve, reject) => {
+    let settled = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let request: any
+    const finish = (fn: () => void): void => {
+      if (timer) clearTimeout(timer)
+      if (signal) { try { signal.removeEventListener('abort', onAbort) } catch { /* ignore */ } }
+      if (settled) return
+      settled = true
+      fn()
+    }
+    const onAbort = (): void => {
+      try { request?.abort() } catch { /* ignore */ }
+      finish(() => reject(new Error('net 请求已被取消')))
+    }
+    try {
+      request = net.request({ url, method })
+    } catch (e: any) {
+      return reject(e)
+    }
+    if (signal) {
+      if (signal.aborted) return reject(new Error('net 请求已被取消'))
+      try { signal.addEventListener('abort', onAbort) } catch { /* ignore */ }
+    }
+    for (const [k, v] of Object.entries(headers)) {
+      try { request.setHeader(k, v) } catch { /* 跳过非法头 */ }
+    }
+    timer = setTimeout(() => {
+      try { request.abort() } catch { /* ignore */ }
+      finish(() => reject(new Error(`net 超时 ${timeoutMs}ms`)))
+    }, timeoutMs)
+    request.on('response', (response: any) => {
+      const chunks: Buffer[] = []
+      response.on('data', (c: Buffer) => chunks.push(c))
+      response.on('end', () => finish(() => resolve({ status: response.statusCode, headers: response.headers || {}, data: Buffer.concat(chunks) })))
+      response.on('error', (e: any) => finish(() => reject(e)))
+    })
+    request.on('error', (e: any) => finish(() => reject(e)))
+    if (body) request.write(body)
+    request.end()
+  })
+}
+
+/** net 请求 + 跟随重定向（301/302/303 转 GET，307/308 保留方法） */
+async function netFetch(
+  url: string, method: string, headers: Record<string, string>, body: string | undefined, timeoutMs: number, redirectsLeft = 5,
+  signal?: AbortSignal,
+): Promise<NetResp> {
+  const res = await oneNetRequest(url, method, headers, body, timeoutMs, signal)
+  const code = res.status
+  if (redirectsLeft > 0 && [301, 302, 303, 307, 308].includes(code)) {
+    const locHdr = res.headers['location']
+    const loc = Array.isArray(locHdr) ? locHdr[0] : (locHdr as any)
+    if (loc) {
+      const nextMethod = (code === 303 || code === 301 || code === 302) ? 'GET' : method
+      const nextBody = nextMethod === 'GET' ? undefined : body
+      return netFetch(absUrl(loc, url), nextMethod, headers, nextBody, timeoutMs, redirectsLeft - 1, signal)
+    }
+  }
+  return res
+}
+
+/** 是否走 net：仅显式自定义代理时退回 axios */
+function useNet(opts: HttpClientOptions): boolean {
+  const p = normalizeProxy(opts)
+  return !(p && p.enabled)
+}
+
 export class HttpClient {
   static readonly DEFAULT_UA = DEFAULT_UA
 
@@ -181,8 +348,34 @@ export class HttpClient {
    * GET 请求（文本）
    */
   static async get(url: string, opts: HttpClientOptions = {}): Promise<{ data: string; status: number; headers: any }> {
-    const cfg = buildAxiosConfig(opts)
     const retries = opts.retries ?? 2
+    const timeoutMs = (opts.timeout ?? 10) * 1000
+
+    // 走 net（浏览器栈）：自动复用系统/会话代理、浏览器级 TLS 指纹，解决直连 ECONNRESET
+    if (useNet(opts)) {
+      if (opts.ignoreCert) ensureCertVerifyDisabled()
+      logService.info('HttpClient', `GET ${url} | 超时=${timeoutMs}ms 重试=${retries} 传输=net 代理=net(浏览器栈)`)
+      const t0 = Date.now()
+      let lastStatus = -1
+      return withRetry(async () => {
+        const r = await netFetch(url, 'GET', netHeaders(opts), undefined, timeoutMs, 5, opts.signal)
+        lastStatus = r.status
+        logService.debug('HttpClient', `GET ${url} → HTTP ${r.status} (${Date.now() - t0}ms, ${r.data.length}B)`)
+        return { data: r.data.toString('utf-8'), status: r.status, headers: r.headers }
+      }, retries, opts.retryDelay ?? 1000, (e: unknown) => {
+        if (isAbortError(e)) return false
+        const msg = e instanceof Error ? e.message : String(e)
+        logService.warn('HttpClient', `GET ${url} 重试中：${msg}`)
+        return true
+      }).catch((e: any) => {
+        const dur = Date.now() - t0
+        logService.error('HttpClient', `GET 失败 ${url} | 耗时=${dur}ms 最后状态=${lastStatus} 错误=${e?.message || e}`)
+        throw Object.assign(new Error(`请求失败 ${url}（${e?.code || e?.message || e}），耗时 ${dur}ms`), { url, status: lastStatus, durMs: dur, error: e?.message || String(e), code: e?.code })
+      })
+    }
+
+    // ---- 以下为显式自定义代理时的 axios 路径（保持原行为）----
+    const cfg = buildAxiosConfig(opts)
     const proxy = normalizeProxy(opts)
     const proxyDesc = proxy && proxy.enabled ? `${proxy.type}://${proxy.host}:${proxy.port}` : '直连'
     logService.info('HttpClient', `GET ${url} | 超时=${describeTimeout(opts)}ms 重试=${retries} 代理=${proxyDesc}`)
@@ -195,7 +388,7 @@ export class HttpClient {
     const t0 = Date.now()
     let lastStatus = -1
     return withRetry(async () => {
-      const r: AxiosResponse = await axios.get(url, { ...cfg, responseType: 'text', transformResponse: [(d) => d] })
+      const r: AxiosResponse = await axios.get(url, { ...cfg, responseType: 'text', transformResponse: [(d) => d], signal: opts.signal })
       lastStatus = r.status
       logService.debug('HttpClient', `GET ${url} → HTTP ${r.status} (${Date.now() - t0}ms, ${String(r.data).length}B)`)
       return { data: r.data as string, status: r.status, headers: r.headers }
@@ -212,14 +405,45 @@ export class HttpClient {
   }
 
   /**
-   * GET 请求（JSON）
+   * POST JSON（GraphQL 等 API 调用）
+   * 返回解析后的响应体；非 2xx 由业务侧判断。
    */
-  static async getJson<T = any>(url: string, opts: HttpClientOptions = {}): Promise<{ data: T; status: number; headers: any }> {
+  static async postJson<T = any>(
+    url: string,
+    body: any,
+    opts: HttpClientOptions = {},
+  ): Promise<T> {
+    const retries = opts.retries ?? 1
+    const timeoutMs = (opts.timeout ?? 10) * 1000
+
+    // 走 net（浏览器栈）
+    if (useNet(opts)) {
+      if (opts.ignoreCert) ensureCertVerifyDisabled()
+      logService.info('HttpClient', `POST(JSON) ${url} | 超时=${timeoutMs}ms 重试=${retries} 传输=net 代理=net(浏览器栈)`)
+      const t0 = Date.now()
+      return withRetry(async () => {
+        const headers = { ...netHeaders(opts), 'Content-Type': 'application/json' }
+        const r = await netFetch(url, 'POST', headers, JSON.stringify(body), timeoutMs, 5, opts.signal)
+        if (r.status < 200 || r.status >= 300) throw new Error(`HTTP ${r.status}`)
+        const txt = r.data.toString('utf-8')
+        logService.debug('HttpClient', `POST(JSON) ${url} → HTTP ${r.status} (${Date.now() - t0}ms)`)
+        return txt ? JSON.parse(txt) as T : (undefined as unknown as T)
+      }, retries, opts.retryDelay ?? 1000, (e: unknown) => {
+        if (isAbortError(e)) return false
+        logService.warn('HttpClient', `POST(JSON) ${url} 重试中：${e instanceof Error ? e.message : String(e)}`)
+        return true
+      }).catch((e: any) => {
+        const dur = Date.now() - t0
+        logService.error('HttpClient', `POST(JSON) 失败 ${url} | 耗时=${dur}ms 错误=${e?.message || e}`)
+        throw e
+      })
+    }
+
+    // ---- 以下为显式自定义代理时的 axios 路径 ----
     const cfg = buildAxiosConfig(opts)
-    const retries = opts.retries ?? 2
     const proxy = normalizeProxy(opts)
     const proxyDesc = proxy && proxy.enabled ? `${proxy.type}://${proxy.host}:${proxy.port}` : '直连'
-    logService.info('HttpClient', `GET(JSON) ${url} | 超时=${describeTimeout(opts)}ms 重试=${retries} 代理=${proxyDesc}`)
+    logService.info('HttpClient', `POST(JSON) ${url} | 超时=${describeTimeout(opts)}ms 重试=${retries} 代理=${proxyDesc}`)
 
     if ((opts.dnsPrecheck ?? true) && !(proxy && proxy.enabled)) {
       await dnsPrecheck(url)
@@ -228,11 +452,73 @@ export class HttpClient {
     const t0 = Date.now()
     let lastStatus = -1
     return withRetry(async () => {
-      const r: AxiosResponse = await axios.get(url, cfg)
+      const r: AxiosResponse = await axios.post(url, body, {
+        ...cfg,
+        headers: { 'Content-Type': 'application/json', ...(cfg.headers || {}) },
+        signal: opts.signal,
+      })
+      lastStatus = r.status
+      logService.debug('HttpClient', `POST(JSON) ${url} → HTTP ${r.status} (${Date.now() - t0}ms)`)
+      return r.data as T
+    }, retries, opts.retryDelay ?? 1000, (e: unknown) => {
+      logService.warn('HttpClient', `POST(JSON) ${url} 重试中：${e instanceof Error ? e.message : String(e)}`)
+      return true
+    }).catch((e: any) => {
+      const dur = Date.now() - t0
+      logService.error('HttpClient', `POST(JSON) 失败 ${url} | 耗时=${dur}ms 最后状态=${lastStatus} 错误=${e?.message || e}`)
+      throw e
+    })
+  }
+
+  /**
+   * GET 请求（JSON）
+   */
+  static async getJson<T = any>(url: string, opts: HttpClientOptions = {}): Promise<{ data: T; status: number; headers: any }> {
+    const retries = opts.retries ?? 2
+    const timeoutMs = (opts.timeout ?? 10) * 1000
+
+    // 走 net（浏览器栈）
+    if (useNet(opts)) {
+      if (opts.ignoreCert) ensureCertVerifyDisabled()
+      logService.info('HttpClient', `GET(JSON) ${url} | 超时=${timeoutMs}ms 重试=${retries} 传输=net 代理=net(浏览器栈)`)
+      const t0 = Date.now()
+      let lastStatus = -1
+      return withRetry(async () => {
+        const r = await netFetch(url, 'GET', netHeaders(opts), undefined, timeoutMs, 5, opts.signal)
+        lastStatus = r.status
+        const txt = r.data.toString('utf-8')
+        logService.debug('HttpClient', `GET(JSON) ${url} → HTTP ${r.status} (${Date.now() - t0}ms)`)
+        return { data: (txt ? JSON.parse(txt) : undefined) as T, status: r.status, headers: r.headers }
+      }, retries, opts.retryDelay ?? 1000, (e: unknown) => {
+        if (isAbortError(e)) return false
+        logService.warn('HttpClient', `GET(JSON) ${url} 重试中：${e instanceof Error ? e.message : String(e)}`)
+        return true
+      }).catch((e: any) => {
+        const dur = Date.now() - t0
+        logService.error('HttpClient', `GET(JSON) 失败 ${url} | 耗时=${dur}ms 最后状态=${lastStatus} 错误=${e?.message || e}`)
+        throw e
+      })
+    }
+
+    // ---- 以下为显式自定义代理时的 axios 路径 ----
+    const cfg = buildAxiosConfig(opts)
+    const retriesAxios = opts.retries ?? 2
+    const proxy = normalizeProxy(opts)
+    const proxyDesc = proxy && proxy.enabled ? `${proxy.type}://${proxy.host}:${proxy.port}` : '直连'
+    logService.info('HttpClient', `GET(JSON) ${url} | 超时=${describeTimeout(opts)}ms 重试=${retriesAxios} 代理=${proxyDesc}`)
+
+    if ((opts.dnsPrecheck ?? true) && !(proxy && proxy.enabled)) {
+      await dnsPrecheck(url)
+    }
+
+    const t0 = Date.now()
+    let lastStatus = -1
+    return withRetry(async () => {
+      const r: AxiosResponse = await axios.get(url, { ...cfg, signal: opts.signal })
       lastStatus = r.status
       logService.debug('HttpClient', `GET(JSON) ${url} → HTTP ${r.status} (${Date.now() - t0}ms)`)
       return { data: r.data as T, status: r.status, headers: r.headers }
-    }, retries, opts.retryDelay ?? 1000, (e: unknown) => {
+    }, retriesAxios, opts.retryDelay ?? 1000, (e: unknown) => {
       logService.warn('HttpClient', `GET(JSON) ${url} 重试中：${e instanceof Error ? e.message : String(e)}`)
       return true
     }).catch((e: any) => {
@@ -249,6 +535,31 @@ export class HttpClient {
     const dir = path.dirname(savePath)
     if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true })
 
+    // 走 net（浏览器栈）：自动系统代理 + 浏览器 TLS，避免直连被重置
+    if (useNet(opts)) {
+      const timeoutMs = (opts.timeout ?? 30) * 1000
+      if (opts.ignoreCert) ensureCertVerifyDisabled()
+      let origin = ''
+      try { origin = new URL(url).origin + '/' } catch { /* ignore */ }
+      const headers = {
+        ...netHeaders(opts),
+        Accept: 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8',
+        Referer: origin,
+      }
+      logService.info('HttpClient', `DOWNLOAD ${url} | 超时=${timeoutMs}ms 传输=net 代理=net(浏览器栈)`)
+      return withRetry(async () => {
+        const r = await netFetch(url, 'GET', headers, undefined, timeoutMs, 5, opts.signal)
+        if (r.status < 200 || r.status >= 300) throw new Error(`HTTP ${r.status}`)
+        fs.writeFileSync(savePath, r.data)
+        return r.data.length > 0
+      }, opts.retries ?? 2, opts.retryDelay ?? 1000, (e: unknown) => {
+        if (isAbortError(e)) return false
+        // 4xx 客户端错误（404/403 等）无需重试
+        const msg = e instanceof Error ? e.message : String(e)
+        return !/^HTTP 4\d\d$/.test(msg)
+      })
+    }
+
     const cfg: AxiosRequestConfig = {
       ...buildAxiosConfig(opts),
       responseType: 'stream',
@@ -257,6 +568,7 @@ export class HttpClient {
     return withRetry(async () => {
       const resp = await axios.get(url, {
         ...cfg,
+        signal: opts.signal,
         onDownloadProgress: (pe: any) => {
           if (opts.onProgress && pe.total) opts.onProgress(pe.loaded, pe.total)
         }

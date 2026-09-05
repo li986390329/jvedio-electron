@@ -82,6 +82,9 @@ export interface VideoListQuery {
   classifyValue?: string
   // 按演员名模糊匹配（详情页演员跳转兜底）
   actorName?: string
+  // 【P0 修复】为 true 时仅返回「有本地路径」的影片，过滤掉迁移产生/扫描未关联的脏数据
+  // （无本地路径的记录看似存在却无法播放，不应在片库展示）
+  hideNoPath?: boolean
 }
 
 export interface VideoListResult {

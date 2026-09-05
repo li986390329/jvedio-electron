@@ -100,11 +100,9 @@
             @scraped="onScraped" />
 
             <!-- 演员 -->
-            <ActorListPlaceholder
+            <ActorView
               v-else-if="currentTab?.type === 'GeoActor'"
-              :key="currentTab?.id"
-              :db-id="appStore.currentDbId"
-              @choose="onChooseActor" />
+              :key="currentTab?.id" />
 
             <!-- 标签/类型/系列/工作室/导演 -->
             <LabelBrowser
@@ -173,7 +171,7 @@ import VideoGrid from '@/components/video/VideoGrid.vue';
 import VideoPagination from '@/components/video/VideoPagination.vue';
 import EmptyDbHint from '@/components/hints/EmptyDbHint.vue';
 import EmptyTabHint from '@/components/hints/EmptyTabHint.vue';
-import ActorListPlaceholder from '@/components/hints/ActorListPlaceholder.vue';
+import ActorView from '@/views/ActorView.vue';
 import LabelBrowser from '@/components/hints/LabelBrowser.vue';
 import TaskPanelPlaceholder from '@/components/hints/TaskPanelPlaceholder.vue';
 // 扫描新增 / 扫描进度 / 批量同步 三个对话框
@@ -870,8 +868,9 @@ function onKey(e: KeyboardEvent): void {
 }
 
 onMounted(async () => {
-  // 进入主界面：确保窗口尺寸是主界面规格（1200×700）
-  if (hasApi) try { await api.window.resizeMain(); } catch {}
+  // 进入主界面：确保窗口尺寸是主界面规格（1200×670）
+  // 【性能修复】改为后台执行不阻塞首屏；正常流程下 StartUpView 切换时已并行发起过一次调整。
+  if (hasApi) void api.window.resizeMain().catch(() => {});
   if (!appStore.currentDbId) {
     // 未选库：提示跳转
     try {

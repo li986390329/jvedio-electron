@@ -117,7 +117,83 @@ export function buildStoredPath(
 export function findImageWithExt(basePathNoExt: string, candidates = ['.jpg', '.jpeg', '.png', '.webp', '.gif']): string {
   for (const ext of candidates) {
     const p = basePathNoExt + ext
-    if (fs.existsSync(p)) return p
+    if (isFileReady(p)) return p
   }
   return ''
+}
+
+/** 文件存在且非空（0 字节的残file视为不存在，避免把失败下载当成功） */
+export function isFileReady(p: string): boolean {
+  try {
+    if (!fs.existsSync(p)) return false
+    return fs.statSync(p).size > 0
+  } catch {
+    return false
+  }
+}
+
+/**
+ * 「扩展名无关」地判断目标图片是否已在本地存在。
+ * 例：savePath=BigPic/ABC-123.jpg，本地实际是 ABC-123.png → 返回 BigPic/ABC-123.png。
+ * 用于下载前的去重检查，避免同一资源因站点改用不同扩展名而被反复下载。
+ */
+export function findExistingImageFile(filePath: string): string {
+  if (!filePath) return ''
+  if (isFileReady(filePath)) return filePath
+  const ext = path.extname(filePath)
+  // 无扩展名时，整串就是「去扩展名的基路径」，按候选扩展名逐个试
+  const base = ext ? filePath.slice(0, -ext.length) : filePath
+  return findImageWithExt(base)
+}
+
+/** 文件名安全化（去掉 Windows/Unix 非法字符） */
+export function sanitizeFileName(name: string): string {
+  return String(name || '').replace(/[\\/:*?"<>|\r\n\t]/g, '_').trim()
+}
+
+/** 规范化扩展名（带点、小写、合法；非法则回落 .jpg） */
+export function normalizeExt(ext: string, fallback = '.jpg'): string {
+  const e = String(ext || '').trim().toLowerCase()
+  if (/^\.[a-z0-9]{2,5}$/.test(e)) return e
+  const noDot = e.replace(/^\./, '')
+  if (/^[a-z0-9]{2,5}$/.test(noDot)) return '.' + noDot
+  return fallback
+}
+
+/**
+ * 演员头像目录：全局共享，固定为 userData/data/pic/Actresses。
+ * 【重要】不随 PicPathMode 变化——旧代码里 scrape-task 走 resolveImagePath（RelativeToData 时落到视频目录下），
+ * 而 download-service 固定落 userData，导致同一演员头像被下载两遍。这里统一收敛。
+ */
+export function getActorImageDir(): string {
+  return path.join(app.getPath('userData'), 'data', 'pic', IMAGE_TYPE_DIRS[ImageType.Actor])
+}
+
+/** 演员头像的候选文件名（不含扩展名）：新版 {ActorID}_{姓名}，兼容旧版 {姓名} / {ActorID} */
+export function actorImageNameCandidates(actorId: number | string, actorName: string): string[] {
+  const safe = sanitizeFileName(actorName)
+  const out: string[] = []
+  const idKey = String(actorId || '').trim()
+  if (idKey && safe) out.push(`${idKey}_${safe}`)
+  if (safe) out.push(safe)
+  if (idKey) out.push(idKey)
+  return Array.from(new Set(out))
+}
+
+/**
+ * 解析演员头像：返回已存在的本地路径 + 规范落盘路径
+ * @returns existing 已存在的本地文件（可能为空）；target 本次应落盘的位置
+ */
+export function resolveActorImage(
+  actorId: number | string, actorName: string, ext = '.jpg',
+): { existing: string; target: string } {
+  const dir = getActorImageDir()
+  const names = actorImageNameCandidates(actorId, actorName)
+  if (!names.length) return { existing: '', target: '' }
+  const target = path.join(dir, names[0] + normalizeExt(ext))
+  for (const n of names) {
+    const found = findImageWithExt(path.join(dir, n))
+    if (found) return { existing: found, target }
+  }
+  return { existing: '', target }
 }

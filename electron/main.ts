@@ -4,6 +4,8 @@ import url from 'url';
 import { registerIpcHandlers } from './ipc';
 import { DBConnection } from './db/connection';
 import { initializeAll } from './db/schema';
+import { configureNetProxy } from './utils/http-client';
+import { configService } from './services/config-service';
 import { logService } from './services/log-service';
 import log from 'electron-log';
 
@@ -259,13 +261,22 @@ function createWindow(): void {
   });
 }
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
   try {
     // 1. 初始化数据库 schema（建表/索引/初始数据，确保首次启动有表）
     initializeAll(DBConnection.getDatasDB(), DBConnection.getConfigDB());
     logService.info('Main', `DB initialized at ${DBConnection.getAppDataDir()}`);
   } catch (e: any) {
     logService.error('Main', 'Schema init failed', e);
+  }
+
+  // 1.5 将应用代理配置应用到主进程 net 会话（浏览器栈）
+  // 渲染进程 fetch 能通是因为 Chromium 默认读取系统代理，而主进程 net 默认直连会被 GFW 重置；
+  // 这里显式对齐，使演员同步等主进程请求走与渲染进程相同的代理。
+  try {
+    await configureNetProxy(configService.read('ProxyConfig'));
+  } catch (e: any) {
+    logService.warn('Main', `Net proxy configure failed: ${e?.message || e}`);
   }
 
   // 2. 创建主窗口

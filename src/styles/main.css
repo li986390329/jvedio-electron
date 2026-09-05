@@ -68,7 +68,9 @@ body { -webkit-font-smoothing: antialiased; }
   color: var(--window-fg);
   border-bottom: 1px solid var(--divider-color);
   position: relative;
-  z-index: 9999;
+  /* 不要盖住 el-dialog / el-select 等弹层（Element Plus 弹层 z-index 约 2000+）。
+     标题栏在普通文档流顶部、不与其他内容重叠，无需高 z-index；设成 100 仍高于常规内容，但低于弹层。 */
+  z-index: 100;
   -webkit-app-region: drag; /* 让标题栏参与原生拖动（平台适用） */
 }
 .title-bar .tb-drag {

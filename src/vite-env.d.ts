@@ -85,9 +85,26 @@ interface ApiWindow {
     }>>;
     /** 取消正在进行的演员同步（主循环检测后停止） */
     cancel: () => Promise<IpcResult<any>>;
+    /** 演员详情：基本信息 + ImagePath（本地头像路径）+ VideoCount */
+    get: (p: { actorId: number; dbId?: number }) => Promise<IpcResult<any>>;
+    /** 新增演员（手动录入，重名时报错并回传已存在的 actorId） */
+    create: (p: Record<string, any>) => Promise<IpcResult<any>>;
+    /** 编辑演员信息（白名单字段） */
+    update: (p: { actorId: number; fields: Record<string, any> }) => Promise<IpcResult<any>>;
+    /** 删除演员（同时解除影片关联） */
+    remove: (p: { actorIds: number[] }) => Promise<IpcResult<{ deleted: number }>>;
+    /** 演员参演影片列表 */
+    videos: (p: { actorId: number; dbId?: number; page?: number; pageSize?: number }) =>
+      Promise<IpcResult<{ total: number; list: any[] }>>;
+    /** 修复本地图片路径：磁盘已有但库里没记录的，补写进库 */
+    syncLocalPaths: (p?: { dbId?: number; dataIds?: number[]; force?: boolean; actors?: boolean }) =>
+      Promise<IpcResult<{
+        videos: { total: number; updated: number; big: number; small: number; actorPaths: number; actorsWithImage: number };
+        actors?: { total: number; updated: number; withImage: number };
+      }>>;
     /** 订阅演员同步进度事件（真实事件驱动，不轮询） */
     onSyncProgress: (cb: (p: {
-      phase: 'start' | 'fetch' | 'item' | 'done' | 'error';
+      phase: 'start' | 'fetch' | 'item' | 'done' | 'error' | 'canceled';
       current?: number; total?: number; name?: string; ok?: boolean; message?: string;
     }) => void) => () => void;
   };
@@ -207,6 +224,9 @@ interface ApiWindow {
   // ========== 旧库导入 ==========
   importLegacy: {
     start: (opts: { datasPath: string; configsPath?: string; mode?: 'copy' | 'reference' }) => Promise<IpcResult<any>>;
+  };
+  migrateLegacy: {
+    start: (opts: { datasPath: string; targetDbId?: number }) => Promise<IpcResult<any>>;
   };
 }
 declare global {

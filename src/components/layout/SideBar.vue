@@ -88,6 +88,9 @@
         </el-dropdown>
       </div>
     </div>
+
+    <!-- 多目录扫描对话框 -->
+    <MultiScanDialog ref="multiScanRef" @start="onMultiScanStart" />
   </aside>
 </template>
 
@@ -102,6 +105,7 @@ import { useDatabaseStore } from '@/stores/database.store';
 import { useVideoStore } from '@/stores/video.store';
 import { useApi } from '@/composables/use-api';
 import SideNavItem from './SideNavItem.vue';
+import MultiScanDialog from '@/components/dialog/MultiScanDialog.vue';
 
 const router = useRouter();
 const appStore = useAppStore();
@@ -125,6 +129,8 @@ interface SideStats {
 const sideWidth = computed(() => appStore.sideGridWidth);
 const localDbId = ref(appStore.currentDbId);
 const activeTag = ref<SNItem['tag'] | ''>('');
+/** 多目录扫描对话框 */
+const multiScanRef = ref<InstanceType<typeof MultiScanDialog> | null>(null);
 
 // 同步 appStore 的 currentDbId
 watch(() => appStore.currentDbId, v => localDbId.value = v, { immediate: true });
@@ -231,6 +237,57 @@ function goStartUp(): void {
   router.push('/startup');
 }
 
+/* ---------- 多目录扫描（左下角设置菜单「多目录扫描」） ---------- */
+/** 读取库已配置的扫描路径（app_databases.ScanPath 存的是 JSON 数组字符串） */
+function readDbScanPaths(): string[] {
+  const sp = dbStore.currentDatabase?.ScanPath;
+  if (typeof sp === 'string' && sp) {
+    try {
+      const v = JSON.parse(sp);
+      return Array.isArray(v) ? v.filter((x: any) => typeof x === 'string' && x.trim()) : [sp];
+    } catch { return [sp]; }
+  }
+  return [];
+}
+
+/** 打开多目录扫描对话框（预填库已配置路径，可继续添加/删除） */
+function openMultiScan(): void {
+  multiScanRef.value?.open({
+    dbName: dbStore.currentDatabase?.Name || '',
+    paths: readDbScanPaths(),
+  });
+}
+
+/** 对话框确认后：发起多目录扫描 */
+async function onMultiScanStart(cfg: {
+  paths: string[]; autoSync: boolean; autoSyncOptions: any;
+}): Promise<void> {
+  await startScan('multiPath', cfg.paths, cfg.autoSync, cfg.autoSyncOptions);
+}
+
+/** 统一发起扫描任务 */
+async function startScan(
+  scanType: 'byId' | 'multiPath',
+  paths: string[],
+  autoSync = false,
+  autoSyncOptions?: any,
+): Promise<void> {
+  const dbId = appStore.currentDbId || dbStore.currentDbId;
+  if (!dbId) { ElMessage.warning('请先选择一个数据库'); return; }
+  const title = scanType === 'byId' ? '扫描新增（ID）' : '多目录扫描';
+  try {
+    const resp: any = await api.scan.start({
+      dbId, scanType, paths, reScan: false,
+      autoSync,
+      autoSyncOptions: autoSync ? (autoSyncOptions || {}) : undefined,
+    });
+    if (resp?.ok) ElMessage.success(`${title} 任务已启动，请在任务面板查看进度`);
+    else ElMessage.error(`${title} 启动失败：${resp?.error || '未知错误'}`);
+  } catch (e: any) {
+    ElMessage.error(`${title} 启动失败：${e?.message || String(e)}`);
+  }
+}
+
 function onSettingsMenu(cmd: string): void {
   const dbId = appStore.currentDbId || dbStore.currentDbId;
   switch (cmd) {
@@ -246,53 +303,8 @@ function onSettingsMenu(cmd: string): void {
     case 'scan-multi': {
       if (!dbId) { ElMessage.warning('请先选择一个数据库'); return; }
       if (!hasApi || !api?.scan) { ElMessage.warning('当前环境不支持扫描'); return; }
-      const scanType = cmd === 'scan-id' ? 'byId' : 'multiPath';
-      const title = cmd === 'scan-id' ? '扫描新增（ID）' : '多目录扫描';
-      ElMessageBox
-        .confirm(`准备为库「${dbStore.currentDatabase?.Name || ''}」执行「${title}」，是否继续？`,
-          title, { confirmButtonText: '开始扫描', cancelButtonText: '取消', type: 'info' })
-        .then(async () => {
-          try {
-            // 读取当前库的 ScanPath 配置（从 app_databases.ScanPath 字段）
-            let paths: string[] = [];
-            const sp = dbStore.currentDatabase?.ScanPath;
-            if (typeof sp === 'string' && sp) {
-              try { paths = JSON.parse(sp); } catch { paths = [sp]; }
-            }
-            if (!Array.isArray(paths)) paths = [];
-            // 若是多目录扫描，且当前库未配置路径，则弹出对话框让用户选
-            if (scanType === 'multiPath' && paths.length === 0 && api?.dialog) {
-              const r = await api.dialog.openDirectories({ title: '选择扫描目录（可多选）' });
-              if (r?.ok && Array.isArray(r.data)) paths = r.data as string[];
-              if (scanType === 'multiPath' && !paths.length) {
-                ElMessage.warning('至少需要一个扫描目录');
-                return;
-              }
-            }
-            const resp = await api.scan.start({
-              dbId,
-              scanType,
-              paths,
-              reScan: false,
-            });
-            if (resp?.ok) {
-              ElMessage.success(`${title} 任务已启动，请在任务面板查看进度`);
-              // 挂载进度/完成回调（可选，若当前界面是主界面）
-              try {
-                if (typeof api.scan.onProgress === 'function') {
-                  api.scan.onProgress((p: any) => {
-                    // 留空：主页面会统一维护 taskCount，这里不做重复处理
-                  });
-                }
-              } catch {}
-            } else {
-              ElMessage.error(`${title} 启动失败：${resp?.error || '未知错误'}`);
-            }
-          } catch (e: any) {
-            ElMessage.error(`${title} 启动失败：${e?.message || String(e)}`);
-          }
-        })
-        .catch(() => { /* 用户取消 */ });
+      if (cmd === 'scan-multi') { openMultiScan(dbId); return; }
+      startScan(dbId, 'byId', []);
       break;
     }
 

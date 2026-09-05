@@ -12,7 +12,9 @@ import * as path from 'path'
 import * as fs from 'fs'
 import { AbstractTask } from './task/task-dispatcher'
 import { crawlerService, type CrawlerResult, type CrawlerHeader, type WebType } from './crawler-service'
-import { downloadService, type DownloadConfig } from './download-service'
+import { downloadService, type DownloadConfig, type DownloadImageResult } from './download-service'
+import { imagePathService } from './image-path-service'
+import { actorProfileEmpty, buildActorFields, lookupNamesOf } from './actor-sync-service'
 import { ConfigService } from './config-service'
 import { logService } from './log-service'
 import { DBConnection } from '../db/connection'
@@ -74,6 +76,8 @@ export interface ScrapeTaskOptions {
   webType?: WebType
   overrideInfo?: boolean      // 强制覆盖（C# DownloadConfig.OverrideInfo）
   downloadPreview?: boolean   // 是否下载预览图（C# DownloadPreview）
+  /** 演员资料未同步时是否自动补齐（默认取设置项 WindowConfig.Settings.AutoSyncActorInfo，缺省 true） */
+  autoSyncActorInfo?: boolean
 }
 
 export interface ScrapeTaskResult {
@@ -85,7 +89,13 @@ export interface ScrapeTaskResult {
   thumbnail: boolean
   actors: number              // 入库演员数
   actorImages: number
+  /** 本次自动补齐了资料的演员数（演员档案原先为空） */
+  actorProfiles: number
   previews: number
+  /** 海报本地路径（已落盘或命中本地缓存） */
+  posterPath?: string
+  /** 缩略图本地路径 */
+  thumbnailPath?: string
 }
 
 export class ScrapeTask extends AbstractTask {
@@ -95,6 +105,8 @@ export class ScrapeTask extends AbstractTask {
   webType?: WebType
   overrideInfo: boolean
   downloadPreview: boolean
+  /** 演员档案为空时是否自动补齐资料 */
+  autoSyncActorInfo: boolean
   result?: ScrapeTaskResult
 
   /** 信息已写库（对应 C# onDownloadSuccess），UI 可据此刷新卡片 */
@@ -110,6 +122,7 @@ export class ScrapeTask extends AbstractTask {
     this.webType = opts.webType
     this.overrideInfo = opts.overrideInfo ?? false
     this.downloadPreview = opts.downloadPreview ?? false
+    this.autoSyncActorInfo = opts.autoSyncActorInfo ?? true
     this.title = `刮削: ${this.vid || '#' + this.dataId}`
   }
 
@@ -154,10 +167,45 @@ export class ScrapeTask extends AbstractTask {
     url: string, savePath: string, headers: Record<string, string> | undefined,
     proxy: CrawlerHeader['proxy'], label: string,
   ): Promise<boolean> {
-    if (!savePath) { this.log(`${label} 保存路径为空，跳过`); return false }
-    return downloadService.downloadImage({
+    return (await this.fetchImageWithPath(url, savePath, headers, proxy, label)).ok
+  }
+
+  /**
+   * 同上，但额外返回最终落盘路径 + 是否命中本地缓存
+   * 【P0 修复】downloadService 内部会先做「扩展名无关」的本地存在性检查，命中即跳过下载，
+   * 因此这里拿到的 path 可能是已存在的旧文件，而不是本次 savePath。
+   */
+  private async fetchImageWithPath(
+    url: string, savePath: string, headers: Record<string, string> | undefined,
+    proxy: CrawlerHeader['proxy'], label: string,
+  ): Promise<DownloadImageResult> {
+    if (!savePath) {
+      this.log(`${label} 保存路径为空，跳过`)
+      return { ok: false, path: '', skipped: false, error: 'empty save path' }
+    }
+    const r = await downloadService.downloadImageWithPath({
       url, savePath, headers, proxy,
       onError: (msg) => this.log(`${label} 下载失败：${url} => ${msg}`),
+    })
+    if (r.skipped) this.log(`${label} 本地已存在，跳过下载：${r.path}`)
+    return r
+  }
+
+  /**
+   * 演员头像下载：统一走 downloadService.downloadActorImage
+   * 【P0 修复】此前 scrape-task 用 resolveImagePath 落盘（RelativeToData 模式会落到视频目录），
+   * 而 actor:sync 用 downloadService 落到 userData/Actresses，命名也不一致，
+   * 导致同一演员头像被下载两遍。现在统一命名 + 下载前查本地。
+   */
+  private async fetchActorImage(
+    actorId: number, actorName: string, url: string,
+    headers: Record<string, string> | undefined, proxy: CrawlerHeader['proxy'],
+  ): Promise<DownloadImageResult> {
+    return downloadService.downloadActorImage({
+      actorId, actorName, url,
+      ext: extFromUrl(url),
+      headers, proxy,
+      onError: (msg) => this.log(`演员头像(${actorName}) 下载失败：${url} => ${msg}`),
     })
   }
 
@@ -326,35 +374,43 @@ export class ScrapeTask extends AbstractTask {
 
     // ④ 海报（C# DownloadPoster，delay 50ms）
     let poster = false
+    let posterPath = ''
     if (cfg.DownloadPoster && imgs.big) {
       this.setProgress(20, '3. 开始同步海报图')
       await this.sleep(DELAY.BIG_IMAGE)
-      poster = await this.fetchImage(
+      const r = await this.fetchImageWithPath(
         imgs.big,
         this.imgPath(ImageType.Big, vid, hash, extFromUrl(imgs.big), videoPath),
         reqHeaders, reqProxy, '海报')
+      poster = r.ok
+      posterPath = r.path
     }
-    this.setProgress(66, poster ? '3.1 同步海报图成功' : '3. 海报图跳过')
+    this.setProgress(66, poster ? (posterPath ? '3.1 海报图就绪（本地）' : '3.1 同步海报图成功') : '3. 海报图跳过')
 
     this.checkStatus()
 
     // ⑤ 缩略图（C# DownloadThumbnail，delay 50ms）
     let thumbnail = false
+    let thumbnailPath = ''
     if (cfg.DownloadThumbNail && imgs.small) {
       this.setProgress(70, '4. 开始同步缩略图')
       await this.sleep(DELAY.SMALL_IMAGE)
-      thumbnail = await this.fetchImage(
+      const r = await this.fetchImageWithPath(
         imgs.small,
         this.imgPath(ImageType.Small, vid, hash, extFromUrl(imgs.small), videoPath),
         reqHeaders, reqProxy, '缩略图')
+      thumbnail = r.ok
+      thumbnailPath = r.path
     }
-    this.setProgress(77, thumbnail ? '4.1 同步缩略图成功' : '4. 缩略图跳过')
+    this.setProgress(77, thumbnail ? (thumbnailPath ? '4.1 缩略图就绪（本地）' : '4.1 同步缩略图成功') : '4. 缩略图跳过')
 
     this.checkStatus()
 
     // ⑥ 演员入库 + 头像（C# DownloadActors）
     let actors = 0
     let actorImages = 0
+    /** 本次入库的演员（带 ID，用于回填本地头像路径） */
+    const actorEntries: { actorId: number; name: string }[] = []
     if (cfg.DownloadActor && imgs.actorNames.length) {
       this.setProgress(80, '5. 开始同步演员')
       for (let i = 0; i < imgs.actorNames.length; i++) {
@@ -364,17 +420,76 @@ export class ScrapeTask extends AbstractTask {
         const url = imgs.actress[i]
         const actorId = actorRepo.getOrCreate(name.trim(), url ? { ImageUrl: url } : undefined)
         actorRepo.linkActor(actorId, this.dataId)
+        actorEntries.push({ actorId, name: name.trim() })
         actors++
         if (url) {
-          const savePath = this.imgPath(ImageType.Actor, name.trim(), '', extFromUrl(url), videoPath)
-          const ok = await this.fetchImage(url, savePath, reqHeaders, reqProxy, `演员头像(${name})`)
-          if (ok) actorImages++
+          const r = await this.fetchActorImage(actorId, name.trim(), url, reqHeaders, reqProxy)
+          if (r.ok && r.path) {
+            actorImages++
+            // 【P0 修复】头像本地路径入库，展示层优先用本地，避免再走远程防盗链地址
+            try { actorRepo.update(actorId, { ImagePath: r.path }) } catch { /* 列缺失时静默 */ }
+          }
         }
         this.setProgress(80 + Math.floor(((i + 1) / imgs.actorNames.length) * 8),
           `5. 演员 ${i + 1}/${imgs.actorNames.length}：${name}`)
       }
     }
     this.setProgress(88, `5. 演员完成（${actors} 位）`)
+
+    this.checkStatus()
+
+    // ⑥-b 演员资料自动补齐
+    // 影片刮削只带来「演员名 + 影片页头像」，生日/身高/三围等档案字段仍然为空。
+    // 这里检测每位演员的档案是否为空，为空则走多源聚合补一次（minnano/javdb/wikidata/gfriends/theporndb）。
+    // 只对「档案完全空白」的演员触发，已部分同步的交给「演员页 → 同步演员信息」显式处理，
+    // 避免每刮一部片都对每位演员跑一轮 5 站抓取而拖慢刮削。
+    let actorProfiles = 0
+    if (this.autoSyncActorInfo && actorEntries.length) {
+      this.setProgress(88, '5.1 检查演员资料完整性…')
+      for (const entry of actorEntries) {
+        this.checkStatus()
+        let actor: any
+        try { actor = actorRepo.getById(entry.actorId) } catch { continue }
+        if (!actor || !actorProfileEmpty(actor)) continue
+        try {
+          const ar = await crawlerService.fetchActor('auto', entry.name, header, {
+            gender: Number(actor?.Gender) || 0,
+            lookupNames: lookupNamesOf(actor),
+            cacheDir: this.actorCacheDir(),
+          })
+          if (!ar.success) {
+            this.log(`演员资料未命中：${entry.name}（${ar.error || '无结果'}）`)
+            continue
+          }
+          const patch = buildActorFields(actor, ar, false)
+          // 头像：影片页已给过一张就不重复下；没有则按聚合结果的候选地址补下
+          const candidates = (ar.imageUrls?.length ? ar.imageUrls : (ar.imageUrl ? [ar.imageUrl] : []))
+            .filter((u: string) => !!u).slice(0, 2)
+          if (candidates.length) patch.ImageUrl = candidates[0]
+          if (cfg.DownloadActor && candidates.length && !actor.ImagePath) {
+            for (const url of candidates) {
+              const rr = await this.fetchActorImage(entry.actorId, entry.name, url, reqHeaders, reqProxy)
+              if (rr.ok) {
+                if (rr.path) patch.ImagePath = rr.path
+                break
+              }
+            }
+          }
+          if (Object.keys(patch).length) {
+            try {
+              actorRepo.update(entry.actorId, patch)
+              actorProfiles++
+              this.log(`演员资料已补齐：${entry.name}（${Object.keys(patch).length} 项）`)
+            } catch (e: any) {
+              this.log(`演员资料写库失败(${entry.name})：${e?.message || e}`)
+            }
+          }
+        } catch (e: any) {
+          this.log(`演员资料自动同步异常(${entry.name})：${e?.message || e}`)
+        }
+      }
+      if (actorProfiles) this.setProgress(89, `5.2 已补齐 ${actorProfiles} 位演员资料`)
+    }
 
     this.checkStatus()
 
@@ -406,6 +521,21 @@ export class ScrapeTask extends AbstractTask {
       this.setProgress(95, '6. 未设置下载预览图')
     }
 
+    // ⑧ 本地图片路径回写数据库（P0 修复）
+    //   此前 ImageUrls 只存远程 URL，渲染层被迫直接加载远程图（慢 / 易被防盗链 403），
+    //   且磁盘上已有图片时也无法感知。这里把落盘结果写成 *_local 键，供展示层优先使用。
+    try {
+      // force=true：用本次刮削的磁盘结果覆盖旧的本地路径记录
+      const synced = imagePathService.syncVideoLocalPaths(this.dataId, {
+        actorList: actorEntries,
+        force: true,
+      })
+      posterPath = synced.big || posterPath
+      thumbnailPath = synced.small || thumbnailPath
+    } catch (e: any) {
+      this.log(`本地图片路径入库异常：${e?.message || e}`)
+    }
+
     this.result = {
       dataId: this.dataId,
       vid,
@@ -415,7 +545,10 @@ export class ScrapeTask extends AbstractTask {
       thumbnail,
       actors,
       actorImages,
+      actorProfiles,
       previews,
+      posterPath,
+      thumbnailPath,
     }
 
     // 任务完成后的随机延迟（C# DownLoadTask.cs:494，防封）
@@ -430,6 +563,18 @@ export class ScrapeTask extends AbstractTask {
       return v === undefined || v === null ? def : !!v
     } catch {
       return def
+    }
+  }
+
+  /** 演员源索引缓存目录（gFriends Filetree 落盘，避免每次全量拉取） */
+  private actorCacheDir(): string {
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-var-requires
+      const { app } = require('electron')
+      const base = app?.getPath?.('userData') || ''
+      return base ? path.join(base, 'data', 'cache') : ''
+    } catch {
+      return ''
     }
   }
 }

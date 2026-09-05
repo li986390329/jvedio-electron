@@ -1,5 +1,6 @@
 // tagstamp.repo：common_tagstamp 标签戳（HD/Translated/新加入 等彩色徽章）+ metadata_to_tagstamp 关联
 import type Database from 'better-sqlite3'
+import { VALID_VIDEO_SQL } from '../video-scope'
 import type { TagStamp } from '../../../src/types/common'
 
 const FIELDS = `TagID,Foreground,Background,TagName,ExtraInfo,CreateDate,UpdateDate`
@@ -7,14 +8,16 @@ const FIELDS = `TagID,Foreground,Background,TagName,ExtraInfo,CreateDate,UpdateD
 export class TagstampRepo {
   constructor(private db: Database.Database) {}
 
-  /** 所有标签戳（附带 COUNT 关联数量） */
+  /** 所有标签戳（附带 COUNT 关联数量，只统计有本地路径的有效影片） */
   getAllTagStamp(dbId?: number): (TagStamp & { Count: number })[] {
     const sql = dbId
       ? `SELECT t.*, (SELECT COUNT(*) FROM metadata_to_tagstamp m2t
           INNER JOIN metadata m ON m.DataID=m2t.DataID
-          WHERE m2t.TagID=t.TagID AND m.DBId=?) AS Count
+          WHERE m2t.TagID=t.TagID AND ${VALID_VIDEO_SQL('m')} AND m.DBId=?) AS Count
          FROM common_tagstamp t ORDER BY t.TagID ASC`
-      : `SELECT t.*, (SELECT COUNT(*) FROM metadata_to_tagstamp m2t WHERE m2t.TagID=t.TagID) AS Count
+      : `SELECT t.*, (SELECT COUNT(*) FROM metadata_to_tagstamp m2t
+          INNER JOIN metadata m ON m.DataID=m2t.DataID
+          WHERE m2t.TagID=t.TagID AND ${VALID_VIDEO_SQL('m')}) AS Count
          FROM common_tagstamp t ORDER BY t.TagID ASC`
     return (dbId ? this.db.prepare(sql).all(dbId) : this.db.prepare(sql).all()) as any[]
   }

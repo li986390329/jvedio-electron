@@ -4,6 +4,7 @@ import { DBConnection } from '../db/connection'
 import type { AppDatabasesRepo } from '../db/repositories/app-databases.repo'
 import { AppDatabasesRepo as _AppDatabasesRepoCls } from '../db/repositories/app-databases.repo'
 import { LegacyImporter as _LegacyImporterCls } from '../db/migration/legacy-importer'
+import { LegacyCleanMigrator as _LegacyCleanMigratorCls } from '../db/migration/legacy-clean-migrator'
 import log from 'electron-log'
 import * as path from 'path'
 import * as fs from 'fs'
@@ -25,14 +26,16 @@ export function registerDatabaseIpc(ipcMain: IpcMain): void {
       // 【修复】app_databases.Count 在建库时被初始化为 0，且此前 updateCount() 从未被调用，
       //        导致启动页始终显示「共 0 条」而库里实际已有数据。
       //        这里在读取列表时，对每个库按 metadata 真实条数重算并持久化 Count。
+      // 【P0 修复】只统计有本地路径的有效影片（无路径记录无法播放，不应计入展示数量）。
       const refreshed = (list || []).map((d: any) => {
         try {
           const row = db.prepare(
-            'SELECT COUNT(*) AS c FROM metadata WHERE DBId=? AND DataType=?'
+            `SELECT COUNT(*) AS c FROM metadata WHERE DBId=? AND DataType=? AND (Path IS NOT NULL AND Path <> '')`
           ).get(d.DBId, d.DataType ?? 0) as { c: number }
           const cnt = Number(row?.c ?? 0)
           if (cnt !== Number(d.Count)) {
-            repo.updateCount(d.DBId, d.DataType ?? 0)
+            // updateCount 内部已按「有本地路径」口径统计，直接写入即可
+            repo.update(d.DBId, { Count: cnt })
           }
           return { ...d, Count: cnt }
         } catch {
@@ -141,6 +144,27 @@ export function registerDatabaseIpc(ipcMain: IpcMain): void {
       return ipcOk(result)
     } catch (e) {
       log.error(TAG, 'db:importLegacy failed', e)
+      return ipcErr(e)
+    }
+  })
+
+  /**
+   * 清洗迁移旧版数据（丢弃失效的本地路径与远程图片地址，仅保留影片/演员信息）。
+   * 对应启动页「恢复旧版数据 → 清洗迁移（推荐）」。
+   */
+  ipcMain.handle('db:migrateLegacy', async (_e, opts: { datasPath: string; targetDbId?: number }) => {
+    log.info(TAG, 'db:migrateLegacy start opts=', JSON.stringify(opts))
+    try {
+      const datasPath = opts?.datasPath
+      if (!datasPath || !fs.existsSync(datasPath)) {
+        log.warn(TAG, 'db:migrateLegacy DB not found:', datasPath)
+        return ipcErr(`DB file not found: ${datasPath}`)
+      }
+      const result = _LegacyCleanMigratorCls.migrate(datasPath, typeof opts?.targetDbId === 'number' ? opts.targetDbId : undefined)
+      log.info(TAG, 'db:migrateLegacy finished ok=', result?.ok, 'dbId=', result?.dbId)
+      return ipcOk(result)
+    } catch (e) {
+      log.error(TAG, 'db:migrateLegacy failed', e)
       return ipcErr(e)
     }
   })

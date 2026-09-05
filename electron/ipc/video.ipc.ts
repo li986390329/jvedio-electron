@@ -3,12 +3,14 @@ import type { IpcMain } from 'electron'
 import * as fs from 'fs'
 import * as path from 'path'
 import { DBConnection } from '../db/connection'
+import { VALID_VIDEO_SQL } from '../db/video-scope'
 import { MetadataRepo as _MetadataRepoCls } from '../db/repositories/metadata.repo'
 import { MetadataVideoRepo as _MetadataVideoRepoCls } from '../db/repositories/metadata-video.repo'
 import type { MetadataRepo } from '../db/repositories/metadata.repo'
 import type { MetadataVideoRepo } from '../db/repositories/metadata-video.repo'
 import type { VideoListQuery } from '../../src/types/video'
 import { resolveImagePath, findImageWithExt, getImageTypeDir } from '../utils/path-resolver'
+import { imagePathService, LOCAL_KEYS, parseImageUrls } from '../services/image-path-service'
 import { ImageType, PathType } from '../types/enums'
 import { ConfigService } from '../services/config-service'
 
@@ -22,7 +24,11 @@ export function registerVideoIpc(ipcMain: IpcMain): void {
     }
   }
 
-  ipcMain.handle('video:list', async (_e, params: Partial<VideoListQuery> & { dbId?: number; page?: number; pageSize?: number }) => {
+  ipcMain.handle('video:list', async (_e, params: Partial<VideoListQuery> & {
+    dbId?: number; page?: number; pageSize?: number;
+    /** 是否顺带修复缺失的本地图片路径（默认 true） */
+    repairLocalPaths?: boolean;
+  }) => {
     try {
       if (typeof params.dbId !== 'number') return { ok: false, error: 'dbId required' }
       const { metadataRepo } = getRepos()
@@ -48,8 +54,27 @@ export function registerVideoIpc(ipcMain: IpcMain): void {
         classify: params.classify,
         classifyValue: params.classifyValue,
         actorName: params.actorName,
+        // 默认隐藏无本地路径记录（迁移脏数据），显式 hideNoPath=false 才展示全部
+        hideNoPath: params.hideNoPath !== false,
       }
       const result = metadataRepo.list(q)
+
+      // 【P0 修复】本地图片路径入库：库里没记录但磁盘上已有图的，补齐 *_local 键
+      // 只处理当前页且仅补空缺，命中后下次不再探测（syncVideoLocalPaths 内部有 updated 判定）
+      try {
+        if (params.repairLocalPaths !== false && Array.isArray(result?.list)) {
+          for (const row of result.list as any[]) {
+            const dataId = Number(row?.DataID)
+            if (!dataId) continue
+            const urls = parseImageUrls(row?.ImageUrls)
+            if (urls[LOCAL_KEYS.big] && urls[LOCAL_KEYS.small]) continue
+            const out = imagePathService.syncVideoLocalPaths(dataId, { force: false })
+            // 回填内存行，保证本次列表就能用上本地路径（无需等下次刷新）
+            if (out.urls) row.ImageUrls = JSON.stringify(out.urls)
+          }
+        }
+      } catch { /* 修复失败不影响列表本身 */ }
+
       return { ok: true, data: result }
     } catch (e: any) {
       return { ok: false, error: e?.message || String(e) }
@@ -283,8 +308,8 @@ export function registerVideoIpc(ipcMain: IpcMain): void {
       const db = DBConnection.getDatasDB()
       const out: { name: string; count: number }[] = []
       if (classify === 'Genre') {
-        // 类型以空格分隔存储，按空格切分后聚合
-        const rows = db.prepare(`SELECT Genre FROM metadata WHERE DBId=? AND DataType=0 AND Genre<>''`).all(dbId) as { Genre: string }[]
+        // 类型以空格分隔存储，按空格切分后聚合（只统计有本地路径的有效影片）
+        const rows = db.prepare(`SELECT Genre FROM metadata WHERE DBId=? AND ${VALID_VIDEO_SQL('')} AND Genre<>''`).all(dbId) as { Genre: string }[]
         const map = new Map<string, number>()
         for (const r of rows) {
           for (const g of (r.Genre || '').split(/\s+/).map(s => s.trim()).filter(Boolean)) {
@@ -296,7 +321,7 @@ export function registerVideoIpc(ipcMain: IpcMain): void {
         const rows = db.prepare(`
           SELECT l.LabelName AS name, COUNT(*) AS count
           FROM metadata_to_label l JOIN metadata m ON m.DataID=l.DataID
-          WHERE m.DBId=? AND m.DataType=0 GROUP BY l.LabelName ORDER BY count DESC
+          WHERE ${VALID_VIDEO_SQL('m')} AND m.DBId=? GROUP BY l.LabelName ORDER BY count DESC
         `).all(dbId) as { name: string; count: number }[]
         for (const r of rows) out.push({ name: r.name, count: Number(r.count) })
       } else {
@@ -309,7 +334,7 @@ export function registerVideoIpc(ipcMain: IpcMain): void {
         const rows = db.prepare(`
           SELECT v.${col} AS name, COUNT(*) AS count
           FROM metadata m JOIN metadata_video v ON v.DataID=m.DataID
-          WHERE m.DBId=? AND m.DataType=0 AND v.${col}<>'' GROUP BY v.${col} ORDER BY count DESC
+          WHERE ${VALID_VIDEO_SQL('m')} AND m.DBId=? AND v.${col}<>'' GROUP BY v.${col} ORDER BY count DESC
         `).all(dbId) as { name: string; count: number }[]
         for (const r of rows) out.push({ name: r.name, count: Number(r.count) })
       }

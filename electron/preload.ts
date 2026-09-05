@@ -128,6 +128,23 @@ contextBridge.exposeInMainWorld('api', {
     sync: (params: any) => invokeSafe('actor:sync', params),
     /** 取消正在进行的演员同步 */
     cancel: () => invokeSafe('actor:cancel'),
+    /** 演员详情（含 ImagePath 本地头像路径 + 作品数） */
+    get: (params: { actorId: number; dbId?: number }) => invokeSafe('actor:get', params),
+    /** 新增演员（手动录入） */
+    create: (params: any) => invokeSafe('actor:create', params),
+    /** 编辑演员信息（白名单字段） */
+    update: (params: { actorId: number; fields: Record<string, any> }) => invokeSafe('actor:update', params),
+    /** 删除演员（同时解除与影片的关联） */
+    remove: (params: { actorIds: number[] }) => invokeSafe('actor:delete', params),
+    /** 演员参演影片列表 */
+    videos: (params: { actorId: number; dbId?: number; page?: number; pageSize?: number }) =>
+      invokeSafe('actor:videos', params),
+    /**
+     * 修复本地图片路径：把磁盘已存在、但库里没记录的图片路径补写进库
+     * 适用于升级前已下载 / 手动拷入 / 刮削中断留下的缺口
+     */
+    syncLocalPaths: (params?: { dbId?: number; dataIds?: number[]; force?: boolean; actors?: boolean }) =>
+      invokeSafe('images:syncLocalPaths', params || {}),
     /** 订阅演员同步进度事件 */
     onSyncProgress: (callback: (p: any) => void) => {
       if (typeof callback !== 'function') return () => {}
@@ -240,6 +257,9 @@ contextBridge.exposeInMainWorld('api', {
   // ========== 旧库导入 ==========
   importLegacy: {
     start: (opts: any) => invokeSafe('db:importLegacy', opts)
+  },
+  migrateLegacy: {
+    start: (opts: { datasPath: string; targetDbId?: number }) => invokeSafe('db:migrateLegacy', opts)
   }
 });
 

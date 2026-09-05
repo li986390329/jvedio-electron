@@ -13,7 +13,7 @@
           <template #prefix><el-icon><Search /></el-icon></template>
         </el-input>
         <el-button style="margin-left:12px" :icon="Refresh" @click="reload">刷新</el-button>
-        <el-button type="primary" :icon="Plus">新增演员</el-button>
+        <el-button type="primary" :icon="Plus" @click="openCreate">新增演员</el-button>
         <el-button
           :type="editMode ? 'warning' : 'default'"
           :plain="editMode"
@@ -26,6 +26,9 @@
           :icon="RefreshRight"
           :disabled="syncing"
           @click="openSyncDialog">同步演员信息</el-button>
+        <el-button :icon="PictureFilled" :loading="repairing" title="把磁盘上已存在、但库里没记录的图片路径补写进库" @click="onRepairLocalPaths">
+          修复本地图片
+        </el-button>
         <div style="flex:1" />
         <el-radio-group v-model="viewMode" size="small">
           <el-radio-button value="grid">网格</el-radio-button>
@@ -36,6 +39,7 @@
       <div v-if="editMode && selectedIds.size" class="batch-bar">
         <span>已选 <b>{{ selectedIds.size }}</b> 位</span>
         <el-button size="small" type="success" plain :icon="RefreshRight" :disabled="syncing" @click="syncSelected">同步选中</el-button>
+        <el-button size="small" type="danger" plain :icon="Delete" :disabled="syncing" @click="onDeleteSelected">删除选中</el-button>
         <el-button size="small" text @click="clearSelection">清空</el-button>
       </div>
 
@@ -48,24 +52,28 @@
             <div v-for="a in list" :key="a.ActorID"
                  class="actor-card"
                  :class="{ active: current?.ActorID === a.ActorID }"
-                 @click="onCardClick(a)">
+                 @click="onCardClick(a)"
+                 @contextmenu.prevent="onCardCtx(a, $event)">
               <label v-if="editMode" class="pick" @click.stop>
                 <el-checkbox :model-value="selectedIds.has(a.ActorID)" @change="(v:any) => toggleSelect(a.ActorID, v)" />
               </label>
-              <div class="avatar">
-                <img v-if="a.ImageUrl" :src="a.ImageUrl" loading="lazy" />
+              <div class="avatar" @click.stop="onAvatarClick(a)">
+                <img v-if="avatarOf(a)" :src="avatarOf(a)" loading="lazy" @error="onAvatarError(a)" />
                 <el-icon v-else :size="34"><User /></el-icon>
-                <button v-if="!editMode" class="sync-btn" :title="'同步该演员'" :disabled="syncing"
-                        @click.stop="syncOne(a)">
-                  <el-icon><RefreshRight /></el-icon>
-                </button>
               </div>
-              <div class="name text-ellipsis" :title="a.Name">{{ a.Name }}</div>
-              <div class="sub">作品：{{ a.VideoCount || 0 }}</div>
+              <!-- 【修复】同步按钮原先放在 .avatar 内部右下角，被头像的 overflow:hidden 圆形裁掉大半，
+                   几乎无法点击。现移到头像之外的卡片右上角，与左上角的选择框互不重叠。 -->
+              <button v-if="!editMode" class="sync-btn" title="同步该演员" :disabled="syncing"
+                      @click.stop="syncOne(a)">
+                <el-icon><RefreshRight /></el-icon>
+              </button>
+              <div class="name text-ellipsis" :title="a.Name" @click.stop="onNameClick(a)">{{ a.Name }}</div>
+              <div class="sub" @click.stop="onNameClick(a)">作品：{{ a.VideoCount || 0 }}</div>
             </div>
           </div>
           <el-table v-else :data="list" stripe highlight-current-row height="100%"
-                    @current-change="onRowChange">
+                    @current-change="onRowChange"
+                    @row-contextmenu="onRowCtx">
             <el-table-column label="选择" width="56" v-if="editMode">
               <template #default="{ row }">
                 <el-checkbox :model-value="selectedIds.has(row.ActorID)"
@@ -75,12 +83,16 @@
             <el-table-column label="头像" width="72" align="center">
               <template #default="{ row }">
                 <el-avatar :size="40">
-                  <img v-if="row.ImageUrl" :src="row.ImageUrl" loading="lazy" />
+                  <img v-if="avatarOf(row)" :src="avatarOf(row)" loading="lazy" @error="onAvatarError(row)" />
                   <el-icon v-else><User /></el-icon>
                 </el-avatar>
               </template>
             </el-table-column>
-            <el-table-column prop="Name" label="姓名" min-width="140" />
+            <el-table-column label="姓名" min-width="140">
+              <template #default="{ row }">
+                <span class="link-name" :title="`点击按「${row.Name}」筛选作品`" @click.stop="onNameClick(row)">{{ row.Name }}</span>
+              </template>
+            </el-table-column>
             <el-table-column prop="VideoCount" label="作品数" width="90" align="right" />
             <el-table-column prop="Birthday" label="生日" width="120" />
             <el-table-column prop="Height" label="身高" width="90" align="right" />
@@ -103,9 +115,13 @@
           </div>
           <template v-else>
             <div class="detail-header">
-              <div class="big-avatar">
-                <img v-if="current.ImageUrl" :src="current.ImageUrl" loading="lazy" />
-                <el-icon v-else :size="72"><User /></el-icon>
+              <!-- 【修复】同步按钮移出 .big-avatar（原先被 overflow:hidden 裁剪），
+                   改由外层 .big-avatar-wrap 定位到右下角外侧，保证可点击。 -->
+              <div class="big-avatar-wrap">
+                <div class="big-avatar">
+                  <img v-if="avatarOf(current)" :src="avatarOf(current)" loading="lazy" @error="onAvatarError(current)" />
+                  <el-icon v-else :size="72"><User /></el-icon>
+                </div>
                 <button v-if="!editMode" class="sync-btn big" title="同步该演员" :disabled="syncing" @click="syncOne(current)">
                   <el-icon><RefreshRight /></el-icon>
                 </button>
@@ -129,12 +145,42 @@
               <InfoRow label="出生地" :value="current.BirthPlace" />
               <InfoRow label="爱好" :value="current.Hobby" />
               <InfoRow label="个人主页" :value="current.WebUrl" copy />
+              <!-- 多源聚合新增：别名来自各站 name + aliases 并集 -->
+              <InfoRow label="别名" :value="extraOf(current).aliases?.join(' / ')" />
+              <InfoRow label="本地头像" :value="current.ImagePath" copy />
+            </div>
+            <!-- 多源聚合新增：Wikidata/Wikipedia 简介 -->
+            <template v-if="extraOf(current).overview || extraOf(current).tagline">
+              <el-divider content-position="left" style="margin: 14px 0 8px;">
+                <span style="font-size:13px;color:var(--window-muted-fg)">简介</span>
+              </el-divider>
+              <p v-if="extraOf(current).tagline" class="actor-tagline">{{ extraOf(current).tagline }}</p>
+              <p v-if="extraOf(current).overview" class="actor-overview">{{ extraOf(current).overview }}</p>
+            </template>
+            <div v-if="sourceTags.length" class="source-tags">
+              <span class="source-label">数据来源</span>
+              <el-tag v-for="s in sourceTags" :key="s" size="small" effect="plain" type="info">{{ s }}</el-tag>
             </div>
             <div style="margin-top:10px;">
-              <el-button :icon="EditPen" type="primary" size="small">编辑信息</el-button>
+              <el-button :icon="EditPen" type="primary" size="small" @click="openEdit(current)">编辑信息</el-button>
               <el-button :icon="RefreshRight" size="small" :disabled="syncing" @click="syncOne(current)">同步资料</el-button>
               <el-button :icon="VideoPlay" size="small" @click="onShowSameActor">筛选同演员作品</el-button>
             </div>
+
+            <el-divider content-position="left" style="margin: 16px 0 8px;">
+              <span style="font-size:13px;color:var(--window-muted-fg)">参演作品（{{ videoTotal }}）</span>
+            </el-divider>
+            <div v-if="videos.length" class="work-list">
+              <div v-for="v in videos" :key="v.DataID" class="work-item" :title="v.Title || v.VID" @click="onOpenVideo(v)">
+                <img v-if="workCover(v)" :src="workCover(v)" loading="lazy" />
+                <div v-else class="no-cover"><el-icon><VideoCamera /></el-icon></div>
+                <div class="work-title text-ellipsis">{{ v.VID || v.Title }}</div>
+              </div>
+              <div v-if="videoTotal > videos.length" class="more-hint">
+                仅显示前 {{ videos.length }} 部（共 {{ videoTotal }}）
+              </div>
+            </div>
+            <el-empty v-else description="暂无关联作品" :image-size="60" />
           </template>
         </div>
       </div>
@@ -143,26 +189,47 @@
     <!-- 同步配置 + 进度 -->
     <ActorSyncDialog v-model="syncDialogVisible" :selected-count="selectedIds.size" @confirm="onSyncConfirm" />
     <ActorSyncProgressDialog ref="progressRef" v-model="progressVisible" @cancel="cancelSync" />
+    <!-- 编辑 / 新增演员 -->
+    <ActorEditDialog v-model="editDialogVisible" :actor="editingActor" @saved="onActorSaved" />
+
+    <!-- 右键上下文菜单：查看 / 编辑 / 同步 / 删除 -->
+    <div v-if="ctxMenu" class="ctx-overlay" @click="closeCtx" @contextmenu.prevent="closeCtx" />
+    <div v-if="ctxMenu" class="ctx-menu" :style="{ left: ctxMenu.x + 'px', top: ctxMenu.y + 'px' }">
+      <div class="ctx-item" @click="ctxView"><el-icon><View /></el-icon> 查看详情</div>
+      <div class="ctx-item" @click="ctxEdit"><el-icon><EditPen /></el-icon> 编辑信息</div>
+      <div class="ctx-item" @click="ctxSync"><el-icon><RefreshRight /></el-icon> 同步资料</div>
+      <div class="ctx-sep" />
+      <div class="ctx-item danger" @click="ctxDelete"><el-icon><Delete /></el-icon> 删除演员</div>
+    </div>
   </div>
 </template>
 
 <script setup lang="ts">
 import { ref, computed, onMounted, onBeforeUnmount, nextTick } from 'vue'
-import { ElMessage } from 'element-plus'
-import { Search, Refresh, Plus, User, EditPen, VideoPlay, RefreshRight, Check } from '@element-plus/icons-vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import {
+  Search, Refresh, Plus, User, EditPen, VideoPlay, RefreshRight, Check,
+  Delete, PictureFilled, VideoCamera, View,
+} from '@element-plus/icons-vue'
 import TitleBar from '@/components/layout/TitleBar.vue'
 import InfoRow from '@/components/common/InfoRow.vue'
 import ActorSyncDialog from '@/components/dialog/ActorSyncDialog.vue'
 import ActorSyncProgressDialog from '@/components/dialog/ActorSyncProgressDialog.vue'
+import ActorEditDialog from '@/components/dialog/ActorEditDialog.vue'
 import { useApi } from '@/composables/use-api'
 import { useAppStore } from '@/stores/app.store'
 import { useDatabaseStore } from '@/stores/database.store'
+import { pickImage, parseImageUrls, coverUrl } from '@/utils/image.utils'
 
 interface ActorRow {
   ActorID: number
   Name: string
   VideoCount: number
   ImageUrl?: string
+  /** 头像本地落盘路径（展示优先） */
+  ImagePath?: string
+  /** 本地图加载失败次数，用于降级到远程 */
+  _localBroken?: boolean
   Gender?: number
   Birthday?: string
   Age?: number
@@ -174,9 +241,13 @@ interface ActorRow {
   Hipline?: number
   BloodType?: string
   Country?: string
+  Nation?: string
   BirthPlace?: string
   Hobby?: string
   WebUrl?: string
+  WebType?: string
+  Grade?: number
+  ExtraInfo?: string
 }
 
 const { api, hasApi } = useApi()
@@ -199,6 +270,15 @@ const progressVisible = ref(false)
 const progressRef = ref<InstanceType<typeof ActorSyncProgressDialog> | null>(null)
 let syncUnsub: (() => void) | null = null
 
+/* ---------------- 编辑 / 新增 / 删除 ---------------- */
+const editDialogVisible = ref(false)
+const editingActor = ref<Record<string, any> | null>(null)
+const repairing = ref(false)
+
+/* ---------------- 参演作品 ---------------- */
+const videos = ref<any[]>([])
+const videoTotal = ref(0)
+
 const dbId = computed(() => appStore.currentDbId || dbStore.currentDbId || 0)
 
 function norm(raw: any): ActorRow {
@@ -207,6 +287,8 @@ function norm(raw: any): ActorRow {
     Name: raw.ActorName ?? raw.name ?? '',
     VideoCount: raw._count ?? raw.VideoCount ?? 0,
     ImageUrl: raw.ImageUrl || raw.thumb || '',
+    ImagePath: raw.ImagePath || '',
+    _localBroken: false,
     Gender: raw.Gender,
     Birthday: raw.Birthday,
     Age: raw.Age,
@@ -218,10 +300,36 @@ function norm(raw: any): ActorRow {
     Hipline: raw.Hipline,
     BloodType: raw.BloodType,
     Country: raw.Country,
+    Nation: raw.Nation,
     BirthPlace: raw.BirthPlace,
     Hobby: raw.Hobby,
     WebUrl: raw.WebUrl,
+    WebType: raw.WebType,
+    Grade: raw.Grade,
+    ExtraInfo: raw.ExtraInfo,
   }
+}
+
+/** 头像地址：本地路径优先，本地缺失（或本地图加载失败）再回落远程 URL */
+function avatarOf(a: ActorRow | null): string {
+  if (!a) return ''
+  if (a._localBroken) return pickImage('', a.ImageUrl)
+  return pickImage(a.ImagePath, a.ImageUrl)
+}
+
+/** 本地头像 404/损坏时降级到远程地址 */
+function onAvatarError(a: ActorRow): void {
+  if (a.ImagePath && !a._localBroken) {
+    a._localBroken = true
+    // 触发响应式更新
+    list.value = [...list.value]
+    if (current.value?.ActorID === a.ActorID) current.value = { ...current.value, _localBroken: true }
+  }
+}
+
+/** 参演作品封面：同样本地优先 */
+function workCover(v: any): string {
+  return coverUrl(parseImageUrls(v?.ImageUrls))
 }
 
 function measurements(a: ActorRow | null): string {
@@ -229,6 +337,33 @@ function measurements(a: ActorRow | null): string {
   const parts = [a.Chest, a.Waist, a.Hipline].filter(v => typeof v === 'number' && v > 0)
   return parts.length ? parts.join('-') : ''
 }
+
+/** 解析演员的 ExtraInfo（别名/简介/外链/字段来源 JSON 容器），非法 JSON 视为空对象 */
+function extraOf(actor: ActorRow | null): Record<string, any> {
+  if (!actor) return {}
+  try {
+    const raw = (actor as any).ExtraInfo
+    if (!raw) return {}
+    const o = typeof raw === 'string' ? JSON.parse(raw) : raw
+    return o && typeof o === 'object' && !Array.isArray(o) ? o : {}
+  } catch {
+    return {}
+  }
+}
+
+/** 当前演员的「数据来源」标签：来自 ExtraInfo 的 fieldSources / sourceUrls / providerIds，或 WebType（+ 连接） */
+const sourceTags = computed<string[]>(() => {
+  if (!current.value) return []
+  const extra = extraOf(current.value)
+  const set = new Set<string>()
+  for (const key of ['fieldSources', 'sourceUrls', 'providerIds'] as const) {
+    const obj = extra[key]
+    if (obj && typeof obj === 'object') Object.keys(obj).forEach(k => k && set.add(k))
+  }
+  const wt = (current.value as any).WebType
+  if (wt && typeof wt === 'string') wt.split('+').forEach(k => k && set.add(k))
+  return Array.from(set).filter(Boolean)
+})
 
 let searchTimer: ReturnType<typeof setTimeout> | null = null
 function onSearch(): void {
@@ -258,18 +393,75 @@ function onCardClick(a: ActorRow): void {
   if (editMode.value) { toggleSelect(a.ActorID, !selectedIds.value.has(a.ActorID)); return }
   selectActor(a)
 }
+/** 点击头像：右侧查看演员详情 */
+function onAvatarClick(a: ActorRow): void {
+  if (editMode.value) { toggleSelect(a.ActorID, !selectedIds.value.has(a.ActorID)); return }
+  selectActor(a)
+}
+/** 点击名称/作品数：进入该演员的作品筛选 */
+function onNameClick(a: ActorRow): void {
+  if (editMode.value) { toggleSelect(a.ActorID, !selectedIds.value.has(a.ActorID)); return }
+  filterByActor(a)
+}
+/** 按演员名跳转到主界面「作品筛选」Tab（经主进程解析 ActorID 后由 MainView 接收） */
+function filterByActor(a: ActorRow): void {
+  if (!a?.Name) return
+  if (!hasApi || !(api as any).window?.showActorFromDetail) {
+    ElMessage.info('请在主界面搜索：' + a.Name)
+    return
+  }
+  try { (api as any).window.showActorFromDetail(a.Name) } catch { /* ignore */ }
+}
 function onRowChange(a: ActorRow | null): void {
   if (a) selectActor(a)
 }
 function selectActor(a: ActorRow): void {
   detailLoading.value = true
-  current.value = a
+  current.value = { ...a }
+  videos.value = []
+  videoTotal.value = 0
+  void loadDetail(a.ActorID)
+  void loadVideos(a.ActorID)
   setTimeout(() => { detailLoading.value = false }, 120)
+}
+
+/** 拉取完整演员信息（列表接口只返回部分字段，这里补全三围/民族/备注等） */
+async function loadDetail(actorId: number): Promise<void> {
+  if (!hasApi || typeof api.actor.get !== 'function') return
+  try {
+    const r: any = await api.actor.get({ actorId, dbId: dbId.value })
+    if (r?.ok && r.data) {
+      const d = r.data
+      // 保留用户交互态（本地图是否加载失败）
+      const broken = current.value?._localBroken
+      current.value = { ...norm(d), Name: d.ActorName ?? current.value?.Name ?? '', _localBroken: broken }
+    }
+  } catch { /* 详情加载失败不阻塞主流程，沿用列表字段 */ }
+}
+
+async function loadVideos(actorId: number): Promise<void> {
+  if (!hasApi || typeof api.actor.videos !== 'function') return
+  try {
+    const r: any = await api.actor.videos({ actorId, dbId: dbId.value, page: 1, pageSize: 60 })
+    if (r?.ok && r.data) {
+      videos.value = r.data.list || []
+      videoTotal.value = Number(r.data.total || videos.value.length)
+    }
+  } catch { /* ignore */ }
+}
+
+function onOpenVideo(v: any): void {
+  if (!v) return
+  // 打开该影片的独立详情窗口（与主页 VideoGrid 双击行为一致）
+  if (hasApi && (api as any).window?.openDetails) {
+    try { void (api as any).window.openDetails(Number(v.DataID ?? v.dataID)); return } catch { /* ignore */ }
+  }
+  ElMessage.info(`请在主界面查看：${v?.VID || v?.Title || ''}`)
 }
 function onShowSameActor(): void {
   if (!current.value) return
   // 跳转到主界面「按演员筛选」标签页
-  try { (api as any).showActorFromDetail?.(current.value.Name) } catch { /* ignore */ }
+  filterByActor(current.value)
 }
 
 function toggleSelect(id: number, val: boolean): void {
@@ -278,6 +470,43 @@ function toggleSelect(id: number, val: boolean): void {
   selectedIds.value = new Set(selectedIds.value)
 }
 function clearSelection(): void { selectedIds.value = new Set() }
+
+/* ---------------- 右键上下文菜单：查看 / 编辑 / 同步 / 删除 ---------------- */
+const ctxMenu = ref<{ actor: ActorRow; x: number; y: number } | null>(null)
+
+function onCardCtx(a: ActorRow, e: MouseEvent): void {
+  ctxMenu.value = { actor: a, ...clamp(e.clientX, e.clientY) }
+}
+function onRowCtx(row: any, _col: any, e: MouseEvent): void {
+  ctxMenu.value = { actor: row as ActorRow, ...clamp(e.clientX, e.clientY) }
+}
+function clamp(x: number, y: number): { x: number; y: number } {
+  const w = typeof window !== 'undefined' ? window.innerWidth : 1280
+  const h = typeof window !== 'undefined' ? window.innerHeight : 720
+  return { x: Math.max(8, Math.min(x, w - 176)), y: Math.max(8, Math.min(y, h - 190)) }
+}
+function closeCtx(): void { ctxMenu.value = null }
+function ctxView(): void { if (ctxMenu.value) selectActor(ctxMenu.value.actor); closeCtx() }
+function ctxEdit(): void { if (ctxMenu.value) openEdit(ctxMenu.value.actor); closeCtx() }
+function ctxSync(): void { if (ctxMenu.value) syncOne(ctxMenu.value.actor); closeCtx() }
+async function ctxDelete(): Promise<void> {
+  const a = ctxMenu.value?.actor
+  closeCtx()
+  if (!a) return
+  if (typeof api.actor.remove !== 'function') { ElMessage.warning('当前环境不支持删除演员'); return }
+  try {
+    await ElMessageBox.confirm(`确认删除演员「${a.Name}」？删除后仅解除其与影片的关联，影片文件不受影响。`, '删除演员', { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' })
+  } catch {
+    return // 用户取消
+  }
+  try {
+    const r: any = await api.actor.remove({ actorIds: [a.ActorID] })
+    if (r?.ok) { ElMessage.success(`已删除「${a.Name}」`); if (current.value?.ActorID === a.ActorID) current.value = null; await reload() }
+    else { ElMessage.error('删除失败：' + (r?.error || '未知错误')) }
+  } catch (e: any) {
+    ElMessage.error('删除异常：' + (e?.message || String(e)))
+  }
+}
 
 function openSyncDialog(): void { syncDialogVisible.value = true }
 
@@ -351,6 +580,106 @@ function cancelSync(): void {
   ElMessage.info('已发送取消请求，后台将停止后续同步')
 }
 
+/* ---------------- 编辑 / 新增 / 删除 ---------------- */
+function openCreate(): void {
+  editingActor.value = null
+  editDialogVisible.value = true
+}
+
+function openEdit(a: ActorRow | null): void {
+  if (!a?.ActorID) { ElMessage.warning('请先选择演员'); return }
+  // 展开成后端期望的扁平字段（ActorName / ImagePath / ...）
+  editingActor.value = {
+    ActorID: a.ActorID,
+    ActorName: a.Name,
+    Gender: a.Gender ?? 0,
+    Birthday: a.Birthday ?? '',
+    Age: a.Age ?? 0,
+    Height: a.Height ?? 0,
+    Weight: a.Weight ?? 0,
+    Cup: a.Cup ?? 'Z',
+    Chest: a.Chest ?? 0,
+    Waist: a.Waist ?? 0,
+    Hipline: a.Hipline ?? 0,
+    BloodType: a.BloodType ?? '',
+    Country: a.Country ?? '',
+    Nation: a.Nation ?? '',
+    BirthPlace: a.BirthPlace ?? '',
+    Hobby: a.Hobby ?? '',
+    WebUrl: a.WebUrl ?? '',
+    WebType: a.WebType ?? '',
+    Grade: a.Grade ?? 0,
+    ExtraInfo: a.ExtraInfo ?? '',
+    ImageUrl: a.ImageUrl ?? '',
+    ImagePath: a.ImagePath ?? '',
+  }
+  editDialogVisible.value = true
+}
+
+async function onActorSaved(actor: any): Promise<void> {
+  const id = Number(actor?.ActorID || 0)
+  await reload()
+  if (id) {
+    const hit = list.value.find(x => x.ActorID === id)
+    if (hit) selectActor(hit)
+  }
+}
+
+async function onDeleteSelected(): Promise<void> {
+  const ids = Array.from(selectedIds.value)
+  if (!ids.length) { ElMessage.warning('请先勾选演员'); return }
+  if (typeof api.actor.remove !== 'function') { ElMessage.warning('当前环境不支持删除演员'); return }
+  try {
+    await ElMessageBox.confirm(
+      `将删除 ${ids.length} 位演员，并解除其与影片的关联（影片文件不受影响）。`,
+      '删除演员',
+      { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' },
+    )
+  } catch {
+    return // 用户取消
+  }
+  try {
+    const r: any = await api.actor.remove({ actorIds: ids })
+    if (r?.ok) {
+      ElMessage.success(`已删除 ${ids.length} 位演员`)
+      if (current.value && ids.includes(current.value.ActorID)) current.value = null
+      clearSelection()
+      await reload()
+    } else {
+      ElMessage.error('删除失败：' + (r?.error || '未知错误'))
+    }
+  } catch (e: any) {
+    ElMessage.error('删除异常：' + (e?.message || String(e)))
+  }
+}
+
+/**
+ * 修复本地图片路径：把磁盘上已存在、但库里没记录的封面/缩略图/演员头像路径补写进库。
+ * 典型场景：升级前就下载过图片、手动往图片目录拷过图、刮削中途取消。
+ */
+async function onRepairLocalPaths(): Promise<void> {
+  if (!hasApi || typeof api.actor.syncLocalPaths !== 'function') {
+    ElMessage.warning('当前环境不支持修复本地图片路径')
+    return
+  }
+  repairing.value = true
+  try {
+    const r: any = await api.actor.syncLocalPaths({ dbId: dbId.value, force: false })
+    if (!r?.ok) { ElMessage.error('修复失败：' + (r?.error || '未知错误')); return }
+    const v = r.data?.videos || {}
+    const a = r.data?.actors || {}
+    ElMessage.success(
+      `已修复：影片 ${v.updated || 0} 条（封面 ${v.big || 0} / 缩略图 ${v.small || 0}），` +
+      `演员头像 ${a.updated || 0} 位（共 ${a.withImage || 0} 位有本地头像）`,
+    )
+    void reload()
+  } catch (e: any) {
+    ElMessage.error('修复异常：' + (e?.message || String(e)))
+  } finally {
+    repairing.value = false
+  }
+}
+
 onMounted(reload)
 onBeforeUnmount(() => { if (syncUnsub) { try { syncUnsub() } catch { /* ignore */ } syncUnsub = null } })
 </script>
@@ -375,8 +704,13 @@ onBeforeUnmount(() => { if (syncUnsub) { try { syncUnsub() } catch { /* ignore *
   color:var(--window-muted-fg); position:relative;
 }
 .actor-card .avatar img { width:100%; height:100%; object-fit:cover; }
-.actor-card .name { font-size: 13px; font-weight:600; max-width:100%; }
-.actor-card .sub { font-size:12px; color: var(--window-muted-fg); }
+.actor-card .name { font-size: 13px; font-weight:600; max-width:100%; cursor:pointer; }
+.actor-card .name:hover { color: var(--el-color-primary); }
+.actor-card .sub { font-size:12px; color: var(--window-muted-fg); cursor:pointer; }
+.actor-card .sub:hover { color: var(--el-color-primary); }
+/* 列表视图「姓名」列：可点击跳转作品筛选 */
+.link-name { color: var(--el-color-primary); cursor: pointer; }
+.link-name:hover { text-decoration: underline; }
 .pick { position:absolute; top:4px; left:4px; z-index:2; background: rgba(255,255,255,.85); border-radius:6px; padding:1px 3px; }
 .sync-btn {
   position:absolute; right:-2px; bottom:-2px; width:26px; height:26px; border-radius:50%;
@@ -399,4 +733,26 @@ onBeforeUnmount(() => { if (syncUnsub) { try { syncUnsub() } catch { /* ignore *
 .big-avatar img { width:100%; height:100%; object-fit:cover; }
 .detail-meta .name { font-size:22px; margin: 0 0 8px; }
 .detail-info-grid { display:flex; flex-direction:column; gap:2px; }
+.work-list { display:grid; grid-template-columns: repeat(auto-fill, minmax(96px,1fr)); gap: 10px; }
+.work-item { cursor:pointer; border-radius:8px; overflow:hidden; background: var(--window-bg); transition: transform .12s; }
+.work-item:hover { transform: translateY(-2px); }
+.work-item img { width:100%; height:116px; object-fit:cover; display:block; background:#000; }
+.work-item .no-cover {
+  width:100%; height:116px; display:flex; align-items:center; justify-content:center;
+  color: var(--window-muted-fg); background: var(--window-bg);
+}
+.work-title { font-size:12px; padding: 4px 6px; color: var(--window-fg); }
+/* 右键上下文菜单 */
+.ctx-overlay { position: fixed; inset: 0; z-index: 2000; }
+.ctx-menu {
+  position: fixed; z-index: 2001; min-width: 152px;
+  background: var(--window-bg); border: 1px solid var(--divider-color);
+  border-radius: 8px; box-shadow: 0 6px 20px rgba(0,0,0,.28); padding: 4px;
+  color: var(--window-fg); user-select: none;
+}
+.ctx-item { display:flex; align-items:center; gap:8px; padding:7px 12px; border-radius:6px; cursor:pointer; font-size:13px; }
+.ctx-item:hover { background: var(--sidebar-hover-bg); }
+.ctx-item.danger { color: var(--el-color-danger); }
+.ctx-item.danger:hover { background: var(--el-color-danger-light-9); }
+.ctx-sep { height:1px; background: var(--divider-color); margin:4px 2px; }
 </style>

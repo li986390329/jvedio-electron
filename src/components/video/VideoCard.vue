@@ -141,6 +141,7 @@ import type { VideoItemDetail } from '@/types';
 import { VideoUtils } from '@/utils/video.utils';
 import { useApi } from '@/composables/use-api';
 import { useSelectionStore } from '@/stores/selection.store';
+import { coverUrl as coverFromJson, parseImageUrls } from '@/utils/image.utils';
 import VideoContextMenu from './VideoContextMenu.vue';
 
 const props = withDefaults(defineProps<{
@@ -175,13 +176,16 @@ const { api, hasApi } = useApi();
 const selection = useSelectionStore();
 const ctxMenuRef = ref<InstanceType<typeof VideoContextMenu> | null>(null);
 
-/* ---------- 封面 URL（BigPicUrl → SmallPicUrl 兜底） ---------- */
-const coverUrl = ref<string | undefined>(
-  props.video.BigPicUrl || props.video.SmallPicUrl || undefined,
-);
+/* ---------- 封面 URL（优先本地落盘路径 → BigPicUrl/SmallPicUrl 兜底） ---------- */
+function computeCover(v: any): string | undefined {
+  const local = coverFromJson(parseImageUrls(v?.ImageUrls))
+  if (local) return local
+  return v?.BigPicUrl || v?.SmallPicUrl || undefined
+}
+const coverUrl = ref<string | undefined>(computeCover(props.video));
 watch(
-  () => [props.video.BigPicUrl, props.video.SmallPicUrl] as const,
-  ([bp, sp]) => { coverUrl.value = bp || sp || undefined; },
+  () => [(props.video as any).ImageUrls, props.video.BigPicUrl, props.video.SmallPicUrl] as const,
+  () => { coverUrl.value = computeCover(props.video); },
 );
 function onCoverError(): void {
   // 大图加载失败就降级小图；再失败留占位

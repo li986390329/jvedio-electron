@@ -33,11 +33,11 @@
           </el-radio-button>
         </el-radio-group>
 
-        <div class="side-tips">
+        <!-- <div class="side-tips">
           <el-alert type="info" :closable="false" show-icon
             title="兼容原版数据"
             description="可直接读取旧版 Jvedio 的 app_datas.sqlite 库文件。" />
-        </div>
+        </div> -->
       </aside>
 
       <!-- ===== 右侧主内容 ===== -->
@@ -123,7 +123,7 @@
 
             <!-- 底部按钮 -->
             <div class="bottom-bar">
-              <el-button @click="showRestore = true" :icon="RefreshLeft">恢复旧版数据</el-button>
+              <el-button @click="openRestore" :icon="RefreshLeft">恢复旧版数据</el-button>
               <div class="flex-1" />
               <el-button @click="goSettings">打开设置</el-button>
               <el-button type="primary" size="large" :disabled="dbStore.currentDbId === 0" @click="enterMain">
@@ -181,33 +181,49 @@
     </el-dialog>
 
     <!-- ===== 恢复旧版数据 Dialog ===== -->
-    <el-dialog v-model="showRestore" title="恢复旧版 Jvedio 数据" width="560px">
+    <el-dialog v-model="showRestore" title="恢复旧版 Jvedio 数据" width="600px">
       <el-alert type="warning" show-icon :closable="false" style="margin-bottom:16px"
         title="恢复说明"
-        :description="['自动查找旧版默认目录（如 %APPDATA%/Jvedio）中的 app_datas.sqlite / app_configs.sqlite。',
+        :description="['自动查找旧版默认目录（如 %APPDATA%/Jvedio）中的 app_datas.sqlite。',
                        '可点击“选择文件”手动指定旧版数据库文件。'].join('\n')" />
       <el-space direction="vertical" style="width:100%">
+        <!-- 模式选择 -->
+        <el-radio-group v-model="restoreForm.mode" :disabled="restoreRunning">
+          <el-radio value="clean">清洗迁移（推荐）</el-radio>
+          <el-radio value="full">完整恢复（旧）</el-radio>
+        </el-radio-group>
+        <el-alert
+          v-if="restoreForm.mode === 'clean'"
+          type="info" :closable="false" show-icon
+          title="清洗迁移（推荐）"
+          description="自动识别两类旧库：①老版 Jvedio（movie/actress 表）；②已升级的同构库（metadata 等 21 表）。两者都会增量融合进「当前选中的库」：保留 VID/标题/演员/标签/来源页等信息，剔除失效本地路径与过期远程图片；有效本地路径会保留。无路径影片默认隐藏，扫描可重新按 VID 关联。" />
+        <el-alert
+          v-else
+          type="info" :closable="false" show-icon
+          title="完整恢复（旧）"
+          description="直接复制旧库文件，保留全部原始数据（含可能失效的路径/图片地址），不清洗。" />
         <el-descriptions :column="1" border size="small">
           <el-descriptions-item label="datas 文件">
             <span v-if="restoreForm.datasPath" class="path-text">{{ restoreForm.datasPath }}</span>
-            <span v-else style="color:var(--el-text-color-secondary)">未选择（将尝试自动检测）</span>
+            <span v-else style="color:var(--el-text-color-secondary)">未选择</span>
           </el-descriptions-item>
-          <el-descriptions-item label="configs 文件（可选）">
+          <el-descriptions-item v-if="restoreForm.mode === 'full'" label="configs 文件（可选）">
             <span v-if="restoreForm.configsPath" class="path-text">{{ restoreForm.configsPath }}</span>
             <span v-else style="color:var(--el-text-color-secondary)">未选择</span>
           </el-descriptions-item>
-          <el-descriptions-item label="导入方式"><el-tag type="success">复制模式（不修改原文件）</el-tag></el-descriptions-item>
         </el-descriptions>
         <div>
           <el-button :icon="Search" @click="onAutoDetectLegacy">自动检测</el-button>
           <el-button :icon="FolderOpened" style="margin-left:8px" @click="onPickLegacyDatas">选择 datas 文件...</el-button>
-          <el-button :icon="Document" style="margin-left:8px" @click="onPickLegacyConfigs">选择 configs 文件...</el-button>
+          <el-button v-if="restoreForm.mode === 'full'" :icon="Document" style="margin-left:8px" @click="onPickLegacyConfigs">选择 configs 文件...</el-button>
         </div>
         <el-progress v-if="restoreRunning" :percentage="restoreProgress" :status="restoreProgress===100?'success':undefined" />
+        <el-alert v-if="restoreResult" :type="restoreResult.ok ? 'success' : 'error'" :closable="false" show-icon
+          :title="restoreResult.ok ? '操作成功' : '操作失败'" :description="restoreResult.message" />
       </el-space>
       <template #footer>
         <el-button @click="showRestore = false" :disabled="restoreRunning">取消</el-button>
-        <el-button type="primary" @click="doRestoreLegacy" :disabled="restoreRunning" :loading="restoreRunning">
+        <el-button type="primary" @click="doRestoreLegacy" :disabled="restoreRunning || !restoreForm.datasPath" :loading="restoreRunning">
           {{ restoreRunning ? '恢复中...' : '开始恢复' }}
         </el-button>
       </template>
@@ -268,9 +284,10 @@ async function enterMain(): Promise<void> {
   appStore.currentDbId = dbStore.currentDbId;
   appStore.databases = dbStore.databases as any;
   appStore.showSoft = false;
-  // 切换到主界面之前，把窗口尺寸调整到主界面规格（1200×700）
-  if (hasApi) try { await api.window.resizeMain(); } catch {}
+  // 【性能修复】先切路由让主界面立即渲染，窗口尺寸调整改为后台并行执行。
+  // 原实现先 await resizeMain() 再 router.push，导致窗口已放大但内容仍停留在启动页 3~4s。
   router.push('/main');
+  if (hasApi) void api.window.resizeMain().catch(() => {});
 }
 
 function confirmAndEnter(db: AppDatabase): void {
@@ -374,9 +391,15 @@ async function doCreate(): Promise<void> {
 
 /* ---------- 恢复旧版数据 ---------- */
 const showRestore = ref(false);
-const restoreForm = ref({ datasPath: '', configsPath: '' });
+const restoreForm = ref({ datasPath: '', configsPath: '', mode: 'clean' as 'clean' | 'full' });
 const restoreRunning = ref(false);
 const restoreProgress = ref(0);
+const restoreResult = ref<{ ok: boolean; message: string } | null>(null);
+
+function openRestore(): void {
+  restoreResult.value = null;
+  showRestore.value = true;
+}
 
 async function onPickLegacyDatas(): Promise<void> {
   try {
@@ -410,39 +433,61 @@ function onAutoDetectLegacy(): void {
 }
 
 async function doRestoreLegacy(): Promise<void> {
+  restoreResult.value = null;
   if (!restoreForm.value.datasPath) {
     ElMessage.warning('请先选择 app_datas.sqlite 文件');
     return;
   }
+  if (!hasApi) {
+    ElMessage.warning('当前环境不支持导入');
+    return;
+  }
   try {
-    if (!hasApi || !api?.importLegacy) {
-      ElMessage.warning('当前环境不支持导入');
-      return;
-    }
     restoreRunning.value = true;
     restoreProgress.value = 10;
-    activeTab.value = 'loading';
-    // 先模拟几个阶段，同时调用真实 IPC
-    for (loadingPhase.value = 0; loadingPhase.value < phases.length; loadingPhase.value++) {
-      restoreProgress.value = Math.min(80, restoreProgress.value + 18);
-      await new Promise(r => setTimeout(r, 300));
-    }
-    const resp = await api.importLegacy.start({
-      datasPath: restoreForm.value.datasPath,
-      configsPath: restoreForm.value.configsPath || undefined,
-      mode: 'copy'
-    });
-    restoreProgress.value = 100;
-    if (resp?.ok) {
-      ElMessage.success('恢复成功，已刷新列表');
-      void reload();
+
+    if (restoreForm.value.mode === 'clean') {
+      // 清洗迁移：自动识别旧库类型，增量融合进当前选中的库
+      const resp: any = await api.migrateLegacy.start({
+        datasPath: restoreForm.value.datasPath,
+        targetDbId: dbStore.currentDbId || undefined,
+      });
+      restoreProgress.value = 100;
+      if (resp?.ok && resp?.data?.ok) {
+        const r = resp.data as { message: string; dbId?: number };
+        restoreResult.value = { ok: true, message: r.message };
+        if (r.dbId) {
+          await dbStore.loadDatabases();
+          dbStore.selectDatabase(r.dbId);
+        }
+        ElMessage.success('清洗迁移完成，已合并进当前库；无路径影片请在「主界面 → 扫描」重新关联');
+      } else {
+        const msg = resp?.data?.message || resp?.error || '未知错误';
+        restoreResult.value = { ok: false, message: msg };
+        ElMessage.error(`迁移失败：${msg}`);
+      }
     } else {
-      ElMessage.error(`恢复失败：${resp?.error || '未知错误'}`);
-      activeTab.value = 'select';
+      // 完整恢复（旧）：复制原文件
+      if (!api?.importLegacy) { ElMessage.warning('当前环境不支持导入'); return; }
+      const resp: any = await api.importLegacy.start({
+        datasPath: restoreForm.value.datasPath,
+        configsPath: restoreForm.value.configsPath || undefined,
+        mode: 'copy',
+      });
+      restoreProgress.value = 100;
+      if (resp?.ok) {
+        restoreResult.value = { ok: true, message: '已完整恢复（复制旧库文件）' };
+        ElMessage.success('恢复成功，已刷新列表');
+        await reload();
+      } else {
+        const msg = resp?.error || '未知错误';
+        restoreResult.value = { ok: false, message: msg };
+        ElMessage.error(`恢复失败：${msg}`);
+      }
     }
   } catch (e: any) {
+    restoreResult.value = { ok: false, message: e?.message || String(e) };
     ElMessage.error(`恢复失败：${e?.message || String(e)}`);
-    activeTab.value = 'select';
   } finally {
     restoreRunning.value = false;
     setTimeout(() => { restoreProgress.value = 0; }, 800);
@@ -463,6 +508,13 @@ onMounted(async () => {
   // 首次进入启动页：调整窗口到启动页尺寸（800×480）
   if (hasApi) try { await api.window.resizeStartUp(); } catch {}
   void reload();
+
+  // 【性能修复】空闲时预取主界面模块，点击「进入主界面」时无需等待动态 import 解析，
+  // 消除切换时的空窗期（窗口已变大但内容仍是启动页）。
+  const prefetchMain = () => { void import('@/views/MainView.vue'); };
+  const ric = (window as any).requestIdleCallback;
+  if (typeof ric === 'function') ric(prefetchMain, { timeout: 2000 });
+  else setTimeout(prefetchMain, 800);
 
   // 【问题 1】从主界面 EmptyDbHint 跳转过来的用户：自动打开「新建数据库」对话框
   try {

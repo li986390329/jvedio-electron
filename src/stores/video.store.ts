@@ -175,6 +175,8 @@ export const useVideoStore = defineStore('video', () => {
       actorName: isActorSearch ? (kw || undefined) : undefined,
       filterField: (!isActorSearch && kw) ? (fieldMap[filters.searchField] || undefined) : undefined,
       filterValue: (!isActorSearch && kw) ? kw : undefined,
+      // 片库默认隐藏无本地路径的脏数据（迁移导入/扫描未关联的影片）
+      hideNoPath: true,
     };
   }
 

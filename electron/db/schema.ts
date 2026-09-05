@@ -247,7 +247,8 @@ export const APP_DATAS_TABLES: Record<string, string> = {
       ExtraInfo TEXT,
       CreateDate VARCHAR(30) DEFAULT(STRFTIME('%Y-%m-%d %H:%M:%S','NOW','localtime')),
       UpdateDate VARCHAR(30) DEFAULT(STRFTIME('%Y-%m-%d %H:%M:%S','NOW','localtime')),
-      ImageUrl TEXT
+      ImageUrl TEXT,
+      ImagePath TEXT
     )`,
 }
 
@@ -317,6 +318,39 @@ export const INIT_DATA = {
 // ==================== 初始化工具函数 ====================
 import type Database from 'better-sqlite3'
 
+/**
+ * 增量列（对应 C# Sqlite.SQL 的 ALTER TABLE 语句）
+ * CREATE TABLE IF NOT EXISTS 不会给已存在的库补列，这里做幂等兜底，
+ * 保证老版本升级上来的数据库也有新字段。
+ */
+export const EXTRA_COLUMNS: Record<string, Record<string, string>> = {
+  actor_info: {
+    // 头像的本地落盘路径（展示优先用本地，没有再回落到远程 ImageUrl）
+    ImagePath: 'TEXT',
+  },
+}
+
+/** 幂等补列：列不存在才 ALTER TABLE ADD COLUMN */
+export function ensureExtraColumns(db: Database.Database): void {
+  for (const [table, cols] of Object.entries(EXTRA_COLUMNS)) {
+    let existing = new Set<string>()
+    try {
+      const rows = db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]
+      existing = new Set(rows.map(r => r.name))
+    } catch {
+      continue // 表不存在（可能属于另一个库）
+    }
+    for (const [col, ddl] of Object.entries(cols)) {
+      if (existing.has(col)) continue
+      try {
+        db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${ddl}`)
+      } catch (_e) {
+        // 并发/异常场景静默，下次启动会再试
+      }
+    }
+  }
+}
+
 /** 对给定 DB 执行建表 + 建索引 + 初始数据 */
 export function initializeDB(db: Database.Database, tables: Record<string, string>): void {
   // 建表
@@ -354,5 +388,6 @@ export function seedInitialData(db: Database.Database): void {
 export function initializeAll(datasDB: Database.Database, configDB: Database.Database): void {
   initializeDB(datasDB, APP_DATAS_TABLES)
   initializeDB(configDB, APP_CONFIG_TABLES)
+  ensureExtraColumns(datasDB)
   seedInitialData(datasDB)
 }

@@ -5,6 +5,7 @@
 import type { Video, MetaData, MetadataVideo } from '@/types/video';
 import type { VideoItemDetail } from '@/types';
 import { TAG_ID_TRANSLATED, TAG_ID_HD } from '@/types/common';
+import { parseImageUrls, coverUrl, thumbUrl } from '@/utils/image.utils';
 
 export const VideoUtils = {
   /**
@@ -34,15 +35,20 @@ export const VideoUtils = {
             .filter(n => !isNaN(n))
         : [];
 
-    let pic = v?.BigPicUrl || v?.bigPic || v?.ImageUrls || '';
-    // ImageUrls 是 JSON，取第一张 bigimage
-    if (pic && typeof pic === 'string' && pic.startsWith('{')) {
-      try {
-        const o = JSON.parse(pic);
-        pic = o.bigimage || o.smallimage || o.actress?.[0] || '';
-      } catch (_) { pic = ''; }
+    // ImageUrls 是 JSON：{ bigimage, smallimage, actress, actor,
+    //                     bigimage_local, smallimage_local, actor_local }
+    // 【P0 修复】先取本地落盘路径（*_local），本地没有再回退远程 URL
+    let pic = '';
+    let smallPic = '';
+    const rawUrls = v?.BigPicUrl || v?.bigPic || v?.ImageUrls || '';
+    if (rawUrls && typeof rawUrls === 'string' && rawUrls.startsWith('{')) {
+      const o = parseImageUrls(rawUrls);
+      pic = coverUrl(o) || (Array.isArray(o.actress) ? String(o.actress[0] || '') : '');
+      smallPic = thumbUrl(o);
+    } else {
+      pic = typeof rawUrls === 'string' ? rawUrls : '';
     }
-    const smallPic = v?.SmallPicUrl || v?.smallPic || pic;
+    if (!smallPic) smallPic = v?.SmallPicUrl || v?.smallPic || pic;
 
     let size: number | undefined = v?.Size;
     if (typeof size !== 'number') size = Number(size) || undefined;

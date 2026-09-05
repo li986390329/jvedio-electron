@@ -1,6 +1,7 @@
 // metadata.repo：主查询仓储（对应 VideoMapper + MetaDataMapper），负责视频列表/详情/增删改
 // 来源：Mapper/Common/VideoMapper.cs + Mapper/Common/MetaDataMapper.cs
 import type Database from 'better-sqlite3'
+import { HAS_PATH_SQL } from '../video-scope'
 import type { Video, MetaData, MetadataVideo, VideoListQuery, VideoListResult } from '../../../src/types/video'
 
 // 列清单（避免 SELECT *）
@@ -74,6 +75,10 @@ export class MetadataRepo {
     if (q.favoriteOnly) {
       where.push('m.FavoriteCount>0')
     }
+    // 【P0 修复】隐藏无本地路径的脏数据（迁移导入或扫描未关联的影片）
+    if (q.hideNoPath) {
+      where.push(HAS_PATH_SQL('m'))
+    }
     if (q.videoType !== undefined) {
       where.push('v.VideoType=@videoType')
       args.videoType = q.videoType
@@ -89,7 +94,9 @@ export class MetadataRepo {
     const limit = Math.max(1, q.pageSize || 20)
     const offset = Math.max(0, (q.page - 1) * limit)
 
-    const countSql = `SELECT COUNT(*) AS c FROM metadata m LEFT JOIN metadata_video v ON v.DataID=m.DataID ${whereSql}`
+    // COUNT(DISTINCT m.DataID)：一部影片可能有多条 metadata_video（多 VID），
+    // 直接 COUNT(*) 会把同一部片重复计数，导致列表总数虚高。
+    const countSql = `SELECT COUNT(DISTINCT m.DataID) AS c FROM metadata m LEFT JOIN metadata_video v ON v.DataID=m.DataID ${whereSql}`
     const totalRow = this.db.prepare(countSql).get(args) as { c: number }
     const total = totalRow.c
 

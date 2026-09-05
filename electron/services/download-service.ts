@@ -5,7 +5,7 @@ import * as fs from 'fs'
 import { app } from 'electron'
 import { downloadManager } from './task/download-manager'
 import { HttpClient, type HttpClientOptions } from '../utils/http-client'
-import { resolveImagePath, IMAGE_TYPE_DIRS } from '../utils/path-resolver'
+import { resolveImagePath, IMAGE_TYPE_DIRS, findExistingImageFile, resolveActorImage, normalizeExt, sanitizeFileName, getActorImageDir } from '../utils/path-resolver'
 import { ImageType, PathType } from '../types/enums'
 
 export interface DownloadImageOptions {
@@ -22,6 +22,15 @@ export interface DownloadImageOptions {
   pathType?: PathType
   proxy?: HttpClientOptions['proxy']
   onError?: (msg: string) => void
+}
+
+export interface DownloadImageResult {
+  ok: boolean
+  /** 最终文件所在路径（命中本地缓存时是已存在的文件，下载成功时是 savePath） */
+  path: string
+  /** true = 本地已存在，本次未发起网络请求 */
+  skipped: boolean
+  error?: string
 }
 
 export interface BatchDownloadResult {
@@ -58,13 +67,11 @@ function resolveSavePath(opts: Required<Pick<DownloadImageOptions, 'imageType'>>
   if (opts.savePath) return opts.savePath
   const pathType = opts.pathType ?? PathType.RelativeToApp
 
-  // 演员头像特殊处理（旧版 Actresses/{演员名}.jpg）
+  // 演员头像：统一落到全局 Actresses 目录（与 resolveActorImage 保持一致）
   if (opts.imageType === ImageType.Actor && opts.fileName) {
-    const base = picDir()
-    const sub = IMAGE_TYPE_DIRS[ImageType.Actor]
-    const ext = path.extname(opts.fileName) || '.jpg'
-    const nameNoExt = path.basename(opts.fileName, ext)
-    return path.join(base, sub, nameNoExt + ext.toLowerCase())
+    const ext = normalizeExt(path.extname(opts.fileName))
+    const nameNoExt = path.basename(opts.fileName, path.extname(opts.fileName))
+    return path.join(getActorImageDir(), sanitizeFileName(nameNoExt) + ext)
   }
 
   // 预览图 / 截图：按 VID 分子目录（对应 C# video.GetExtraImage() = ExtraPic/{VID}/）
@@ -111,7 +118,19 @@ export class DownloadService {
    * 下载单张图片（快速，不走任务队列，用于即时场景）
    */
   async downloadImage(opts: DownloadImageOptions): Promise<boolean> {
-    if (!opts.url) return false
+    return (await this.downloadImageWithPath(opts)).ok
+  }
+
+  /**
+   * 下载单张图片，并返回最终落盘路径 + 是否命中本地缓存
+   *
+   * 【P0 修复】下载前先做「扩展名无关」的本地存在性检查：
+   * 只要同名文件（任意常见扩展名）已存在且非空，就直接复用，不再二次下载。
+   * 演员头像还会同时兼容新旧两套命名（{ActorID}_{姓名} 与 {姓名}），
+   * 避免 scrape-task 与 actor:sync 因命名不一致重复下载同一张图。
+   */
+  async downloadImageWithPath(opts: DownloadImageOptions): Promise<DownloadImageResult> {
+    if (!opts.url) return { ok: false, path: '', skipped: false, error: 'url required' }
     const skipExist = opts.skipExist ?? true
     let savePath = opts.savePath
     if (!savePath) {
@@ -120,25 +139,55 @@ export class DownloadService {
       }
       savePath = resolveSavePath({ imageType: opts.imageType, ...opts })
     }
-    if (!savePath) return false
-    if (skipExist && fs.existsSync(savePath) && fs.statSync(savePath).size > 0) {
-      return true
+    if (!savePath) return { ok: false, path: '', skipped: false, error: 'savePath required' }
+
+    // ① 本地已存在 → 直接复用（扩展名无关）
+    if (skipExist) {
+      const found = findExistingImageFile(savePath)
+      if (found) return { ok: true, path: found, skipped: true }
     }
+
     try {
-      return await HttpClient.downloadImage(opts.url, savePath, {
+      const ok = await HttpClient.downloadImage(opts.url, savePath, {
         timeout: opts.timeout ?? 30,
         headers: opts.headers,
         proxy: opts.proxy,
         retries: 2
       })
+      return { ok, path: ok ? savePath : '', skipped: false, error: ok ? undefined : 'download failed' }
     } catch (e: any) {
-      opts.onError?.(e?.message || String(e))
-      return false
+      const msg = e?.message || String(e)
+      opts.onError?.(msg)
+      return { ok: false, path: '', skipped: false, error: msg }
     }
   }
 
   /**
+   * 【P0 修复】演员头像统一下载入口：先查本地（新旧命名都认），命中即跳过
+   */
+  async downloadActorImage(opts: {
+    actorId: number | string; actorName: string; url: string;
+    ext?: string; headers?: Record<string, string>; proxy?: HttpClientOptions['proxy'];
+    onError?: (msg: string) => void;
+  }): Promise<DownloadImageResult> {
+    if (!opts.url) return { ok: false, path: '', skipped: false, error: 'url required' }
+    const { existing, target } = resolveActorImage(opts.actorId, opts.actorName, opts.ext)
+    if (!target) return { ok: false, path: '', skipped: false, error: 'invalid actor image path' }
+    if (existing) return { ok: true, path: existing, skipped: true }
+    return this.downloadImageWithPath({
+      url: opts.url,
+      savePath: target,
+      imageType: ImageType.Actor,
+      headers: opts.headers,
+      proxy: opts.proxy,
+      onError: opts.onError,
+    })
+  }
+
+  /**
    * 加入下载任务队列（适合大量批量下载，遵循防封策略）
+   * 【P0 修复】入队前同样做本地存在性检查，已存在就不再创建下载任务
+   * @returns 任务 ID；已存在时返回 'exists:' + 本地路径
    */
   queueImageDownload(opts: DownloadImageOptions): string {
     let savePath = opts.savePath
@@ -149,6 +198,9 @@ export class DownloadService {
       savePath = resolveSavePath({ imageType: opts.imageType, ...opts })
     }
     if (!savePath) throw new Error('Failed to resolve save path')
+    if ((opts.skipExist ?? true) && findExistingImageFile(savePath)) {
+      return 'exists:' + savePath
+    }
     return downloadManager.addImageDownload(opts.url, savePath)
   }
 
@@ -221,20 +273,22 @@ export class DownloadService {
 
   /**
    * 步骤 5：批量下载演员头像
+   * 【P0 修复】本地已存在（含旧命名）时直接复用，不再二次下载
    */
-  async downloadActors(actorImages: { name: string; url?: string }[]): Promise<BatchDownloadResult[]> {
+  async downloadActors(actorImages: { actorId?: number | string; name: string; url?: string }[]): Promise<BatchDownloadResult[]> {
     if (!this.config.DownloadActor) return []
     const results: BatchDownloadResult[] = []
     for (const a of actorImages) {
       let savePath = ''
       try {
         if (a.url) {
-          savePath = resolveSavePath({
-            imageType: ImageType.Actor,
-            fileName: a.name
+          const r = await this.downloadActorImage({
+            actorId: a.actorId ?? '',
+            actorName: a.name,
+            url: a.url,
           })
-          const ok = await this.downloadImage({ url: a.url, savePath })
-          results.push({ url: a.url, savePath, success: ok })
+          savePath = r.path
+          results.push({ url: a.url, savePath, success: r.ok, error: r.error })
         }
       } catch (e: any) {
         results.push({ url: a.url || '', savePath, success: false, error: e?.message })
@@ -260,8 +314,9 @@ export class DownloadService {
           hash: opts.hash,
           fileName: `preview-${String(i + 1).padStart(2, '0')}`
         })
-        const ok = await this.downloadImage({ url, savePath })
-        results.push({ url, savePath, success: ok })
+        const r = await this.downloadImageWithPath({ url, savePath })
+        savePath = r.path || savePath
+        results.push({ url, savePath, success: r.ok, error: r.error })
       } catch (e: any) {
         results.push({ url, savePath, success: false, error: e?.message })
       }

@@ -5,6 +5,47 @@ import { downloadService as _downloadService } from './download-service'
 import { ConfigService as _ConfigService } from './config-service'
 import { logService } from './log-service'
 import { HttpClient } from '../utils/http-client'
+import {
+  actorProfileService, hasAnyField,
+  type ActorFetchContext, type AggregatedActor,
+} from './actor'
+
+/**
+ * 演员档案源名（与影片插件 WebType 是两套命名空间）。
+ * 移植自 amane crawlers/actor：档案站与影片站不是同一批，字段模型也不同。
+ */
+export type ActorSourceName = 'minnano' | 'javdb' | 'wikidata' | 'gfriends' | 'theporndb'
+export type ActorSite = WebType | ActorSourceName | 'auto'
+export const ACTOR_SOURCE_NAMES: ActorSourceName[] = ['minnano', 'javdb', 'wikidata', 'gfriends', 'theporndb']
+
+/** 聚合结果 → Electron 的 ActorCrawlResult（供 actor.ipc 消费） */
+function aggregatedToCrawlResult(name: string, agg: AggregatedActor, hits: string[]): ActorCrawlResult {
+  const firstSourceUrl = Object.values(agg.sourceUrls)[0] || ''
+  return {
+    success: true,
+    name: name || agg.aliases[0] || '',
+    aliases: agg.aliases,
+    gender: agg.gender,
+    birthday: agg.birthday,
+    birthplace: agg.birthplace,
+    height: agg.height,
+    bust: agg.bust,
+    waist: agg.waist,
+    hip: agg.hip,
+    cup: agg.cup,
+    overview: agg.overview,
+    tagline: agg.tagline,
+    imageUrl: agg.imageUrls[0],
+    imageUrls: agg.imageUrls,
+    webUrl: firstSourceUrl,
+    webType: hits.join('+') || '',
+    sourceUrls: agg.sourceUrls,
+    providerIds: agg.providerIds,
+    fieldSources: agg.fieldSources,
+    hits,
+    measurements: agg.bust && agg.waist && agg.hip ? `${agg.bust}-${agg.waist}-${agg.hip}` : undefined,
+  }
+}
 
 export type WebType = 'bus' | 'db' | 'library' | 'fc2'
 
@@ -86,8 +127,32 @@ export interface ActorCrawlResult {
   measurements?: string
   /** 站点演员页 URL */
   webUrl?: string
-  /** 来源站点 */
+  /** 来源站点（多源聚合时为命中的源，用 + 连接） */
   webType?: string
+
+  // ===== 以下为多源聚合（移植 amane）新增字段 =====
+  /** 别名（各源 name + aliases 并集） */
+  aliases?: string[]
+  /** 胸围 cm（对应 DB Chest） */
+  bust?: number
+  /** 腰围 cm（对应 DB Waist） */
+  waist?: number
+  /** 臀围 cm（对应 DB Hipline） */
+  hip?: number
+  /** 长简介（维基正文首段） */
+  overview?: string
+  /** 一句话描述（Wikidata description） */
+  tagline?: string
+  /** 头像候选（按源优先级 + 质量降序），调用方取第一个可用者 */
+  imageUrls?: string[]
+  /** 站点 → 详情页 URL */
+  sourceUrls?: Record<string, string>
+  /** 外部站点 ID，如 { wikidata: 'Q123', javdb: 'aBcD' } */
+  providerIds?: Record<string, string>
+  /** 字段 → 来源站点，便于排查「这个值从哪来」 */
+  fieldSources?: Record<string, string>
+  /** 命中的站点列表 */
+  hits?: string[]
 }
 
 export interface CrawlerPlugin {
@@ -221,26 +286,130 @@ export class CrawlerService {
     return lastErr || { success: false, error: `所有站点均未能抓取 VID=${vid}` }
   }
 
-  async fetchActor(site: WebType | 'auto', name: string, header?: CrawlerHeader): Promise<ActorCrawlResult> {
+  /**
+   * 多源聚合抓取演员档案（移植 amane handlers/actor_scrape.py）。
+   *
+   * 与 fetchActor 的区别：fetchActor 是「首个成功即返回」，本方法按源优先级
+   * 访问全部可用源，再按字段填空合并——minnano 给三围、wikidata 给生日/简介、
+   * gfriends 给头像，互补而非互斥。
+   */
+  async fetchActorAggregated(
+    name: string,
+    header?: CrawlerHeader,
+    opts: {
+      /** 已知性别（0 未知 / 1 女 / 2 男），用于跳过不覆盖该性别的站点 */
+      gender?: number
+      /** 额外查找名（DB 已存别名），逐个尝试直到命中 */
+      lookupNames?: string[]
+      /** 限定/排序站点；不传则用注册表默认优先级 */
+      sites?: string[]
+      /** gFriends 索引缓存目录 */
+      cacheDir?: string
+      /** ThePornDB API token */
+      apiToken?: string
+      /** 取消信号：批量同步取消时立即中止在途请求 */
+      signal?: AbortSignal
+    } = {},
+  ): Promise<ActorCrawlResult> {
     const hdr = header || this.buildDefaultHeader()
     const t0 = Date.now()
-    const tries: WebType[] = site === 'auto'
-      ? (['library', 'db', 'bus', 'fc2'] as WebType[])
-      : [site]
-    logService.info('CrawlerService', `[fetchActor] name=${name} 尝试顺序=${tries.join(',')}`)
+    const ctx: ActorFetchContext = {
+      userAgent: hdr.userAgent,
+      cookies: hdr.cookies,
+      headers: hdr.headers,
+      proxy: hdr.proxy,
+      timeout: hdr.timeout,
+      ignoreCert: hdr.ignoreCert,
+      cacheDir: opts.cacheDir,
+      apiToken: opts.apiToken,
+      signal: opts.signal,
+    }
+    try {
+      const r = await actorProfileService.fetchProfile(name, ctx, {
+        gender: (opts.gender ?? 0) as 0 | 1 | 2,
+        lookupNames: opts.lookupNames,
+        sites: opts.sites,
+      })
+      if (!hasAnyField(r.actor)) {
+        logService.info('CrawlerService', `[fetchActorAggregated] 所有演员源均无结果 name=${name} 耗时=${Date.now() - t0}ms`)
+        return {
+          success: false,
+          error: `所有演员档案源均未命中「${name}」`,
+          hits: r.hits,
+        }
+      }
+      logService.info(
+        'CrawlerService',
+        `[fetchActorAggregated] name=${name} 命中源=${r.hits.join(',') || '无'} ` +
+        `字段来源=${JSON.stringify(r.actor.fieldSources)} 头像=${r.actor.imageUrls.length} 耗时=${Date.now() - t0}ms`,
+      )
+      return aggregatedToCrawlResult(name, r.actor, r.hits)
+    } catch (e: any) {
+      logService.error('CrawlerService', `[fetchActorAggregated] 异常 name=${name}：${e?.message || e}`)
+      return { success: false, error: e?.message || String(e) }
+    }
+  }
+
+  /** 列出可用的演员档案源（供前端勾选） */
+  listActorSources(): { name: string; capabilities: string[]; genders: number[] }[] {
+    return actorProfileService.sites()
+  }
+
+  /**
+   * 按演员名抓取资料。
+   * - site='auto'：先走多源聚合（minnano/javdb/wikidata/gfriends/theporndb 字段互补），
+   *   全部未命中再回退到影片插件的 getActorInfo（JavLibrary/JavBus），保证不弱于旧行为。
+   * - site 为影片 WebType（bus/db/library/fc2）：只用对应插件（尊重显式指定）。
+   * - site 为演员源名：只用该源。
+   */
+  async fetchActor(
+    site: ActorSite,
+    name: string,
+    header?: CrawlerHeader,
+    opts: {
+      gender?: number
+      lookupNames?: string[]
+      cacheDir?: string
+      apiToken?: string
+      /** 取消信号：批量同步取消时立即中止在途请求 */
+      signal?: AbortSignal
+    } = {},
+  ): Promise<ActorCrawlResult> {
+    const hdr = header || this.buildDefaultHeader()
+    const t0 = Date.now()
+
+    // 显式指定演员档案源
+    if (ACTOR_SOURCE_NAMES.includes(site as ActorSourceName)) {
+      return this.fetchActorAggregated(name, hdr, { ...opts, sites: [site] })
+    }
+    // 显式指定影片站点 → 旧路径（尊重用户选择）
+    if (site !== 'auto') {
+      return this.fetchActorFromPlugins([site as WebType], name, hdr)
+    }
+
+    // auto：多源聚合优先，失败回退插件
+    const agg = await this.fetchActorAggregated(name, hdr, opts)
+    if (agg.success) return agg
+    logService.info('CrawlerService', `[fetchActor] 多源聚合未命中，回退影片插件 name=${name}`)
+    return this.fetchActorFromPlugins(['library', 'db', 'bus', 'fc2'], name, hdr)
+      .then(r => {
+        logService.info('CrawlerService', `[fetchActor] name=${name} 最终${r.success ? '成功' : '失败'} 耗时=${Date.now() - t0}ms`)
+        return r
+      })
+  }
+
+  /** 依次尝试影片插件的 getActorInfo，首个成功即返回 */
+  private async fetchActorFromPlugins(
+    tries: WebType[], name: string, hdr: CrawlerHeader,
+  ): Promise<ActorCrawlResult> {
     let lastErr: ActorCrawlResult | null = null
     for (const s of tries) {
       const p = this.plugins.get(s)
-      if (!p || typeof p.getActorInfo !== 'function') {
-        logService.debug('CrawlerService', `[fetchActor] ${s} 不支持演员抓取，跳过`)
-        continue
-      }
-      const t1 = Date.now()
-      logService.info('CrawlerService', `[fetchActor] 尝试 ${s} name=${name}`)
+      if (!p || typeof p.getActorInfo !== 'function') continue
       try {
         const r = await p.getActorInfo(hdr, { name })
         if (r.success) {
-          logService.info('CrawlerService', `[fetchActor] ${s} 成功 name=${name} 耗时=${Date.now() - t1}ms`)
+          logService.info('CrawlerService', `[fetchActor] ${s} 成功 name=${name}`)
           return r
         }
         lastErr = r
@@ -248,7 +417,6 @@ export class CrawlerService {
         lastErr = { success: false, error: e?.message || String(e) }
       }
     }
-    logService.error('CrawlerService', `[fetchActor] 所有站点均未能抓取演员=${name}，最后错误=${lastErr?.error || '未知'}`)
     return lastErr || { success: false, error: `所有站点均未能抓取演员=${name}` }
   }
 

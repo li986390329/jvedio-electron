@@ -1,5 +1,6 @@
 // app-databases.repo：多库管理，来源：Mapper/Common/AppDatabaseMapper.cs
 import type Database from 'better-sqlite3'
+import { HAS_PATH_SQL } from '../video-scope'
 import type { AppDatabase } from '../../../src/types/database'
 
 const FIELDS = `DBId,Name,Count,DataType,ImagePath,ViewCount,Hide,ScanPath,ExtraInfo,CreateDate,UpdateDate`
@@ -49,9 +50,15 @@ export class AppDatabasesRepo {
     stmt.run(args)
   }
 
-  /** 刷新库内数量（COUNT metadata WHERE DBId=?） */
+  /**
+   * 刷新库内数量（COUNT metadata WHERE DBId=?）
+   * 【P0 修复】只统计有本地路径的有效影片。迁移导入的无路径记录无法播放，
+   * 若计入会出现「启动页显示 1700 条、实际能播放仅 10 条」的失真展示。
+   */
   updateCount(dbId: number, dataType = 0): number {
-    const row = this.db.prepare(`SELECT COUNT(*) AS c FROM metadata WHERE DBId=? AND DataType=?`).get(dbId, dataType) as { c: number }
+    const row = this.db.prepare(
+      `SELECT COUNT(*) AS c FROM metadata WHERE DBId=? AND DataType=? AND ${HAS_PATH_SQL('')}`,
+    ).get(dbId, dataType) as { c: number }
     const cnt = row.c
     this.db.prepare(`UPDATE app_databases SET Count=?, UpdateDate=STRFTIME('%Y-%m-%d %H:%M:%S','NOW','localtime') WHERE DBId=?`).run(cnt, dbId)
     return cnt

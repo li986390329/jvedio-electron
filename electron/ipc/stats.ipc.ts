@@ -5,7 +5,9 @@
 //       这里改为从数据库真实聚合。
 import type { IpcMain } from 'electron'
 import { DBConnection } from '../db/connection'
+import { VALID_VIDEO_SQL } from '../db/video-scope'
 import { logService } from '../services/log-service'
+import { imagePathService } from '../services/image-path-service'
 
 export interface SideStats {
   AllVideoCount: number
@@ -25,7 +27,9 @@ const EMPTY: SideStats = {
   AllSeriesCount: 0, AllStudioCount: 0, AllDirectorCount: 0,
 }
 
-const VIDEO_SCOPE = 'm.DataType=0'
+// 【P0 修复】侧栏计数必须只统计「有本地路径、能播放」的影片，
+// 否则迁移导入的无路径脏数据会把计数撑到 1700 而实际可播放仅 10 条。
+const VIDEO_SCOPE = VALID_VIDEO_SQL('m')
 
 /** 标量聚合（COUNT / COUNT DISTINCT），返回 0 表示无数据或出错 */
 function scalar(db: any, sql: string, dbId: number): number {
@@ -121,12 +125,13 @@ export function registerStatsIpc(ipcMain: IpcMain): void {
       const kw = (params?.keyword || '').trim()
       const db = DBConnection.getDatasDB()
 
-      // 作品数按当前库统计（同库的 metadata 关联数）
+      // 作品数按当前库统计（同库的 metadata 关联数）；
+      // 【P0 修复】只统计有本地路径的有效影片，无路径脏数据不计入作品数
       const countSql = `
         SELECT m2a.ActorID, COUNT(*) AS c
         FROM metadata_to_actor m2a
         INNER JOIN metadata m ON m.DataID=m2a.DataID
-        WHERE m.DataType=0 ${dbId ? 'AND m.DBId=?' : ''}
+        WHERE ${VALID_VIDEO_SQL('m')} ${dbId ? 'AND m.DBId=?' : ''}
         GROUP BY m2a.ActorID`
       const countRows = dbId
         ? db.prepare(countSql).all(dbId) as { ActorID: number; c: number }[]
@@ -134,8 +139,9 @@ export function registerStatsIpc(ipcMain: IpcMain): void {
       const countMap = new Map<number, number>()
       for (const r of countRows) countMap.set(Number(r.ActorID), Number(r.c))
 
-      // 只列出「当前库中有关联影片」的演员，避免显示与本库无关的演员
-      const where: string[] = ['m.DataType=0']
+      // 只列出「当前库中有关联的有效影片（有本地路径）」的演员，
+      // 避免显示与本库无关、或作品全部无路径的演员
+      const where: string[] = [VALID_VIDEO_SQL('m')]
       const args: any[] = []
       if (dbId) { where.push('m.DBId=?'); args.push(dbId) }
       if (kw) { where.push('ai.ActorName LIKE ?'); args.push(`%${kw}%`) }
@@ -152,7 +158,8 @@ export function registerStatsIpc(ipcMain: IpcMain): void {
       const rows = db.prepare(`
         SELECT DISTINCT ai.ActorID, ai.ActorName, ai.Country, ai.Nation, ai.Birthday,
                ai.Age, ai.Height, ai.Weight, ai.Cup, ai.Chest, ai.Waist, ai.Hipline,
-               ai.Gender, ai.Grade, ai.ImageUrl, ai.WebUrl, ai.WebType, ai.BirthPlace, ai.Hobby
+               ai.Gender, ai.Grade, ai.ImageUrl, ai.WebUrl, ai.WebType, ai.BirthPlace, ai.Hobby,
+               IFNULL(ai.ImagePath,'') AS ImagePath
         FROM actor_info ai
         INNER JOIN metadata_to_actor m2a ON m2a.ActorID=ai.ActorID
         INNER JOIN metadata m ON m.DataID=m2a.DataID
@@ -161,10 +168,19 @@ export function registerStatsIpc(ipcMain: IpcMain): void {
         LIMIT ? OFFSET ?
       `).all(...args, pageSize, (page - 1) * pageSize) as any[]
 
-      const list = rows.map(r => ({
-        ...r,
-        _count: countMap.get(Number(r.ActorID)) ?? 0,
-      }))
+      // 【P0 修复】头像本地路径：库里没记录但磁盘上已存在的，探测并回写，
+      // 让展示层可以优先用本地文件，而不是每次都走远程防盗链地址
+      const list = rows.map(r => {
+        let imagePath = String(r.ImagePath || '')
+        if (!imagePath) {
+          try { imagePath = imagePathService.syncActorLocalPath(Number(r.ActorID), r.ActorName).path || '' } catch { /* ignore */ }
+        }
+        return {
+          ...r,
+          ImagePath: imagePath,
+          _count: countMap.get(Number(r.ActorID)) ?? 0,
+        }
+      })
 
       return { ok: true, data: { total: Number(totalRow?.c ?? 0), list } }
     } catch (e: any) {

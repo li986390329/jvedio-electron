@@ -24,5 +24,7 @@ export interface ActorInfo {
   ExtraInfo: string
   CreateDate: string
   UpdateDate: string
-  ImageUrl: string          // ALTER 新增（Sqlite.SQL:12）
+  ImageUrl: string          // ALTER 新增（Sqlite.SQL:12）：头像远程地址
+  /** 头像本地落盘路径（Electron 版新增）：展示优先用它，缺失才回落 ImageUrl */
+  ImagePath?: string
 }

@@ -1,8 +1,9 @@
 // actor.repo：actor_info + metadata_to_actor，来源：Mapper/Common/ActorMapper.cs
 import type Database from 'better-sqlite3'
+import { VALID_VIDEO_SQL } from '../video-scope'
 import type { ActorInfo } from '../../../src/types/actor'
 
-const FIELDS = `ActorID,ActorName,Country,Nation,BirthPlace,Birthday,Age,BloodType,Height,Weight,Gender,Hobby,Cup,Chest,Waist,Hipline,WebType,WebUrl,Grade,ExtraInfo,CreateDate,UpdateDate,ImageUrl`
+const FIELDS = `ActorID,ActorName,Country,Nation,BirthPlace,Birthday,Age,BloodType,Height,Weight,Gender,Hobby,Cup,Chest,Waist,Hipline,WebType,WebUrl,Grade,ExtraInfo,CreateDate,UpdateDate,ImageUrl,ImagePath`
 
 export class ActorRepo {
   constructor(private db: Database.Database) {}
@@ -46,9 +47,9 @@ export class ActorRepo {
     `).all(dataId) as ActorInfo[]
   }
 
-  /** 取演员的所有视频 DataID */
+  /** 取演员的所有视频 DataID（只含有本地路径的有效影片） */
   listDataIDsByActor(actorId: number, dbId?: number): number[] {
-    const sql = `SELECT m.DataID FROM metadata m INNER JOIN metadata_to_actor m2a ON m2a.DataID=m.DataID WHERE m2a.ActorID=?`
+    const sql = `SELECT m.DataID FROM metadata m INNER JOIN metadata_to_actor m2a ON m2a.DataID=m.DataID WHERE m2a.ActorID=? AND ${VALID_VIDEO_SQL('m')}`
     + (dbId ? ' AND m.DBId=?' : '') + ' ORDER BY m.DataID DESC'
     const stmt = dbId ? this.db.prepare(sql).bind(actorId, dbId) : this.db.prepare(sql).bind(actorId)
     return (stmt.pluck() as any).all() as number[]
@@ -118,11 +119,11 @@ export class ActorRepo {
     tx()
   }
 
-  /** 统计每个演员的视频数量（给列表用） */
+  /** 统计每个演员的视频数量（给列表用，只统计有本地路径的有效影片） */
   countByActor(dbId?: number): Record<number, number> {
     const sql = dbId
-      ? `SELECT m2a.ActorID, COUNT(*) AS c FROM metadata_to_actor m2a INNER JOIN metadata m ON m.DataID=m2a.DataID WHERE m.DBId=? GROUP BY m2a.ActorID`
-      : `SELECT ActorID, COUNT(*) AS c FROM metadata_to_actor GROUP BY ActorID`
+      ? `SELECT m2a.ActorID, COUNT(*) AS c FROM metadata_to_actor m2a INNER JOIN metadata m ON m.DataID=m2a.DataID WHERE ${VALID_VIDEO_SQL('m')} AND m.DBId=? GROUP BY m2a.ActorID`
+      : `SELECT m2a.ActorID, COUNT(*) AS c FROM metadata_to_actor m2a INNER JOIN metadata m ON m.DataID=m2a.DataID WHERE ${VALID_VIDEO_SQL('m')} GROUP BY m2a.ActorID`
     const rows: any[] = dbId ? this.db.prepare(sql).all(dbId) : this.db.prepare(sql).all()
     const map: Record<number, number> = {}
     for (const r of rows) map[r.ActorID] = r.c

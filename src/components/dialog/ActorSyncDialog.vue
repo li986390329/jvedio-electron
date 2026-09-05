@@ -8,7 +8,10 @@
     @update:model-value="$emit('update:modelValue', $event)"
     @open="onOpen">
     <div class="sync-form">
-      <p class="tip">按演员名到数据源抓取资料（生日 / 身高 / 罩杯 / 血型 / 头像等）并写回库内。</p>
+      <p class="tip">
+        按演员名到数据源抓取资料并写回库内。「自动」会并行访问全部演员档案源再做
+        <b>字段级合并</b>——minnano 给三围、Wikidata 给生日/简介、gFriends 给头像，互补而非互斥。
+      </p>
 
       <el-form label-width="92px" label-position="right">
         <el-form-item label="同步范围">
@@ -21,10 +24,18 @@
 
         <el-form-item label="数据源">
           <el-select v-model="site" style="width:100%">
-            <el-option label="自动选站（依次尝试）" value="auto" />
-            <el-option label="JavBus" value="bus" />
-            <el-option label="JavLibrary" value="library" />
-            <el-option label="JavDB" value="db" />
+            <el-option label="自动（多源聚合并合并字段）" value="auto" />
+            <el-option-group label="演员档案源">
+              <el-option label="minnano-av（三围/生日/出身地）" value="minnano" />
+              <el-option label="Wikidata + 维基百科（生日/出身地/简介）" value="wikidata" />
+              <el-option label="gFriends（仅头像）" value="gfriends" />
+            </el-option-group>
+            <!-- <el-option-group label="影片站（弱解析，仅兜底）">
+              <el-option label="JavBus" value="bus" />
+              <el-option label="JavLibrary" value="library" />
+              <el-option label="JavDB 影片站" value="db" />
+              <el-option label="FC2" value="fc2" />
+            </el-option-group> -->
           </el-select>
         </el-form-item>
 
