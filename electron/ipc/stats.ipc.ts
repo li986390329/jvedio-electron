@@ -50,7 +50,7 @@ function distinctFromJoined(db: any, column: string, dbId: number): number {
   try {
     const rows = db.prepare(
       `SELECT m.${column} AS v FROM metadata m
-       WHERE m.DBId=? AND ${VIDEO_SCOPE} AND m.${column} IS NOT NULL AND m.${column}<>''`
+       WHERE m.DBId=? AND m.DataType=0 AND m.${column} IS NOT NULL AND m.${column}<>''`
     ).all(dbId) as { v: string }[]
     const set = new Set<string>()
     for (const r of rows) {
@@ -63,12 +63,12 @@ function distinctFromJoined(db: any, column: string, dbId: number): number {
   }
 }
 
-/** metadata_video 上的单值字段去重计数 */
+/** metadata_video 上的单值字段去重计数（分类维度，不过滤本地路径） */
 function distinctFromVideo(db: any, column: string, dbId: number): number {
   return scalar(db,
     `SELECT COUNT(DISTINCT v.${column}) AS c FROM metadata_video v
      INNER JOIN metadata m ON m.DataID=v.DataID
-     WHERE m.DBId=? AND ${VIDEO_SCOPE} AND v.${column} IS NOT NULL AND v.${column}<>''`,
+     WHERE m.DBId=? AND m.DataType=0 AND v.${column} IS NOT NULL AND v.${column}<>''`,
     dbId)
 }
 
@@ -90,14 +90,17 @@ export function registerStatsIpc(ipcMain: IpcMain): void {
         RecentWatchCount: scalar(db,
           `SELECT COUNT(*) AS c FROM metadata m WHERE m.DBId=? AND ${VIDEO_SCOPE}
              AND m.ViewDate IS NOT NULL AND m.ViewDate<>''`, dbId),
+        // 【分类计数不过滤本地路径】演员/标签等分类是"结构维度"，只要库内存在即应计入，
+        // 否则迁移导入的无路径影片会让"演员列表=1"而实际已同步 5 位演员，造成计数失真。
+        // 仅"影片"类计数（AllVideoCount 等）保持路径过滤，代表"可播放"。
         AllActorCount: scalar(db,
           `SELECT COUNT(DISTINCT m2a.ActorID) AS c FROM metadata_to_actor m2a
              INNER JOIN metadata m ON m.DataID=m2a.DataID
-             WHERE m.DBId=? AND ${VIDEO_SCOPE}`, dbId),
+             WHERE m.DBId=? AND m.DataType=0`, dbId),
         AllLabelCount: scalar(db,
           `SELECT COUNT(DISTINCT ml.LabelName) AS c FROM metadata_to_label ml
              INNER JOIN metadata m ON m.DataID=ml.DataID
-             WHERE m.DBId=? AND ${VIDEO_SCOPE}`, dbId),
+             WHERE m.DBId=? AND m.DataType=0`, dbId),
         AllGenreCount: distinctFromJoined(db, 'Genre', dbId),
         AllSeriesCount: distinctFromVideo(db, 'Series', dbId),
         AllStudioCount: distinctFromVideo(db, 'Studio', dbId),
@@ -126,12 +129,13 @@ export function registerStatsIpc(ipcMain: IpcMain): void {
       const db = DBConnection.getDatasDB()
 
       // 作品数按当前库统计（同库的 metadata 关联数）；
-      // 【P0 修复】只统计有本地路径的有效影片，无路径脏数据不计入作品数
+      // 与侧栏"演员列表"计数保持一致：只要求 DataType=0，不过滤本地路径，
+      // 否则迁移导入的无路径影片会让演员的"作品数"与侧栏计数严重失真。
       const countSql = `
         SELECT m2a.ActorID, COUNT(*) AS c
         FROM metadata_to_actor m2a
         INNER JOIN metadata m ON m.DataID=m2a.DataID
-        WHERE ${VALID_VIDEO_SQL('m')} ${dbId ? 'AND m.DBId=?' : ''}
+        WHERE m.DataType=0 ${dbId ? 'AND m.DBId=?' : ''}
         GROUP BY m2a.ActorID`
       const countRows = dbId
         ? db.prepare(countSql).all(dbId) as { ActorID: number; c: number }[]
@@ -139,9 +143,9 @@ export function registerStatsIpc(ipcMain: IpcMain): void {
       const countMap = new Map<number, number>()
       for (const r of countRows) countMap.set(Number(r.ActorID), Number(r.c))
 
-      // 只列出「当前库中有关联的有效影片（有本地路径）」的演员，
-      // 避免显示与本库无关、或作品全部无路径的演员
-      const where: string[] = [VALID_VIDEO_SQL('m')]
+      // 只列出「当前库中有关联影片（DataType=0）」的演员（不过滤本地路径，
+      // 与侧栏"演员列表"计数口径一致，避免已同步的演员在页面/计数为 0）。
+      const where: string[] = ['m.DataType=0']
       const args: any[] = []
       if (dbId) { where.push('m.DBId=?'); args.push(dbId) }
       if (kw) { where.push('ai.ActorName LIKE ?'); args.push(`%${kw}%`) }

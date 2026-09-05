@@ -40,6 +40,16 @@ function toDownload(v: ScrapeVideoRow, downloadWhenTitleNull: boolean): boolean 
   return !v.Title || !v.WebUrl || !v.ImageUrls
 }
 
+/**
+ * 判断抓取失败是否属于「该番号在各数据源都查不到」——此类影片无需再被「扫描新增」反复查询，
+ * 命中后由 markHideSync 标记 HideSync=1，后续扫描/批量刮削自动跳过。
+ * 注意：网络错误、超时、403 等应继续重试，不能误标记。
+ */
+function isNotFoundFailure(msg: string): boolean {
+  const m = (msg || '').toLowerCase()
+  return /未找到|不存在|not found|404|no (result|match)|无匹配|无结果|invalid vid|无效(的)?vid|未检索到/.test(m)
+}
+
 /** 从 URL 取扩展名（C# Path.GetExtension(imageUrl)） */
 function extFromUrl(url: string, fallback = '.jpg'): string {
   const m = url.match(/\.([a-z0-9]{2,5})(?:[?#]|$)/i)
@@ -133,13 +143,30 @@ export class ScrapeTask extends AbstractTask {
     this.checkStatus()
   }
 
-  private readDownloadConfig(): DownloadConfig {
+  /** 标记该影片「不需要同步」（HideSync=1），使扫描新增/批量刮削跳过它 */
+  private markHideSync(): void {
     try {
-      const cfg = ConfigService.read('DownloadConfig')
-      return { ...downloadService.getConfig(), ...cfg }
-    } catch {
-      return downloadService.getConfig()
+      const db = DBConnection.getDatasDB()
+      db.prepare('UPDATE metadata SET HideSync=1, UpdateDate=STRFTIME(\'%Y-%m-%d %H:%M:%S\',\'NOW\',\'localtime\') WHERE DataID=?')
+        .run(this.dataId)
+      logService.info('ScrapeTask', `[HideSync] DataID=${this.dataId} VID=${this.vid} 已标记为不需要同步`)
+    } catch (e: any) {
+      this.log('标记不需要同步失败：' + (e?.message || e))
     }
+  }
+
+  private readDownloadConfig(): DownloadConfig {
+    let cfg: DownloadConfig
+    try {
+      cfg = { ...downloadService.getConfig(), ...ConfigService.read('DownloadConfig') }
+    } catch {
+      cfg = { ...downloadService.getConfig() }
+    }
+    // 【修复】用户在前端（扫描弹窗 / 右键同步）显式勾选「同时下载预览图」时，
+    // 强制开启预览图下载，覆盖全局 DownloadConfig 中默认关闭的 DownloadPreviewImage，
+    // 否则勾选不生效、预览图始终不下载。
+    if (this.downloadPreview) cfg.DownloadPreviewImage = true
+    return cfg
   }
 
   private repos() {
@@ -343,18 +370,29 @@ export class ScrapeTask extends AbstractTask {
 
     if (this.overrideInfo || toDownload(video, downloadWhenTitleNull)) {
       this.setProgress(0, `1. 开始同步信息: ${vid}`)
-      const r = this.webType
-        ? await crawlerService.fetch(this.webType, { vid, header })
-        : await crawlerService.autoFetch(vid, header)
-      if (!r.success) throw new Error(r.error || '刮削失败')
+      try {
+        const r = this.webType
+          ? await crawlerService.fetch(this.webType, { vid, header })
+          : await crawlerService.autoFetch(vid, header)
+        if (!r.success) throw new Error(r.error || '刮削失败')
 
-      dict = r
-      // 后续图片下载复用爬虫返回的 Header（C# headerCallBack，VideoDownLoader.cs:84）
-      // 站点下发的 cookie 需要带上，否则 javbus 等防盗链站点会 403
-      if (r.Header && Object.keys(r.Header).length) {
-        header = { ...header, headers: { ...(header.headers || {}), ...r.Header } }
+        dict = r
+        // 后续图片下载复用爬虫返回的 Header（C# headerCallBack，VideoDownLoader.cs:84）
+        // 站点下发的 cookie 需要带上，否则 javbus 等防盗链站点会 403
+        if (r.Header && Object.keys(r.Header).length) {
+          header = { ...header, headers: { ...(header.headers || {}), ...r.Header } }
+        }
+        for (const l of r.logs || []) this.log(l)
+      } catch (err: any) {
+        // 该番号在各数据源均未找到匹配结果：标记为「不需要同步」，
+        // 后续「扫描新增」会据此跳过，避免反复查询查不到的影片
+        const msg = String(err?.message || err || '')
+        if (isNotFoundFailure(msg)) {
+          this.markHideSync()
+          this.log('各数据源均未找到匹配结果，已标记为「不需要同步」')
+        }
+        throw err
       }
-      for (const l of r.logs || []) this.log(l)
 
       await this.sleep(DELAY.INFO)
       // ③ 校验 + 写库 + DataCode + NFO（C# CheckDataInfo）

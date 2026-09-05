@@ -212,6 +212,19 @@ export function registerVideoIpc(ipcMain: IpcMain): void {
     }
   })
 
+  /** 标记/取消标记影片「不需要同步」（右键菜单 → 扫描新增将跳过 HideSync=1 的影片） */
+  ipcMain.handle('video:setHideSync', async (_e, id: string | number, hide: boolean) => {
+    try {
+      const dataId = typeof id === 'string' ? parseInt(id, 10) : id
+      if (isNaN(dataId)) return { ok: false, error: 'invalid id' }
+      const { metadataRepo } = getRepos()
+      metadataRepo.update(dataId, { HideSync: hide ? 1 : 0 })
+      return { ok: true, data: metadataRepo.getById(dataId) }
+    } catch (e: any) {
+      return { ok: false, error: e?.message || String(e) }
+    }
+  })
+
   /** 设置影片标签（全量覆盖 metadata_to_label） */
   ipcMain.handle('video:setLabels', async (_e, id: string | number, labels: string[]) => {
     try {

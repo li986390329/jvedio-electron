@@ -366,6 +366,8 @@ export class ScanService {
       'm.DataType=0',
       "v.VID IS NOT NULL AND v.VID<>''",
       "(m.Title IS NULL OR m.Title='' OR v.WebUrl IS NULL OR v.WebUrl='' OR v.ImageUrls IS NULL OR v.ImageUrls='')",
+      // 【新增】已标记为「不需要同步」的影片（片名在各数据源查不到）不再纳入扫描新增
+      '(m.HideSync IS NULL OR m.HideSync=0)',
     ]
     if (Array.isArray(dataIds) && dataIds.length) {
       where.push(`m.DataID IN (${dataIds.map(n => Number(n)).filter(n => n > 0).join(',')})`)

@@ -99,7 +99,7 @@ const paths = ref<string[]>([]);
 const autoSync = ref(false);
 const overrideInfo = ref(false);
 const downloadPreview = ref(false);
-const site = ref('');
+const site = ref('javlibrary');
 
 function open(opts: { dbName?: string; paths?: string[] } = {}): void {
   dbName.value = opts.dbName || '';
@@ -185,7 +185,8 @@ defineExpose({ open });
   padding: 14px 8px; text-align: center;
 }
 
-.opt-grid { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 18px; }
+.opt-grid { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px; }
+/* 复选框在亮/暗色主题下的可见性由全局 .el-dialog .el-checkbox 规则统一保证（见 main.css） */
 .opt-inline { display: flex; align-items: center; gap: 6px; }
 .opt-lbl { font-size: 12.5px; color: var(--window-muted-fg); }
 .site-sel { width: 140px; }

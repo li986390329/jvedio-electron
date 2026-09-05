@@ -162,6 +162,14 @@
             <span class="ctx-label">删除文件(T)</span>
             <span class="ctx-shortcut danger-text">T</span>
           </div>
+
+          <div class="ctx-divider" />
+
+          <!-- 标记为不需要同步（扫描新增将跳过） -->
+          <div class="ctx-item" @click="emit('toggleHideSync')">
+            <el-icon :size="16"><CircleClose /></el-icon>
+            <span class="ctx-label">{{ hideSync ? '取消「不需要同步」标记' : '标记为不需要同步' }}</span>
+          </div>
         </div>
       </div>
     </Transition>
@@ -175,6 +183,7 @@ import {
   FolderOpened, Folder, Picture, Link, CopyDocument,
   Delete, WarningFilled, DeleteFilled,
   Document, DocumentCopy,
+  CircleClose,
 } from '@element-plus/icons-vue';
 
 const visible = ref(false);
@@ -183,6 +192,9 @@ const menuRef = ref<HTMLElement | null>(null);
 const showOpenLocSub = ref(false);
 const showAdvSyncSub = ref(false);
 const showExtSub = ref(false);
+
+/** 当前影片是否已标记为「不需要同步」（决定菜单项文案） */
+const props = withDefaults(defineProps<{ hideSync?: boolean }>(), { hideSync: false });
 
 const emit = defineEmits<{
   sync: [];
@@ -196,6 +208,7 @@ const emit = defineEmits<{
   clearInfo: [];
   deleteInfo: [];
   deleteFile: [];
+  toggleHideSync: [];
   extNfo: [];
   extCopyPath: [];
   extOpenLocation: [];

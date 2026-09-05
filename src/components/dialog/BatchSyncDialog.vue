@@ -79,10 +79,10 @@ const visible = ref(false);
 const scope = ref<BatchSyncScope>('selected');
 const count = ref(0);
 
-const site = ref('');
+const site = ref('javlibrary');
 const overrideInfo = ref(false);
 const downloadPreview = ref(false);
-const limit = ref(0);
+const limit = ref(50);
 
 function open(opts: { scope: BatchSyncScope; count: number }): void {
   scope.value = opts.scope;

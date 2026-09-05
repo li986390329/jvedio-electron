@@ -66,10 +66,10 @@ const visible = ref(false);
 const dbName = ref('');
 
 // 同步项配置
-const site = ref('');
+const site = ref('javlibrary');
 const overrideInfo = ref(false);
 const downloadPreview = ref(false);
-const limit = ref(0);
+const limit = ref(50);
 
 function open(opts: { dbName?: string } = {}): void {
   dbName.value = opts.dbName || '';

@@ -169,7 +169,7 @@ function createWindow(): void {
         const hash = `#${targetRoute}`;
         const finalUrl = url.format({ ...u, hash });
         detailWin.loadURL(finalUrl);
-        detailWin.webContents.openDevTools({ mode: 'detach' });
+        // detailWin.webContents.openDevTools({ mode: 'detach' });
       } else {
         // 生产模式：loadFile + hash
         detailWin.loadFile(indexHtml, { hash: targetRoute });
@@ -242,7 +242,7 @@ function createWindow(): void {
   win.on('leave-full-screen', () => win?.webContents.send('window:stateChange', { fullscreen: false }));
 
   if (VITE_DEV_SERVER_URL) {
-    win.webContents.openDevTools({ mode: 'detach' });
+    // win.webContents.openDevTools({ mode: 'detach' });
   }
 
   if (VITE_DEV_SERVER_URL) {

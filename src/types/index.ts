@@ -197,6 +197,8 @@ export interface VideoItemDetail {
   CreateDate?: string;
   /** 磁链数（用于"带磁链"戳） */
   MagnetCount?: number;
+  /** 是否标记为「不需要同步」（扫描新增会跳过 HideSync=1 的影片） */
+  HideSync?: number;
   /** 原始行数据（便于回传 IPC） */
   raw?: Record<string, any>;
 }

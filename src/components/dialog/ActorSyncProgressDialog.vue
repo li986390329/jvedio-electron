@@ -5,7 +5,8 @@
     :title="done ? (canceled ? '同步已取消' : '同步完成') : '正在同步演员信息'"
     width="480px"
     :close-on-click-modal="false"
-    :show-close="done"
+    :show-close="true"
+    :before-close="onBeforeClose"
     append-to-body
     @update:model-value="$emit('update:modelValue', $event)">
     <div class="progress-box">
@@ -132,6 +133,18 @@ defineExpose({ push, reset })
 
 // 打开时清空
 watch(() => props.modelValue, (v) => { if (v) reset() })
+
+/**
+ * 右上角关闭（X）按钮处理：
+ * - 同步进行中点击 X → 视为「取消同步」（触发父组件的 cancelSync 中断后台任务），
+ *   并保持弹窗打开，待后台回报 canceled 状态后再由用户关闭，避免中断过程"闪退"丢失进度。
+ * - 同步已完成（done）点击 X → 直接关闭。
+ */
+function onBeforeClose(close: () => void): void {
+  if (done.value) { close(); return }
+  // 进行中：先中止，不立即关闭
+  emit('cancel')
+}
 </script>
 
 <style scoped>

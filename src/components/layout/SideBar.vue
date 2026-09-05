@@ -303,8 +303,8 @@ function onSettingsMenu(cmd: string): void {
     case 'scan-multi': {
       if (!dbId) { ElMessage.warning('请先选择一个数据库'); return; }
       if (!hasApi || !api?.scan) { ElMessage.warning('当前环境不支持扫描'); return; }
-      if (cmd === 'scan-multi') { openMultiScan(dbId); return; }
-      startScan(dbId, 'byId', []);
+      if (cmd === 'scan-multi') { openMultiScan(); return; }
+      startScan('byId', []);
       break;
     }
 

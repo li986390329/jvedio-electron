@@ -73,6 +73,8 @@ contextBridge.exposeInMainWorld('api', {
     insert: (data: any) => invokeSafe('video:insert', data),
     setLabels: (id: string, labels: string[]) => invokeSafe('video:setLabels', id, labels),
     addToList: (id: string, listName: string) => invokeSafe('video:addToList', id, listName),
+    /** 标记/取消标记影片「不需要同步」：扫描新增会跳过 HideSync=1 的影片 */
+    setHideSync: (id: string | number, hide: boolean) => invokeSafe('video:setHideSync', id, hide),
     /** 分类浏览聚合：{ name, count }[]（类型/系列/工作室/导演/标签） */
     classify: (params: any) => invokeSafe('video:classify', params)
   },

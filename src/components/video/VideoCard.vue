@@ -65,8 +65,9 @@
       <!-- 编辑态 勾选框 -->
       <label v-if="isEdit" class="corner-check">
         <el-checkbox v-model="_checked" size="large" @change.stop="onCheckedChange" />
-      </label>      <!-- 标签戳：未看/已看/中字 -->
+      </label>      <!-- 标签戳：未看/已看/中字/不同步 -->
       <div class="card-stamps">
+        <span v-if="video.HideSync" class="stamp nosync">不同步</span>
         <span v-if="video.Watched" class="stamp watched">已看</span>
         <span v-else class="stamp unwatched">未看</span>
         <span v-if="hasSubtitle" class="stamp subtitle">中字</span>
@@ -124,9 +125,11 @@
       @clear-info="ctxClearInfo"
       @delete-info="ctxDeleteInfo"
       @delete-file="ctxDeleteFile"
+      @toggle-hide-sync="ctxToggleHideSync"
       @ext-nfo="ctxExtNfo"
       @ext-copy-path="ctxExtCopyPath"
-      @ext-open-location="ctxExtOpenLocation" />
+      @ext-open-location="ctxExtOpenLocation"
+      :hide-sync="!!video.HideSync" />
   </div>
 </template>
 
@@ -439,6 +442,29 @@ async function ctxCopyFile(): Promise<void> {
   try { await navigator.clipboard.writeText(props.video.Path); ElMessage.success('已复制路径'); }
   catch { ElMessage.info(`复制文件：${props.video.Path}`); }
 }
+/** 标记为/取消「不需要同步」：扫描新增会跳过 HideSync=1 的影片 */
+function ctxToggleHideSync(): void {
+  const myDataId = dataId.value
+  const target = props.video.HideSync ? 0 : 1
+  if (hasApi && api?.video?.setHideSync) {
+    api.video.setHideSync(String(myDataId), !!target)
+      .then((r: any) => {
+        if (r?.ok) {
+          props.video.HideSync = target
+          ElMessage.success(target ? '已标记为不需要同步（扫描新增将跳过）' : '已取消「不需要同步」标记')
+          // 触发列表刷新，让卡片立即反映最新状态
+          emit('scraped', myDataId)
+        } else {
+          ElMessage.error('标记失败：' + (r?.error || '未知错误'))
+        }
+      })
+      .catch((e: any) => ElMessage.error('标记异常：' + (e?.message || e)))
+  } else {
+    ElMessage.info(target ? '已标记为不需要同步（演示）' : '已取消标记（演示）')
+    props.video.HideSync = target
+    emit('scraped', myDataId)
+  }
+}
 function ctxClearInfo(): void {
   ElMessageBox.confirm('确认清空该视频的所有信息？', '清空信息', { type: 'warning' })
     .then(() => {
@@ -448,6 +474,8 @@ function ctxClearInfo(): void {
       } else {
         ElMessage.info('清空信息（演示）');
       }
+      // 【修复】清空后默认刷新视频列表，让卡片立即反映最新状态
+      emit('scraped', dataId.value);
     })
     .catch(() => {});
 }
@@ -457,11 +485,17 @@ async function ctxDeleteInfo(): Promise<void> {
   } catch { return; }
   if (hasApi && api?.videoOps?.deleteInfo) {
     const ok = await api.videoOps.deleteInfo(String(dataId.value));
-    if (ok) { ElMessage.success('已删除信息'); return; }
+    if (ok) {
+      ElMessage.success('已删除信息');
+      // 【修复】删除后默认刷新视频列表，移除已删条目
+      emit('scraped', dataId.value);
+      return;
+    }
     ElMessage.error('删除失败');
     return;
   }
   ElMessage.info('删除信息（演示）');
+  emit('scraped', dataId.value);
 }
 /** 扩展功能：生成 NFO */
 async function ctxExtNfo(): Promise<void> {
@@ -664,6 +698,7 @@ async function ctxDeleteFile(): Promise<void> {
 .stamp.unwatched { background: rgba(64, 158, 255, 0.9); }
 .stamp.watched   { background: rgba(103, 194, 58, 0.9); }
 .stamp.subtitle  { background: rgba(245, 108, 108, 0.9); }
+.stamp.nosync    { background: rgba(144, 147, 153, 0.92); }
 
 .cover-rate {
   position: absolute;

@@ -99,6 +99,7 @@ export const VideoUtils = {
       ViewCount: v?.ViewCount || 0,
       CreateDate: v?.FirstScanDate || v?.CreateDate || '',
       MagnetCount: v?.MagnetCount || 0,
+      HideSync: Number(v?.HideSync ?? 0) || 0,
       raw: v as any,
     };
   },

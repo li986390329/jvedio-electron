@@ -153,7 +153,8 @@ export const APP_DATAS_TABLES: Record<string, string> = {
       ViewDate VARCHAR(30), FirstScanDate VARCHAR(30), LastScanDate VARCHAR(30),
       CreateDate VARCHAR(30) DEFAULT(STRFTIME('%Y-%m-%d %H:%M:%S','NOW','localtime')),
       UpdateDate VARCHAR(30) DEFAULT(STRFTIME('%Y-%m-%d %H:%M:%S','NOW','localtime')),
-      PathExist INT DEFAULT 0
+      PathExist INT DEFAULT 0,
+      HideSync INT DEFAULT 0
     )`,
 
   metadata_video: `
@@ -327,6 +328,11 @@ export const EXTRA_COLUMNS: Record<string, Record<string, string>> = {
   actor_info: {
     // 头像的本地落盘路径（展示优先用本地，没有再回落到远程 ImageUrl）
     ImagePath: 'TEXT',
+  },
+  metadata: {
+    // 标记「不需要同步」：扫描新增 / 批量刮削会跳过 HideSync=1 的影片，
+    // 避免反复查询那些在各数据源都查不到信息的番号
+    HideSync: 'INTEGER DEFAULT 0',
   },
 }
 

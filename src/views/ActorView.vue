@@ -6,7 +6,7 @@
 -->
 <template>
   <div class="actor-root">
-    <TitleBar title="演员管理" />
+    <!-- <TitleBar title="演员管理" /> -->
     <div class="actor-body">
       <div class="toolbar">
         <el-input v-model="keyword" placeholder="搜索演员名..." clearable style="width:260px" @input="onSearch">
@@ -694,14 +694,15 @@ onBeforeUnmount(() => { if (syncUnsub) { try { syncUnsub() } catch { /* ignore *
 .actor-grid { display:grid; grid-template-columns: repeat(auto-fill, minmax(140px,1fr)); gap: 12px; padding: 4px; }
 .actor-card {
   position: relative; display:flex; flex-direction:column; align-items:center; gap:6px; padding:12px 6px;
-  border-radius:12px; border:2px solid transparent; background: var(--sidebar-bg); cursor:pointer; transition: all .15s;
+  border-radius:12px; border:1px solid var(--divider-color); background: var(--sidebar-bg);
+  cursor:pointer; transition: all .15s; box-shadow: 0 1px 3px rgba(0,0,0,.06);
 }
-.actor-card:hover { background: var(--sidebar-hover-bg); }
+.actor-card:hover { background: var(--sidebar-hover-bg); border-color: var(--el-color-primary); }
 .actor-card.active { border-color: var(--el-color-primary); background: var(--sidebar-active-bg); }
 .actor-card .avatar {
   width:72px; height:72px; border-radius:50%; overflow:hidden; background:#fff;
   border:2px solid var(--divider-color); display:flex; align-items:center; justify-content:center;
-  color:var(--window-muted-fg); position:relative;
+  color:var(--window-muted-fg); position:relative; flex-shrink:0;
 }
 .actor-card .avatar img { width:100%; height:100%; object-fit:cover; }
 .actor-card .name { font-size: 13px; font-weight:600; max-width:100%; cursor:pointer; }
@@ -713,12 +714,14 @@ onBeforeUnmount(() => { if (syncUnsub) { try { syncUnsub() } catch { /* ignore *
 .link-name:hover { text-decoration: underline; }
 .pick { position:absolute; top:4px; left:4px; z-index:2; background: rgba(255,255,255,.85); border-radius:6px; padding:1px 3px; }
 .sync-btn {
-  position:absolute; right:-2px; bottom:-2px; width:26px; height:26px; border-radius:50%;
+  position:absolute; top:6px; right:6px; width:26px; height:26px; border-radius:50%;
   border:none; background: var(--el-color-success); color:#fff; cursor:pointer; display:flex; align-items:center; justify-content:center;
   box-shadow: 0 1px 4px rgba(0,0,0,.3);
 }
 .sync-btn:disabled { opacity:.5; cursor:default; }
-.sync-btn.big { right:6px; bottom:6px; width:32px; height:32px; }
+/* 详情大头像：按钮定位到头像容器右下角之外，确保不被头像 overflow:hidden 裁切、便于点击 */
+.big-avatar-wrap { position: relative; flex-shrink: 0; }
+.sync-btn.big { right:-10px; bottom:-10px; width:32px; height:32px; }
 .more-hint { margin-top:10px; font-size:12px; color:var(--window-muted-fg); text-align:center; }
 .actor-detail-pane {
   border-left:1px solid var(--divider-color); padding: 16px 18px; overflow:auto; min-height:0;

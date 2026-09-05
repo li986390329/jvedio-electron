@@ -177,7 +177,7 @@ export class MetadataRepo {
 
   // ========== 更新（分 metadata / metadata_video 字段） ==========
   update(dataId: number, fields: Record<string, any>): void {
-    const metaOnly = new Set(['DBId','Title','Size','Path','Hash','Country','ReleaseDate','ReleaseYear','ViewCount','DataType','Rating','RatingCount','FavoriteCount','Genre','Grade','ViewDate','FirstScanDate','LastScanDate','PathExist'])
+    const metaOnly = new Set(['DBId','Title','Size','Path','Hash','Country','ReleaseDate','ReleaseYear','ViewCount','DataType','Rating','RatingCount','FavoriteCount','Genre','Grade','ViewDate','FirstScanDate','LastScanDate','PathExist','HideSync'])
     const videoOnly = new Set(['MVID','VID','VideoType','Series','Director','Studio','Publisher','Plot','Outline','Duration','SubSection','ImageUrls','WebType','WebUrl','ExtraInfo'])
     const metaFields: Record<string, any> = {}
     const videoFields: Record<string, any> = {}

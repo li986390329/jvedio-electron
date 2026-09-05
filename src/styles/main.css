@@ -68,9 +68,10 @@ body { -webkit-font-smoothing: antialiased; }
   color: var(--window-fg);
   border-bottom: 1px solid var(--divider-color);
   position: relative;
-  /* 不要盖住 el-dialog / el-select 等弹层（Element Plus 弹层 z-index 约 2000+）。
-     标题栏在普通文档流顶部、不与其他内容重叠，无需高 z-index；设成 100 仍高于常规内容，但低于弹层。 */
-  z-index: 100;
+  /* 标题栏需始终位于弹层（el-dialog 遮罩 z-index 约 2000+/2001）之上，
+     这样打开对话框时标题栏（含最小化/关闭等窗口控制）不会被遮罩盖住或变暗。
+     需低于右键上下文菜单(99999)与 TabBar(9999)。 */
+  z-index: 3000;
   -webkit-app-region: drag; /* 让标题栏参与原生拖动（平台适用） */
 }
 .title-bar .tb-drag {
@@ -198,6 +199,34 @@ html.dark .title-bar .tb-btn.close:hover { background: #C42B1C; }
   background: var(--divider-color);
   transform: translate(-50%, -50%);
   border-radius: 2px;
+}
+
+/* ========== 对话框内复选框：亮/暗色主题下均清晰可辨 ==========
+   修复「复选框与白色弹窗背景重合导致不可见」：统一加浅色底容器 + 明确边框，
+   标签文字用窗口前景色；勾选框本体（方框+对勾）两种主题下都清晰。
+   作用于所有 el-dialog 内（含 append-to-body 的 MultiScanDialog/ScanDialog/BatchSyncDialog 等）。 */
+.el-dialog .el-checkbox {
+  margin: 0;
+  height: auto;
+  background: var(--sidebar-bg);
+  border: 1px solid var(--divider-color);
+  border-radius: 6px;
+  padding: 6px 12px;
+  color: var(--window-fg);
+  transition: border-color .15s, background-color .15s;
+}
+.el-dialog .el-checkbox:hover { border-color: var(--el-color-primary-light-5); }
+.el-dialog .el-checkbox__label { color: var(--window-fg); font-size: 13px; line-height: 1; }
+.el-dialog .el-checkbox.is-disabled { opacity: .5; }
+.el-dialog .el-checkbox.is-checked { border-color: var(--el-color-primary); }
+/* 勾选框本体：明确底色与边框，避免被白色弹窗吞掉 */
+.el-dialog .el-checkbox__inner {
+  background-color: var(--el-fill-color-blank);
+  border-color: var(--el-border-color);
+}
+.el-dialog .el-checkbox.is-checked .el-checkbox__inner {
+  background-color: var(--el-color-primary);
+  border-color: var(--el-color-primary);
 }
 .grid-splitter:hover::after,
 .grid-splitter.dragging::after {
