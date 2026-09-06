@@ -8,7 +8,23 @@
 <template>
   <div class="main-view" :class="{ dark: appStore.themeDark }" @keydown="onKey">
     <!-- ===== 自定义窗口标题栏（无边框模式） ===== -->
-    <TitleBar title="Jvedio" />
+    <TitleBar title="Jvedio">
+      <template #extra>
+        <span class="tb-extra" style="display:inline-flex; align-items:center; gap:8px;">
+          <el-dropdown trigger="click" size="small">
+            <el-button text size="small" :icon="Switch" :title="dbStore.currentDatabase?.Name || '未选择库'">
+              {{ dbStore.currentDatabase?.Name || '未选择库' }}
+            </el-button>
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item :icon="Switch" @click="router.push('/startup')">切换数据库</el-dropdown-item>
+                <el-dropdown-item :icon="Setting" @click="router.push('/settings')">设置</el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
+        </span>
+      </template>
+    </TitleBar>
     <div class="root-horiz">
       <!-- 侧栏 -->
       <SideBar />
@@ -160,6 +176,7 @@ import { useAppStore } from '@/stores/app.store';
 import { useDatabaseStore } from '@/stores/database.store';
 import { useVideoStore } from '@/stores/video.store';
 import { useApi } from '@/composables/use-api';
+import { Switch, Setting } from '@element-plus/icons-vue';
 
 import TitleBar from '@/components/layout/TitleBar.vue';
 import SideBar from '@/components/layout/SideBar.vue';

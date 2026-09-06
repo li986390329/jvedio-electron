@@ -284,6 +284,10 @@ async function enterMain(): Promise<void> {
   appStore.currentDbId = dbStore.currentDbId;
   appStore.databases = dbStore.databases as any;
   appStore.showSoft = false;
+  // 【需求：记住最近库】进入主界面前持久化当前库 ID，下次启动可自动进入
+  if (hasApi && api?.config) {
+    try { await api.config.set('WindowConfig.Main.CurrentDBId', dbStore.currentDbId); } catch {}
+  }
   // 【性能修复】先切路由让主界面立即渲染，窗口尺寸调整改为后台并行执行。
   // 原实现先 await resizeMain() 再 router.push，导致窗口已放大但内容仍停留在启动页 3~4s。
   router.push('/main');

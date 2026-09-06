@@ -30,6 +30,8 @@ export class ScreenshotTask extends AbstractTask {
     this.title = `截图: ${opts.videoPath.split(/[\\/]/).pop()?.slice(0, 50) || opts.videoPath}`
   }
 
+  get payload(): any { return { kind: 'screenshot', opts: this.opts } }
+
   protected async doWork(): Promise<void> {
     this.checkStatus()
     this.setProgress(5, '获取视频时长...')
@@ -72,6 +74,8 @@ export class GifTask extends AbstractTask {
     this.title = `生成GIF: ${opts.videoPath.split(/[\\/]/).pop()?.slice(0, 50) || opts.videoPath}`
   }
 
+  get payload(): any { return { kind: 'gif', opts: this.opts } }
+
   protected async doWork(): Promise<void> {
     this.checkStatus()
     this.setProgress(10, '开始生成GIF...')
@@ -98,6 +102,13 @@ export type ScreenShotTaskUnion = ScreenshotTask | GifTask
 export class ScreenshotManager extends BaseManager<ScreenShotTaskUnion> {
   protected taskType = 'screenshot'
   private static instance: ScreenshotManager | null = null
+
+  protected createFromPayload(payload: any, id: string): ScreenShotTaskUnion {
+    if (payload?.kind === 'gif') {
+      return new GifTask(payload.opts, id)
+    }
+    return new ScreenshotTask(payload?.opts || {}, id)
+  }
 
   private constructor() {
     super(new TaskDispatcher<ScreenShotTaskUnion>({

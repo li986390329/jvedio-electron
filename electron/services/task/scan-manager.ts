@@ -4,6 +4,7 @@ import { EventEmitter } from 'events'
 import { AbstractTask, TaskStatus } from './task-dispatcher'
 import { scanService } from '../scan-service'
 import { scrapeManager } from './scrape-manager'
+import { triggerTaskPersist, type PersistedTask } from './base-manager'
 
 export interface ScanProgress {
   phase: 'scan' | 'parse' | 'import' | 'nfo' | 'notimport' | 'sync' | 'failfno' | 'done'
@@ -59,6 +60,9 @@ export class ScanTask extends AbstractTask {
     this.emitter = new EventEmitter()
     this.title = `扫描库#${params.dbId}: ${params.scanPaths.map(p => p.split(/[\\/]/).pop()).join(', ')}`
   }
+
+  /** 持久化载荷：重新扫描要用到原始扫描参数 */
+  get payload(): any { return this.params }
 
   on(event: 'progress', listener: (p: ScanProgress) => void): this
   on(event: string, listener: (...args: any[]) => void): this {
@@ -275,6 +279,7 @@ export class ScanManager {
     } finally {
       // 扫描结束（完成/失败/取消）后移入历史，任务面板仍可查看
       this.pushHistory(task)
+      triggerTaskPersist()
       // 清理当前引用，但保留结果供查询
       setTimeout(() => {
         if (this.currentTask === task) this.currentTask = null
@@ -291,6 +296,64 @@ export class ScanManager {
 
   cancel(): void {
     this.currentTask?.cancel()
+    triggerTaskPersist()
+  }
+
+  /** 序列化当前 + 历史扫描任务，供落盘 */
+  serializeTasks(): PersistedTask[] {
+    const snap = (t: ScanTask): PersistedTask => ({
+      kind: 'scan',
+      id: t.id,
+      title: t.title,
+      status: t.status,
+      progress: t.progress,
+      message: t.message,
+      elapsedMs: t.elapsedMs,
+      payload: t.payload ?? {},
+    })
+    const out: PersistedTask[] = []
+    if (this.currentTask) out.push(snap(this.currentTask))
+    for (const t of this.historyTasks) {
+      if (this.currentTask?.id === t.id) continue
+      out.push(snap(t))
+    }
+    return out
+  }
+
+  /**
+   * 从持久化数据恢复：
+   * - 未完成（pending/running）→ 重新启动扫描（继续）
+   * - 已结束 → 放回历史，供面板展示
+   */
+  hydrate(ps: PersistedTask[]): void {
+    for (const p of ps) {
+      const params = p.payload as ScanTaskParams
+      if (!params || !Array.isArray(params.scanPaths)) continue
+      if (p.status <= 1) {
+        // 继续：重新启动一次扫描（启动时无任务在跑，不会冲突）
+        void this.start(params).catch(() => {})
+      } else {
+        try {
+          const task = new ScanTask(params, p.id)
+          task.status = p.status as TaskStatus
+          task.progress = p.progress
+          task.message = p.message
+          task.elapsedMs = p.elapsedMs
+          task.running = false
+          this.pushHistory(task)
+        } catch { /* 重建失败则跳过 */ }
+      }
+    }
+  }
+
+  /** 继续：从历史中找出该扫描任务，用其参数重新启动 */
+  resume(id: string): boolean {
+    const task = this.historyTasks.find(t => t.id === id)
+    if (!task || !task.params) return false
+    this.historyTasks = this.historyTasks.filter(t => t.id !== id)
+    if (this.isRunning()) return false
+    void this.start(task.params).catch(() => {})
+    return true
   }
 
   getCurrentTask(): ScanTask | null {

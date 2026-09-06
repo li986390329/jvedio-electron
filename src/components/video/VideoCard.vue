@@ -1,11 +1,11 @@
 <!--
   视频卡片 VideoCard.vue
-  布局（垂直 5 项）：
-    1. 顶部图片（海报/缩略图/预览图，BigPicUrl → SmallPicUrl → 占位图）
-    2. 番号（Code）
-    3. 发行日期（ReleaseDate）
-    4. 评分（Rating / 星级）
-    5. 视频名称（Title / Title2）
+  布局（图片 + 紧凑信息区 3 行，压缩卡片高度）：
+    图片区：海报/缩略图/预览图（BigPicUrl → SmallPicUrl → 占位图）
+    信息区 3 行：
+      行1：番号胶囊（Code） + 星级（同排，不再单独占一行）
+      行2：视频名称（Title / Title2），2 行截断，hover 显示完整标题
+      行3：发行日期（ReleaseDate） + 数值评分（同排）
   交互：
     - 单击图片区域：emit('open-detail', video) → 父组件打开独立详情 BrowserWindow
     - 单击卡片主体空白：emit('click', video) → 父组件单选
@@ -72,37 +72,46 @@
         <span v-else class="stamp unwatched">未看</span>
         <span v-if="hasSubtitle" class="stamp subtitle">中字</span>
       </div>
-
-      <!-- 星级（浮在图片底部，5分制） -->
-      <div class="cover-rate" v-if="(video.Rating ?? 0) > 0">
-        <el-rate v-model="rateReadonly" disabled size="small" :max="5" />
-      </div>
     </div>
 
-    <!-- ====== 2~5. 信息区（垂直堆叠） ====== -->
+    <!-- ====== 信息区（星级 / VID+评分 / 日期+时长 / 名称 / 自定义标签） ====== -->
     <div class="card-meta">
-      <!-- 2. 番号（无番号时用默认占位） -->
-      <div class="meta-row meta-code" :title="video.Code || ''">
-        <span class="code-chip">{{ video.Code || '未标识' }}</span>
+      <!-- 行 1：星级 -->
+      <div class="meta-row meta-rate-row">
+        <el-rate
+          v-model="rateReadonly"
+          disabled
+          size="small"
+          :max="5"
+          class="mini-rate" />
+        <span v-if="(video.Rating ?? 0) <= 0" class="meta-rate-empty">未评分</span>
       </div>
 
-      <!-- 3. 发行日期（无时用默认） -->
-      <div class="meta-row meta-date">
-        <el-icon :size="12" color="var(--window-muted-fg)"><Calendar /></el-icon>
-        <span>{{ formatDate(video.ReleaseDate) || '未知日期' }}</span>
+      <!-- 行 2：VID + 数值评分 -->
+      <div class="meta-row">
+        <span class="code-chip" :title="video.Code || video.VID || ''">{{ video.Code || video.VID || '未标识' }}</span>
+        <span v-if="(video.Rating ?? 0) > 0" class="meta-rating">
+          <el-icon :size="12"><StarFilled /></el-icon>{{ formatRating(video.Rating) }}
+        </span>
       </div>
 
-      <!-- 4. 评分（数值版，无时用默认） -->
-      <div class="meta-row meta-rating">
-        <el-icon :size="12" color="var(--jvedio-star-color)"><StarFilled /></el-icon>
-        <span class="rating-num">{{ formatRating(video.Rating) }}</span>
+      <!-- 行 3：发行日期 + 时长 -->
+      <div class="meta-row">
+        <span class="meta-date">
+          <el-icon :size="12"><Calendar /></el-icon>{{ formatDate(video.ReleaseDate) || '未知日期' }}
+        </span>
+        <span v-if="durationText" class="meta-duration">
+          <el-icon :size="12"><Clock /></el-icon>{{ durationText }}
+        </span>
       </div>
 
-      <!-- 5. 名称（无时回退为番号，再无时用默认） -->
-      <div
-        class="meta-row meta-title text-ellipsis-line2"
-        :title="video.Title || video.Title2 || video.Code || ''">
-        {{ video.Title || video.Title2 || video.Code || '未命名视频' }}
+      <!-- 行 4：影片名称（2 行截断，hover 看完整标题） -->
+      <div class="meta-title text-ellipsis-line2" :title="fullTitle">{{ fullTitle }}</div>
+
+      <!-- 行 5：自定义标签（详情页维护，有则展示，最多 3 个 + 溢出计数） -->
+      <div v-if="labelList.length" class="meta-labels">
+        <span v-for="l in labelList.slice(0, 3)" :key="l" class="meta-label">{{ l }}</span>
+        <span v-if="labelList.length > 3" class="meta-label is-more">+{{ labelList.length - 3 }}</span>
       </div>
     </div>
 
@@ -138,7 +147,7 @@ import { computed, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import {
-  Star, StarFilled, VideoPlay, VideoCamera, Calendar,
+  Star, StarFilled, VideoPlay, VideoCamera, Calendar, Clock,
 } from '@element-plus/icons-vue';
 import type { VideoItemDetail } from '@/types';
 import { VideoUtils } from '@/utils/video.utils';
@@ -208,6 +217,30 @@ const rateReadonly = computed({
   set: () => { /* 只读 */ },
 });
 const hasSubtitle = computed(() => VideoUtils.hasCnSubtitle(props.video));
+/** 完整标题（无标题时依次回退 Title2 / 番号 / 占位），用于卡片展示 + hover 全文本 */
+const fullTitle = computed(() => props.video.Title || props.video.Title2 || props.video.Code || '未命名视频');
+
+/** 时长文案：库里 Duration 单位为「分钟」，无数据则不展示该行元素 */
+const durationText = computed(() => {
+  const d = Number((props.video as any).Duration || 0);
+  if (!d || Number.isNaN(d)) return '';
+  if (d >= 60) {
+    const h = Math.floor(d / 60);
+    const m = Math.round(d % 60);
+    return m ? `${h}h${m}m` : `${h}h`;
+  }
+  return `${Math.round(d)}分钟`;
+});
+
+/** 自定义标签（详情页维护）：可能是数组，也可能是空格/逗号分隔的字符串 */
+const labelList = computed<string[]>(() => {
+  const raw = (props.video as any).LabelList;
+  if (Array.isArray(raw)) return raw.filter(Boolean).map(String);
+  if (typeof raw === 'string' && raw.trim()) {
+    return raw.split(/[,，、\s]+/).filter(Boolean);
+  }
+  return [];
+});
 
 /* ---------- 格式化 ---------- */
 function formatDate(d?: number | string): string {
@@ -591,9 +624,12 @@ async function ctxDeleteFile(): Promise<void> {
   width: 100%;
   height: 100%;
   object-fit: contain; /* 【修复】完整展示海报，不再被 cover 裁切 */
-  object-position: center;
+  /* 贴底对齐：contain 居中时横图会在「图片下方」留出大片空白，紧邻信息区，
+     视觉上就像封面与信息之间隔了一条黑色带；贴底后留白移到顶部，不再割裂 */
+  object-position: center bottom;
   display: block;
-  background: var(--el-color-info-light-9, #f4f4f5); /* contain 留白区底色，避免突兀 */
+  /* contain 留白区底色跟随卡片本体：暗色下若用近黑色，会与卡片形成明显色差 */
+  background: var(--card-bg, var(--el-color-info-light-9, #f4f4f5));
   transition: transform .3s ease;
 }
 .video-card:hover .card-cover {
@@ -677,13 +713,17 @@ async function ctxDeleteFile(): Promise<void> {
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
 }
 
+/* 标签戳：改为一行横向排布（原先竖向堆叠会让「未看 / 中字」各占一行、挤压封面且显乱） */
 .card-stamps {
   position: absolute;
   left: 10px;
   top: 10px;
   display: flex;
-  flex-direction: column;
-  gap: 6px;
+  flex-direction: row;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  max-width: calc(100% - 56px); /* 避让右上角收藏按钮，防止重叠 */
 }
 .stamp {
   font-size: 11px;
@@ -700,37 +740,31 @@ async function ctxDeleteFile(): Promise<void> {
 .stamp.subtitle  { background: rgba(245, 108, 108, 0.9); }
 .stamp.nosync    { background: rgba(144, 147, 153, 0.92); }
 
-.cover-rate {
-  position: absolute;
-  left: 8px;
-  right: 8px;
-  bottom: 8px;
-  display: flex;
-  justify-content: flex-end;
-  padding: 2px 6px;
-  background: linear-gradient(180deg, rgba(0,0,0,0) 0%, rgba(0,0,0,0.55) 100%);
-  pointer-events: none;
-}
-
-/* ========== 2~5. 信息区（5 项垂直的其中 4 项） ========== */
+/* ========== 信息区（星级 / VID+评分 / 日期+时长 / 名称 / 标签） ========== */
 .card-meta {
   padding: 10px 12px 12px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 7px;              /* 行间距：原先 4px 过密，这里取舒适值且不过分占高 */
   flex: 1;
   min-width: 0;
 }
+/* 通用信息行：左右分布，单行不溢出 */
 .meta-row {
   display: flex;
   align-items: center;
-  gap: 6px;
-  font-size: 12.5px;
-  color: var(--window-fg, #303133);
-  line-height: 1.4;
+  justify-content: space-between;
+  gap: 8px;
   min-width: 0;
 }
-.meta-code { font-size: 12px; }
+/* 行 1：星级单独成行 */
+.meta-rate-row { min-height: 18px; }
+.meta-rate-empty {
+  font-size: 11.5px;
+  color: var(--window-muted-fg, #909399);
+}
+.mini-rate { flex-shrink: 0; height: 18px; line-height: 1; }
+.mini-rate :deep(.el-rate__icon) { font-size: 13px; margin-right: 2px; }
 .code-chip {
   display: inline-block;
   padding: 2px 10px;
@@ -739,22 +773,73 @@ async function ctxDeleteFile(): Promise<void> {
   color: var(--el-color-primary, #409eff);
   font-weight: 700;
   letter-spacing: 0.5px;
-}
-.meta-date {
-  color: var(--window-muted-fg, #909399);
   font-size: 12px;
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 行 3：发行日期 + 时长 */
+.meta-date {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--window-muted-fg, #909399);
+  font-size: 11.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.meta-duration {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--window-muted-fg, #909399);
+  font-size: 11.5px;
+  flex-shrink: 0;
 }
 .meta-rating {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
   color: var(--jvedio-star-color, #e6a23c);
   font-size: 12px;
   font-weight: 600;
+  flex-shrink: 0;
 }
-.rating-num { letter-spacing: 0.3px; }
+/* 行 4：影片名称 */
 .meta-title {
   font-weight: 600;
   color: var(--window-fg, #1f2937);
-  margin-top: 2px;
-  height: 2.8em; /* 2 行高度 */
+  font-size: 13px;
+  line-height: 1.45;
+}
+/* 行 5：自定义标签（详情页维护） */
+.meta-labels {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+}
+.meta-label {
+  font-size: 11px;
+  line-height: 1.6;
+  padding: 0 6px;
+  border-radius: 4px;
+  background: var(--el-color-warning-light-9, #fdf6ec);
+  color: var(--el-color-warning, #e6a23c);
+  border: 1px solid var(--el-color-warning-light-7, #f5dab1);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.meta-label.is-more {
+  background: var(--el-fill-color-light, #f5f7fa);
+  color: var(--window-muted-fg, #909399);
+  border-color: var(--el-border-color-lighter, #ebeef5);
 }
 .text-ellipsis-line2 {
   display: -webkit-box;
@@ -775,5 +860,39 @@ async function ctxDeleteFile(): Promise<void> {
   height: 100%;
   background: linear-gradient(90deg, var(--el-color-primary, #409eff), var(--el-color-success, #67c23a));
   transition: width .3s ease;
+}
+
+/* ========== 暗色主题适配（默认暗色） ========== */
+html.dark .video-card {
+  background: var(--card-bg);
+  border-color: var(--divider-color);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.45);
+}
+html.dark .video-card:hover {
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.6);
+  border-color: var(--el-color-primary-light-5, #409eff);
+}
+/* 封面留白区：亮色下的浅蓝渐变在暗色里会发灰发白，换成深灰渐变 */
+html.dark .card-cover-wrap {
+  background: linear-gradient(135deg, #2A2A2E, #212127);
+}
+html.dark .card-cover { background: var(--card-bg, #1C1C1F); }
+/* 编辑态勾选框容器：亮色用的白色底在暗色里太突兀 */
+html.dark .corner-check { background: rgba(45, 45, 48, 0.95); }
+/* 番号胶囊：暗色下用半透明蓝底 + 亮蓝字，保证可读 */
+html.dark .code-chip {
+  background: rgba(64, 158, 255, 0.18);
+  color: var(--el-color-primary-light-3, #79bbff);
+}
+/* 自定义标签：暗色下用半透明橙底 + 亮橙字，保证可读 */
+html.dark .meta-label {
+  background: rgba(230, 162, 60, 0.16);
+  color: var(--el-color-warning-light-3, #f3d19e);
+  border-color: rgba(230, 162, 60, 0.32);
+}
+html.dark .meta-label.is-more {
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--window-muted-fg, #909399);
+  border-color: var(--el-border-color-lighter, #3a3a3d);
 }
 </style>

@@ -14,6 +14,7 @@ import type { ActorRepo } from '../db/repositories/actor.repo'
 import { ActorRepo as _ActorRepoCls } from '../db/repositories/actor.repo'
 import type { TagstampRepo } from '../db/repositories/tagstamp.repo'
 import { TagstampRepo as _TagstampRepoCls } from '../db/repositories/tagstamp.repo'
+import { VALID_VIDEO_SQL } from '../db/video-scope'
 
 // ========== 扩展名全量（来源 ScanTask.cs:24-25 DEFAULT_VIDEO_EXT/PICTURE_EXT）==========
 
@@ -363,7 +364,9 @@ export class ScanService {
     const db = DBConnection.getDatasDB()
     const where = [
       'm.DBId=@dbId',
-      'm.DataType=0',
+      // 【有效影片口径】只在「有本地路径」的有效影片里挑待同步项：
+      // 合并多个数据库后会有大量无路径的脏数据，扫描新增不应再去刮削它们
+      VALID_VIDEO_SQL('m'),
       "v.VID IS NOT NULL AND v.VID<>''",
       "(m.Title IS NULL OR m.Title='' OR v.WebUrl IS NULL OR v.WebUrl='' OR v.ImageUrls IS NULL OR v.ImageUrls='')",
       // 【新增】已标记为「不需要同步」的影片（片名在各数据源查不到）不再纳入扫描新增

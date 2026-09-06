@@ -35,6 +35,8 @@ contextBridge.exposeInMainWorld('api', {
     isMaximized: () => ipcRenderer.invoke('window:isMaximized'),
     close: () => ipcRenderer.invoke('window:close'),
     startDrag: () => ipcRenderer.invoke('window:startDrag'),
+    /** 动态切换标题栏叠加层颜色（暗色/亮色），让右上角控制钮底色跟随主题 */
+    setTitleBarOverlay: (dark: boolean) => ipcRenderer.invoke('window:setTitleBarOverlay', dark),
     resizeStartUp: () => ipcRenderer.invoke('window:resizeStartUp'),
     resizeMain: () => ipcRenderer.invoke('window:resizeMain'),
     /** 打开视频详情独立 BrowserWindow，入参 videoId，返回 {ok,id,error} */
@@ -77,6 +79,11 @@ contextBridge.exposeInMainWorld('api', {
     setHideSync: (id: string | number, hide: boolean) => invokeSafe('video:setHideSync', id, hide),
     /** 分类浏览聚合：{ name, count }[]（类型/系列/工作室/导演/标签） */
     classify: (params: any) => invokeSafe('video:classify', params)
+  },
+  // ========== 影片自定义标签 ==========
+  label: {
+    /** 库内已有标签（去重 + 各自影片数），供详情页「添加标签」时复用 */
+    list: (params?: { dbId?: number }) => invokeSafe('label:list', params || {})
   },
   // ========== 扫描 ==========
   scan: {
@@ -212,6 +219,8 @@ contextBridge.exposeInMainWorld('api', {
     list: () => invokeSafe('task:list'),
     cancel: (taskId: string) => invokeSafe('task:cancel', taskId),
     restart: (taskId: string) => invokeSafe('task:restart', taskId),
+    /** 继续任务（断点续传 / 重新执行）：{ kind, taskId } */
+    resume: (kind: string, taskId: string) => invokeSafe('task:resume', kind, taskId),
     /** 全量统计：{ total, running, pending, completed, failed, canceled, byKind } */
     stats: () => invokeSafe('task:stats'),
     /** 取消所有进行中/等待中的任务 */

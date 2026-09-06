@@ -2,6 +2,10 @@ import { createApp } from 'vue';
 import { createPinia } from 'pinia';
 import ElementPlus from 'element-plus';
 import 'element-plus/dist/index.css';
+// 【关键】Element Plus 暗色主题 CSS 变量：不引入的话，即使给 <html> 加了 dark 类，
+// 所有 Element Plus 组件（弹窗/复选框/输入框…）仍按亮色变量渲染，
+// 表现为「弹窗里的复选框与背景同色、看不见」这类底层组件问题。
+import 'element-plus/theme-chalk/dark/css-vars.css';
 import zhCn from 'element-plus/es/locale/lang/zh-cn';
 import * as ElementPlusIconsVue from '@element-plus/icons-vue';
 
@@ -10,6 +14,9 @@ import router, { injectAppStoreToRouter } from './router';
 import i18n from './locales';
 import './styles/main.css';
 import { useAppStore } from './stores/app.store';
+
+// 默认暗色主题：在挂载前打上 html.dark，避免首屏闪一下亮色
+document.documentElement.classList.add('dark');
 
 const app = createApp(App);
 const pinia = createPinia();
@@ -27,3 +34,9 @@ app.use(ElementPlus, { locale: zhCn });
 injectAppStoreToRouter(useAppStore());
 
 app.mount('#app');
+
+// 启动时同步一次标题栏叠加层配色：Electron 侧 titleBarOverlay 默认按暗色创建，
+// 若当前实际是亮色主题，需在此立刻纠正，否则要等到用户手动切换主题才会更新。
+try {
+  window.api?.window?.setTitleBarOverlay?.(document.documentElement.classList.contains('dark'));
+} catch {}

@@ -1,12 +1,14 @@
-import { app, BrowserWindow, shell, ipcMain } from 'electron';
+import { app, BrowserWindow, shell, ipcMain, Tray, Menu, nativeImage } from 'electron';
 import path from 'path';
 import url from 'url';
+import fs from 'fs';
 import { registerIpcHandlers } from './ipc';
 import { DBConnection } from './db/connection';
 import { initializeAll } from './db/schema';
 import { configureNetProxy } from './utils/http-client';
 import { configService } from './services/config-service';
 import { logService } from './services/log-service';
+import { initTaskPersistence, restoreTaskState, saveNow } from './services/task/task-persistence';
 import log from 'electron-log';
 
 /* ====== 全局日志初始化：确保 electron-log 主进程控制台 + 文件都输出 ======
@@ -40,11 +42,84 @@ process.env.PUBLIC = process.env.VITE_DEV_SERVER_URL
   : process.env.DIST;
 
 let win: BrowserWindow | null = null;
+let tray: Tray | null = null;
+/** 详情窗口全局唯一实例：保证每次点击视频只会复用这一个窗口，不重复开新窗口 */
+let detailWin: BrowserWindow | null = null;
+// 是否正在退出：为 true 时窗口 close 事件不再拦截（否则点击关闭只会收起到托盘）
+let isQuiting = false;
 const VITE_DEV_SERVER_URL = process.env.VITE_DEV_SERVER_URL;
 const indexHtml = path.join(process.env.DIST!, 'index.html');
 
 function getMainWindow(): BrowserWindow | null {
   return win && !win.isDestroyed() ? win : null;
+}
+
+/** 让指定窗口跳转到指定 hash 路由（开发=dev server + hash；生产=loadFile + hash） */
+function navigateDetailWindow(w: BrowserWindow, route: string): void {
+  if (VITE_DEV_SERVER_URL) {
+    const u = url.parse(VITE_DEV_SERVER_URL);
+    w.loadURL(url.format({ ...u, hash: `#${route}` }));
+  } else {
+    w.loadFile(indexHtml, { hash: route });
+  }
+}
+
+/** 从托盘恢复主窗口（最小化则还原，隐藏则显示并聚焦） */
+function showMainWindow(): void {
+  const w = getMainWindow();
+  if (!w) return;
+  if (w.isMinimized()) w.restore();
+  w.show();
+  w.focus();
+}
+
+/** 在多个候选路径里寻找托盘图标；vite 构建后 process.env.PUBLIC 不一定可用，
+ *  故同时回退到 process.env.DIST、应用根目录 public/dist，避免图标找不到导致托盘静默失败。 */
+function resolveTrayIcon(): string {
+  const candidates: string[] = [];
+  if (process.env.PUBLIC) candidates.push(path.join(process.env.PUBLIC, 'tray-icon.png'));
+  if (process.env.DIST) candidates.push(path.join(process.env.DIST, 'tray-icon.png'));
+  candidates.push(path.join(app.getAppPath(), 'public', 'tray-icon.png'));
+  candidates.push(path.join(app.getAppPath(), 'dist', 'tray-icon.png'));
+  for (const c of candidates) {
+    try { if (c && fs.existsSync(c)) return c; } catch { /* ignore */ }
+  }
+  return '';
+}
+
+/** 创建右下角系统托盘（仅在有图标时创建；图标缺失则忽略，不影响主流程） */
+function createTray(): void {
+  try {
+    const iconPath = resolveTrayIcon();
+    if (!iconPath) {
+      logService.warn('Main', 'Tray icon not found, skip tray');
+      return;
+    }
+    const icon = nativeImage.createFromPath(iconPath);
+    if (icon.isEmpty()) {
+      logService.warn('Main', 'Tray icon empty, skip tray');
+      return;
+    }
+    tray = new Tray(icon);
+    tray.setToolTip('Jvedio');
+    tray.setContextMenu(Menu.buildFromTemplate([
+      { label: '显示 Jvedio', click: () => showMainWindow() },
+      { type: 'separator' },
+      {
+        label: '退出',
+        click: () => {
+          isQuiting = true;
+          app.quit();
+        },
+      },
+    ]));
+    // Windows：左键单击/双击均恢复主窗口
+    tray.on('click', () => showMainWindow());
+    tray.on('double-click', () => showMainWindow());
+    logService.info('Main', 'Tray created');
+  } catch (e: any) {
+    logService.warn('Main', `Tray create failed: ${e?.message || e}`);
+  }
 }
 
 function createWindow(): void {
@@ -57,7 +132,7 @@ function createWindow(): void {
     minWidth: 800,
     minHeight: 500,
     icon: path.join(process.env.PUBLIC!, 'favicon.ico'),
-    backgroundColor: '#FFFFFF',
+    backgroundColor: '#1f1f23',
     show: false,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -68,9 +143,11 @@ function createWindow(): void {
     // 无边框自定义窗口：Windows 用 titleBarOverlay 保留原生控制钮区域；Mac 使用 hiddenInset
     frame: false,
     titleBarStyle: isMac ? 'hiddenInset' : (isWin ? 'hidden' : 'default'),
+    // 标题栏叠加层：默认暗色（与 app.store.themeDark=true 一致），亮色时由 renderer 通过
+    // window:setTitleBarOverlay 动态切换，保证右上角 缩小/放大/关闭 钮底色跟随主题。
     titleBarOverlay: isWin ? {
-      color: '#FFFFFF',
-      symbolColor: '#333333',
+      color: '#1f1f23',
+      symbolColor: '#e5e5e5',
       height: 30
     } : undefined,
     // 去掉多余空白
@@ -109,10 +186,31 @@ function createWindow(): void {
   });
 
   /**
+   * 动态切换标题栏叠加层颜色（暗色/亮色），解决右上角 缩小/放大/关闭 钮底色不跟随主题的问题。
+   * 仅 Windows 生效（Mac/Linux 无原生控制钮）；渲染层在主题切换时调用本接口。
+   */
+  ipcMain.handle('window:setTitleBarOverlay', (_e, dark: boolean) => {
+    const w = BrowserWindow.fromWebContents(_e.sender) || getMainWindow();
+    if (!w || w.isDestroyed()) return false;
+    try {
+      if (process.platform === 'win32') {
+        w.setTitleBarOverlay({
+          color: dark ? '#1f1f23' : '#ffffff',
+          symbolColor: dark ? '#e5e5e5' : '#333333',
+          height: 30,
+        });
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  });
+
+  /**
    * 打开视频详情独立 BrowserWindow
    * 约定 hash 路由：#/details/<videoId>
    * - 复用同一份渲染入口（index.html），App.vue 通过 router-view 识别 path: '/details/:id'
-   * - 新窗口大小：960x720，父窗口为 main，用户关了主窗口后详情自动销毁
+   * - 【需求】详情窗口全局只保留一个实例：已存在则复用并跳转到目标视频，不再每次新开窗口
    */
   ipcMain.handle('window:openDetails', (_e, videoId: any) => {
     const vid = String(videoId || '');
@@ -120,14 +218,24 @@ function createWindow(): void {
     try {
       const isWin = process.platform === 'win32';
       const isMac = process.platform === 'darwin';
-      const detailWin = new BrowserWindow({
+      const targetRoute = `/details/${encodeURIComponent(vid)}`;
+
+      // 复用单一详情窗口：已存在则直接重载到新视频并聚焦，不新开窗口
+      if (detailWin && !detailWin.isDestroyed()) {
+        navigateDetailWindow(detailWin, targetRoute);
+        if (!detailWin.isVisible()) detailWin.show();
+        detailWin.focus();
+        return { ok: true, id: detailWin.id, reused: true };
+      }
+
+      detailWin = new BrowserWindow({
         width: 1000,
         height: 720,
         minWidth: 760,
         minHeight: 520,
         // 独立窗口：不设 parent，主窗口缩小/最小化不影响详情窗口
-        icon: path.join(process.env.PUBLIC!, 'favicon.ico'),
-        backgroundColor: '#FFFFFF',
+        icon: path.join(process.env.PUBLIC || app.getAppPath(), 'favicon.ico'),
+        backgroundColor: '#1f1f23',
         show: false,
         webPreferences: {
           preload: path.join(__dirname, 'preload.js'),
@@ -138,8 +246,8 @@ function createWindow(): void {
         frame: false,
         titleBarStyle: isMac ? 'hiddenInset' : (isWin ? 'hidden' : 'default'),
         titleBarOverlay: isWin ? {
-          color: '#FFFFFF',
-          symbolColor: '#333333',
+          color: '#1f1f23',
+          symbolColor: '#e5e5e5',
           height: 30,
         } : undefined,
         useContentSize: false,
@@ -152,27 +260,21 @@ function createWindow(): void {
       });
 
       // 详情窗口也支持最大化/还原状态同步
-      detailWin.on('maximize', () => detailWin.webContents.send('window:stateChange', { maximized: true }));
-      detailWin.on('unmaximize', () => detailWin.webContents.send('window:stateChange', { maximized: false }));
-      detailWin.on('enter-full-screen', () => detailWin.webContents.send('window:stateChange', { fullscreen: true }));
-      detailWin.on('leave-full-screen', () => detailWin.webContents.send('window:stateChange', { fullscreen: false }));
-      detailWin.once('ready-to-show', () => detailWin.show());
+      detailWin.on('maximize', () => detailWin?.webContents.send('window:stateChange', { maximized: true }));
+      detailWin.on('unmaximize', () => detailWin?.webContents.send('window:stateChange', { maximized: false }));
+      detailWin.on('enter-full-screen', () => detailWin?.webContents.send('window:stateChange', { fullscreen: true }));
+      detailWin.on('leave-full-screen', () => detailWin?.webContents.send('window:stateChange', { fullscreen: false }));
+      detailWin.once('ready-to-show', () => detailWin?.show());
+      // 窗口关闭时清空引用，下次点击会重新创建（保证「全局只保留一个窗口」）
+      detailWin.on('closed', () => { detailWin = null; });
       detailWin.webContents.setWindowOpenHandler(({ url: u }) => {
         if (u.startsWith('https:')) shell.openExternal(u);
         return { action: 'deny' };
       });
 
-      const targetRoute = `/details/${encodeURIComponent(vid)}`;
+      navigateDetailWindow(detailWin, targetRoute);
       if (VITE_DEV_SERVER_URL) {
-        // 开发模式：直接在 hash 路由后拼接
-        const u = url.parse(VITE_DEV_SERVER_URL);
-        const hash = `#${targetRoute}`;
-        const finalUrl = url.format({ ...u, hash });
-        detailWin.loadURL(finalUrl);
-        // detailWin.webContents.openDevTools({ mode: 'detach' });
-      } else {
-        // 生产模式：loadFile + hash
-        detailWin.loadFile(indexHtml, { hash: targetRoute });
+        detailWin.webContents.openDevTools({ mode: 'detach' });
       }
       return { ok: true, id: detailWin.id };
     } catch (err: any) {
@@ -241,8 +343,18 @@ function createWindow(): void {
   win.on('enter-full-screen', () => win?.webContents.send('window:stateChange', { fullscreen: true }));
   win.on('leave-full-screen', () => win?.webContents.send('window:stateChange', { fullscreen: false }));
 
+  // 【需求④】点击窗口关闭：默认收起到托盘，而非直接退出。
+  // 仅当 isQuiting=true（从托盘菜单「退出」触发 app.quit）时才真正关闭。
+  win.on('close', (e) => {
+    if (!isQuiting) {
+      e.preventDefault();
+      win?.hide();
+      return;
+    }
+  });
+
   if (VITE_DEV_SERVER_URL) {
-    // win.webContents.openDevTools({ mode: 'detach' });
+    win.webContents.openDevTools({ mode: 'detach' });
   }
 
   if (VITE_DEV_SERVER_URL) {
@@ -282,6 +394,13 @@ app.whenReady().then(async () => {
   // 2. 创建主窗口
   createWindow();
 
+  // 2.5 创建系统托盘（关闭收起、托盘内退出）；需在窗口就绪后再建，避免图标路径未解析
+  try {
+    createTray();
+  } catch (e: any) {
+    logService.warn('Main', `Tray init failed: ${e?.message || e}`);
+  }
+
   // 3. 注册 IPC handlers（需在创建窗口之后注册，因为需要 getMainWindow 发事件）
   try {
     registerIpcHandlers(ipcMain, getMainWindow);
@@ -290,19 +409,39 @@ app.whenReady().then(async () => {
     logService.error('Main', 'IPC init failed', e);
   }
 
+  // 3.5 任务持久化：注册变更钩子（任一任务变动自动防抖落盘），并恢复上次未完成的任务
+  try {
+    initTaskPersistence();
+    restoreTaskState();
+    logService.info('Main', 'Task persistence initialized');
+  } catch (e: any) {
+    logService.error('Main', 'Task persistence init failed', e);
+  }
+
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
 });
 
 app.on('before-quit', () => {
+  // 标记正在退出：使主窗口 close 事件不再拦截（否则会从托盘再次弹回）
+  isQuiting = true;
+  try {
+    tray?.destroy();
+    tray = null;
+  } catch {}
+  try {
+    // 退出前同步落盘任务状态，保证下次启动可继续未完成任务
+    saveNow();
+  } catch {}
   try {
     DBConnection.closeAll();
     logService.info('Main', 'DB connections closed');
   } catch {}
 });
 
+// 【需求④】应用常驻托盘：所有窗口关闭（主窗口只是隐藏而非销毁）时不自动退出，
+// 真正退出只能由托盘菜单「退出」经 app.quit() 触发。
 app.on('window-all-closed', () => {
   win = null;
-  if (process.platform !== 'darwin') app.quit();
 });

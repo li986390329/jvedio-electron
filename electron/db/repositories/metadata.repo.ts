@@ -18,6 +18,34 @@ const AGG_FIELDS = `
   (SELECT GROUP_CONCAT(ai.ActorName, ',') FROM metadata_to_actor m2a INNER JOIN actor_info ai ON ai.ActorID=m2a.ActorID WHERE m2a.DataID=m.DataID) AS ActorNames,
   (SELECT COUNT(*) FROM common_magnets cm WHERE cm.DataID=m.DataID) AS MagnetCount`
 
+/**
+ * 搜索字段映射：逻辑字段 → 带**正确表别名**的模糊匹配表达式
+ *
+ * ⚠️ 关键：VID / Series / Studio / Director / Publisher / Plot 都在 metadata_video（别名 v）上，
+ *    metadata（别名 m）上没有这些列。早期实现直接拼 `m.VID='xxx'`，
+ *    既用错了表别名（SQLite 报 no such column → 整个列表查询失败返回空），
+ *    又用了精确 '='（搜 "ipx" 永远匹配不到 "IPX-123"），导致主窗口搜索搜不到内容。
+ * 这里统一改为 LIKE 模糊匹配，并把关联表字段（演员/标签）走 EXISTS 子查询。
+ */
+// 【修复】搜索统一不区分大小写：列与参数都 LOWER()，并对中文/拉丁字符都生效
+// （SQLite 默认 LIKE 在部分构建/PRAGMA 下仍可能区分大小写，显式 LOWER 双端最稳妥）
+const SEARCH_FIELD_SQL: Record<string, string> = {
+  code: 'LOWER(v.VID) LIKE LOWER(@fv)',
+  vid: 'LOWER(v.VID) LIKE LOWER(@fv)',
+  title: 'LOWER(m.Title) LIKE LOWER(@fv)',
+  path: 'LOWER(m.Path) LIKE LOWER(@fv)',
+  director: 'LOWER(v.Director) LIKE LOWER(@fv)',
+  studio: 'LOWER(v.Studio) LIKE LOWER(@fv)',
+  publisher: 'LOWER(v.Publisher) LIKE LOWER(@fv)',
+  series: 'LOWER(v.Series) LIKE LOWER(@fv)',
+  plot: 'LOWER(v.Plot) LIKE LOWER(@fv)',
+  outline: 'LOWER(v.Outline) LIKE LOWER(@fv)',
+  label: 'EXISTS (SELECT 1 FROM metadata_to_label sf_l WHERE sf_l.DataID=m.DataID AND LOWER(sf_l.LabelName) LIKE LOWER(@fv))',
+  labelname: 'EXISTS (SELECT 1 FROM metadata_to_label sf_l WHERE sf_l.DataID=m.DataID AND LOWER(sf_l.LabelName) LIKE LOWER(@fv))',
+  actor: 'EXISTS (SELECT 1 FROM metadata_to_actor sf_a INNER JOIN actor_info sf_ai ON sf_ai.ActorID=sf_a.ActorID WHERE sf_a.DataID=m.DataID AND LOWER(sf_ai.ActorName) LIKE LOWER(@fv))',
+  actorname: 'EXISTS (SELECT 1 FROM metadata_to_actor sf_a INNER JOIN actor_info sf_ai ON sf_ai.ActorID=sf_a.ActorID WHERE sf_a.DataID=m.DataID AND LOWER(sf_ai.ActorName) LIKE LOWER(@fv))',
+}
+
 export class MetadataRepo {
   constructor(private db: Database.Database) {}
 
@@ -28,13 +56,25 @@ export class MetadataRepo {
       dbId: q.dbId,
       dataType: q.dataType,
     }
-    if (q.keyword && q.keyword.trim()) {
-      where.push('(m.Title LIKE @kw OR v.VID LIKE @kw OR m.Path LIKE @kw)')
-      args.kw = `%${q.keyword.trim()}%`
-    }
+    // 字段搜索优先：命中已知字段时不再叠加通用关键字匹配。
+    // ⚠️ keyword 只覆盖 Title/VID/Path 三列，若与指定字段同时 AND，
+    //    搜 Studio/Director/Series/Label 这类字段会被它错误地过滤掉（结果永远为空）。
+    let fieldSearchApplied = false
     if (q.filterField && q.filterValue !== undefined && q.filterValue !== '') {
-      where.push(`m.${q.filterField}=@fv`)
-      args.fv = q.filterValue
+      // 【修复】按逻辑字段映射到「带正确别名的列」并做模糊匹配；
+      // 未知字段直接忽略，避免拼出非法列名把整条查询打挂（此前表现为搜索永远为空）
+      const expr = SEARCH_FIELD_SQL[String(q.filterField).toLowerCase()]
+      if (expr) {
+        where.push(expr)
+        args.fv = `%${String(q.filterValue).trim().toLowerCase()}%`
+        fieldSearchApplied = true
+      }
+    }
+    if (!fieldSearchApplied && q.keyword && q.keyword.trim()) {
+      // 主页搜索框：标题/番号/路径，不区分大小写
+      const kw = `%${q.keyword.trim().toLowerCase()}%`
+      where.push('(LOWER(m.Title) LIKE LOWER(@kw) OR LOWER(v.VID) LIKE LOWER(@kw) OR LOWER(m.Path) LIKE LOWER(@kw))')
+      args.kw = kw
     }
     if (q.actorId) {
       where.push('EXISTS (SELECT 1 FROM metadata_to_actor a2m WHERE a2m.DataID=m.DataID AND a2m.ActorID=@actorId)')

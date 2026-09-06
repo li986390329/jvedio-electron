@@ -136,6 +136,19 @@ export class ScrapeTask extends AbstractTask {
     this.title = `刮削: ${this.vid || '#' + this.dataId}`
   }
 
+  /** 持久化载荷：断点续传/重新刮削都要用到 */
+  get payload(): any {
+    return {
+      dataId: this.dataId,
+      dbId: this.dbId,
+      vid: this.vid,
+      webType: this.webType,
+      overrideInfo: this.overrideInfo,
+      downloadPreview: this.downloadPreview,
+      autoSyncActorInfo: this.autoSyncActorInfo,
+    }
+  }
+
   // ========== 工具 ==========
   private async sleep(ms: number): Promise<void> {
     this.checkStatus()

@@ -238,6 +238,24 @@ export const useTaskStore = defineStore('task', () => {
     }
   }
 
+  /** 继续任务（断点续传 / 重新执行）：从历史里重建并重新入队 */
+  async function resume(item: TaskItem): Promise<boolean> {
+    if (!hasApi || !api?.task?.resume) return false;
+    try {
+      const r: any = await api.task.resume(item.kind, item.id);
+      if (r?.ok) {
+        hiddenKeys.value.delete(item.key);
+        void refresh();
+        return true;
+      }
+      lastError.value = r?.error || '继续失败';
+      return false;
+    } catch (e: any) {
+      lastError.value = e?.message || String(e);
+      return false;
+    }
+  }
+
   async function clearFinished(): Promise<number> {
     if (!hasApi || !api?.task?.clearFinished) return 0;
     try {
@@ -358,7 +376,7 @@ export const useTaskStore = defineStore('task', () => {
     visibleTasks, runningCount, pendingCount, finishedCount, failedCount,
     hasActive, countByKind, activeCountByKind,
     // actions
-    refresh, refreshStats, start, cancel, cancelAll, retry,
+    refresh, refreshStats, start, cancel, cancelAll, retry, resume,
     clearFinished, remove, restoreHidden, logsOf, loadTasks,
   };
 });

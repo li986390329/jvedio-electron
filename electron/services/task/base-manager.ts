@@ -14,6 +14,29 @@ export interface TaskSnapshot {
   type: string
 }
 
+/** 可持久化的任务描述（跨进程重启保留，用于「继续 / 重新下载」） */
+export interface PersistedTask {
+  kind: string
+  id: string
+  title: string
+  status: number
+  progress: number
+  message: string
+  elapsedMs: number
+  payload: any
+}
+
+/** 任务变更钩子：任意任务 addTask / 进入历史 / 取消 / 重启用后触发，用于触发状态落盘 */
+let taskChangeHook: (() => void) | null = null
+export function setTaskChangeHook(fn: (() => void) | null): void {
+  taskChangeHook = fn
+}
+function notifyTaskChange(): void {
+  try { taskChangeHook?.() } catch { /* 钩子异常不影响任务流转 */ }
+}
+/** 供非 BaseManager 派生的管理器（如 ScanManager）复用同一套「变更→落盘」钩子 */
+export function triggerTaskPersist(): void { notifyTaskChange() }
+
 export abstract class BaseManager<T extends AbstractTask> {
   protected dispatcher: TaskDispatcher<T>
   protected currentTasks: Map<string, T> = new Map()
@@ -47,6 +70,7 @@ export abstract class BaseManager<T extends AbstractTask> {
     if (this.historyTasks.length > this.historyMax) {
       this.historyTasks.shift()
     }
+    notifyTaskChange()
   }
 
   exists(task: T): boolean {
@@ -58,6 +82,7 @@ export abstract class BaseManager<T extends AbstractTask> {
     this.currentTasks.set(task.id, task)
     this.bindTaskCallbacks(task)
     this.dispatcher.add(task)
+    notifyTaskChange()
   }
 
   cancelAll(): void {
@@ -65,6 +90,7 @@ export abstract class BaseManager<T extends AbstractTask> {
     for (const task of this.currentTasks.values()) {
       task.cancel()
     }
+    notifyTaskChange()
   }
 
   cancelTask(id: string): boolean {
@@ -72,6 +98,72 @@ export abstract class BaseManager<T extends AbstractTask> {
     if (!task) return false
     task.cancel()
     this.dispatcher.cancel(id)
+    notifyTaskChange()
+    return true
+  }
+
+  /** 子类必须实现：从持久化 payload 重建一个「尚未开始」的任务实例 */
+  protected abstract createFromPayload(payload: any, id: string): T
+
+  /** 序列化当前 + 历史所有任务，供落盘 */
+  serializeTasks(): PersistedTask[] {
+    const out: PersistedTask[] = []
+    for (const t of this.listCurrent()) out.push(this.toPersisted(t))
+    for (const t of this.listHistory()) out.push(this.toPersisted(t))
+    return out
+  }
+
+  private toPersisted(t: T): PersistedTask {
+    return {
+      kind: this.taskType,
+      id: t.id,
+      title: t.title,
+      status: t.status,
+      progress: t.progress,
+      message: t.message,
+      elapsedMs: t.elapsedMs,
+      payload: (t as any).payload ?? {},
+    }
+  }
+
+  /**
+   * 从持久化数据恢复任务：
+   * - 未完成（pending/running，status<=1）→ 重新入队「继续」
+   * - 已结束（completed/failed/canceled，status>=2）→ 放回历史，供面板展示 + 重试/重新下载
+   */
+  hydrate(ps: PersistedTask[]): void {
+    for (const p of ps) {
+      let task: T
+      try { task = this.createFromPayload(p.payload ?? {}, p.id) }
+      catch { continue }
+      task.title = p.title || task.title
+      task.progress = p.progress
+      task.message = p.message
+      task.elapsedMs = p.elapsedMs
+      if (p.status <= 1) {
+        task.status = TaskStatus.Pending
+        this.addTask(task)
+      } else {
+        task.status = p.status as TaskStatus
+        task.running = false
+        task.success = p.status === 2
+        this.historyTasks.push(task)
+      }
+    }
+  }
+
+  /** 继续任务：从历史中找出该任务，用其 payload 重建并重新入队 */
+  resume(id: string): boolean {
+    const idx = this.historyTasks.findIndex(t => t.id === id)
+    let task = idx >= 0 ? this.historyTasks[idx] : this.currentTasks.get(id)
+    if (!task) return false
+    if (idx >= 0) this.historyTasks.splice(idx, 1)
+    this.currentTasks.delete(id)
+    let fresh: T
+    try { fresh = this.createFromPayload((task as any).payload ?? {}, task.id) }
+    catch { return false }
+    fresh.title = task.title
+    this.addTask(fresh)
     return true
   }
 
@@ -80,7 +172,9 @@ export abstract class BaseManager<T extends AbstractTask> {
     let task = this.historyTasks.find(t => t.id === id)
     if (!task) task = this.currentTasks.get(id)
     if (!task) return false
-    // 重新执行：先取消任何进行中的，再重启并重新入队
+    // 重新执行：先从历史移除，再重启并重新入队（避免重复出现在历史）
+    this.historyTasks = this.historyTasks.filter(t => t.id !== id)
+    this.currentTasks.delete(id)
     task.cancel()
     await task.restart()
     this.addTask(task as T)
@@ -96,6 +190,7 @@ export abstract class BaseManager<T extends AbstractTask> {
     this.historyTasks = this.historyTasks.filter(
       t => t.status !== TaskStatus.Completed && t.status !== TaskStatus.Failed
     )
+    notifyTaskChange()
   }
 
   getCurrentCount(): number { return this.currentTasks.size }

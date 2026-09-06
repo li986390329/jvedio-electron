@@ -150,4 +150,20 @@ export function registerTaskIpc(ipcMain: IpcMain, _getMainWindow: () => BrowserW
       return { ok: false, error: e?.message || String(e) }
     }
   })
+
+  /** 继续任务：从历史中按 payload 重建并重新入队（断点续传 / 重新执行） */
+  ipcMain.handle('task:resume', async (_e, kind: string, taskId: string) => {
+    try {
+      if (!kind || !taskId) return { ok: false, error: 'kind & taskId required' }
+      let ok = false
+      if (kind === 'download') ok = downloadManager.resume(taskId)
+      else if (kind === 'screenshot') ok = screenshotManager.resume(taskId)
+      else if (kind === 'scrape') ok = scrapeManager.resume(taskId)
+      else if (kind === 'scan') ok = scanManager.resume(taskId)
+      if (ok) return { ok: true }
+      return { ok: false, error: '任务不存在或无法继续' }
+    } catch (e: any) {
+      return { ok: false, error: e?.message || String(e) }
+    }
+  })
 }

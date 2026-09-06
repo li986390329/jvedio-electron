@@ -17,7 +17,7 @@ export const useAppStore = defineStore('app', () => {
   const sideGridWidth = ref(200);   // Window_Main SideGridWidth，默认200
   const showFilter = ref(true);     // FilterConfig 显示筛选
   const showStatusBar = ref(true);  // Main.DisplayStatusBar
-  const themeDark = ref(false);     // false=亮 / true=暗（Element Plus dark）
+  const themeDark = ref(true);      // 默认暗色主题（与 main.ts 启动时打的 html.dark 保持一致）
   const currentLanguage = ref('zh-CN');
 
   // 主界面 UI 状态
@@ -67,6 +67,10 @@ export const useAppStore = defineStore('app', () => {
     themeDark.value = next;
     const root = document.documentElement;
     if (next) root.classList.add('dark'); else root.classList.remove('dark');
+    // 同步更新 Windows 原生标题栏叠加层颜色（缩小/放大/关闭钮底色跟随主题）
+    try {
+      window.api?.window?.setTitleBarOverlay?.(next);
+    } catch {}
     try {
       if (window.api?.config) {
         window.api.config.set('WindowConfig.Settings.CurrentLanguage', currentLanguage.value);

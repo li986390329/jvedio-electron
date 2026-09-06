@@ -33,6 +33,8 @@ interface ApiWindow {
     showActorFromDetail: (name: string) => void;
     /** 主窗口订阅：详情窗口转发的「按演员筛选」指令 */
     onNavActor: (callback: (payload: { actorId: number | null; name: string }) => void) => () => void;
+    /** 动态切换标题栏叠加层配色（暗色/亮色），让右上角控制钮底色跟随主题 */
+    setTitleBarOverlay: (dark: boolean) => Promise<boolean>;
   };
 
   db: {
@@ -59,6 +61,11 @@ interface ApiWindow {
     setLabels: (i: string, labels: string[]) => Promise<IpcResult<any>>;
     /** 加入/移出「清单」（基于 config 持久化的自定义清单） */
     addToList: (i: string, listName: string) => Promise<IpcResult<any>>;
+  };
+  /** 影片自定义标签（存 metadata_to_label，LabelName 直接存字符串） */
+  label: {
+    /** 库内已有标签（去重 + 各自影片数），供详情页添加标签时复用 */
+    list: (p?: { dbId?: number }) => Promise<IpcResult<{ name: string; count: number }[]>>;
   };
   /** 侧栏导航项真实计数（由主进程对整库 SQL 聚合） */
   stats: {
@@ -180,6 +187,8 @@ interface ApiWindow {
     list: () => Promise<{ ok: boolean; data?: any[]; error?: string }>;
     cancel: (i: string) => Promise<{ ok: boolean; error?: string }>;
     restart: (i: string) => Promise<{ ok: boolean; error?: string }>;
+    /** 继续任务（断点续传 / 重新入队）：kind = scan | scrape | download | screenshot */
+    resume: (kind: string, taskId: string) => Promise<{ ok: boolean; error?: string }>;
     /** 全量统计 */
     stats: () => Promise<IpcResult<TaskStats>>;
     /** 取消全部进行中/等待中的任务 */

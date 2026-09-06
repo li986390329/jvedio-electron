@@ -52,16 +52,20 @@
         <el-table-column label="耗时" width="90" align="center">
           <template #default="{row}">{{ fmtElapsed(row.elapsedMs) }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="200" align="right">
+        <el-table-column label="操作" width="220" align="right">
           <template #default="{row}">
             <el-button
               v-if="canCancel(row)"
               size="small" text type="warning"
               @click="onCancel(row)">取消</el-button>
             <el-button
-              v-if="canRetry(row)"
+              v-if="canResume(row)"
               size="small" text type="primary"
-              @click="onRetry(row)">重试</el-button>
+              @click="onResume(row)">继续</el-button>
+            <el-button
+              v-if="canRedownload(row)"
+              size="small" text type="success"
+              @click="onRedownload(row)">重新下载</el-button>
             <el-button size="small" text type="info" @click="onShowLog(row)">日志</el-button>
             <el-button size="small" text type="danger" @click="taskStore.remove(row.key)">移除</el-button>
           </template>
@@ -125,9 +129,17 @@ const filtered = computed(() =>
     : taskStore.visibleTasks.filter(t => t.kind === kind.value)
 );
 
-function canRetry(row: TaskItem): boolean {
-  if (row.status !== 3 && row.status !== 4) return false;
-  return row.kind === 'download' || row.kind === 'scrape';
+/** 支持「继续」的任务类型：仅这 4 类接入了 task:resume（有持久化载荷可重建）
+ *  actor 同步 / import / export 未纳入任务持久化，点继续会失败，故不显示该按钮 */
+const RESUMABLE_KINDS = ['download', 'screenshot', 'scrape', 'scan'];
+/** 继续：失败/取消的任务可继续（下载走断点续传，其它类型重新执行） */
+function canResume(row: TaskItem): boolean {
+  if (!RESUMABLE_KINDS.includes(row.kind)) return false;
+  return row.status === 3 || row.status === 4;
+}
+/** 重新下载：下载任务（已完成/失败/取消）可整文件重下 */
+function canRedownload(row: TaskItem): boolean {
+  return row.kind === 'download' && (row.status === 2 || row.status === 3 || row.status === 4);
 }
 /** 取消：进行中/等待中的任务均可取消（任务/刮削/演员已分别接入对应的 cancel 通道） */
 function canCancel(row: TaskItem): boolean {
@@ -138,9 +150,14 @@ async function onCancel(row: TaskItem): Promise<void> {
   const ok = await taskStore.cancel(row.id, row.kind);
   ElMessage[ok ? 'success' : 'error'](ok ? '已发送取消请求' : (taskStore.lastError || '取消失败'));
 }
-async function onRetry(row: TaskItem): Promise<void> {
+async function onResume(row: TaskItem): Promise<void> {
+  const ok = await taskStore.resume(row);
+  ElMessage[ok ? 'success' : 'error'](ok ? '已继续任务' : (taskStore.lastError || '继续失败'));
+}
+async function onRedownload(row: TaskItem): Promise<void> {
+  // 下载任务的「重新下载」走 task:restart（DownloadManager 会先删残留再整文件重拉）
   const ok = await taskStore.retry(row);
-  ElMessage[ok ? 'success' : 'error'](ok ? '已重新提交任务' : (taskStore.lastError || '重试失败'));
+  ElMessage[ok ? 'success' : 'error'](ok ? '已重新下载' : (taskStore.lastError || '重新下载失败'));
 }
 async function onCancelAll(): Promise<void> {
   const ok = await taskStore.cancelAll();

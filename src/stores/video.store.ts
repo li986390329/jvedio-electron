@@ -149,12 +149,14 @@ export const useVideoStore = defineStore('video', () => {
       return [m[sortField.value] || 'DataID', sortDescending.value ? ('DESC' as const) : ('ASC' as const)];
     })();
 
-    // 搜索字段映射
-    const fieldMap: Record<string, string | undefined> = {
-      code: 'VID', title: 'Title', actor: 'ActorName', director: 'Director',
-      studio: 'Studio', publisher: 'Publisher', label: 'LabelName', series: 'Series',
-      plot: 'Plot', path: 'Path',
-    };
+    // 【修复】直接把「逻辑字段名」（code/title/...）传给后端，
+    // 由 metadata.repo 映射到正确的表别名与列并做 LIKE 模糊匹配。
+    // 此前这里把 code 映射成 'VID'，后端拼成 m.VID='ipx'
+    // ——VID 实际在 metadata_video 上（应为 v.VID），且是精确匹配，
+    // 结果就是主窗口搜 "ipx" 这类内容永远搜不到。
+    const SUPPORTED_SEARCH_FIELDS = new Set([
+      'code','title','path','director','studio','publisher','series','plot','label','actor',
+    ]);
 
     const kw = filters.keyword.trim();
     // 演员名搜索走专门的 actorName 过滤（metadata 没有 m.ActorName 列）
@@ -173,7 +175,9 @@ export const useVideoStore = defineStore('video', () => {
       classify: filters.classify || undefined,
       classifyValue: filters.classifyValue || undefined,
       actorName: isActorSearch ? (kw || undefined) : undefined,
-      filterField: (!isActorSearch && kw) ? (fieldMap[filters.searchField] || undefined) : undefined,
+      filterField: (!isActorSearch && kw && SUPPORTED_SEARCH_FIELDS.has(filters.searchField))
+        ? filters.searchField
+        : undefined,
       filterValue: (!isActorSearch && kw) ? kw : undefined,
       // 片库默认隐藏无本地路径的脏数据（迁移导入/扫描未关联的影片）
       hideNoPath: true,

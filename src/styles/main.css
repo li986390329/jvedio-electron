@@ -219,14 +219,18 @@ html.dark .title-bar .tb-btn.close:hover { background: #C42B1C; }
 .el-dialog .el-checkbox__label { color: var(--window-fg); font-size: 13px; line-height: 1; }
 .el-dialog .el-checkbox.is-disabled { opacity: .5; }
 .el-dialog .el-checkbox.is-checked { border-color: var(--el-color-primary); }
-/* 勾选框本体：明确底色与边框，避免被白色弹窗吞掉 */
+/* 勾选框本体：显式底色 + 较深边框，保证在白底/暗底弹窗上都与背景拉开对比 */
 .el-dialog .el-checkbox__inner {
-  background-color: var(--el-fill-color-blank);
-  border-color: var(--el-border-color);
+  background-color: var(--el-fill-color-blank, #ffffff);
+  border-color: var(--el-border-color-darker, #c0c4cc);
 }
 .el-dialog .el-checkbox.is-checked .el-checkbox__inner {
   background-color: var(--el-color-primary);
   border-color: var(--el-color-primary);
+}
+/* 勾选标记（对勾）颜色，暗色主题下同样要清晰 */
+.el-dialog .el-checkbox__inner::after {
+  border-color: var(--el-checkbox-checked-icon-color, #ffffff);
 }
 .grid-splitter:hover::after,
 .grid-splitter.dragging::after {

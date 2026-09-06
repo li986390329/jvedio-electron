@@ -10,6 +10,7 @@ import type { MetadataRepo } from '../db/repositories/metadata.repo'
 import type { MetadataVideoRepo } from '../db/repositories/metadata-video.repo'
 import type { VideoListQuery } from '../../src/types/video'
 import { resolveImagePath, findImageWithExt, getImageTypeDir } from '../utils/path-resolver'
+import { logService } from '../services/log-service'
 import { imagePathService, LOCAL_KEYS, parseImageUrls } from '../services/image-path-service'
 import { ImageType, PathType } from '../types/enums'
 import { ConfigService } from '../services/config-service'
@@ -22,6 +23,32 @@ export function registerVideoIpc(ipcMain: IpcMain): void {
       metadataRepo: new _MetadataRepoCls(db) as MetadataRepo,
       videoRepo: new _MetadataVideoRepoCls(db) as MetadataVideoRepo,
     }
+  }
+
+  /**
+   * 给影片行补上自定义标签 LabelList。
+   * 背景：详情页的标签写入 metadata_to_label 关联表，而 metadata 表自身的 Label 字段是另一处数据；
+   * 列表/详情查询不会自动带出关联表，若不显式补，详情页新增的标签在卡片上永远为空、两边不一致。
+   */
+  function attachLabelLists(rows: any[]): void {
+    const valid = (rows || []).filter(r => Number(r?.DataID) > 0)
+    if (!valid.length) return
+    const ids = valid.map(r => Number(r.DataID))
+    try {
+      const db = DBConnection.getDatasDB()
+      const ph = ids.map(() => '?').join(',')
+      const tagRows = db.prepare(
+        `SELECT DataID, LabelName FROM metadata_to_label WHERE DataID IN (${ph}) ORDER BY DataID ASC, id ASC`
+      ).all(...ids) as { DataID: number; LabelName: string }[]
+      const map = new Map<number, string[]>()
+      for (const r of tagRows) {
+        const key = Number(r.DataID)
+        const arr = map.get(key)
+        if (arr) arr.push(String(r.LabelName))
+        else map.set(key, [String(r.LabelName)])
+      }
+      for (const r of valid) r.LabelList = map.get(Number(r.DataID)) || []
+    } catch { /* 补标签失败不影响列表本身 */ }
   }
 
   ipcMain.handle('video:list', async (_e, params: Partial<VideoListQuery> & {
@@ -75,6 +102,9 @@ export function registerVideoIpc(ipcMain: IpcMain): void {
         }
       } catch { /* 修复失败不影响列表本身 */ }
 
+      // 补自定义标签：卡片要展示详情页维护的标签，必须从 metadata_to_label 关联表带出
+      try { attachLabelLists(result?.list as any[]) } catch { /* 补标签失败不影响列表本身 */ }
+
       return { ok: true, data: result }
     } catch (e: any) {
       return { ok: false, error: e?.message || String(e) }
@@ -87,6 +117,8 @@ export function registerVideoIpc(ipcMain: IpcMain): void {
       if (isNaN(dataId)) return { ok: false, error: 'invalid id' }
       const { metadataRepo } = getRepos()
       const v = metadataRepo.getById(dataId)
+      // 详情页同样要读到 metadata_to_label 的标签（与列表口径一致）
+      try { if (v) attachLabelLists([v]) } catch { /* 补标签失败不影响详情本身 */ }
       return { ok: !!v, data: v, error: v ? undefined : 'Not found' }
     } catch (e: any) {
       return { ok: false, error: e?.message || String(e) }
@@ -241,6 +273,34 @@ export function registerVideoIpc(ipcMain: IpcMain): void {
       tx()
       return { ok: true }
     } catch (e: any) {
+      return { ok: false, error: e?.message || String(e) }
+    }
+  })
+
+  /**
+   * 列出库内已存在的标签（去重 + 各自影片数），供详情页「添加标签」时快速复用，
+   * 避免同一个标签被打出多种写法。只统计有效影片（DataType=0 且有本地路径）。
+   */
+  ipcMain.handle('label:list', async (_e, params?: { dbId?: number }) => {
+    try {
+      const db = DBConnection.getDatasDB()
+      const dbId = Number((params as any)?.dbId) || 0
+      const rows = dbId
+        ? db.prepare(`
+            SELECT l2m.LabelName AS name, COUNT(*) AS count FROM metadata_to_label l2m
+            INNER JOIN metadata m ON m.DataID=l2m.DataID
+            WHERE ${VALID_VIDEO_SQL('m')} AND m.DBId=?
+            GROUP BY l2m.LabelName ORDER BY count DESC, name ASC
+          `).all(dbId) as { name: string; count: number }[]
+        : db.prepare(`
+            SELECT l2m.LabelName AS name, COUNT(*) AS count FROM metadata_to_label l2m
+            INNER JOIN metadata m ON m.DataID=l2m.DataID
+            WHERE ${VALID_VIDEO_SQL('m')}
+            GROUP BY l2m.LabelName ORDER BY count DESC, name ASC
+          `).all() as { name: string; count: number }[]
+      return { ok: true, data: rows }
+    } catch (e: any) {
+      logService.error('VideoIPC', `[label:list] 异常：${e?.message || e}`)
       return { ok: false, error: e?.message || String(e) }
     }
   })

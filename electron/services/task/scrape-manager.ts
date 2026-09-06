@@ -16,6 +16,18 @@ export interface ScrapeSnapshot extends TaskSnapshot {
 export class ScrapeManager extends BaseManager<ScrapeTask> {
   protected taskType = 'scrape'
 
+  protected createFromPayload(payload: any, id: string): ScrapeTask {
+    return new ScrapeTask({
+      dataId: Number(payload?.dataId) || 0,
+      dbId: Number(payload?.dbId) || 0,
+      vid: payload?.vid,
+      webType: payload?.webType,
+      overrideInfo: payload?.overrideInfo,
+      downloadPreview: payload?.downloadPreview,
+      autoSyncActorInfo: payload?.autoSyncActorInfo,
+    }, id)
+  }
+
   /** 进度变化（由 AbstractTask.setProgress 触发） */
   onTaskProgress?: (snapshot: ScrapeSnapshot) => void
   /** 信息已写库，UI 可立即刷新该卡片（C# onDownloadSuccess） */

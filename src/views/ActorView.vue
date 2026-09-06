@@ -9,11 +9,11 @@
     <!-- <TitleBar title="演员管理" /> -->
     <div class="actor-body">
       <div class="toolbar">
-        <el-input v-model="keyword" placeholder="搜索演员名..." clearable style="width:260px" @input="onSearch">
+        <el-input v-model="keyword" placeholder="搜索演员名..." clearable style="width:240px" @input="onSearch">
           <template #prefix><el-icon><Search /></el-icon></template>
         </el-input>
-        <el-button style="margin-left:12px" :icon="Refresh" @click="reload">刷新</el-button>
-        <el-button type="primary" :icon="Plus" @click="openCreate">新增演员</el-button>
+        <el-button type="primary" :icon="Plus" @click="openCreate">新增</el-button>
+        <el-button style="margin-left:12px;" :icon="Refresh" @click="reload">刷新</el-button>  
         <el-button
           :type="editMode ? 'warning' : 'default'"
           :plain="editMode"
@@ -26,10 +26,15 @@
           :icon="RefreshRight"
           :disabled="syncing"
           @click="openSyncDialog">同步演员信息</el-button>
-        <el-button :icon="PictureFilled" :loading="repairing" title="把磁盘上已存在、但库里没记录的图片路径补写进库" @click="onRepairLocalPaths">
+        <!-- <el-button :icon="PictureFilled" :loading="repairing" title="把磁盘上已存在、但库里没记录的图片路径补写进库" @click="onRepairLocalPaths">
           修复本地图片
-        </el-button>
+        </el-button> -->
         <div style="flex:1" />
+        <el-select v-model="sortBy" size="small" style="width:140px" title="排序方式">
+          <el-option label="按名称" value="name" />
+          <el-option label="作品数多→少" value="works_desc" />
+          <el-option label="作品数少→多" value="works_asc" />
+        </el-select>
         <el-radio-group v-model="viewMode" size="small">
           <el-radio-button value="grid">网格</el-radio-button>
           <el-radio-button value="list">列表</el-radio-button>
@@ -205,7 +210,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, onBeforeUnmount, nextTick } from 'vue'
+import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   Search, Refresh, Plus, User, EditPen, VideoPlay, RefreshRight, Check,
@@ -256,6 +261,8 @@ const dbStore = useDatabaseStore()
 
 const keyword = ref('')
 const viewMode = ref<'grid' | 'list'>('grid')
+/** 排序方式：name=名称；works_desc/works_asc=按作品数 */
+const sortBy = ref<'name' | 'works_desc' | 'works_asc'>('name')
 const list = ref<ActorRow[]>([])
 const total = ref(0)
 const loading = ref(false)
@@ -371,11 +378,14 @@ function onSearch(): void {
   searchTimer = setTimeout(() => void reload(), 350)
 }
 
+/** 切换排序方式后立即刷新列表 */
+watch(sortBy, () => void reload())
+
 async function reload(): Promise<void> {
   if (!hasApi) { ElMessage.warning('当前环境不支持读取演员'); return }
   loading.value = true
   try {
-    const r: any = await api.actor.list({ dbId: dbId.value, keyword: keyword.value.trim(), page: 1, pageSize: 200 })
+    const r: any = await api.actor.list({ dbId: dbId.value, keyword: keyword.value.trim(), page: 1, pageSize: 200, sort: sortBy.value })
     if (r?.ok && r.data) {
       list.value = (r.data.list || []).map(norm)
       total.value = r.data.total || list.value.length

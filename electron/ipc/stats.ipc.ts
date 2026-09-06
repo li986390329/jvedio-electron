@@ -27,8 +27,9 @@ const EMPTY: SideStats = {
   AllSeriesCount: 0, AllStudioCount: 0, AllDirectorCount: 0,
 }
 
-// 【P0 修复】侧栏计数必须只统计「有本地路径、能播放」的影片，
-// 否则迁移导入的无路径脏数据会把计数撑到 1700 而实际可播放仅 10 条。
+// 【有效影片口径】库内「有效影片」= 带本地路径的影片（DataType=0 且 Path 非空）。
+// 合并多个数据库后库内残留大量无路径脏数据，影片类计数与「分类/演员」类计数
+// 必须统一叠加该作用域，否则计数与列表（列表默认 hideNoPath=true）会对不上。
 const VIDEO_SCOPE = VALID_VIDEO_SQL('m')
 
 /** 标量聚合（COUNT / COUNT DISTINCT），返回 0 表示无数据或出错 */
@@ -50,7 +51,7 @@ function distinctFromJoined(db: any, column: string, dbId: number): number {
   try {
     const rows = db.prepare(
       `SELECT m.${column} AS v FROM metadata m
-       WHERE m.DBId=? AND m.DataType=0 AND m.${column} IS NOT NULL AND m.${column}<>''`
+       WHERE m.DBId=? AND ${VALID_VIDEO_SQL('m')} AND m.${column} IS NOT NULL AND m.${column}<>''`
     ).all(dbId) as { v: string }[]
     const set = new Set<string>()
     for (const r of rows) {
@@ -63,12 +64,12 @@ function distinctFromJoined(db: any, column: string, dbId: number): number {
   }
 }
 
-/** metadata_video 上的单值字段去重计数（分类维度，不过滤本地路径） */
+/** metadata_video 上的单值字段去重计数（分类维度：类型/系列/工作室/导演，限定有效影片） */
 function distinctFromVideo(db: any, column: string, dbId: number): number {
   return scalar(db,
     `SELECT COUNT(DISTINCT v.${column}) AS c FROM metadata_video v
      INNER JOIN metadata m ON m.DataID=v.DataID
-     WHERE m.DBId=? AND m.DataType=0 AND v.${column} IS NOT NULL AND v.${column}<>''`,
+     WHERE m.DBId=? AND ${VALID_VIDEO_SQL('m')} AND v.${column} IS NOT NULL AND v.${column}<>''`,
     dbId)
 }
 
@@ -90,17 +91,16 @@ export function registerStatsIpc(ipcMain: IpcMain): void {
         RecentWatchCount: scalar(db,
           `SELECT COUNT(*) AS c FROM metadata m WHERE m.DBId=? AND ${VIDEO_SCOPE}
              AND m.ViewDate IS NOT NULL AND m.ViewDate<>''`, dbId),
-        // 【分类计数不过滤本地路径】演员/标签等分类是"结构维度"，只要库内存在即应计入，
-        // 否则迁移导入的无路径影片会让"演员列表=1"而实际已同步 5 位演员，造成计数失真。
-        // 仅"影片"类计数（AllVideoCount 等）保持路径过滤，代表"可播放"。
+        // 【有效影片口径】分类计数同样只统计「有本地路径」的有效影片：
+        // 演员/标签/类型/系列/工作室/导演都从有效影片聚合，与列表（hideNoPath）口径一致
         AllActorCount: scalar(db,
           `SELECT COUNT(DISTINCT m2a.ActorID) AS c FROM metadata_to_actor m2a
              INNER JOIN metadata m ON m.DataID=m2a.DataID
-             WHERE m.DBId=? AND m.DataType=0`, dbId),
+             WHERE m.DBId=? AND ${VIDEO_SCOPE}`, dbId),
         AllLabelCount: scalar(db,
           `SELECT COUNT(DISTINCT ml.LabelName) AS c FROM metadata_to_label ml
              INNER JOIN metadata m ON m.DataID=ml.DataID
-             WHERE m.DBId=? AND m.DataType=0`, dbId),
+             WHERE m.DBId=? AND ${VIDEO_SCOPE}`, dbId),
         AllGenreCount: distinctFromJoined(db, 'Genre', dbId),
         AllSeriesCount: distinctFromVideo(db, 'Series', dbId),
         AllStudioCount: distinctFromVideo(db, 'Studio', dbId),
@@ -128,27 +128,13 @@ export function registerStatsIpc(ipcMain: IpcMain): void {
       const kw = (params?.keyword || '').trim()
       const db = DBConnection.getDatasDB()
 
-      // 作品数按当前库统计（同库的 metadata 关联数）；
-      // 与侧栏"演员列表"计数保持一致：只要求 DataType=0，不过滤本地路径，
-      // 否则迁移导入的无路径影片会让演员的"作品数"与侧栏计数严重失真。
-      const countSql = `
-        SELECT m2a.ActorID, COUNT(*) AS c
-        FROM metadata_to_actor m2a
-        INNER JOIN metadata m ON m.DataID=m2a.DataID
-        WHERE m.DataType=0 ${dbId ? 'AND m.DBId=?' : ''}
-        GROUP BY m2a.ActorID`
-      const countRows = dbId
-        ? db.prepare(countSql).all(dbId) as { ActorID: number; c: number }[]
-        : db.prepare(countSql).all() as { ActorID: number; c: number }[]
-      const countMap = new Map<number, number>()
-      for (const r of countRows) countMap.set(Number(r.ActorID), Number(r.c))
-
-      // 只列出「当前库中有关联影片（DataType=0）」的演员（不过滤本地路径，
-      // 与侧栏"演员列表"计数口径一致，避免已同步的演员在页面/计数为 0）。
-      const where: string[] = ['m.DataType=0']
+      // 只列出「当前库中关联了有效影片（DataType=0 且有本地路径）」的演员，
+      // 保证列表内容、作品数、侧栏计数三者口径一致。
+      const where: string[] = [VIDEO_SCOPE]
       const args: any[] = []
       if (dbId) { where.push('m.DBId=?'); args.push(dbId) }
-      if (kw) { where.push('ai.ActorName LIKE ?'); args.push(`%${kw}%`) }
+      // 演员名搜索：不区分大小写（LOWER 双端）
+      if (kw) { where.push('LOWER(ai.ActorName) LIKE ?'); args.push(`%${kw.toLowerCase()}%`) }
       const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : ''
 
       const totalRow = db.prepare(`
@@ -159,18 +145,38 @@ export function registerStatsIpc(ipcMain: IpcMain): void {
         ${whereSql}
       `).get(...args) as { c: number }
 
+      // 排序：name=按名称；works_desc/works_asc=按有效影片作品数
+      const sort = String((params as any)?.sort || 'name')
+      // 作品数子查询：仅在 SELECT 内联一次并起别名 works，ORDER BY 直接引用别名。
+      // 关键：better-sqlite3 要求 SQL 中 ? 的数量与实参数组严格相等。旧实现把同一子查询
+      // 同时写进 SELECT 和 ORDER BY，却只给 ORDER BY 那份准备了 dbId 参数，SELECT 那份的
+      // ? 永远缺实参，于是默认（name）排序下也抛 "Too few parameter values were provided"。
+      const worksSub = `SELECT COUNT(*) FROM metadata_to_actor m2a2
+                        INNER JOIN metadata m2 ON m2.DataID=m2a2.DataID
+                        WHERE m2a2.ActorID=ai.ActorID AND ${VALID_VIDEO_SQL('m2')} ${dbId ? 'AND m2.DBId=?' : ''}`
+      let orderBy: string
+      if (sort === 'works_desc') orderBy = 'ORDER BY works DESC, ai.ActorName ASC'
+      else if (sort === 'works_asc') orderBy = 'ORDER BY works ASC, ai.ActorName ASC'
+      else orderBy = 'ORDER BY ai.ActorName ASC'
+
+      // 参数严格按 SQL 中 ? 出现顺序绑定：where 实参 → worksSub 的 dbId（仅内联一次）→ LIMIT / OFFSET
+      const queryArgs: any[] = [...args]
+      if (dbId) queryArgs.push(dbId)
+      queryArgs.push(pageSize, (page - 1) * pageSize)
+
       const rows = db.prepare(`
         SELECT DISTINCT ai.ActorID, ai.ActorName, ai.Country, ai.Nation, ai.Birthday,
                ai.Age, ai.Height, ai.Weight, ai.Cup, ai.Chest, ai.Waist, ai.Hipline,
                ai.Gender, ai.Grade, ai.ImageUrl, ai.WebUrl, ai.WebType, ai.BirthPlace, ai.Hobby,
-               IFNULL(ai.ImagePath,'') AS ImagePath
+               IFNULL(ai.ImagePath,'') AS ImagePath,
+               (${worksSub}) AS works
         FROM actor_info ai
         INNER JOIN metadata_to_actor m2a ON m2a.ActorID=ai.ActorID
         INNER JOIN metadata m ON m.DataID=m2a.DataID
         ${whereSql}
-        ORDER BY ai.ActorName ASC
+        ${orderBy}
         LIMIT ? OFFSET ?
-      `).all(...args, pageSize, (page - 1) * pageSize) as any[]
+      `).all(...queryArgs) as any[]
 
       // 【P0 修复】头像本地路径：库里没记录但磁盘上已存在的，探测并回写，
       // 让展示层可以优先用本地文件，而不是每次都走远程防盗链地址
@@ -182,7 +188,9 @@ export function registerStatsIpc(ipcMain: IpcMain): void {
         return {
           ...r,
           ImagePath: imagePath,
-          _count: countMap.get(Number(r.ActorID)) ?? 0,
+          _count: Number(r.works ?? 0),
+          // 前端列表沿用 VideoCount 字段名
+          VideoCount: Number(r.works ?? 0),
         }
       })
 

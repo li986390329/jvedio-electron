@@ -167,9 +167,55 @@
                 <div class="sec-title">标签</div>
                 <el-space wrap>
                   <el-tag v-for="l in (currentVideo?.LabelList||[])" :key="l" size="small" closable @close="removeLabel(l)">{{ l }}</el-tag>
-                  <el-button size="small" :icon="Plus" text @click="onAddLabel">添加标签</el-button>
+                  <span v-if="!(currentVideo?.LabelList||[]).length" class="empty-inline">暂无标签</span>
+                  <el-button size="small" :icon="Plus" text @click="onAddLabel">管理标签</el-button>
                 </el-space>
               </div>
+
+              <!-- 标签管理：已有标签点选复用 + 新建，避免同一标签被打出多种写法 -->
+              <el-dialog v-model="labelDialogVisible" title="管理标签" width="460px" append-to-body>
+                <div class="label-editor">
+                  <div class="label-block">
+                    <div class="label-block-title">当前标签</div>
+                    <el-space wrap>
+                      <el-tag
+                        v-for="l in pendingLabels"
+                        :key="l"
+                        size="small"
+                        closable
+                        @close="dropPendingLabel(l)">{{ l }}</el-tag>
+                      <span v-if="!pendingLabels.length" class="empty-inline">暂无标签，可从下方已有标签点选或新建</span>
+                    </el-space>
+                  </div>
+
+                  <div v-if="allLabels.length" class="label-block">
+                    <div class="label-block-title">已有标签（点击添加，数字为使用该标签的影片数）</div>
+                    <el-space wrap>
+                      <el-tag
+                        v-for="item in allLabels"
+                        :key="item.name"
+                        size="small"
+                        class="label-pick"
+                        :type="pendingLabels.includes(item.name) ? 'info' : 'success'"
+                        effect="plain"
+                        @click="pickLabel(item.name)">{{ item.name }} · {{ item.count }}</el-tag>
+                    </el-space>
+                  </div>
+
+                  <div class="label-block">
+                    <div class="label-block-title">新建标签</div>
+                    <el-input
+                      v-model="newLabelText"
+                      size="small"
+                      placeholder="输入标签名后回车添加，支持逗号分隔多个"
+                      @keyup.enter="addNewLabel" />
+                  </div>
+                </div>
+                <template #footer>
+                  <el-button size="small" @click="labelDialogVisible = false">取消</el-button>
+                  <el-button size="small" type="primary" :loading="savingLabels" @click="saveLabels">保存</el-button>
+                </template>
+              </el-dialog>
 
               <!-- 剧情简介 -->
               <div class="section">
@@ -473,8 +519,69 @@ async function onSavePlot(): Promise<void> {
 }
 
 function toggleFav(v: boolean): void { if (currentVideo.value) currentVideo.value.IsFavorite = v; }
-function removeLabel(l: string): void { ElMessage.info(`移除标签 ${l}：开发中`); }
-function onAddLabel(): void { ElMessage.info('添加标签：开发中'); }
+
+/* ---------- 标签管理 ---------- */
+const labelDialogVisible = ref(false);
+const allLabels = ref<{ name: string; count: number }[]>([]);
+const pendingLabels = ref<string[]>([]);
+const newLabelText = ref('');
+const savingLabels = ref(false);
+
+/** 打开标签管理：以影片现有标签为基线，并载入已有标签供复用 */
+async function onAddLabel(): Promise<void> {
+  pendingLabels.value = [...(currentVideo.value?.LabelList || [])];
+  newLabelText.value = '';
+  labelDialogVisible.value = true;
+  if (!hasApi) return;
+  try {
+    const r: any = await api.label?.list?.();
+    allLabels.value = (r?.ok && Array.isArray(r.data)) ? r.data : [];
+  } catch { allLabels.value = []; }
+}
+function pickLabel(name: string): void {
+  if (!name || pendingLabels.value.includes(name)) return;
+  pendingLabels.value.push(name);
+}
+function dropPendingLabel(name: string): void {
+  pendingLabels.value = pendingLabels.value.filter(x => x !== name);
+}
+function addNewLabel(): void {
+  const raw = newLabelText.value.trim();
+  if (!raw) return;
+  for (const part of raw.split(/[,，、]/)) {
+    const t = part.trim();
+    if (t && !pendingLabels.value.includes(t)) pendingLabels.value.push(t);
+  }
+  newLabelText.value = '';
+}
+/** 保存（全量覆盖）：后端 video:setLabels 会先删后插，天然支持「增 / 删 / 改」 */
+async function saveLabels(): Promise<void> {
+  if (!hasApi) { ElMessage.warning('当前环境不支持保存标签'); return; }
+  savingLabels.value = true;
+  try {
+    const r: any = await api.video.setLabels(String(dataId.value), pendingLabels.value);
+    if (!r?.ok) { ElMessage.error('保存标签失败：' + (r?.error || '未知错误')); return; }
+    if (currentVideo.value) (currentVideo.value as any).LabelList = [...pendingLabels.value];
+    labelDialogVisible.value = false;
+    ElMessage.success(`标签已保存（${pendingLabels.value.length} 个）`);
+  } catch (e: any) {
+    ElMessage.error('保存标签异常：' + (e?.message || e));
+  } finally {
+    savingLabels.value = false;
+  }
+}
+/** 关闭 tag 的 × 直接移除单个标签（同样是全量覆盖写回） */
+async function removeLabel(l: string): Promise<void> {
+  const next = (currentVideo.value?.LabelList || []).filter(x => x !== l);
+  if (!hasApi) { if (currentVideo.value) (currentVideo.value as any).LabelList = next; return; }
+  try {
+    const r: any = await api.video.setLabels(String(dataId.value), next);
+    if (!r?.ok) { ElMessage.error('移除标签失败：' + (r?.error || '未知错误')); return; }
+    if (currentVideo.value) (currentVideo.value as any).LabelList = next;
+  } catch (e: any) {
+    ElMessage.error('移除标签异常：' + (e?.message || e));
+  }
+}
 function showSame(kind: string, value: string | undefined): void {
   if (!value) return;
   ElMessage.info(`筛选同类：${kind} = ${value}`);
@@ -559,7 +666,7 @@ watch([computedStage, imageMode], ([v]) => { stageUrl.value = v || ''; }, { imme
 }
 .thumb:hover { transform: translateY(-2px); }
 .thumb.active { border-color: var(--el-color-primary); }
-.thumb img { width:100%; height:100%; object-fit:cover; }
+.thumb img { width:100%; height:100%; object-fit:contain; }
 .strip-empty {
   flex:1; display:flex; align-items:center; justify-content:center;
   padding:12px; color:#777; font-size:12px; text-align:center;
@@ -628,4 +735,12 @@ watch([computedStage, imageMode], ([v]) => { stageUrl.value = v || ''; }, { imme
   border-top: 1px solid var(--divider-color); min-height:44px; z-index:10;
 }
 .bottom-bar-left, .bottom-bar-center, .bottom-bar-right { display:flex; align-items:center; gap:8px; }
+
+/* ========== 标签管理对话框 ========== */
+.label-editor { display:flex; flex-direction:column; gap:16px; }
+.label-block { display:flex; flex-direction:column; gap:8px; }
+.label-block-title { font-size:12px; font-weight:600; color:var(--window-muted-fg); }
+/* 可点选的已有标签：给出手型与 hover 反馈，避免看不出能点 */
+.label-pick { cursor:pointer; user-select:none; transition:all .15s ease; }
+.label-pick:hover { filter:brightness(1.08); transform:translateY(-1px); }
 </style>

@@ -457,6 +457,8 @@ function onDarkToggle(val: boolean) {
   // 仅 UI 预览；真实主题切换交给 app store
   const html = document.documentElement;
   if (val) html.classList.add('dark'); else html.classList.remove('dark');
+  // 预览时同步标题栏叠加层颜色，保持右上角控制钮底色一致
+  try { window.api?.window?.setTitleBarOverlay?.(val); } catch {}
 }
 async function onPickPlayer(): Promise<void> {
   try {
