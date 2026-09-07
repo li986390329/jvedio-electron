@@ -101,14 +101,14 @@ export interface SortField {
 }
 
 export const SORT_FIELDS: SortField[] = [
-  { key: 'default',    label: '默认排序',          sqlField: 'm.DataID DESC' },
+  { key: 'default',    label: '默认排序（番号）',  sqlField: 'v.VID DESC' },
   { key: 'release',    label: '发行日期（倒序）',  sqlField: 'm.ReleaseDate DESC' },
   { key: 'id',         label: '录入 ID',           sqlField: 'm.DataID' },
   { key: 'rating',     label: '评分（高→低）',     sqlField: 'm.Rating DESC' },
   { key: 'hits',       label: '热度/观看数',       sqlField: 'm.ViewCount DESC' },
-  { key: 'duration',   label: '时长',              sqlField: 'mv.Duration' },
+  { key: 'duration',   label: '时长',              sqlField: 'm.Duration' },
   { key: 'filesize',   label: '文件大小',          sqlField: 'm.Size DESC' },
-  { key: 'actorCount', label: '演员数量',          sqlField: 'actorCnt DESC' },
+  { key: 'actorCount', label: '演员数量',          sqlField: 'm.DataID' },
   { key: 'title',      label: '标题（拼音/字母）', sqlField: 'm.Title' },
   { key: 'random',     label: '随机排序',          sqlField: 'RANDOM()' },
 ];
@@ -217,6 +217,8 @@ export interface VideoFilterState {
   // 分类筛选（类型/系列/工作室/导演/标签）
   classify: string | null;
   classifyValue: string | null;
+  // 刮削信息筛选：'scraped'=有刮削信息 / 'unscraped'=无刮削信息 / 'all' 或 null=全部
+  scraped: 'all' | 'scraped' | 'unscraped' | null;
   page: number;
   pageSize: number;
 }

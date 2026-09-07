@@ -29,6 +29,9 @@
           </div>
           <el-checkbox v-model="overrideInfo">覆盖已有信息</el-checkbox>
           <el-checkbox v-model="downloadPreview">同时下载预览图</el-checkbox>
+          <el-checkbox v-model="retryAbandoned" title="把之前连续失败而被跳过的影片重新纳入本次同步">
+            重试已放弃的影片
+          </el-checkbox>
           <div class="opt-inline">
             <span class="opt-lbl">上限</span>
             <el-input-number v-model="limit" :min="0" :max="5000" :step="50" size="small" controls-position="right" />
@@ -38,6 +41,10 @@
         <div class="sync-tip">
           <el-icon :size="13"><InfoFilled /></el-icon>
           <span>同步会抓取标题 / 封面 / 演员等信息并落库，任务进入队列后可在任务面板实时查看进度与操作。</span>
+        </div>
+        <div class="sync-tip">
+          <el-icon :size="13"><InfoFilled /></el-icon>
+          <span>信息残缺即会重新入队：无标题、标题仍是番号、没有发行日期、缺封面地址。<br />番号连续 3 次查不到会被自动跳过；勾选「重试已放弃的影片」可让这部分影片再试一轮。</span>
         </div>
       </div>
     </div>
@@ -58,6 +65,7 @@ const emit = defineEmits<{
     site: string;
     overrideInfo: boolean;
     downloadPreview: boolean;
+    retryAbandoned: boolean;
     limit: number;
   }];
 }>();
@@ -69,6 +77,7 @@ const dbName = ref('');
 const site = ref('javlibrary');
 const overrideInfo = ref(false);
 const downloadPreview = ref(false);
+const retryAbandoned = ref(false);
 const limit = ref(50);
 
 function open(opts: { dbName?: string } = {}): void {
@@ -81,6 +90,7 @@ function onConfirm(): void {
     site: site.value,
     overrideInfo: overrideInfo.value,
     downloadPreview: downloadPreview.value,
+    retryAbandoned: retryAbandoned.value,
     limit: Math.max(0, Number(limit.value) || 0),
   });
   visible.value = false;

@@ -154,7 +154,8 @@ export const APP_DATAS_TABLES: Record<string, string> = {
       CreateDate VARCHAR(30) DEFAULT(STRFTIME('%Y-%m-%d %H:%M:%S','NOW','localtime')),
       UpdateDate VARCHAR(30) DEFAULT(STRFTIME('%Y-%m-%d %H:%M:%S','NOW','localtime')),
       PathExist INT DEFAULT 0,
-      HideSync INT DEFAULT 0
+      HideSync INT DEFAULT 0,
+      SyncFailCount INT DEFAULT 0
     )`,
 
   metadata_video: `
@@ -331,8 +332,12 @@ export const EXTRA_COLUMNS: Record<string, Record<string, string>> = {
   },
   metadata: {
     // 标记「不需要同步」：扫描新增 / 批量刮削会跳过 HideSync=1 的影片，
-    // 避免反复查询那些在各数据源都查不到信息的番号
+    // 避免反复查询那些在各数据源都查不到信息的番号。
+    // 注意：HideSync=1 只在「累计失败达 MAX_SCRAPE_FAILS(3) 次」后才置位，
+    // 早期实现是首次「未找到」就永久标记，导致大量影片被误永久跳过。
     HideSync: 'INTEGER DEFAULT 0',
+    // 刮削连续失败次数：达到阈值后才置 HideSync=1；成功刮削会清零
+    SyncFailCount: 'INTEGER DEFAULT 0',
   },
 }
 
@@ -390,10 +395,43 @@ export function seedInitialData(db: Database.Database): void {
   }
 }
 
+/**
+ * 【一次性数据迁移】解封被旧逻辑误永久标记的影片
+ *
+ * 背景：早期 scrape-task 在「首次未找到」时就把 HideSync 直接置 1，
+ *       于是大量只是偶发查不到的影片被永久排除在「扫描新增 / 批量刮削」之外，
+ *       表现为「库里还有很多没补全的影片，但扫描新增只筛得出十几部」。
+ *
+ * 修正：HideSync=1 的语义改为「累计失败已达阈值(3)」。这里把历史遗留的
+ *       HideSync=1 记为「已失败 1 次」并解封，让它们还能被重试 2 次，
+ *       真正达到 3 次失败后才重新置 HideSync=1。
+ *
+ * 用 PRAGMA user_version 做一次性标记，保证不会每次启动都重复解封。
+ */
+function unstickPrematureHideSync(db: Database.Database): void {
+  try {
+    const ver = Number(db.pragma('user_version', { simple: true }) || 0)
+    if (ver >= 1) return
+    const r = db.prepare(`
+      UPDATE metadata
+         SET SyncFailCount = CASE WHEN COALESCE(SyncFailCount,0) < 1 THEN 1 ELSE SyncFailCount END,
+             HideSync = 0
+       WHERE COALESCE(HideSync,0) = 1
+    `).run()
+    db.pragma('user_version = 1')
+    if (r.changes > 0) {
+      console.log(`[schema] 已解封 ${r.changes} 条被过早标记为「不需要同步」的影片（记为已失败1次，可再重试2次）`)
+    }
+  } catch (_e) {
+    // 迁移失败不影响启动，下次再试
+  }
+}
+
 /** 一键初始化所有库（datas + configs） */
 export function initializeAll(datasDB: Database.Database, configDB: Database.Database): void {
   initializeDB(datasDB, APP_DATAS_TABLES)
   initializeDB(configDB, APP_CONFIG_TABLES)
   ensureExtraColumns(datasDB)
+  unstickPrematureHideSync(datasDB)
   seedInitialData(datasDB)
 }

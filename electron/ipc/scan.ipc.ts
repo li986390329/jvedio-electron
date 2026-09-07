@@ -110,6 +110,8 @@ export function registerScanIpc(ipcMain: IpcMain, getMainWindow: () => BrowserWi
     overrideInfo?: boolean;
     downloadPreview?: boolean;
     limit?: number;
+    /** 是否把「已放弃同步（连续失败）但信息仍残缺」的影片重新放回队列 */
+    retryAbandoned?: boolean;
   }) => {
     try {
       const dbId = typeof params?.dbId === 'number' ? params.dbId : NaN
@@ -127,10 +129,16 @@ export function registerScanIpc(ipcMain: IpcMain, getMainWindow: () => BrowserWi
       try {
         // 阶段1: 扫描未同步影片（仅查库，不碰文件系统）
         emit({ phase: 'find', progress: 10, msg: '正在扫描未同步影片...' })
+        // 用户显式勾选「重试已放弃」时，先把信息仍残缺的 HideSync 影片解封
+        let revived = 0
+        if (params.retryAbandoned) {
+          revived = scanService.resetAbandonedSync(dbId)
+          if (revived > 0) emit({ phase: 'find', progress: 20, msg: `已重新纳入 ${revived} 部曾放弃同步的影片` })
+        }
         let ids = scanService.filterUnsyncedDataIds(dbId)
         const limit = typeof params.limit === 'number' && params.limit > 0 ? Math.floor(params.limit) : 0
         if (limit > 0 && ids.length > limit) ids = ids.slice(0, limit)
-        emit({ phase: 'find', progress: 50, msg: `找到 ${ids.length} 部未同步影片`, totalFound: ids.length })
+        emit({ phase: 'find', progress: 50, msg: `找到 ${ids.length} 部未同步影片`, totalFound: ids.length, revived })
 
         if (!ids.length) {
           emit({ phase: 'done', progress: 100, msg: '没有需要同步的影片（库中影片均已同步）', syncedQueued: 0, totalFound: 0 })

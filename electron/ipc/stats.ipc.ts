@@ -32,6 +32,44 @@ const EMPTY: SideStats = {
 // 必须统一叠加该作用域，否则计数与列表（列表默认 hideNoPath=true）会对不上。
 const VIDEO_SCOPE = VALID_VIDEO_SQL('m')
 
+// 日中汉字异体对照表：演员名搜索时兼容两种写法（如 吉沢↔吉泽）。
+// 起因：库里同时可能存在「吉泽明步」(中国简体录入) 与「吉沢明歩」(日本原名)，
+// 用户按习惯输入其一却搜不到另一个，故对关键词生成全部异体组合一起匹配。
+const CJK_VARIANTS: Record<string, string> = {
+  '沢': '泽', '泽': '沢',
+  '濱': '浜', '浜': '濱',
+  '崎': '﨑', '﨑': '崎',
+  '淵': '渕', '渕': '淵',
+  '塚': '塚', '塚': '塚',
+  '嶋': '島', '島': '嶋',
+  '髙': '高', '高': '髙',
+  '羽': '羽', '羽': '羽',
+  '萠': '萌', '萌': '萠',
+}
+
+/** 生成关键词的所有异体拼写组合（幂集去重），如「吉泽」→「吉泽」「吉沢」 */
+function buildNameVariants(kw: string): string[] {
+  const chars = Array.from(kw)
+  const positions: number[] = []
+  for (let i = 0; i < chars.length; i++) {
+    if (CJK_VARIANTS[chars[i]]) positions.push(i)
+  }
+  if (!positions.length) return [kw]
+  const out = new Set<string>([kw])
+  const n = positions.length
+  for (let mask = 1; mask < (1 << n); mask++) {
+    const arr = Array.from(kw)
+    for (let b = 0; b < n; b++) {
+      if (mask & (1 << b)) {
+        const idx = positions[b]
+        arr[idx] = CJK_VARIANTS[arr[idx]]
+      }
+    }
+    out.add(arr.join(''))
+  }
+  return Array.from(out)
+}
+
 /** 标量聚合（COUNT / COUNT DISTINCT），返回 0 表示无数据或出错 */
 function scalar(db: any, sql: string, dbId: number): number {
   try {
@@ -128,6 +166,48 @@ export function registerStatsIpc(ipcMain: IpcMain): void {
       const kw = (params?.keyword || '').trim()
       const db = DBConnection.getDatasDB()
 
+      // —— 关键词搜索模式 ——
+      // 跨库、直接按 actor_info.ActorName 匹配（兼容日中汉字异体），
+      // 不要求「关联有效影片」(VIDEO_SCOPE) 也不限定当前库，
+      // 否则大量无关联影片的演员（如仅以原名存在的 吉沢明歩）既看不到也搜不到。
+      if (kw) {
+        const variants = buildNameVariants(kw)
+        const likeClauses = variants.map(() => 'LOWER(ai.ActorName) LIKE ?')
+        const searchArgs = variants.map(v => `%${v.toLowerCase()}%`)
+        const searchWhere = `WHERE ${likeClauses.join(' OR ')}`
+        const totalRow = db.prepare(`SELECT COUNT(*) AS c FROM actor_info ai ${searchWhere}`).get(...searchArgs) as { c: number }
+        const sort = String((params as any)?.sort || 'name')
+        const orderBy = sort === 'works_desc' ? 'ORDER BY works DESC, ai.ActorName ASC'
+          : sort === 'works_asc' ? 'ORDER BY works ASC, ai.ActorName ASC'
+          : sort === 'age_desc' ? 'ORDER BY ai.Age DESC, ai.ActorName ASC'
+          : sort === 'age_asc' ? 'ORDER BY ai.Age ASC, ai.ActorName ASC'
+          : 'ORDER BY ai.ActorName ASC'
+        // works 子查询跨库统计有效影片数（搜索结果不强制限定当前库）
+        const worksSub = `SELECT COUNT(*) FROM metadata_to_actor m2a2
+                          INNER JOIN metadata m2 ON m2.DataID=m2a2.DataID
+                          WHERE m2a2.ActorID=ai.ActorID AND ${VALID_VIDEO_SQL('m2')}`
+        const searchQueryArgs: any[] = [...searchArgs, pageSize, (page - 1) * pageSize]
+        const rows = db.prepare(`
+          SELECT DISTINCT ai.ActorID, ai.ActorName, ai.Country, ai.Nation, ai.Birthday,
+                 ai.Age, ai.Height, ai.Weight, ai.Cup, ai.Chest, ai.Waist, ai.Hipline,
+                 ai.Gender, ai.Grade, ai.ImageUrl, ai.WebUrl, ai.WebType, ai.BirthPlace, ai.Hobby,
+                 IFNULL(ai.ImagePath,'') AS ImagePath,
+                 (${worksSub}) AS works
+          FROM actor_info ai
+          ${searchWhere}
+          ${orderBy}
+          LIMIT ? OFFSET ?
+        `).all(...searchQueryArgs) as any[]
+        const list = rows.map((r) => {
+          let imagePath = String(r.ImagePath || '')
+          if (!imagePath) {
+            try { imagePath = imagePathService.syncActorLocalPath(Number(r.ActorID), r.ActorName).path || '' } catch { /* ignore */ }
+          }
+          return { ...r, ImagePath: imagePath, _count: Number(r.works ?? 0), VideoCount: Number(r.works ?? 0) }
+        })
+        return { ok: true, data: { total: Number(totalRow?.c ?? 0), list } }
+      }
+
       // 只列出「当前库中关联了有效影片（DataType=0 且有本地路径）」的演员，
       // 保证列表内容、作品数、侧栏计数三者口径一致。
       const where: string[] = [VIDEO_SCOPE]
@@ -145,8 +225,9 @@ export function registerStatsIpc(ipcMain: IpcMain): void {
         ${whereSql}
       `).get(...args) as { c: number }
 
-      // 排序：name=按名称；works_desc/works_asc=按有效影片作品数
-      const sort = String((params as any)?.sort || 'name')
+      // 排序：name=按名称；works_desc/works_asc=按有效影片作品数；age_desc/age_asc=按年龄
+      // 默认按作品数量（多→少），满足「默认为作品数量」。
+      const sort = String((params as any)?.sort || 'works_desc')
       // 作品数子查询：仅在 SELECT 内联一次并起别名 works，ORDER BY 直接引用别名。
       // 关键：better-sqlite3 要求 SQL 中 ? 的数量与实参数组严格相等。旧实现把同一子查询
       // 同时写进 SELECT 和 ORDER BY，却只给 ORDER BY 那份准备了 dbId 参数，SELECT 那份的
@@ -157,6 +238,8 @@ export function registerStatsIpc(ipcMain: IpcMain): void {
       let orderBy: string
       if (sort === 'works_desc') orderBy = 'ORDER BY works DESC, ai.ActorName ASC'
       else if (sort === 'works_asc') orderBy = 'ORDER BY works ASC, ai.ActorName ASC'
+      else if (sort === 'age_desc') orderBy = 'ORDER BY ai.Age DESC, ai.ActorName ASC'
+      else if (sort === 'age_asc') orderBy = 'ORDER BY ai.Age ASC, ai.ActorName ASC'
       else orderBy = 'ORDER BY ai.ActorName ASC'
 
       // 参数严格按 SQL 中 ? 出现顺序绑定：where 实参 → worksSub 的 dbId（仅内联一次）→ LIMIT / OFFSET

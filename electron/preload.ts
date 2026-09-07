@@ -219,6 +219,7 @@ contextBridge.exposeInMainWorld('api', {
     list: () => invokeSafe('task:list'),
     cancel: (taskId: string) => invokeSafe('task:cancel', taskId),
     restart: (taskId: string) => invokeSafe('task:restart', taskId),
+    remove: (taskIds: string[]) => invokeSafe('task:remove', taskIds),
     /** 继续任务（断点续传 / 重新执行）：{ kind, taskId } */
     resume: (kind: string, taskId: string) => invokeSafe('task:resume', kind, taskId),
     /** 全量统计：{ total, running, pending, completed, failed, canceled, byKind } */

@@ -193,6 +193,23 @@ export abstract class BaseManager<T extends AbstractTask> {
     notifyTaskChange()
   }
 
+  /** 按 id 删除任务（从当前队列与历史中均移除），用于「单独/批量删除失败任务」 */
+  removeTask(id: string): boolean {
+    let removed = false
+    if (this.currentTasks.has(id)) {
+      this.currentTasks.delete(id)
+      try { this.dispatcher.cancel(id) } catch { /* 任务可能未在调度器内 */ }
+      removed = true
+    }
+    const idx = this.historyTasks.findIndex(t => t.id === id)
+    if (idx >= 0) {
+      this.historyTasks.splice(idx, 1)
+      removed = true
+    }
+    if (removed) notifyTaskChange()
+    return removed
+  }
+
   getCurrentCount(): number { return this.currentTasks.size }
   getRunningCount(): number { return this.dispatcher.runningCount }
 

@@ -30,10 +30,12 @@
           修复本地图片
         </el-button> -->
         <div style="flex:1" />
-        <el-select v-model="sortBy" size="small" style="width:140px" title="排序方式">
+        <el-select v-model="sortBy" size="small" style="width:150px" title="排序方式">
+          <el-option label="作品数量（多→少）" value="works_desc" />
+          <el-option label="作品数量（少→多）" value="works_asc" />
           <el-option label="按名称" value="name" />
-          <el-option label="作品数多→少" value="works_desc" />
-          <el-option label="作品数少→多" value="works_asc" />
+          <el-option label="年龄（大→小）" value="age_desc" />
+          <el-option label="年龄（小→大）" value="age_asc" />
         </el-select>
         <el-radio-group v-model="viewMode" size="small">
           <el-radio-button value="grid">网格</el-radio-button>
@@ -261,8 +263,8 @@ const dbStore = useDatabaseStore()
 
 const keyword = ref('')
 const viewMode = ref<'grid' | 'list'>('grid')
-/** 排序方式：name=名称；works_desc/works_asc=按作品数 */
-const sortBy = ref<'name' | 'works_desc' | 'works_asc'>('name')
+/** 排序方式：name=名称；works_desc/works_asc=按作品数；age_desc/age_asc=按年龄 */
+const sortBy = ref<'name' | 'works_desc' | 'works_asc' | 'age_desc' | 'age_asc'>('works_desc')
 const list = ref<ActorRow[]>([])
 const total = ref(0)
 const loading = ref(false)

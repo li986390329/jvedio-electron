@@ -14,7 +14,7 @@ import type { ActorRepo } from '../db/repositories/actor.repo'
 import { ActorRepo as _ActorRepoCls } from '../db/repositories/actor.repo'
 import type { TagstampRepo } from '../db/repositories/tagstamp.repo'
 import { TagstampRepo as _TagstampRepoCls } from '../db/repositories/tagstamp.repo'
-import { VALID_VIDEO_SQL } from '../db/video-scope'
+import { VALID_VIDEO_SQL, HAS_VID_SQL, INCOMPLETE_INFO_SQL } from '../db/video-scope'
 
 // ========== 扩展名全量（来源 ScanTask.cs:24-25 DEFAULT_VIDEO_EXT/PICTURE_EXT）==========
 
@@ -183,7 +183,9 @@ export class ScanService {
   }
 
   // ========== 4. 去重 + 入库（ScanTask.cs:250-378 HandleImport）==========
-  handleImport(items: (ParsedFile | null)[], dbId: number): ImportResult {
+  // 改为 async：逐批（BATCH）放进一个事务里写库，批次之间用 setImmediate 让出事件循环，
+  // 避免上万条影片一次性同步写库 + 无 await 导致主线程长时间阻塞、程序「未响应」。
+  async handleImport(items: (ParsedFile | null)[], dbId: number): Promise<ImportResult> {
     const validItems = items.filter((x): x is ParsedFile => x !== null)
     const result: ImportResult = {
       newAdded: 0, updated: 0, skipped: 0, notImported: [],
@@ -230,12 +232,17 @@ export class ScanService {
 
     const now = new Date().toISOString().slice(0, 19).replace('T', ' ')
 
-    for (const it of workItems) {
-      if (seenInBatch.has(it.filePath)) {
-        result.skipped++
-        continue
-      }
-      seenInBatch.add(it.filePath)
+    // 分批写入：每批 1000 条放进一个事务，批间让出事件循环
+    const BATCH = 1000
+    for (let start = 0; start < workItems.length; start += BATCH) {
+      const slice = workItems.slice(start, start + BATCH)
+      const tx = db.transaction(() => {
+        for (const it of slice) {
+          if (seenInBatch.has(it.filePath)) {
+            result.skipped++
+            continue
+          }
+          seenInBatch.add(it.filePath)
 
       // ========== 有 VID：走 VID 去重 ==========
       if (it.vid) {
@@ -348,16 +355,27 @@ export class ScanService {
       if (samePathSize) { result.skipped++; continue }
       const newId = this.insertOne(metadataRepo, it, dbId, now)
       this.postInsert(db, actorRepo, tagRepo, newId, it)
-      result.newAdded++
-      result.newDataIds.push(newId)
+          result.newAdded++
+          result.newDataIds.push(newId)
+        }
+      })
+      tx()
+      // 批间让出事件循环，避免上万条影片同步写库时主线程卡死
+      if (start + BATCH < workItems.length) {
+        await new Promise<void>(r => setImmediate(r))
+      }
     }
 
     return result
   }
 
   /**
-   * 筛选出「信息未同步」的 DataID
-   * 判定口径沿用 C# Video.ToDownload()：Title / WebUrl / ImageUrls 任一为空
+   * 筛选出「信息未同步 / 信息残缺」的 DataID
+   *
+   * 口径统一使用 INCOMPLETE_INFO_SQL：
+   * 有番号（VID 非空）且 —— 标题为空、标题仍是番号、没有发行日期、缺 WebUrl 或缺预览图地址。
+   * （旧口径只判 Title/WebUrl/ImageUrls 是否为空，会漏掉「标题被填成番号」和「没有日期」的影片）
+   *
    * @param dataIds 限定范围；不传则扫全库（仍受 dbId 约束）
    */
   filterUnsyncedDataIds(dbId: number, dataIds?: number[]): number[] {
@@ -367,8 +385,9 @@ export class ScanService {
       // 【有效影片口径】只在「有本地路径」的有效影片里挑待同步项：
       // 合并多个数据库后会有大量无路径的脏数据，扫描新增不应再去刮削它们
       VALID_VIDEO_SQL('m'),
-      "v.VID IS NOT NULL AND v.VID<>''",
-      "(m.Title IS NULL OR m.Title='' OR v.WebUrl IS NULL OR v.WebUrl='' OR v.ImageUrls IS NULL OR v.ImageUrls='')",
+      // 没有识别出番号的影片不刮削：没有 VID 无法定位数据源，必然失败
+      HAS_VID_SQL('v'),
+      INCOMPLETE_INFO_SQL('m', 'v'),
       // 【新增】已标记为「不需要同步」的影片（片名在各数据源查不到）不再纳入扫描新增
       '(m.HideSync IS NULL OR m.HideSync=0)',
     ]
@@ -383,6 +402,43 @@ export class ScanService {
       return (db.prepare(sql).all({ dbId }) as { DataID: number }[]).map(r => Number(r.DataID))
     } catch {
       return []
+    }
+  }
+
+  /**
+   * 把「已放弃同步」但信息仍然残缺的影片重新放回刮削队列
+   *
+   * 背景：番号连续 3 次未找到会被标记 HideSync=1 以杜绝无谓请求，
+   *       但刮削站点有临时性抽风 / 番号后来才被收录的情况，
+   *       用户显式要求重试时应当给它们一次机会。
+   *
+   * 只解封「信息确实还残缺」的影片：已经补全的一律不动，避免重新拉一遍已有内容。
+   * @returns 被解封的 DataID 数量
+   */
+  resetAbandonedSync(dbId: number, dataIds?: number[]): number {
+    const db = DBConnection.getDatasDB()
+    const where = [
+      'm.DBId=@dbId',
+      VALID_VIDEO_SQL('m'),
+      HAS_VID_SQL('v'),
+      INCOMPLETE_INFO_SQL('m', 'v'),
+      'm.HideSync=1',
+    ]
+    if (Array.isArray(dataIds) && dataIds.length) {
+      where.push(`m.DataID IN (${dataIds.map(n => Number(n)).filter(n => n > 0).join(',')})`)
+    }
+    const sql = `SELECT m.DataID FROM metadata m
+      INNER JOIN metadata_video v ON v.DataID=m.DataID
+      WHERE ${where.join(' AND ')}`
+    try {
+      const ids = (db.prepare(sql).all({ dbId }) as { DataID: number }[]).map(r => Number(r.DataID))
+      if (!ids.length) return 0
+      const upd = db.prepare('UPDATE metadata SET HideSync=0, SyncFailCount=0 WHERE DataID=?')
+      const tx = db.transaction((list: number[]) => { for (const id of list) upd.run(id) })
+      tx(ids)
+      return ids.length
+    } catch {
+      return 0
     }
   }
 
@@ -521,7 +577,7 @@ export class ScanService {
     }
 
     onP('import', 60, '去重入库...')
-    const r = this.handleImport(parsed, c.dbId)
+    const r = await this.handleImport(parsed, c.dbId)
     onP('import', 70, `新增${r.newAdded} 更新${r.updated} 跳过${r.skipped}`)
 
     if (scanNfo) {

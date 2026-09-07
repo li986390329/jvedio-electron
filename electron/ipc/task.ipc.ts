@@ -151,6 +151,24 @@ export function registerTaskIpc(ipcMain: IpcMain, _getMainWindow: () => BrowserW
     }
   })
 
+  /** 按 id 批量删除任务（从下载/截图/扫描/刮削四类管理器中移除），用于「单独/批量删除失败任务」 */
+  ipcMain.handle('task:remove', async (_e, taskIds: string[]) => {
+    try {
+      const ids = (Array.isArray(taskIds) ? taskIds : []).map(String).filter(Boolean)
+      if (!ids.length) return { ok: false, error: 'taskIds required' }
+      let removed = 0
+      for (const id of ids) {
+        if (downloadManager.removeTask(id)) removed++
+        else if (screenshotManager.removeTask(id)) removed++
+        else if (scanManager.removeTask(id)) removed++
+        else if (scrapeManager.removeTask(id)) removed++
+      }
+      return { ok: true, removed }
+    } catch (e: any) {
+      return { ok: false, error: e?.message || String(e) }
+    }
+  })
+
   /** 继续任务：从历史中按 payload 重建并重新入队（断点续传 / 重新执行） */
   ipcMain.handle('task:resume', async (_e, kind: string, taskId: string) => {
     try {

@@ -3,6 +3,7 @@ import type { BrowserWindow, IpcMain } from 'electron'
 import { crawlerService, type WebType, type BatchProgress } from '../services/crawler-service'
 import { DBConnection } from '../db/connection'
 import { logService } from '../services/log-service'
+import { HAS_VID_SQL, INCOMPLETE_INFO_SQL } from '../db/video-scope'
 
 export function registerCrawlerIpc(ipcMain: IpcMain, getMainWindow: () => BrowserWindow | null): void {
   ipcMain.handle('crawler:fetch', async (_e, params: { vid: string; webType?: WebType; header?: any }) => {
@@ -50,10 +51,10 @@ export function registerCrawlerIpc(ipcMain: IpcMain, getMainWindow: () => Browse
           const where = [
             'm.DBId=@dbId',
             'm.DataType=0',
-            "v.VID IS NOT NULL AND v.VID<>''",
+            HAS_VID_SQL('v'),
           ]
           if (params?.onlyMissing !== false) {
-            where.push(`(m.Title IS NULL OR m.Title='' OR v.WebUrl IS NULL OR v.WebUrl='' OR v.ImageUrls IS NULL OR v.ImageUrls='')`)
+            where.push(INCOMPLETE_INFO_SQL('m', 'v'))
           }
           const lim = params?.limit && params.limit > 0 ? `LIMIT ${Math.floor(params.limit)}` : ''
           const rows = db.prepare(`SELECT v.VID FROM metadata m

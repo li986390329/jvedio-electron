@@ -279,6 +279,51 @@ export const useTaskStore = defineStore('task', () => {
     hiddenKeys.value.clear();
   }
 
+  /** 批量删除任务（按 id）。后端从各管理器移除；客户端生成的「演员同步」任务直接本地删除 */
+  async function removeTasks(ids: string[]): Promise<number> {
+    if (!ids.length) return 0
+    if (hasApi && api?.task?.remove) {
+      try {
+        const r: any = await api.task.remove(ids)
+        void refresh()
+        return Number(r?.data?.removed) || 0
+      } catch (e: any) {
+        lastError.value = e?.message || String(e)
+      }
+    }
+    // 兜底：无后端时本地隐藏（含演员同步任务直接移除）
+    for (const id of ids) {
+      const idx = tasks.value.findIndex(t => t.id === id)
+      if (idx >= 0) {
+        if (tasks.value[idx].kind === 'actor') tasks.value.splice(idx, 1)
+        else hiddenKeys.value.add(tasks.value[idx].key)
+      }
+    }
+    return ids.length
+  }
+
+  /** 批量恢复（重新入队）失败任务：按任务类型走对应的重启/续传/重新刮削通道 */
+  async function recoverTasks(items: TaskItem[]): Promise<number> {
+    if (!hasApi) return 0
+    let ok = 0
+    for (const it of items) {
+      try {
+        let r: any
+        if (it.kind === 'scrape') {
+          if (!it.dataId) continue
+          r = await api.scrape?.start?.({ dataId: it.dataId, vid: it.vid })
+        } else if (it.kind === 'download') {
+          r = await api.task?.restart?.(it.id)
+        } else {
+          r = await api.task?.resume?.(it.kind, it.id)
+        }
+        if (r?.ok) { hiddenKeys.value.delete(it.key); ok++ }
+      } catch { /* 单条失败继续 */ }
+    }
+    void refresh()
+    return ok
+  }
+
   async function logsOf(taskId: string): Promise<string[]> {
     if (!hasApi || !api?.task?.logs) return [];
     try {
@@ -378,5 +423,6 @@ export const useTaskStore = defineStore('task', () => {
     // actions
     refresh, refreshStats, start, cancel, cancelAll, retry, resume,
     clearFinished, remove, restoreHidden, logsOf, loadTasks,
+    removeTasks, recoverTasks,
   };
 });

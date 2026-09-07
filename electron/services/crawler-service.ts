@@ -14,9 +14,9 @@ import {
  * 演员档案源名（与影片插件 WebType 是两套命名空间）。
  * 移植自 amane crawlers/actor：档案站与影片站不是同一批，字段模型也不同。
  */
-export type ActorSourceName = 'minnano' | 'javdb' | 'wikidata' | 'gfriends' | 'theporndb'
+export type ActorSourceName = 'minnano' | 'wikidata' | 'gfriends' | 'theporndb'
 export type ActorSite = WebType | ActorSourceName | 'auto'
-export const ACTOR_SOURCE_NAMES: ActorSourceName[] = ['minnano', 'javdb', 'wikidata', 'gfriends', 'theporndb']
+export const ACTOR_SOURCE_NAMES: ActorSourceName[] = ['minnano', 'wikidata', 'gfriends', 'theporndb']
 
 /** 聚合结果 → Electron 的 ActorCrawlResult（供 actor.ipc 消费） */
 function aggregatedToCrawlResult(name: string, agg: AggregatedActor, hits: string[]): ActorCrawlResult {
@@ -383,9 +383,9 @@ export class CrawlerService {
       return this.fetchActorAggregated(name, hdr, { ...opts, sites: [site] })
     }
     // 显式指定影片站点 → 旧路径（尊重用户选择）
-    if (site !== 'auto') {
-      return this.fetchActorFromPlugins([site as WebType], name, hdr)
-    }
+    // if (site !== 'auto') {
+    //   return this.fetchActorFromPlugins([site as WebType], name, hdr)
+    // }
 
     // auto：多源聚合优先，失败回退插件
     const agg = await this.fetchActorAggregated(name, hdr, opts)

@@ -6,6 +6,7 @@ import type { ScrapeSnapshot } from '../services/task/scrape-manager'
 import type { WebType } from '../services/crawler-service'
 import { DBConnection } from '../db/connection'
 import { logService } from '../services/log-service'
+import { HAS_VID_SQL, INCOMPLETE_INFO_SQL } from '../db/video-scope'
 
 // 前端可能传站点显示名（如 'JavBus'），归一化为 webType
 const SITE_ALIAS: Record<string, WebType> = {
@@ -165,19 +166,20 @@ function resolveDataIdByVid(vid: string, dbId: number): number {
 
 /**
  * 挑选待刮削的 DataID
- * onlyMissing=true 时只挑信息不全的（C# Video.ToDownload()：Title/WebUrl/ImageUrls 任一为空）
+ * onlyMissing=true 时只挑「信息残缺」的，口径统一走 INCOMPLETE_INFO_SQL：
+ * 标题为空 / 标题仍是番号 / 没有发行日期 / 缺 WebUrl / 缺预览图地址
  */
 function pickDataIds(dbId: number, onlyMissing: boolean, limit?: number): number[] {
   const db = DBConnection.getDatasDB()
   const where = [
     'm.DBId=@dbId',
     "m.DataType=0",
-    "v.VID IS NOT NULL AND v.VID<>''",
+    HAS_VID_SQL('v'),
     // 【新增】已标记为「不需要同步」的影片不再纳入批量刮削
     '(m.HideSync IS NULL OR m.HideSync=0)',
   ]
   if (onlyMissing) {
-    where.push(`(m.Title IS NULL OR m.Title='' OR v.WebUrl IS NULL OR v.WebUrl='' OR v.ImageUrls IS NULL OR v.ImageUrls='')`)
+    where.push(INCOMPLETE_INFO_SQL('m', 'v'))
   }
   const lim = limit && limit > 0 ? `LIMIT ${Math.floor(limit)}` : ''
   const sql = `SELECT m.DataID FROM metadata m

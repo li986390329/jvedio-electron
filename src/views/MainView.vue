@@ -70,10 +70,12 @@
             v-model:asc="videoStore.filters.asc"
             v-model:keyword="videoStore.filters.keyword"
             v-model:searchField="videoStore.filters.searchField"
+            v-show="currentTab?.type !== 'GeoActor'"
             :is-edit="isEdit"
             :watched-filter="videoStore.filters.watched"
             :fav-filter="videoStore.filters.fav"
             :rating-filter="videoStore.filters.rating"
+            :scraped-filter="videoStore.filters.scraped || 'all'"
             :actor-list="actorList"
             :actor-id="videoStore.filters.actorId"
             :selected-count="selection.count"
@@ -417,6 +419,7 @@ function onFilterChange(key: string, value: string | null): void {
     case 'watched': videoStore.filters.watched = value as any; break;
     case 'fav':     videoStore.filters.fav = value as any;     break;
     case 'rating':  videoStore.filters.rating = value;         break;
+    case 'scraped': videoStore.filters.scraped = (value as any) || 'all'; break;
   }
   videoStore.filters.page = 1;
   void videoStore.loadList();
@@ -431,6 +434,7 @@ function onFilterCmd(cmd: string): void {
     videoStore.filters.watched = null;
     videoStore.filters.fav = null;
     videoStore.filters.rating = null;
+    videoStore.filters.scraped = 'all';
     videoStore.filters.actorId = null;
     videoStore.filters.keyword = '';
     void videoStore.loadList();
@@ -586,7 +590,7 @@ function onScanNew(): void {
  * scan:new 只查库内未同步影片并立即投进刮削队列（自动同步），真实同步进度见任务面板。
  */
 async function onScanNewStart(cfg: {
-  site: string; overrideInfo: boolean; downloadPreview: boolean; limit: number;
+  site: string; overrideInfo: boolean; downloadPreview: boolean; retryAbandoned: boolean; limit: number;
 }): Promise<void> {
   const dbId = appStore.currentDbId || dbStore.currentDbId;
   if (!dbId) { ElMessage.warning('请先选择一个数据库'); return; }
@@ -621,6 +625,7 @@ async function onScanNewStart(cfg: {
       site: cfg.site,
       overrideInfo: cfg.overrideInfo,
       downloadPreview: cfg.downloadPreview,
+      retryAbandoned: cfg.retryAbandoned,
       limit: cfg.limit,
     });
     if (!resp?.ok) {

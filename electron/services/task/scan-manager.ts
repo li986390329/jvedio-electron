@@ -88,13 +88,16 @@ export class ScanTask extends AbstractTask {
       dataType === 1 ? scanService.PICTURE_EXT : scanService.VIDEO_EXT,
       (file) => {
         this.checkStatus()
-        this.emitProgress({
-          phase: 'scan',
-          progress: Math.floor((this.result.totalFound % 100) / 100 * 30),
-          message: `扫描中... 已发现 ${this.result.totalFound + 1} 个文件`,
-          currentFile: file
-        })
         this.result.totalFound++
+        // 进度回调节流：每 200 个文件才推送一次，避免上万文件时同步 IPC 洪水阻塞主线程
+        if (this.result.totalFound % 200 === 0) {
+          this.emitProgress({
+            phase: 'scan',
+            progress: 5,
+            message: `扫描中... 已发现 ${this.result.totalFound} 个文件`,
+            currentFile: file
+          })
+        }
       }
     )
     this.result.totalFound = files.length
@@ -127,12 +130,14 @@ export class ScanTask extends AbstractTask {
           currentFile: files[i]
         })
       }
+      // 每 100 个文件让出事件循环，避免主线程被哈希/解析长时间占用导致程序「未响应」
+      if (i % 100 === 0) await new Promise<void>(r => setImmediate(r))
     }
     this.emitProgress({ phase: 'parse', progress: 60, message: `解析完成，${parsedItems.length} 个有效文件` })
 
     // 阶段3: 去重 + 入库 (60-70)
     this.emitProgress({ phase: 'import', progress: 60, message: '去重并入库...' })
-    const importResult = scanService.handleImport(parsedItems, this.params.dbId)
+    const importResult = await scanService.handleImport(parsedItems, this.params.dbId)
     this.result.newAdded = importResult.newAdded
     this.result.updated = importResult.updated
     this.result.skipped = importResult.skipped
@@ -387,6 +392,21 @@ export class ScanManager {
     this.historyTasks = this.historyTasks.filter(t =>
       t.status === TaskStatus.Pending || t.status === TaskStatus.Running)
     return before - this.historyTasks.length
+  }
+
+  /** 按 id 删除任务（「单独/批量删除失败任务」用），返回是否删除成功 */
+  removeTask(id: string): boolean {
+    let removed = false
+    if (this.currentTask && this.currentTask.id === id) {
+      if (this.currentTask.running) this.currentTask.cancel()
+      this.currentTask = null
+      removed = true
+    }
+    const before = this.historyTasks.length
+    this.historyTasks = this.historyTasks.filter(t => t.id !== id)
+    if (this.historyTasks.length !== before) removed = true
+    if (removed) triggerTaskPersist()
+    return removed
   }
 
   /** 任务日志（任务面板「查看日志」用） */

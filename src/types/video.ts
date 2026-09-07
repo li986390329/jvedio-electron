@@ -85,6 +85,12 @@ export interface VideoListQuery {
   // 【P0 修复】为 true 时仅返回「有本地路径」的影片，过滤掉迁移产生/扫描未关联的脏数据
   // （无本地路径的记录看似存在却无法播放，不应在片库展示）
   hideNoPath?: boolean
+  // 刮削信息筛选：'scraped'=有刮削信息 / 'unscraped'=无刮削信息（信息残缺，需重新入队）/ 不填=全部
+  scraped?: 'all' | 'scraped' | 'unscraped'
+  // 收藏筛选：favNot=true 表示"未收藏"（FavoriteCount 为空或 0）
+  favNot?: boolean
+  // 观看筛选：watched=已看 / unwatched=未看（按 ViewDate 是否非空判断）
+  watched?: 'watched' | 'unwatched' | null
 }
 
 export interface VideoListResult {

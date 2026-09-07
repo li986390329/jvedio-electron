@@ -65,7 +65,7 @@ export function registerVideoIpc(ipcMain: IpcMain): void {
         page: params.page ?? 1,
         pageSize: params.pageSize ?? 20,
         keyword: params.keyword,
-        sortField: params.sortField ?? 'DataID',
+        sortField: params.sortField ?? 'v.VID',
         sortOrder: params.sortOrder ?? 'DESC',
         actorId: params.actorId,
         labelName: params.labelName,
@@ -83,6 +83,11 @@ export function registerVideoIpc(ipcMain: IpcMain): void {
         actorName: params.actorName,
         // 默认隐藏无本地路径记录（迁移脏数据），显式 hideNoPath=false 才展示全部
         hideNoPath: params.hideNoPath !== false,
+        // 刮削信息筛选：scraped=有刮削信息 / unscraped=无刮削信息（残缺）
+        scraped: params.scraped,
+        // 收藏/观看筛选
+        favNot: params.favNot,
+        watched: params.watched,
       }
       const result = metadataRepo.list(q)
 

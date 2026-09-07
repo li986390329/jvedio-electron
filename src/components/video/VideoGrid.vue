@@ -96,7 +96,7 @@
               <el-icon v-else color="var(--window-muted-fg)"><VideoCamera /></el-icon>
             </span>
             <span class="col-code vid-cell">{{ it.Code }}</span>
-            <span class="col-title text-ellipsis" :title="it.Title">{{ it.Title || it.Title2 }}</span>
+            <span class="col-title text-ellipsis" :title="titleOf(it)">{{ titleOf(it) }}</span>
             <span class="col-star text-ellipsis">{{ it.ActorList.join(', ') }}</span>
             <span class="col-rate">
               <el-rate v-model="it.Rating" disabled size="small" :max="5" />
@@ -126,7 +126,7 @@
               <div class="tl-meta">
                 <div class="tl-title">
                   <span class="vid-cell" style="margin-right:8px">{{ it.Code }}</span>
-                  <span class="text-ellipsis">{{ it.Title || it.Title2 }}</span>
+                  <span class="text-ellipsis">{{ titleOf(it) }}</span>
                 </div>
                 <div class="tl-sub">{{ it.ActorList.join(', ') }} · {{ it.GenreList.join('/') }}</div>
               </div>
@@ -198,6 +198,16 @@ function isUnsynced(it: VideoItemDetail): boolean {
   const webUrl = String(raw.WebUrl ?? '').trim();
   const imageUrls = String(raw.ImageUrls ?? '').trim();
   return !title || !webUrl || !imageUrls;
+}
+
+/** 列表/时间线视图的标题：无标题时回退到原文件名（Path 的 basename），与 VideoCard 一致 */
+function titleOf(it: VideoItemDetail): string {
+  const t = it.Title || it.Title2 || it.Code
+  if (t) return t
+  const p = (it as any).Path || ''
+  if (!p) return '未命名视频'
+  const base = p.split(/[\\/]/).pop() || ''
+  return base.replace(/\.[^.]+$/, '') || '未命名视频'
 }
 
 const unsyncedIds = computed(() => props.list.filter(isUnsynced).map(it => it.Id));

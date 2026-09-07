@@ -18,3 +18,39 @@ export const HAS_PATH_SQL = (alias = 'm'): string => {
 
 /** 完整「有效视频」作用域：DataType=0（影片）且存在本地路径 */
 export const VALID_VIDEO_SQL = (alias = 'm'): string => `${col(alias, 'DataType')}=0 AND ${HAS_PATH_SQL(alias)}`
+
+/** metadata_video 别名下「已识别出番号（VID 非空）」 */
+export const HAS_VID_SQL = (alias = 'v'): string => {
+  const v = col(alias, 'VID')
+  return `(${v} IS NOT NULL AND ${v} <> '')`
+}
+
+/**
+ * 「信息残缺」判定 —— 需要（重新）进入刮削队列的影片
+ *
+ * 旧口径只判 Title / WebUrl / ImageUrls 是否为空，会漏掉两类常见残缺：
+ *  1. 标题仍是番号：Title 被填成了番号本身（或被前端回退显示成番号），等于没有真实标题；
+ *  2. 没有发行日期：ReleaseDate 为空或仍是 1900 年占位值。
+ * 这两类影片有番号却没内容，若不纳入筛选就会永远留在库里不再被补全。
+ *
+ * 说明：比较标题与番号时先归一化（去掉 - _ 空格 + 转大写），
+ *       避免 `ABC-123` 与 `abc123` 这类格式差异导致漏判。
+ *
+ * @param mAlias metadata 表别名
+ * @param vAlias metadata_video 表别名
+ */
+export const INCOMPLETE_INFO_SQL = (mAlias = 'm', vAlias = 'v'): string => {
+  const norm = (c: string): string => `UPPER(REPLACE(REPLACE(REPLACE(${c},'-',''),'_',''),' ',''))`
+  const title = col(mAlias, 'Title')
+  const vid = col(vAlias, 'VID')
+  const date = col(mAlias, 'ReleaseDate')
+  const webUrl = col(vAlias, 'WebUrl')
+  const imageUrls = col(vAlias, 'ImageUrls')
+  return `(
+    ${title} IS NULL OR ${title} = ''
+    OR (${vid} IS NOT NULL AND ${vid} <> '' AND ${norm(title)} = ${norm(vid)})
+    OR ${date} IS NULL OR ${date} = '' OR ${date} LIKE '1900%'
+    OR ${webUrl} IS NULL OR ${webUrl} = ''
+    OR ${imageUrls} IS NULL OR ${imageUrls} = ''
+  )`
+}

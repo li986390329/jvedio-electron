@@ -59,7 +59,7 @@ export const useVideoStore = defineStore('video', () => {
   const filters = reactive<VideoFilterState>({
     keyword: '',
     searchField: 'code',
-    sort: 'release',
+    sort: 'default',
     asc: false,
     watched: null,
     fav: null,
@@ -68,6 +68,7 @@ export const useVideoStore = defineStore('video', () => {
     favoriteOnly: false,
     classify: null,
     classifyValue: null,
+    scraped: 'all',
     page: 1,
     pageSize: 48,
   });
@@ -135,18 +136,20 @@ export const useVideoStore = defineStore('video', () => {
     syncFromFilters();
 
     const [field, order] = (() => {
-      // SortDict 映射（SortFieldKey → metadata/video 表字段）
+      // SortDict 映射（SortFieldKey → metadata(m)/metadata_video(v) 表字段，必须带表别名）
+      // 关键：两表都有 DataID 列，未限定的 DataID 会触发 "ambiguous column name" 使查询整条失败、列表为空。
+      // 默认排序 = v.VID（番号排序），满足「默认应该是 VID 排序」的诉求。
       const m: Record<string, string> = {
-        default: 'DataID', release: 'ReleaseDate', id: 'DataID',
-        rating: 'Rating', hits: 'ViewCount', duration: 'Duration',
-        filesize: 'Size', actorCount: 'DataID', title: 'Title', random: 'RANDOM()',
+        default: 'v.VID', release: 'm.ReleaseDate', id: 'm.DataID',
+        rating: 'm.Rating', hits: 'm.ViewCount', duration: 'm.Duration',
+        filesize: 'm.Size', actorCount: 'm.DataID', title: 'm.Title', random: 'RANDOM()',
         // 兼容老枚举值
-        VID: 'VID', Grade: 'Grade', Size: 'Size',
-        LastScanDate: 'LastScanDate', FirstScanDate: 'FirstScanDate',
-        Title: 'Title', ViewCount: 'ViewCount', ReleaseDate: 'ReleaseDate',
-        Duration: 'Duration',
+        VID: 'v.VID', Grade: 'm.Grade', Size: 'm.Size',
+        LastScanDate: 'm.LastScanDate', FirstScanDate: 'm.FirstScanDate',
+        Title: 'm.Title', ViewCount: 'm.ViewCount', ReleaseDate: 'm.ReleaseDate',
+        Duration: 'm.Duration',
       };
-      return [m[sortField.value] || 'DataID', sortDescending.value ? ('DESC' as const) : ('ASC' as const)];
+      return [m[sortField.value] || 'v.VID', sortDescending.value ? ('DESC' as const) : ('ASC' as const)];
     })();
 
     // 【修复】直接把「逻辑字段名」（code/title/...）传给后端，
@@ -171,6 +174,8 @@ export const useVideoStore = defineStore('video', () => {
       sortField: field,
       sortOrder: order,
       favoriteOnly: filters.favoriteOnly || filters.fav === 'only' || undefined,
+      favNot: filters.fav === 'not' || undefined,
+      watched: (filters.watched === 'watched' || filters.watched === 'unwatched') ? filters.watched : undefined,
       actorId: filters.actorId || undefined,
       classify: filters.classify || undefined,
       classifyValue: filters.classifyValue || undefined,
@@ -181,6 +186,8 @@ export const useVideoStore = defineStore('video', () => {
       filterValue: (!isActorSearch && kw) ? kw : undefined,
       // 片库默认隐藏无本地路径的脏数据（迁移导入/扫描未关联的影片）
       hideNoPath: true,
+      // 刮削信息筛选：'scraped'=有刮削信息 / 'unscraped'=无刮削信息（残缺）
+      scraped: filters.scraped === 'all' || !filters.scraped ? undefined : filters.scraped,
     };
   }
 

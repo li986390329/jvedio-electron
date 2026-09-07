@@ -274,7 +274,7 @@ function createWindow(): void {
 
       navigateDetailWindow(detailWin, targetRoute);
       if (VITE_DEV_SERVER_URL) {
-        detailWin.webContents.openDevTools({ mode: 'detach' });
+        // detailWin.webContents.openDevTools({ mode: 'detach' });
       }
       return { ok: true, id: detailWin.id };
     } catch (err: any) {
@@ -354,7 +354,7 @@ function createWindow(): void {
   });
 
   if (VITE_DEV_SERVER_URL) {
-    win.webContents.openDevTools({ mode: 'detach' });
+    // win.webContents.openDevTools({ mode: 'detach' });
   }
 
   if (VITE_DEV_SERVER_URL) {

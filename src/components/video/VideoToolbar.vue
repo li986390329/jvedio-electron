@@ -102,6 +102,15 @@
           </div>
 
           <div class="fp-row">
+            <span class="fp-lbl">刮削</span>
+            <el-radio-group v-model="scrapedVal" size="small" @change="emitFilter('scraped', $event)">
+              <el-radio-button value="all">全部</el-radio-button>
+              <el-radio-button value="scraped">有刮削</el-radio-button>
+              <el-radio-button value="unscraped">无刮削</el-radio-button>
+            </el-radio-group>
+          </div>
+
+          <div class="fp-row">
             <span class="fp-lbl">演员</span>
             <el-select
               v-model="localActorId"
@@ -210,6 +219,8 @@ const props = withDefaults(defineProps<{
   actorList?: Array<{ id: number; name: string; count?: number }>;
   actorId?: number | null;
   sortFields?: SortField[];
+  /** 刮削信息筛选：'all' 全部 / 'scraped' 有刮削信息 / 'unscraped' 无刮削信息 */
+  scrapedFilter?: 'all' | 'scraped' | 'unscraped';
   /* ---- 批量选择（SelectionStore 透传，供按钮禁用/徽标）---- */
   selectedCount?: number;
   /** 当前页「信息未同步」条数 */
@@ -229,6 +240,7 @@ const props = withDefaults(defineProps<{
   favFilter: null,
   ratingFilter: null,
   actorId: null,
+  scrapedFilter: 'all',
   selectedCount: 0,
   unsyncedCount: 0,
   keyword: '',
@@ -291,6 +303,7 @@ const localField    = ref(props.searchField);
 const watchedVal = ref(props.watchedFilter ?? 'all');
 const favVal     = ref(props.favFilter ?? 'all');
 const ratingVal  = ref(props.ratingFilter ?? 'all');
+const scrapedVal = ref(props.scrapedFilter ?? 'all');
 
 watch(() => props.viewMode,   v => localViewMode.value = v);
 watch(() => props.sort,       v => localSort.value = v);
@@ -301,6 +314,7 @@ watch(() => props.searchField,v => localField.value = v);
 watch(() => props.watchedFilter, v => watchedVal.value = v ?? 'all');
 watch(() => props.favFilter,     v => favVal.value = v ?? 'all');
 watch(() => props.ratingFilter,  v => ratingVal.value = v ?? 'all');
+watch(() => props.scrapedFilter, v => scrapedVal.value = v ?? 'all');
 
 /* ---------- 视图 / 排序 ---------- */
 function onViewModeChange(v: any): void {
@@ -330,6 +344,7 @@ const activeFilterCount = computed(() => {
   if (watchedVal.value && watchedVal.value !== 'all') n++;
   if (favVal.value && favVal.value !== 'all') n++;
   if (ratingVal.value && ratingVal.value !== 'all') n++;
+  if (scrapedVal.value && scrapedVal.value !== 'all') n++;
   if (localActorId.value != null) n++;
   return n;
 });
@@ -342,6 +357,7 @@ function clearFilters(): void {
   watchedVal.value = 'all';
   favVal.value = 'all';
   ratingVal.value = 'all';
+  scrapedVal.value = 'all';
   localActorId.value = null;
   emit('filter-cmd', 'clear');
 }

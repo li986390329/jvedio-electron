@@ -1,7 +1,7 @@
 // metadata.repo：主查询仓储（对应 VideoMapper + MetaDataMapper），负责视频列表/详情/增删改
 // 来源：Mapper/Common/VideoMapper.cs + Mapper/Common/MetaDataMapper.cs
 import type Database from 'better-sqlite3'
-import { HAS_PATH_SQL } from '../video-scope'
+import { HAS_PATH_SQL, INCOMPLETE_INFO_SQL } from '../video-scope'
 import type { Video, MetaData, MetadataVideo, VideoListQuery, VideoListResult } from '../../../src/types/video'
 
 // 列清单（避免 SELECT *）
@@ -105,7 +105,8 @@ export class MetadataRepo {
       }
     }
     if (q.actorName && q.actorName.trim()) {
-      where.push(`EXISTS (SELECT 1 FROM metadata_to_actor a2m2 INNER JOIN actor_info ai2 ON ai2.ActorID=a2m2.ActorID WHERE a2m2.DataID=m.DataID AND ai2.ActorName LIKE @an)`)
+      // 【修复】主页按演员名搜索：双端 LOWER，大小写不敏感
+      where.push(`EXISTS (SELECT 1 FROM metadata_to_actor a2m2 INNER JOIN actor_info ai2 ON ai2.ActorID=a2m2.ActorID WHERE a2m2.DataID=m.DataID AND LOWER(ai2.ActorName) LIKE LOWER(@an))`)
       args.an = `%${q.actorName.trim()}%`
     }
     if (q.tagId) {
@@ -115,9 +116,22 @@ export class MetadataRepo {
     if (q.favoriteOnly) {
       where.push('m.FavoriteCount>0')
     }
+    if (q.favNot) {
+      where.push('(m.FavoriteCount IS NULL OR m.FavoriteCount = 0)')
+    }
+    if (q.watched === 'watched') {
+      where.push("(m.ViewDate IS NOT NULL AND m.ViewDate <> '')")
+    } else if (q.watched === 'unwatched') {
+      where.push("(m.ViewDate IS NULL OR m.ViewDate = '')")
+    }
     // 【P0 修复】隐藏无本地路径的脏数据（迁移导入或扫描未关联的影片）
     if (q.hideNoPath) {
       where.push(HAS_PATH_SQL('m'))
+    }
+    // 刮削信息筛选：scraped=有刮削信息 / unscraped=无刮削信息（残缺，需重新入队）
+    if (q.scraped === 'scraped' || q.scraped === 'unscraped') {
+      const inc = INCOMPLETE_INFO_SQL('m', 'v')
+      where.push(q.scraped === 'unscraped' ? `(${inc})` : `NOT (${inc})`)
     }
     if (q.videoType !== undefined) {
       where.push('v.VideoType=@videoType')
@@ -129,7 +143,12 @@ export class MetadataRepo {
     if (q.gradeTo !== undefined)   { where.push('m.Grade<=@grt'); args.grt = q.gradeTo }
 
     const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : ''
-    const sortField = q.sortField && /^[A-Za-z_][\w.]*$/.test(q.sortField) ? q.sortField : 'm.DataID'
+    // 排序字段：必须带表别名（metadata=m / metadata_video=v），否则两表都有 DataID 列时会
+    // 报 "ambiguous column name: DataID"，导致整条查询失败、列表为空。
+    // RANDOM() 不含字母数字/下划线/点，单独放行。
+    const sortField =
+      q.sortField === 'RANDOM()' ? 'RANDOM()'
+      : (q.sortField && /^[A-Za-z_][\w.]*$/.test(q.sortField) ? q.sortField : 'm.DataID')
     const sortOrder = (q.sortOrder || 'DESC').toUpperCase() === 'ASC' ? 'ASC' : 'DESC'
     const limit = Math.max(1, q.pageSize || 20)
     const offset = Math.max(0, (q.page - 1) * limit)
@@ -217,7 +236,7 @@ export class MetadataRepo {
 
   // ========== 更新（分 metadata / metadata_video 字段） ==========
   update(dataId: number, fields: Record<string, any>): void {
-    const metaOnly = new Set(['DBId','Title','Size','Path','Hash','Country','ReleaseDate','ReleaseYear','ViewCount','DataType','Rating','RatingCount','FavoriteCount','Genre','Grade','ViewDate','FirstScanDate','LastScanDate','PathExist','HideSync'])
+    const metaOnly = new Set(['DBId','Title','Size','Path','Hash','Country','ReleaseDate','ReleaseYear','ViewCount','DataType','Rating','RatingCount','FavoriteCount','Genre','Grade','ViewDate','FirstScanDate','LastScanDate','PathExist','HideSync','SyncFailCount'])
     const videoOnly = new Set(['MVID','VID','VideoType','Series','Director','Studio','Publisher','Plot','Outline','Duration','SubSection','ImageUrls','WebType','WebUrl','ExtraInfo'])
     const metaFields: Record<string, any> = {}
     const videoFields: Record<string, any> = {}

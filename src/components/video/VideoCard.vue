@@ -77,7 +77,7 @@
     <!-- ====== 信息区（星级 / VID+评分 / 日期+时长 / 名称 / 自定义标签） ====== -->
     <div class="card-meta">
       <!-- 行 1：星级 -->
-      <div class="meta-row meta-rate-row">
+      <!-- <div class="meta-row meta-rate-row">
         <el-rate
           v-model="rateReadonly"
           disabled
@@ -85,7 +85,7 @@
           :max="5"
           class="mini-rate" />
         <span v-if="(video.Rating ?? 0) <= 0" class="meta-rate-empty">未评分</span>
-      </div>
+      </div> -->
 
       <!-- 行 2：VID + 数值评分 -->
       <div class="meta-row">
@@ -217,8 +217,15 @@ const rateReadonly = computed({
   set: () => { /* 只读 */ },
 });
 const hasSubtitle = computed(() => VideoUtils.hasCnSubtitle(props.video));
-/** 完整标题（无标题时依次回退 Title2 / 番号 / 占位），用于卡片展示 + hover 全文本 */
-const fullTitle = computed(() => props.video.Title || props.video.Title2 || props.video.Code || '未命名视频');
+/** 原文件名（从 Path 还原 basename，去掉扩展名）：未刮削/未命名的影片用它兜底展示 */
+const fileBase = computed(() => {
+  const p = (props.video as any).Path || ''
+  if (!p) return ''
+  const base = p.split(/[\\/]/).pop() || ''
+  return base.replace(/\.[^.]+$/, '')
+})
+/** 完整标题（无标题时依次回退 Title2 / 番号 / 原文件名 / 占位），用于卡片展示 + hover 全文本 */
+const fullTitle = computed(() => props.video.Title || props.video.Title2 || props.video.Code || fileBase.value || '未命名视频');
 
 /** 时长文案：库里 Duration 单位为「分钟」，无数据则不展示该行元素 */
 const durationText = computed(() => {
@@ -614,7 +621,8 @@ async function ctxDeleteFile(): Promise<void> {
 .card-cover-wrap {
   position: relative;
   width: 100%;
-  aspect-ratio: 3 / 4;
+  min-height: 154px;
+  /* aspect-ratio: 3 / 4; */
   background: linear-gradient(135deg, var(--el-color-info-light-9, #f4f4f5), var(--el-color-primary-light-9, #ecf5ff));
   overflow: hidden;
   cursor: zoom-in;
@@ -742,7 +750,7 @@ async function ctxDeleteFile(): Promise<void> {
 
 /* ========== 信息区（星级 / VID+评分 / 日期+时长 / 名称 / 标签） ========== */
 .card-meta {
-  padding: 10px 12px 12px;
+  padding: 12px 12px 12px;
   display: flex;
   flex-direction: column;
   gap: 7px;              /* 行间距：原先 4px 过密，这里取舒适值且不过分占高 */
@@ -756,9 +764,10 @@ async function ctxDeleteFile(): Promise<void> {
   justify-content: space-between;
   gap: 8px;
   min-width: 0;
+  margin-top: 8px;
 }
 /* 行 1：星级单独成行 */
-.meta-rate-row { min-height: 18px; }
+.meta-rate-row { min-height: 20px; justify-content: end;}
 .meta-rate-empty {
   font-size: 11.5px;
   color: var(--window-muted-fg, #909399);
