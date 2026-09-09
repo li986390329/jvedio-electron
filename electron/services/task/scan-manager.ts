@@ -245,14 +245,15 @@ export class ScanTask extends AbstractTask {
 }
 
 /** 站点显示名 → webType（与主进程 scrape.ipc 的别名表保持一致） */
-export function normalizeSite(site?: string): 'bus' | 'db' | 'library' | 'fc2' | undefined {
+export function normalizeSite(site?: string): 'bus' | 'db' | 'library' | 'fc2' | 'r18' | undefined {
   if (!site) return undefined
   const key = String(site).toLowerCase().replace(/[\s_-]/g, '')
-  const map: Record<string, 'bus' | 'db' | 'library' | 'fc2'> = {
+  const map: Record<string, 'bus' | 'db' | 'library' | 'fc2' | 'r18'> = {
     javbus: 'bus', bus: 'bus',
     javdb: 'db', db: 'db',
     javlibrary: 'library', library: 'library',
     fc2: 'fc2', fc2adult: 'fc2',
+    r18: 'r18', r18dev: 'r18', r18pg: 'r18',
   }
   return map[key]
 }

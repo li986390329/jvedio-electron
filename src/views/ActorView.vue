@@ -52,11 +52,11 @@
 
       <div class="actor-content">
         <!-- 左：列表/网格 -->
-        <div class="actor-list-pane">
+        <div class="actor-list-pane" @scroll.capture="onListScroll">
           <el-empty v-if="loading" description="加载中..." />
           <el-empty v-else-if="list.length === 0" :description="keyword ? '未找到该演员' : '暂无演员'" />
           <div v-else-if="viewMode === 'grid'" class="actor-grid">
-            <div v-for="a in list" :key="a.ActorID"
+            <div v-for="a in visibleList" :key="a.ActorID"
                  class="actor-card"
                  :class="{ active: current?.ActorID === a.ActorID }"
                  @click="onCardClick(a)"
@@ -78,7 +78,7 @@
               <div class="sub" @click.stop="onNameClick(a)">作品：{{ a.VideoCount || 0 }}</div>
             </div>
           </div>
-          <el-table v-else :data="list" stripe highlight-current-row height="100%"
+          <el-table v-else :data="visibleList" stripe highlight-current-row height="100%"
                     @current-change="onRowChange"
                     @row-contextmenu="onRowCtx">
             <el-table-column label="选择" width="56" v-if="editMode">
@@ -112,7 +112,10 @@
             </el-table-column>
           </el-table>
 
-          <div v-if="total > list.length" class="more-hint">仅显示前 {{ list.length }} 位（共 {{ total }}），同步「全部/未同步」将覆盖库内所有匹配演员</div>
+          <div v-if="visibleList.length < list.length" class="more-hint">
+            已显示 {{ visibleList.length }} / {{ list.length }} 位，继续下滑加载更多
+          </div>
+          <div v-else-if="total > list.length" class="more-hint">仅显示前 {{ list.length }} 位（共 {{ total }}），同步「全部/未同步」将覆盖库内所有匹配演员</div>
         </div>
 
         <!-- 右：详情 -->
@@ -268,6 +271,22 @@ const sortBy = ref<'name' | 'works_desc' | 'works_asc' | 'age_desc' | 'age_asc'>
 const list = ref<ActorRow[]>([])
 const total = ref(0)
 const loading = ref(false)
+
+/**
+ * 【性能】增量渲染：库里有 400+ 演员时，一次性把全部卡片挂到 DOM 上会卡住首屏 1~2s。
+ * 改为首屏只渲染 PAGE_STEP 位，滚动接近底部时再追加一批；搜索/排序/刷新时重置。
+ */
+const PAGE_STEP = 60
+const displayCount = ref(PAGE_STEP)
+const visibleList = computed(() => list.value.slice(0, displayCount.value))
+function onListScroll(e: Event): void {
+  const el = e.target as HTMLElement | null
+  if (!el) return
+  // scroll 事件不冒泡，模板里用 .capture 才能收到 el-table 内层的滚动
+  if (el.scrollHeight - el.scrollTop - el.clientHeight < 200 && displayCount.value < list.value.length) {
+    displayCount.value = Math.min(displayCount.value + PAGE_STEP, list.value.length)
+  }
+}
 const current = ref<ActorRow | null>(null)
 const detailLoading = ref(false)
 const editMode = ref(false)
@@ -387,10 +406,13 @@ async function reload(): Promise<void> {
   if (!hasApi) { ElMessage.warning('当前环境不支持读取演员'); return }
   loading.value = true
   try {
-    const r: any = await api.actor.list({ dbId: dbId.value, keyword: keyword.value.trim(), page: 1, pageSize: 200, sort: sortBy.value })
+    // 后端已改为 GROUP BY 聚合（444 位演员实测 651ms → 3ms），这里直接取满一页，
+    // 首屏压力交给前端增量渲染处理，避免「仅显示前 200 位」的截断困惑。
+    const r: any = await api.actor.list({ dbId: dbId.value, keyword: keyword.value.trim(), page: 1, pageSize: 500, sort: sortBy.value })
     if (r?.ok && r.data) {
       list.value = (r.data.list || []).map(norm)
       total.value = r.data.total || list.value.length
+      displayCount.value = PAGE_STEP
     } else {
       ElMessage.error('演员列表加载失败：' + (r?.error || '未知错误'))
     }

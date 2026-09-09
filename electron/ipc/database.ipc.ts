@@ -64,6 +64,43 @@ export function registerDatabaseIpc(ipcMain: IpcMain): void {
     }
   })
 
+  /**
+   * 更新数据库元信息（Name / ScanPath / Hide）
+   *
+   * 【修复】设置页「影片扫描数据源」此前把扫描目录写进 config 的 `ScanPaths.DB.<id>` 键，
+   *        而扫描任务实际读的是 `app_databases.ScanPath`，两边不一致 → 配好的目录不生效。
+   *        这里提供真正的库表更新通道。
+   */
+  ipcMain.handle('db:update', async (
+    _e,
+    dbId: string | number,
+    fields: { Name?: string; ScanPath?: string | string[]; Hide?: number },
+  ) => {
+    try {
+      const id = typeof dbId === 'string' ? parseInt(dbId, 10) : dbId
+      if (isNaN(id)) return ipcErr('invalid dbId')
+      if (!fields || typeof fields !== 'object') return ipcErr('fields required')
+
+      const patch: Record<string, any> = {}
+      if (typeof fields.Name === 'string' && fields.Name.trim()) patch.Name = fields.Name.trim()
+      if (fields.ScanPath !== undefined) {
+        patch.ScanPath = Array.isArray(fields.ScanPath)
+          ? JSON.stringify(fields.ScanPath)
+          : String(fields.ScanPath ?? '')
+      }
+      if (typeof fields.Hide === 'number') patch.Hide = fields.Hide
+      if (!Object.keys(patch).length) return ipcErr('no updatable field')
+
+      const repo = getDbRepo()
+      repo.update(id, patch as any)
+      log.info(TAG, 'db:update success id=', id, 'fields=', Object.keys(patch).join(','))
+      return ipcOk(safeSerialize(repo.getById(id)))
+    } catch (e) {
+      log.error(TAG, 'db:update failed', e)
+      return ipcErr(e)
+    }
+  })
+
   ipcMain.handle('db:create', async (_e, cfg: { Name: string; ScanPath?: string | string[]; DataType?: number }) => {
     log.info(TAG, 'db:create request cfg=', JSON.stringify(cfg))
     try {

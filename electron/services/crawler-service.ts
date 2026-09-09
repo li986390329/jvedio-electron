@@ -1,6 +1,7 @@
 // CrawlerService：Node 原生实现爬虫（替代外部 DLL 插件）
 // 来源：Core/Net/VideoDownLoader.cs + Plugins/Crawler/* + Crawler/CrawlerServer.cs
 import { builtinPlugins } from '../crawlers'
+import { getR18Config } from './r18'
 import { downloadService as _downloadService } from './download-service'
 import { ConfigService as _ConfigService } from './config-service'
 import { logService } from './log-service'
@@ -14,9 +15,9 @@ import {
  * 演员档案源名（与影片插件 WebType 是两套命名空间）。
  * 移植自 amane crawlers/actor：档案站与影片站不是同一批，字段模型也不同。
  */
-export type ActorSourceName = 'minnano' | 'wikidata' | 'gfriends' | 'theporndb'
+export type ActorSourceName = 'minnano' | 'wikidata' | 'gfriends' | 'theporndb' | 'javdb' | 'r18'
 export type ActorSite = WebType | ActorSourceName | 'auto'
-export const ACTOR_SOURCE_NAMES: ActorSourceName[] = ['minnano', 'wikidata', 'gfriends', 'theporndb']
+export const ACTOR_SOURCE_NAMES: ActorSourceName[] = ['minnano', 'wikidata', 'gfriends', 'theporndb', 'javdb', 'r18']
 
 /** 聚合结果 → Electron 的 ActorCrawlResult（供 actor.ipc 消费） */
 function aggregatedToCrawlResult(name: string, agg: AggregatedActor, hits: string[]): ActorCrawlResult {
@@ -47,7 +48,7 @@ function aggregatedToCrawlResult(name: string, agg: AggregatedActor, hits: strin
   }
 }
 
-export type WebType = 'bus' | 'db' | 'library' | 'fc2'
+export type WebType = 'bus' | 'db' | 'library' | 'fc2' | 'r18'
 
 export interface CrawlerHeader {
   userAgent?: string
@@ -70,10 +71,12 @@ export interface CrawlerResult {
   error?: string
   logs?: string[]
   Title?: string
+  Plot?: string
   ReleaseDate?: string
   Year?: number
   Duration?: number
   Studio?: string
+  Publisher?: string
   Series?: string
   Director?: string
   Genre?: string[]
@@ -219,7 +222,7 @@ export class CrawlerService {
   }
 
   listSupportedSites(): { site: WebType; name: string; version: string; enabled: boolean; pluginID: string; baseUrl: string }[] {
-    const map: Record<WebType, string> = { bus: 'JavBus', db: 'JavDB', library: 'JavLibrary', fc2: 'FC2' }
+    const map: Record<WebType, string> = { bus: 'JavBus', db: 'JavDB', library: 'JavLibrary', fc2: 'FC2', r18: 'R18 (PG)' }
     const result: any[] = []
     for (const p of this.plugins.values()) {
       const anyP = p as any
@@ -261,8 +264,11 @@ export class CrawlerService {
   }
 
   async autoFetch(vid: string, header?: CrawlerHeader): Promise<CrawlerResult> {
-    // 对每个 enabled 的插件按顺序尝试，成功一个立即返回
-    const order: WebType[] = ['library','db','bus','fc2']
+    // 对每个 enabled 的插件按顺序尝试，成功一个立即返回。
+    // r18 是本地 PG 镜像（~4ms 命中，覆盖 190 万部），按 R18Config.PreferFirst 决定优先或兜底；
+    // 关闭则不入列（isAvailable 也会拦，但提前过滤更高效）。
+    const baseOrder: WebType[] = ['library', 'db', 'bus', 'fc2']
+    const order: WebType[] = getR18Config().PreferFirst ? ['r18', ...baseOrder] : [...baseOrder, 'r18']
     const detected = this.detectSiteByVID(vid)
     const tries: WebType[] = detected
       ? [detected, ...order.filter(o => o !== detected)]

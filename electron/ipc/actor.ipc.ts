@@ -19,6 +19,8 @@ import { VALID_VIDEO_SQL } from '../db/video-scope'
 import { downloadService } from '../services/download-service'
 import { imagePathService } from '../services/image-path-service'
 import { logService } from '../services/log-service'
+import { configService, type ActorSourceSetting } from '../services/config-service'
+import { actorSourceSettings } from '../services/actor'
 
 /** 取消标志：actor:cancel 置位，actor:sync 主循环每次迭代读取，命中即停止后续抓取/写库 */
 let actorSyncAbort = false
@@ -59,6 +61,52 @@ function actorCacheDir(): string {
 }
 
 export function registerActorIpc(ipcMain: IpcMain, getMainWindow: () => BrowserWindow | null = () => null): void {
+  // 启动时先载入演员数据源配置，保证用户配的镜像地址 / 启用状态立即生效
+  try { actorSourceSettings.load(configService.get('ActorSources') as ActorSourceSetting[] | undefined) } catch { /* ignore */ }
+
+  /**
+   * 演员信息数据源配置（设置页「演员信息数据源」增删改查）
+   * - get：返回已保存配置，并与内置默认项合并（新增内置源不会丢）
+   * - set：保存后立即生效，下次同步即使用新地址 / 新的启用状态
+   */
+  ipcMain.handle('actor:sources:get', async (): Promise<{ ok: boolean; data?: ActorSourceSetting[]; error?: string }> => {
+    try {
+      actorSourceSettings.load(configService.get('ActorSources') as ActorSourceSetting[] | undefined)
+      // 回填一次：库里没存过的内置源补进去，避免设置页看不到
+      configService.set('ActorSources', actorSourceSettings.all())
+      return { ok: true, data: actorSourceSettings.all() }
+    } catch (e: any) {
+      logService.error('ActorIPC', `[actor:sources:get] 异常：${e?.message || e}`)
+      return { ok: false, error: e?.message || String(e) }
+    }
+  })
+
+  ipcMain.handle('actor:sources:set', async (
+    _e, list: ActorSourceSetting[],
+  ): Promise<{ ok: boolean; data?: ActorSourceSetting[]; error?: string }> => {
+    try {
+      if (!Array.isArray(list)) return { ok: false, error: 'list required' }
+      const clean: ActorSourceSetting[] = list
+        .filter(s => s && typeof s.name === 'string' && s.name.trim())
+        .map(s => ({
+          name: String(s.name).trim(),
+          baseUrl: String(s.baseUrl || '').trim(),
+          enabled: s.enabled !== false,
+          capabilities: (Array.isArray(s.capabilities) && s.capabilities.length
+            ? s.capabilities : ['profile']) as ('profile' | 'image')[],
+          apiToken: s.apiToken ? String(s.apiToken) : '',
+          note: s.note ? String(s.note) : '',
+        }))
+      configService.set('ActorSources', clean)
+      actorSourceSettings.load(clean)
+      logService.info('ActorIPC', `[actor:sources:set] 已保存 ${clean.length} 个演员数据源`)
+      return { ok: true, data: actorSourceSettings.all() }
+    } catch (e: any) {
+      logService.error('ActorIPC', `[actor:sources:set] 异常：${e?.message || e}`)
+      return { ok: false, error: e?.message || String(e) }
+    }
+  })
+
   ipcMain.handle('actor:sync', async (
     _e,
     params?: {

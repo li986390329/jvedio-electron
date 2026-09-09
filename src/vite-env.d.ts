@@ -18,6 +18,22 @@ export type TaskStats = TaskStatBucket & {
   byKind: Record<'scan' | 'scrape' | 'download' | 'screenshot', TaskStatBucket>;
 };
 
+/** 演员信息数据源配置项（设置页「演员信息数据源」增删改查模型） */
+export type ActorSourceSetting = {
+  /** 站点标识：minnano / gfriends / theporndb / javdb / wikidata */
+  name: string;
+  /** 站点根地址（可换镜像） */
+  baseUrl: string;
+  /** 是否参与演员信息同步 */
+  enabled: boolean;
+  /** 源能力：profile=档案字段 / image=头像 */
+  capabilities: ('profile' | 'image')[];
+  /** 需要鉴权站点的 Token（如 theporndb） */
+  apiToken?: string;
+  /** 备注 */
+  note?: string;
+};
+
 interface ApiWindow {
   // ========== 窗口控制 ==========
   window: {
@@ -33,6 +49,8 @@ interface ApiWindow {
     showActorFromDetail: (name: string) => void;
     /** 主窗口订阅：详情窗口转发的「按演员筛选」指令 */
     onNavActor: (callback: (payload: { actorId: number | null; name: string }) => void) => () => void;
+    /** 详情窗口订阅：主窗口点击其它影片时切换当前详情（复用同一窗口，不整页重载） */
+    onDetailsNavigate: (callback: (id: string | number) => void) => () => void;
     /** 动态切换标题栏叠加层配色（暗色/亮色），让右上角控制钮底色跟随主题 */
     setTitleBarOverlay: (dark: boolean) => Promise<boolean>;
   };
@@ -42,6 +60,9 @@ interface ApiWindow {
     open: (dbId: string) => Promise<boolean>;
     create: (c: any) => Promise<IpcResult<string>>;
     delete: (i: string) => Promise<boolean>;
+    /** 更新库元信息（Name / ScanPath / Hide）；设置页扫描目录落盘用 */
+    update: (i: string | number, fields: { Name?: string; ScanPath?: string | string[]; Hide?: number }) =>
+      Promise<IpcResult<any>>;
   };
   video: {
     list: (p: any) => Promise<IpcResult<{ total: number; list: any[] }>>;
@@ -61,6 +82,8 @@ interface ApiWindow {
     setLabels: (i: string, labels: string[]) => Promise<IpcResult<any>>;
     /** 加入/移出「清单」（基于 config 持久化的自定义清单） */
     addToList: (i: string, listName: string) => Promise<IpcResult<any>>;
+    /** 标记已观看（写入 ViewDate，供「最近观看」使用） */
+    markWatched: (i: string | number) => Promise<IpcResult<any>>;
   };
   /** 影片自定义标签（存 metadata_to_label，LabelName 直接存字符串） */
   label: {
@@ -109,6 +132,13 @@ interface ApiWindow {
         videos: { total: number; updated: number; big: number; small: number; actorPaths: number; actorsWithImage: number };
         actors?: { total: number; updated: number; withImage: number };
       }>>;
+    /**
+     * 演员信息数据源配置（设置页增删改查）
+     * - sources()：与内置默认项合并后的完整列表
+     * - setSources()：保存后立即对后续同步生效
+     */
+    sources: () => Promise<IpcResult<ActorSourceSetting[]>>;
+    setSources: (list: ActorSourceSetting[]) => Promise<IpcResult<ActorSourceSetting[]>>;
     /** 订阅演员同步进度事件（真实事件驱动，不轮询） */
     onSyncProgress: (cb: (p: {
       phase: 'start' | 'fetch' | 'item' | 'done' | 'error' | 'canceled';
@@ -173,6 +203,11 @@ interface ApiWindow {
     copy: (l: string) => Promise<IpcResult<boolean>>;
     list: (vidOrDataId: string | number) => Promise<IpcResult<any[]>>;
     parse: (l: string) => Promise<IpcResult<any>>;
+  };
+  // ========== r18 PostgreSQL 镜像数据源 ==========
+  r18: {
+    test: (cfg?: any) => Promise<{ ok: boolean; schema?: any; stats?: any; error?: string }>;
+    lookup: (vid: string) => Promise<{ ok: boolean; result?: any; error?: string }>;
   };
   download: {
     image: (p: any) => Promise<IpcResult<boolean>>;

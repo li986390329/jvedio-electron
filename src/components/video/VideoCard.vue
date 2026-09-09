@@ -325,7 +325,7 @@ function onCheckedChange(e: any): void {
 const dataIdStr = computed(() => String(props.video.VID || props.video.Code || '').trim());
 /** 数据库主键 DataID，所有写库/打开类 IPC 都必须用这个，不能用 VID */
 const dataId = computed(() => Number(props.video.Id ?? props.video.DataID ?? 0));
-export type WebType = 'bus' | 'db' | 'library' | 'fc2'
+export type WebType = 'bus' | 'db' | 'library' | 'fc2' | 'r18'
 
 /**
  * 右键「同步信息」：走完整刮削链路（抓取 → 入库 → 下载海报/缩略图/演员头像）

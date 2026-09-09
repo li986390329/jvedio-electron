@@ -220,9 +220,9 @@ function createWindow(): void {
       const isMac = process.platform === 'darwin';
       const targetRoute = `/details/${encodeURIComponent(vid)}`;
 
-      // 复用单一详情窗口：已存在则直接重载到新视频并聚焦，不新开窗口
+      // 复用单一详情窗口：已存在则通过 IPC 切换影片（不整页重载），避免“每次新开窗口/闪一下”的观感
       if (detailWin && !detailWin.isDestroyed()) {
-        navigateDetailWindow(detailWin, targetRoute);
+        detailWin.webContents.send('details:navigate', vid);
         if (!detailWin.isVisible()) detailWin.show();
         detailWin.focus();
         return { ok: true, id: detailWin.id, reused: true };

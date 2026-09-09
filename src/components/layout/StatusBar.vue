@@ -10,7 +10,7 @@
       <el-icon :size="14" color="var(--el-color-primary)"><Coin /></el-icon>
       <span class="seg-txt">{{ dbName }}</span>
       <el-divider direction="vertical" />
-      <span class="seg-txt muted">共 <b>{{ totalCount }}</b> 项，当前显示 <b>{{ filteredCount }}</b></span>
+      <span class="seg-txt muted">共 <b>{{ totalCount }}</b> 项，当前 <b>{{ filteredCount }}</b></span>
     </div>
 
     <!-- 中：任务计数 -->

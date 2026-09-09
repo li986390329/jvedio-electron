@@ -21,7 +21,7 @@
           @click.stop>
 
           <!-- 立即同步 -->
-          <div class="ctx-item" @click="emit('sync')">
+          <div class="ctx-item" @click="act('sync')">
             <el-icon :size="16"><Refresh /></el-icon>
             <span class="ctx-label">立即同步(S)</span>
             <span class="ctx-shortcut">S</span>
@@ -37,15 +37,15 @@
             <span class="ctx-arrow">▸</span>
             <Transition name="ctx-fade">
               <div v-if="showAdvSyncSub" class="ctx-submenu">
-                <div class="ctx-item" @click.stop="emit('advSync', { downloadPreview: false })">
+                <div class="ctx-item" @click.stop="act('advSync', { downloadPreview: false })">
                   <el-icon :size="14"><Document /></el-icon>
                   <span class="ctx-label">仅同步信息</span>
                 </div>
-                <div class="ctx-item" @click.stop="emit('advSync', { downloadPreview: true })">
+                <div class="ctx-item" @click.stop="act('advSync', { downloadPreview: true })">
                   <el-icon :size="14"><Picture /></el-icon>
                   <span class="ctx-label">完整同步（含图片）</span>
                 </div>
-                <div class="ctx-item" @click.stop="emit('advSync', { downloadPreview: true, force: true })">
+                <div class="ctx-item" @click.stop="act('advSync', { downloadPreview: true, force: true })">
                   <el-icon :size="14"><RefreshRight /></el-icon>
                   <span class="ctx-label">强制重新同步</span>
                 </div>
@@ -56,7 +56,7 @@
           <div class="ctx-divider" />
 
           <!-- 修改信息 -->
-          <div class="ctx-item" @click="emit('edit')">
+          <div class="ctx-item" @click="act('edit')">
             <el-icon :size="16"><Edit /></el-icon>
             <span class="ctx-label">修改信息(U)</span>
             <span class="ctx-shortcut">U</span>
@@ -72,15 +72,15 @@
             <span class="ctx-arrow">▸</span>
             <Transition name="ctx-fade">
               <div v-if="showExtSub" class="ctx-submenu">
-                <div class="ctx-item" @click.stop="emit('extNfo')">
+                <div class="ctx-item" @click.stop="act('extNfo')">
                   <el-icon :size="14"><DocumentCopy /></el-icon>
                   <span class="ctx-label">生成 NFO</span>
                 </div>
-                <div class="ctx-item" @click.stop="emit('extCopyPath')">
+                <div class="ctx-item" @click.stop="act('extCopyPath')">
                   <el-icon :size="14"><Link /></el-icon>
                   <span class="ctx-label">复制路径到剪贴板</span>
                 </div>
-                <div class="ctx-item" @click.stop="emit('extOpenLocation')">
+                <div class="ctx-item" @click.stop="act('extOpenLocation')">
                   <el-icon :size="14"><FolderOpened /></el-icon>
                   <span class="ctx-label">在资源管理器打开</span>
                 </div>
@@ -89,14 +89,14 @@
           </div>
 
           <!-- 加入清单 -->
-          <div class="ctx-item" @click="emit('addToList')">
+          <div class="ctx-item" @click="act('addToList')">
             <el-icon :size="16"><List /></el-icon>
             <span class="ctx-label">加入清单</span>
             <span class="ctx-shortcut">X</span>
           </div>
 
           <!-- 标签管理 -->
-          <div class="ctx-item" @click="emit('tagManage')">
+          <div class="ctx-item" @click="act('tagManage')">
             <el-icon :size="16"><PriceTag /></el-icon>
             <span class="ctx-label">标签管理</span>
             <span class="ctx-shortcut">Y</span>
@@ -115,11 +115,11 @@
             <!-- 子菜单 -->
             <Transition name="ctx-fade">
               <div v-if="showOpenLocSub" class="ctx-submenu">
-                <div class="ctx-item" @click.stop="emit('openLocation', 'video')">
+                <div class="ctx-item" @click.stop="act('openLocation', 'video')">
                   <el-icon :size="14"><Folder /></el-icon>
                   <span class="ctx-label">视频目录</span>
                 </div>
-                <div class="ctx-item" @click.stop="emit('openLocation', 'image')">
+                <div class="ctx-item" @click.stop="act('openLocation', 'image')">
                   <el-icon :size="14"><Picture /></el-icon>
                   <span class="ctx-label">图片目录</span>
                 </div>
@@ -128,14 +128,14 @@
           </div>
 
           <!-- 打开网址 -->
-          <div class="ctx-item" @click="emit('openWeb')">
+          <div class="ctx-item" @click="act('openWeb')">
             <el-icon :size="16"><Link /></el-icon>
             <span class="ctx-label">打开网址(W)</span>
             <span class="ctx-shortcut">W</span>
           </div>
 
           <!-- 复制文件 -->
-          <div class="ctx-item" @click="emit('copyFile')">
+          <div class="ctx-item" @click="act('copyFile')">
             <el-icon :size="16"><CopyDocument /></el-icon>
             <span class="ctx-label">复制文件(C)</span>
             <span class="ctx-shortcut">C</span>
@@ -144,20 +144,20 @@
           <div class="ctx-divider" />
 
           <!-- 清空信息 -->
-          <div class="ctx-item" @click="emit('clearInfo')">
+          <div class="ctx-item" @click="act('clearInfo')">
             <el-icon :size="16"><Delete /></el-icon>
             <span class="ctx-label">清空信息</span>
           </div>
 
           <!-- 删除信息 -->
-          <div class="ctx-item danger" @click="emit('deleteInfo')">
+          <div class="ctx-item danger" @click="act('deleteInfo')">
             <el-icon :size="16"><WarningFilled /></el-icon>
             <span class="ctx-label">删除信息(D)</span>
             <span class="ctx-shortcut">D</span>
           </div>
 
           <!-- 删除文件 -->
-          <div class="ctx-item danger" @click="emit('deleteFile')">
+          <div class="ctx-item danger" @click="act('deleteFile')">
             <el-icon :size="16" color="#F56C6C"><DeleteFilled /></el-icon>
             <span class="ctx-label">删除文件(T)</span>
             <span class="ctx-shortcut danger-text">T</span>
@@ -166,7 +166,7 @@
           <div class="ctx-divider" />
 
           <!-- 标记为不需要同步（扫描新增将跳过） -->
-          <div class="ctx-item" @click="emit('toggleHideSync')">
+          <div class="ctx-item" @click="act('toggleHideSync')">
             <el-icon :size="16"><CircleClose /></el-icon>
             <span class="ctx-label">{{ hideSync ? '取消「不需要同步」标记' : '标记为不需要同步' }}</span>
           </div>
@@ -238,6 +238,13 @@ function close(): void {
   showAdvSyncSub.value = false;
   showExtSub.value = false;
   emit('close');
+}
+
+/** 执行菜单项动作后立即关闭菜单（避免点击后菜单仍停留） */
+function act(name: string, payload?: any): void {
+  if (payload !== undefined) emit(name as any, payload);
+  else emit(name as any);
+  close();
 }
 
 // 键盘快捷键

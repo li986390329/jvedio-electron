@@ -4,19 +4,71 @@ import { actorSourceRegistry } from './source'
 import { GFriendsActorSource } from './sites/gfriends'
 import { JavDbActorSource } from './sites/javdb'
 import { MinnanoActorSource } from './sites/minnano'
+import { R18ActorSource } from './sites/r18'
 import { ThePornDbActorSource } from './sites/theporndb'
 import { WikidataActorSource } from './sites/wikidata'
 import {
   ActorGender, sourceAllowsGender, type ActorFetchContext, type ActorMetadata, type ActorSource,
 } from './types'
 import { logService } from '../log-service'
+import { CONFIG_DEFAULTS, type ActorSourceSetting } from '../config-service'
 
 // 注册顺序即默认优先级（对齐 amane：档案站优先，头像源次之）
+//
+// 【设置页「演员信息数据源」】原先 JavDb / Wikidata 被注释掉（硬编码不可用），
+// 现在全部注册进来，改由配置里的 enabled 控制是否参与同步：
+// 默认仅 minnano / gfriends / theporndb 启用，行为与此前一致；
+// 用户在设置页勾选后即可启用，并能改 baseUrl 指向镜像。
 actorSourceRegistry.register(MinnanoActorSource)
-// actorSourceRegistry.register(JavDbActorSource)
-// actorSourceRegistry.register(WikidataActorSource)
+actorSourceRegistry.register(JavDbActorSource)
+actorSourceRegistry.register(WikidataActorSource)
 actorSourceRegistry.register(GFriendsActorSource)
 actorSourceRegistry.register(ThePornDbActorSource)
+// R18 演员源：复用本地 PG 镜像的 derived_actress；默认关闭，需在设置页「演员信息数据源」勾选启用，
+// 且要求 R18 影片源已启用（共用 R18Config 连接）。
+actorSourceRegistry.register(R18ActorSource)
+
+/**
+ * 演员数据源配置（设置页「演员信息数据源」增删改查的结果）
+ * 由 actor.ipc 的 actor:sources:set 在读取/保存配置时调用 load() 灌入。
+ */
+class ActorSourceSettingsStore {
+  private list: ActorSourceSetting[] = [...CONFIG_DEFAULTS.ActorSources]
+
+  /** 载入配置（缺省项回落到内置默认值，保证新增站点不会丢失） */
+  load(list: ActorSourceSetting[] | undefined | null): void {
+    const merged = [...CONFIG_DEFAULTS.ActorSources]
+    for (const s of list || []) {
+      if (!s?.name) continue
+      const i = merged.findIndex(m => m.name === s.name)
+      if (i >= 0) merged[i] = { ...merged[i], ...s }
+      else merged.push(s)
+    }
+    this.list = merged
+  }
+
+  all(): ActorSourceSetting[] { return this.list }
+
+  /** 未在任何配置里出现的站点视为启用（避免新增内置源被静默屏蔽） */
+  isEnabled(name: string): boolean {
+    const hit = this.list.find(s => s.name === name)
+    return hit ? hit.enabled !== false : true
+  }
+
+  /** 自定义 baseUrl（镜像）；未配置则用源自带的地址 */
+  baseUrlOf(name: string, fallback: string): string {
+    const hit = this.list.find(s => s.name === name)
+    const u = (hit?.baseUrl || '').trim()
+    return u || fallback
+  }
+
+  /** 需要鉴权站点的 Token（如 theporndb） */
+  tokenOf(name: string): string | undefined {
+    return (this.list.find(s => s.name === name)?.apiToken || '').trim() || undefined
+  }
+}
+
+export const actorSourceSettings = new ActorSourceSettingsStore()
 
 export interface ActorProfileFetchOptions {
   /** 已知性别，用于跳过不覆盖该性别的站点（未知性别只走双向站） */
@@ -66,25 +118,39 @@ class ActorProfileService {
    */
   private instances = new Map<Function, ActorSource>()
 
+  /**
+   * 把设置页配的 baseUrl 覆盖到源实例上（支持换镜像）。
+   * 实例是复用的，所以每次取用都要重新套用一次，改完设置立即生效。
+   */
+  private applySettings(inst: ActorSource): ActorSource {
+    const custom = actorSourceSettings.baseUrlOf(inst.profile.name, inst.profile.baseUrl)
+    if (custom && custom !== inst.profile.baseUrl) {
+      ;(inst.profile as { baseUrl: string }).baseUrl = custom
+    }
+    return inst
+  }
+
   private getInstance(cls: new (ctx?: ActorFetchContext) => ActorSource, ctx: ActorFetchContext): ActorSource {
     let inst = this.instances.get(cls)
     if (!inst) {
-      inst = new cls(ctx)
+      inst = this.applySettings(new cls(ctx))
       this.instances.set(cls, inst)
       return inst
     }
     // 复用实例：只需更新请求上下文（UA/Cookie/代理/缓存目录）
     const anyInst = inst as { setContext?: (c: ActorFetchContext) => void }
     anyInst.setContext?.(ctx)
-    return inst
+    return this.applySettings(inst)
   }
 
   /** 列出当前注册的档案源名（供前端展示可选站点） */
-  sites(): { name: string; capabilities: string[]; genders: number[] }[] {
+  sites(): { name: string; baseUrl: string; enabled: boolean; capabilities: string[]; genders: number[] }[] {
     return actorSourceRegistry.classes().map(cls => {
-      const inst = this.getInstance(cls, {})
+      const inst = this.applySettings(this.getInstance(cls, {}))
       return {
         name: inst.profile.name,
+        baseUrl: inst.profile.baseUrl,
+        enabled: actorSourceSettings.isEnabled(inst.profile.name),
         capabilities: inst.profile.capabilities,
         genders: inst.profile.genders,
       }
@@ -106,6 +172,12 @@ class ActorProfileService {
       return { actor: emptyAggregatedActor(), hits: [], attempts: [], skippedByGender: [] }
     }
 
+    // theporndb 等需要 Token 的源：把设置页填的 Token 注入请求上下文（只有该源会读这个字段）
+    if (!ctx.apiToken) {
+      const token = actorSourceSettings.tokenOf('theporndb')
+      if (token) ctx.apiToken = token
+    }
+
     // 查找名顺序：主名 → 别名（去重）
     const lookupNames: string[] = []
     for (const n of [trimmed, ...(opts.lookupNames || [])]) {
@@ -113,15 +185,19 @@ class ActorProfileService {
       if (s && !lookupNames.includes(s)) lookupNames.push(s)
     }
 
-    // 实例化（复用缓存实例）并按 profile 分类
-    const all = actorSourceRegistry.classes().map(cls => this.getInstance(cls, ctx))
-    // 显式指定数据源（如单选 minnano）：完全尊重用户选择，跳过性别/能力过滤
+    // 是否用户显式指定了站点（显式指定时不再按「启用/性别」剔除，完全尊重用户选择）
     const explicit = !!opts.sites?.length
+
+    // 实例化（复用缓存实例）+ 套用设置页配的镜像地址，再按 profile 分类
+    const all = actorSourceRegistry.classes().map(cls => this.applySettings(this.getInstance(cls, ctx)))
+    // 设置页里被禁用的数据源直接剔除；用户显式指定站点时尊重其选择，不做启用过滤
+    const available = explicit ? all : all.filter(s => actorSourceSettings.isEnabled(s.profile.name))
+    // 显式指定数据源（如单选 minnano）：完全尊重用户选择，跳过性别/能力过滤
     const selected = explicit
       ? opts.sites!
-        .map(s => all.find(a => a.profile.name === s))
+        .map(s => available.find(a => a.profile.name === s))
         .filter((a): a is ActorSource => Boolean(a))
-      : all
+      : available
 
     const gender = opts.gender ?? ActorGender.Unknown
     const eligible: ActorSource[] = []

@@ -18,7 +18,7 @@ export default defineConfig({
           build: {
             outDir: 'dist-electron',
             rollupOptions: {
-              external: ['better-sqlite3', 'knex', 'electron-store', 'electron-log']
+              external: ['better-sqlite3', 'knex', 'electron-store', 'electron-log', 'pg']
             }
           }
         }

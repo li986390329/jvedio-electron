@@ -19,12 +19,13 @@
         <div class="opt-grid">
           <div class="opt-inline">
             <span class="opt-lbl">数据源</span>
-            <el-select v-model="site" size="small" class="site-sel">
+            <el-select v-model="site" size="small" class="site-sel" :loading="sitesLoading">
               <el-option label="自动选站" value="" />
-              <el-option label="JavBus" value="javbus" />
-              <el-option label="JavDB" value="javdb" />
-              <el-option label="JavLibrary" value="javlibrary" />
-              <el-option label="FC2" value="fc2" />
+              <el-option
+                v-for="s in sites"
+                :key="s.site"
+                :label="s.name"
+                :value="s.site" />
             </el-select>
           </div>
           <el-checkbox v-model="overrideInfo">覆盖已有信息</el-checkbox>
@@ -59,6 +60,9 @@
 <script setup lang="ts">
 import { ref } from 'vue';
 import { FolderOpened, InfoFilled } from '@element-plus/icons-vue';
+import { useApi } from '@/composables/use-api';
+
+const { api, hasApi } = useApi();
 
 const emit = defineEmits<{
   start: [payload: {
@@ -73,16 +77,38 @@ const emit = defineEmits<{
 const visible = ref(false);
 const dbName = ref('');
 
+// 数据源：从 crawler:sites 动态加载（与设置页注册的爬虫站点保持一致，含 r18 离线源）
+const sites = ref<{ site: string; name: string; baseUrl: string }[]>([]);
+const sitesLoading = ref(false);
+
 // 同步项配置
-const site = ref('javlibrary');
+const site = ref('');
 const overrideInfo = ref(false);
 const downloadPreview = ref(false);
 const retryAbandoned = ref(false);
 const limit = ref(50);
 
+async function loadSites(): Promise<void> {
+  if (!hasApi || typeof api.crawler?.sites !== 'function') return;
+  sitesLoading.value = true;
+  try {
+    const r: any = await api.crawler.sites();
+    if (r?.ok && Array.isArray(r.data)) {
+      sites.value = (r.data as any[])
+        .filter((s: any) => s && s.site)
+        .map((s: any) => ({ site: String(s.site), name: String(s.name || s.site), baseUrl: String(s.baseUrl || '') }));
+    }
+  } catch {
+    /* 加载失败则用空列表 + 「自动选站」兜底 */
+  } finally {
+    sitesLoading.value = false;
+  }
+}
+
 function open(opts: { dbName?: string } = {}): void {
   dbName.value = opts.dbName || '';
   visible.value = true;
+  void loadSites();
 }
 
 function onConfirm(): void {

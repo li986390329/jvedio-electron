@@ -53,6 +53,12 @@ contextBridge.exposeInMainWorld('api', {
       const handler = (_e: any, data: any) => callback(data);
       ipcRenderer.on('nav:actor', handler);
       return () => ipcRenderer.removeListener('nav:actor', handler);
+    },
+    /** 详情窗口订阅：主窗口点击其它影片时切换当前详情内容（复用同一窗口，不整页重载） */
+    onDetailsNavigate: (callback: (id: string | number) => void) => {
+      const handler = (_e: any, id: any) => callback(id);
+      ipcRenderer.on('details:navigate', handler);
+      return () => ipcRenderer.removeListener('details:navigate', handler);
     }
   },
 
@@ -61,7 +67,10 @@ contextBridge.exposeInMainWorld('api', {
     list: () => invokeSafe('db:list'),
     open: (dbId: string) => invokeSafe('db:open', dbId),
     create: (config: any) => invokeSafe('db:create', config),
-    delete: (dbId: string) => invokeSafe('db:delete', dbId)
+    delete: (dbId: string) => invokeSafe('db:delete', dbId),
+    /** 更新库元信息：Name / ScanPath（数组或 JSON 串） / Hide。设置页「影片扫描数据源」用它落盘扫描目录 */
+    update: (dbId: string | number, fields: { Name?: string; ScanPath?: string | string[]; Hide?: number }) =>
+      invokeSafe('db:update', dbId, fields)
   },
   video: {
     list: (params: any) => invokeSafe('video:list', params),
@@ -78,7 +87,9 @@ contextBridge.exposeInMainWorld('api', {
     /** 标记/取消标记影片「不需要同步」：扫描新增会跳过 HideSync=1 的影片 */
     setHideSync: (id: string | number, hide: boolean) => invokeSafe('video:setHideSync', id, hide),
     /** 分类浏览聚合：{ name, count }[]（类型/系列/工作室/导演/标签） */
-    classify: (params: any) => invokeSafe('video:classify', params)
+    classify: (params: any) => invokeSafe('video:classify', params),
+    /** 标记已观看（写入 ViewDate，供「最近观看」使用） */
+    markWatched: (id: string | number) => invokeSafe('video:markWatched', id)
   },
   // ========== 影片自定义标签 ==========
   label: {
@@ -154,6 +165,12 @@ contextBridge.exposeInMainWorld('api', {
      */
     syncLocalPaths: (params?: { dbId?: number; dataIds?: number[]; force?: boolean; actors?: boolean }) =>
       invokeSafe('images:syncLocalPaths', params || {}),
+    /**
+     * 演员信息数据源配置（设置页「演员信息数据源」增删改查）
+     * get 返回与内置默认项合并后的完整列表；set 保存后立即对后续同步生效
+     */
+    sources: () => invokeSafe('actor:sources:get'),
+    setSources: (list: any[]) => invokeSafe('actor:sources:set', list),
     /** 订阅演员同步进度事件 */
     onSyncProgress: (callback: (p: any) => void) => {
       if (typeof callback !== 'function') return () => {}
@@ -201,6 +218,13 @@ contextBridge.exposeInMainWorld('api', {
     copy: (magnetLink: string) => invokeSafe('magnet:copy', magnetLink),
     list: (vidOrDataId: string | number) => invokeSafe('magnet:list', vidOrDataId),
     parse: (link: string) => invokeSafe('magnet:parse', link)
+  },
+  // ========== r18 PostgreSQL 镜像数据源 ==========
+  r18: {
+    /** 测试连接（可传表单配置临时验证，不持久化） */
+    test: (cfg?: any) => invokeSafe('r18:test', cfg),
+    /** 试查番号（基于已启用配置） */
+    lookup: (vid: string) => invokeSafe('r18:lookup', vid)
   },
   // ========== 下载 ==========
   download: {

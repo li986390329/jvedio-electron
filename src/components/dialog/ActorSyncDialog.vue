@@ -23,19 +23,15 @@
         </el-form-item>
 
         <el-form-item label="数据源">
-          <el-select v-model="site" style="width:100%">
+          <el-select v-model="site" style="width:100%" :loading="sourcesLoading">
             <el-option label="自动（多源聚合并合并字段）" value="auto" />
-            <el-option-group label="演员档案源">
-              <el-option label="minnano-av（三围/生日/出身地）" value="minnano" />
-              <el-option label="Wikidata + 维基百科（生日/出身地/简介）" value="wikidata" />
-              <el-option label="gFriends（仅头像）" value="gfriends" />
+            <el-option-group v-if="sources.length" label="已配置演员档案源">
+              <el-option
+                v-for="s in sources"
+                :key="s.name"
+                :label="`${s.name}${s.capabilities?.length ? '（' + s.capabilities.map(c => c === 'image' ? '头像' : '档案').join('/') + '）' : ''}`"
+                :value="s.name" />
             </el-option-group>
-            <!-- <el-option-group label="影片站（弱解析，仅兜底）">
-              <el-option label="JavBus" value="bus" />
-              <el-option label="JavLibrary" value="library" />
-              <el-option label="JavDB 影片站" value="db" />
-              <el-option label="FC2" value="fc2" />
-            </el-option-group> -->
           </el-select>
         </el-form-item>
 
@@ -60,6 +56,7 @@
 
 <script setup lang="ts">
 import { ref } from 'vue'
+import { useApi } from '@/composables/use-api'
 
 const props = defineProps<{
   modelValue: boolean
@@ -70,14 +67,39 @@ const emit = defineEmits<{
   confirm: [payload: { scope: 'selected' | 'missing' | 'all'; site: string; downloadImage: boolean; overrideInfo: boolean }]
 }>()
 
+const { api, hasApi } = useApi()
+
+// 已配置的演员数据源（与设置页「演员信息数据源」一致：minnano / gfriends / theporndb / javdb / wikidata）
+const sources = ref<{ name: string; capabilities?: string[] }[]>([])
+const sourcesLoading = ref(false)
+
 const scope = ref<'selected' | 'missing' | 'all'>('missing')
 const site = ref<string>('auto')
 const downloadImage = ref(true)
 const overrideInfo = ref(false)
 
+async function loadSources(): Promise<void> {
+  if (!hasApi || typeof api.actor?.sources !== 'function') return
+  sourcesLoading.value = true
+  try {
+    const r: any = await api.actor.sources()
+    const list = r?.ok ? (r.data ?? []) : []
+    if (Array.isArray(list)) {
+      sources.value = list
+        .filter((s: any) => s && s.name)
+        .map((s: any) => ({ name: String(s.name), capabilities: Array.isArray(s.capabilities) ? s.capabilities : [] }))
+    }
+  } catch {
+    /* 加载失败则用空列表 + 「自动」兜底 */
+  } finally {
+    sourcesLoading.value = false
+  }
+}
+
 function onOpen(): void {
   // 没有选中项时回退到「仅未同步」
   if ((props.selectedCount ?? 0) === 0) scope.value = 'missing'
+  void loadSources()
 }
 function onConfirm(): void {
   emit('update:modelValue', false)

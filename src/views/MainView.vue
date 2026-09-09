@@ -472,7 +472,11 @@ async function onPlayVideo(v: VideoItemDetail): Promise<void> {
   if (hasApi) {
     try {
       const ok = await api.videoOps.play(v.Path);
-      if (ok) return;
+      if (ok) {
+        // 标记「最近观看」（写入 ViewDate，侧栏「最近观看」依赖该字段）
+        void api.video?.markWatched?.(String(v.Id)).catch(() => {});
+        return;
+      }
     } catch (e) {
       ElMessage.error('启动播放器失败：' + (e as any)?.message);
       return;

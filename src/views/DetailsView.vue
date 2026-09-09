@@ -299,7 +299,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, watch } from 'vue';
+import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import {
@@ -318,10 +318,20 @@ const router = useRouter();
 const { api, hasApi } = useApi();
 
 const props = defineProps<{ id?: string | number }>();
-const dataId = computed(() => {
-  const v = props.id ?? route.params.id;
-  return typeof v === 'string' ? parseInt(v, 10) : (v as number);
-});
+function parseId(v: any): number {
+  if (v == null) return 0;
+  const n = typeof v === 'string' ? parseInt(v, 10) : Number(v);
+  return isNaN(n) ? 0 : n;
+}
+const currentId = ref<number>(parseId(props.id ?? route.params.id));
+const dataId = computed(() => currentId.value);
+/** 跨窗口打开 / 上一部下一部：切换当前影片并重新加载（不整页刷新，复用同一详情窗口实例） */
+function navigateTo(id: number | string): void {
+  const n = parseId(id);
+  if (!n) return;
+  if (n !== currentId.value) currentId.value = n;
+  void loadDetail();
+}
 
 const loading = ref(false);
 const syncing = ref(false);
@@ -388,6 +398,8 @@ async function loadDetail(): Promise<void> {
         // DB 返回的是 flat Video 对象 → 必须经 VideoUtils.toViewModel 转 VideoItemDetail，
         // 否则 ActorList/GenreList/LabelList/Code 等展示字段全是 undefined
         currentVideo.value = VideoUtils.toViewModel(r.data as any);
+        // 标记「最近观看」：打开详情即视为已浏览，写入 ViewDate（侧栏「最近观看」依赖该字段）
+        if (hasApi) void api.video?.markWatched?.(String(dataId.value)).catch(() => {});
       } else if (r && !r.ok) {
         ElMessage.error('加载视频详情失败：' + (r.error || '未知错误'));
       }
@@ -454,8 +466,10 @@ function onOpenThumb(src: string): void {
 
 function onPlay(): void {
   if (!currentVideo.value?.Path) { ElMessage.warning('无播放路径'); return; }
-  if (hasApi) api.videoOps.play(currentVideo.value.Path);
-  else ElMessage.info(`[demo] 播放 ${currentVideo.value.Path}`);
+  if (hasApi) {
+    api.videoOps.play(currentVideo.value.Path);
+    void api.video?.markWatched?.(String(dataId.value)).catch(() => {});
+  } else ElMessage.info(`[demo] 播放 ${currentVideo.value.Path}`);
 }
 
 function goto(neighbor: any): void {
@@ -609,11 +623,14 @@ async function onCopyVid(): Promise<void> {
   catch { ElMessage.info(code); }
 }
 
+let offDetailsNav: (() => void) | undefined;
 onMounted(async () => {
+  // 订阅主窗口「跨窗口切换影片」指令，复用同一详情窗口实例（不整页重载）
+  offDetailsNav = api.window.onDetailsNavigate?.((id: any) => navigateTo(id));
   await loadDetail();
   watch(activeTab, (t) => { if (t === 'videoinfo') void loadVideoInfo(); }, { immediate: true });
 });
-watch(dataId, () => void loadDetail());
+onBeforeUnmount(() => { try { offDetailsNav?.() } catch {} });
 // 大图区跟随模式/选中项
 watch([computedStage, imageMode], ([v]) => { stageUrl.value = v || ''; }, { immediate: true });
 </script>

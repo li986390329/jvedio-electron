@@ -3,6 +3,9 @@
 import { DBConnection } from '../db/connection'
 import type { AppConfigRepo } from '../db/repositories/app-config.repo'
 import { AppConfigRepo as _AppConfigRepoCls } from '../db/repositories/app-config.repo'
+// r18 离线数据源配置：types.ts 为零依赖（只定义接口与默认值），引入不会产生循环依赖
+import type { R18Config } from './r18/types'
+import { R18_CONFIG_DEFAULT } from './r18/types'
 
 // ========== 配置默认值（来源：Core/Config/Common/*.cs + WindowConfig/*.cs + Data/VideoConfig.cs ==========
 
@@ -90,6 +93,26 @@ export interface CrawlerServerConfig {
   available: number  // -1/1/2
   lastRefreshDate?: string
 }
+/**
+ * 演员信息数据源配置（设置页「演员信息数据源」增删改查的持久化模型）
+ * 一条记录对应一个演员档案/头像站；enabled=false 的源不参与同步。
+ */
+export interface ActorSourceSetting {
+  /** 站点标识，与 ActorSourceProfile.name 对齐：minnano / gfriends / theporndb / javdb / wikidata */
+  name: string
+  /** 站点根地址（可换镜像） */
+  baseUrl: string
+  /** 是否参与演员信息同步 */
+  enabled: boolean
+  /** 源能力：profile=档案字段 / image=头像 */
+  capabilities: ('profile' | 'image')[]
+  /** 需要鉴权的站点（如 theporndb）的 Token */
+  apiToken?: string
+  /** 备注说明 */
+  note?: string
+}
+export type ActorSourcesDefaults = ActorSourceSetting[]
+
 export type ServersDefaults = CrawlerServerConfig[]
 
 export interface VideoConfigDefaults {
@@ -215,6 +238,8 @@ export interface AllConfigKeys {
   PluginConfig: PluginConfigDefaults
   ThemeConfig: ThemeConfigDefaults
   Servers: ServersDefaults
+  ActorSources: ActorSourcesDefaults
+  R18Config: R18Config
   VideoConfig: VideoConfigDefaults
   FilterConfig: FilterConfigDefaults
   'WindowConfig.Settings': WindowSettingsConfig
@@ -260,7 +285,16 @@ export const CONFIG_DEFAULTS: AllConfigKeys = {
     DownloadPreviewImage: false, DownloadActor: true, OverrideInfo: false
   },
   ThemeConfig: { ThemeID: '', ThemeIndex: 0 },
+  R18Config: { ...R18_CONFIG_DEFAULT },
   Servers: [],
+  ActorSources: [
+    { name: 'minnano',   baseUrl: 'https://www.minnano-av.com', enabled: true,  capabilities: ['profile'], note: '日本女优档案（生日/三围/血型）' },
+    { name: 'gfriends',  baseUrl: 'https://raw.githubusercontent.com/gfriends/gfriends/master', enabled: true, capabilities: ['image'], note: '头像仓库（GitHub 源，可换镜像）' },
+    { name: 'theporndb', baseUrl: 'https://theporndb.net/graphql', enabled: true, capabilities: ['profile'], apiToken: '', note: '欧美演员档案（需 API Token）' },
+    { name: 'javdb',     baseUrl: 'https://javdb.com', enabled: false, capabilities: ['profile'], note: '默认关闭：需要登录 Cookie 才能搜演员' },
+    { name: 'wikidata',  baseUrl: 'https://www.wikidata.org', enabled: false, capabilities: ['profile'], note: '默认关闭：请求慢，仅用于补充简介' },
+    { name: 'r18',       baseUrl: 'postgres://r18_db', enabled: false, capabilities: ['image', 'profile'], note: '本地 R18 镜像演员库（需先在「R18 数据源」启用并连接）；按名查头像' },
+  ],
   VideoConfig: {
     PageSize: 20, ImageMode: 1, GlobalImageWidth: 300,
     SmallImage_Width: 180, SmallImage_Height: 150,
@@ -352,7 +386,16 @@ export class ConfigService {
       const repo = this.getRepo()
       const val = repo.get<AllConfigKeys[K]>(configName, undefined)
       if (val !== undefined && val !== null) {
-        // 合并默认值，确保新增键存在
+        // 合并默认值，确保新增键存在。
+        // 【关键修复】数组类型配置（ActorSources / Servers …）不能用浅合并 { ...def, ...val }：
+        // 把数组展开进对象字面量会得到「索引键对象」{0:.., 1:..}（不再是数组），
+        // 下游 for...of 它就会抛 (list || []) is not iterable。
+        // 数组直接用存储值（存储值不是数组则回退默认数组），仅 object 类型做浅合并。
+        if (Array.isArray(val) || Array.isArray(def as unknown as any)) {
+          const arr = Array.isArray(val) ? val : (def as unknown as any)
+          this.cache[configName] = arr
+          return arr
+        }
         const merged = { ...def, ...val } as AllConfigKeys[K]
         this.cache[configName] = merged
         return merged
