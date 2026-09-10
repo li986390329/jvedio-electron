@@ -102,6 +102,17 @@ contextBridge.exposeInMainWorld('api', {
     cancel: () => invokeSafe('scan:cancel'),
     /** 扫描新增：仅库内未同步影片 → 自动同步（弹窗里配同步项参数，无需目录） */
     new: (params: any) => invokeSafe('scan:new', params),
+    /** 已扫描目录列表（记录扫描过的文件夹） */
+    folders: (params: { dbId: number }) => invokeSafe('scan:folders', params),
+    /** 移除一条已扫描目录记录 */
+    folderRemove: (params: { dbId: number; folder: string }) => invokeSafe('scan:folderRemove', params),
+    /** 重复记录：同 VID / 同 Hash 下存在多个不同本地路径的影片 */
+    duplicates: (params: { dbId: number }) => invokeSafe('scan:duplicates', params),
+    /** 选择保留哪个重复项 */
+    resolveDuplicate: (params: { dbId: number; keepDataId: number; otherDataIds: number[]; keepPath?: string }) =>
+      invokeSafe('scan:resolveDuplicate', params),
+    /** 校验本地文件：检查磁盘文件是否还在，回填 PathExist */
+    verify: (params: { dbId: number }) => invokeSafe('scan:verify', params),
     onProgress: (callback: (progress: any) => void) => {
       const handler = (_e: any, data: any) => callback(data);
       ipcRenderer.on('scan:progress', handler);
@@ -130,6 +141,8 @@ contextBridge.exposeInMainWorld('api', {
     },
     batch: (params: any) => invokeSafe('crawler:batch', params),
     sites: () => invokeSafe('crawler:sites'),
+    /** 影片刮削站点连通性检测（设置页「地址配置」逐条测试用） */
+    testServer: (params: { url?: string; cookies?: string }) => invokeSafe('crawler:testServer', params),
     onProgress: (callback: (progress: any) => void) => {
       const handler = (_e: any, data: any) => callback(data);
       ipcRenderer.on('crawler:progress', handler);
@@ -171,6 +184,8 @@ contextBridge.exposeInMainWorld('api', {
      */
     sources: () => invokeSafe('actor:sources:get'),
     setSources: (list: any[]) => invokeSafe('actor:sources:set', list),
+    /** 演员数据源连通性检测（设置页「演员信息数据源」逐条测试用） */
+    testSource: (params: { name?: string; baseUrl?: string; cookies?: string }) => invokeSafe('actor:testSource', params),
     /** 订阅演员同步进度事件 */
     onSyncProgress: (callback: (p: any) => void) => {
       if (typeof callback !== 'function') return () => {}
@@ -179,6 +194,37 @@ contextBridge.exposeInMainWorld('api', {
       return () => ipcRenderer.removeListener('actor:syncProgress', handler)
     }
   },
+  // ========== 发现栏目（JavLibrary 榜单）==========
+  discovery: {
+    /** 演员排行榜：force=true 忽略缓存强制重新抓取 */
+    actorRanking: (params?: { force?: boolean; baseUrl?: string }) =>
+      invokeSafe('discovery:actorRanking', params || {}),
+    /** 影片榜单：高评价 / 新发行（mode=month 上个月 / all 全部，page 从 1 起） */
+    videoRanking: (params?: {
+      kind?: 'bestRated' | 'newRelease';
+      mode?: 'month' | 'all';
+      page?: number;
+      force?: boolean;
+      baseUrl?: string;
+    }) => invokeSafe('discovery:videoRanking', params || {}),
+    /** 单个演员头像：本地优先，缺失则从演员数据源抓取落盘 */
+    actorAvatar: (params?: { name?: string; remoteUrl?: string }) =>
+      invokeSafe('discovery:actorAvatar', params || {}),
+    /** 批量补全演员头像（主进程逐个抓取，进度走 discovery:avatarProgress） */
+    actorAvatars: (params?: { names?: { name: string; remoteUrl?: string }[] }) =>
+      invokeSafe('discovery:actorAvatars', params || {}),
+    /** 取消头像批量补全 */
+    cancelAvatars: () => invokeSafe('discovery:cancelAvatars'),
+    /** 头像补全进度：{ name, current, total, phase, ok, localAvatarPath, error } */
+    onAvatarProgress: (callback: (p: any) => void) => {
+      const handler = (_e: any, data: any) => callback(data);
+      ipcRenderer.on('discovery:avatarProgress', handler);
+      return () => ipcRenderer.removeListener('discovery:avatarProgress', handler);
+    },
+    /** 当前生效的 JavLibrary 站点根地址 */
+    libraryBaseUrl: () => invokeSafe('discovery:libraryBaseUrl'),
+  },
+
   // ========== 刮削全链路（抓取 → 入库 → 下载图片 → 演员 → 预览图）==========
   scrape: {
     /** 单条：传 dataId，或传 vid + dbId 由主进程回查 */

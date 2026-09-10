@@ -55,6 +55,15 @@
           :item="it" :count="getCountFor(it.tag)" :active="activeTag===it.tag"
           @click="onNavClick(it)" />
       </div>
+
+      <!-- 发现组（在线榜单：演员排行榜 / 高评价 / 新发行） -->
+      <div class="nav-group">
+        <div class="nav-group-title">发现</div>
+        <SideNavItem
+          v-for="it in discoverItems" :key="it.tag"
+          :item="it" :count="0" :active="activeTag===it.tag"
+          @click="onNavClick(it)" />
+      </div>
     </el-scrollbar>
 
     <!-- Row2：Logo + 设置 -->
@@ -149,6 +158,13 @@ const classifyItems: SNItem[] = [
   { tag: 'Series',   label: '系列',   icon: 'Link',    countKey: 'AllSeriesCount',   group: 'classify', openTab: 'GeoLabel', tabPayload: { classify: 'Series' } },
   { tag: 'Studio',   label: '工作室', icon: 'OfficeBuilding', countKey: 'AllStudioCount', group: 'classify', openTab: 'GeoLabel', tabPayload: { classify: 'Studio' } },
   { tag: 'Director', label: '导演',   icon: 'EditPen', countKey: 'AllDirectorCount',  group: 'classify', openTab: 'GeoLabel', tabPayload: { classify: 'Director' } },
+];
+
+/** 发现组：JavLibrary 在线榜单（数据由主进程 discovery-service 抓取） */
+const discoverItems: SNItem[] = [
+  { tag: 'ActorRank',  label: '演员排行榜', icon: 'Trophy',     group: 'discover', openTab: 'GeoDiscover', tabPayload: { kind: 'actorRanking' } },
+  { tag: 'BestRated',  label: '高评价',     icon: 'StarFilled', group: 'discover', openTab: 'GeoDiscover', tabPayload: { kind: 'bestRated' } },
+  { tag: 'NewRelease', label: '新发行',     icon: 'Promotion',  group: 'discover', openTab: 'GeoDiscover', tabPayload: { kind: 'newRelease' } },
 ];
 
 /**

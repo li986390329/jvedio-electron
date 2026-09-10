@@ -1,5 +1,7 @@
 /// <reference types="vite/client" />
 
+import type { ActorRankItem, DiscoveryPayload } from './types';
+
 declare module '*.vue' {
   import type { DefineComponent } from 'vue';
   const component: DefineComponent<{}, {}, any>;
@@ -20,7 +22,7 @@ export type TaskStats = TaskStatBucket & {
 
 /** 演员信息数据源配置项（设置页「演员信息数据源」增删改查模型） */
 export type ActorSourceSetting = {
-  /** 站点标识：minnano / gfriends / theporndb / javdb / wikidata */
+  /** 站点标识：minnano / gfriends / theporndb / javdb / wikidata / r18 */
   name: string;
   /** 站点根地址（可换镜像） */
   baseUrl: string;
@@ -32,6 +34,10 @@ export type ActorSourceSetting = {
   apiToken?: string;
   /** 备注 */
   note?: string;
+  /** 连通性检测结果：-1 不可用 / 1 可用 / 2 测试中 / 0 未检测（默认） */
+  available?: number;
+  /** 是否设为默认演员源（同步演员信息时优先） */
+  isDefault?: boolean;
 };
 
 interface ApiWindow {
@@ -139,6 +145,8 @@ interface ApiWindow {
      */
     sources: () => Promise<IpcResult<ActorSourceSetting[]>>;
     setSources: (list: ActorSourceSetting[]) => Promise<IpcResult<ActorSourceSetting[]>>;
+    /** 演员数据源连通性检测：返回 { ok, status, latencyMs, error } */
+    testSource: (p: { name?: string; baseUrl?: string; cookies?: string }) => Promise<IpcResult<{ ok: boolean; status: number; latencyMs: number; error?: string }>>;
     /** 订阅演员同步进度事件（真实事件驱动，不轮询） */
     onSyncProgress: (cb: (p: {
       phase: 'start' | 'fetch' | 'item' | 'done' | 'error' | 'canceled';
@@ -156,6 +164,16 @@ interface ApiWindow {
       limit?: number;
     }) => Promise<IpcResult<{ syncedQueued?: number }>>;
     cancel: () => Promise<boolean>;
+    /** 已扫描目录列表（记录扫描过的文件夹） */
+    folders: (p: { dbId: number }) => Promise<IpcResult<any[]>>;
+    /** 移除一条已扫描目录记录 */
+    folderRemove: (p: { dbId: number; folder: string }) => Promise<IpcResult<any>>;
+    /** 重复记录：同 VID / 同 Hash 下存在多个不同本地路径的影片 */
+    duplicates: (p: { dbId: number }) => Promise<IpcResult<{ key: string; vid?: string; hash?: string; size: number; candidates: any[]; keepDataId: number }[]>>;
+    /** 选择保留哪个重复项 */
+    resolveDuplicate: (p: { dbId: number; keepDataId: number; otherDataIds: number[]; keepPath?: string }) => Promise<IpcResult<any>>;
+    /** 校验本地文件：检查磁盘文件是否还在 */
+    verify: (p: { dbId: number }) => Promise<IpcResult<{ checked: number; exist: number; missing: number; recovered: number }>>;
     onProgress: (cb: (p: any) => void) => () => void;
     onComplete: (cb: (r: any) => void) => () => void;
   };
@@ -163,6 +181,8 @@ interface ApiWindow {
     fetch: (p: any) => Promise<IpcResult<any>>;
     batch: (p: any) => Promise<IpcResult<any[]>>;
     sites: () => Promise<IpcResult<any[]>>;
+    /** 影片刮削站点连通性检测：返回 { ok, status, latencyMs, error } */
+    testServer: (p: { url?: string; cookies?: string }) => Promise<IpcResult<{ ok: boolean; status: number; latencyMs: number; error?: string }>>;
     onProgress: (cb: (p: any) => void) => () => void;
   };
   /**
@@ -240,6 +260,42 @@ interface ApiWindow {
     openWeb: (url: string) => Promise<boolean>;
     deleteInfo: (dataID: string) => Promise<boolean>;
     deleteFile: (filePath: string) => Promise<boolean>;
+  };
+  // ========== 发现栏目（JavLibrary 在线榜单）==========
+  discovery: {
+    /** 演员排行榜：force=true 忽略缓存强制重新抓取；返回含 fetchedAt（本次内容获取时间） */
+    actorRanking: (p?: { force?: boolean; baseUrl?: string }) =>
+      Promise<IpcResult<DiscoveryPayload<ActorRankItem>>>;
+    /** 影片榜单：高评价 / 新发行；mode=month 上个月 / all 全部；page 从 1 起 */
+    videoRanking: (p?: {
+      kind?: 'bestRated' | 'newRelease';
+      mode?: 'month' | 'all';
+      page?: number;
+      force?: boolean;
+      baseUrl?: string;
+    }) => Promise<IpcResult<DiscoveryPayload<VideoRankItem>>>;
+    /** 单个演员头像：本地优先，本地缺失则从演员数据源抓取并落盘 */
+    actorAvatar: (p?: { name?: string; remoteUrl?: string }) => Promise<IpcResult<{
+      name: string;
+      localAvatarPath: string;
+      actorId: number;
+      inLibrary: boolean;
+      source: 'local' | 'fetched';
+    }>>;
+    /** 批量补全演员头像（逐项结果 + 事件进度） */
+    actorAvatars: (p?: { names?: { name: string; remoteUrl?: string }[] }) => Promise<IpcResult<{
+      total: number; success: number; failed: number; canceled?: boolean;
+      results: { name: string; ok: boolean; localAvatarPath?: string; actorId?: number; inLibrary?: boolean; error?: string }[];
+    }>>;
+    /** 取消头像批量补全 */
+    cancelAvatars: () => Promise<IpcResult<boolean>>;
+    /** 头像补全进度事件 */
+    onAvatarProgress: (cb: (p: {
+      name?: string; current?: number; total?: number; phase?: 'fetch' | 'item' | 'done' | 'canceled';
+      ok?: boolean; localAvatarPath?: string; actorId?: number; inLibrary?: boolean; error?: string;
+    }) => void) => () => void;
+    /** 当前生效的 JavLibrary 站点根地址 */
+    libraryBaseUrl: () => Promise<IpcResult<string>>;
   };
   // ========== NFO 导入/导出 ==========
   nfo: {

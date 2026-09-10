@@ -94,12 +94,42 @@
         <el-button :icon="RefreshRight" :disabled="!dbId" @click="runScan('full')">重新扫描全量</el-button>
         <el-button :icon="MagicStick" :disabled="!dbId" @click="runScrape">批量补全信息</el-button>
         <el-button :icon="Delete" type="danger" plain :disabled="!dbId" @click="cleanupMissing">清理失效记录</el-button>
+        <el-button :icon="Connection" :loading="verifying" :disabled="!dbId" @click="checkLocalFiles">校验本地文件</el-button>
+      </div>
+      <div v-if="verifyResult" class="verify-box">
+        本地文件校验：共 <b>{{ verifyResult.checked }}</b> 个，存在 <b class="ok">{{ verifyResult.exist }}</b>，
+        已丢失 <b class="warn">{{ verifyResult.missing }}</b>，本次恢复 <b>{{ verifyResult.recovered }}</b> 条路径状态
       </div>
       <div v-if="log.length" class="log-box">
         <div v-for="(l, i) in log.slice(-30)" :key="i" class="log-line">
           <span class="log-time">{{ l.time }}</span><span>{{ l.text }}</span>
         </div>
       </div>
+    </div>
+
+    <div class="block">
+      <div class="block-head">
+        <span class="block-title">已扫描目录（{{ scannedFolders.length }}）</span>
+        <el-button size="small" :loading="foldersLoading" @click="loadFolders">刷新</el-button>
+      </div>
+      <div class="hint">这里记录本库曾经扫描过的所有文件夹，便于回溯与快速重扫。</div>
+      <el-table :data="scannedFolders" size="small" border stripe empty-text="暂无扫描记录" max-height="260">
+        <el-table-column label="目录路径" min-width="320">
+          <template #default="{ row }"><span class="path-text" :title="row.Folder">{{ row.Folder }}</span></template>
+        </el-table-column>
+        <el-table-column label="最近扫描" width="170">
+          <template #default="{ row }">{{ row.LastScanDate || '—' }}</template>
+        </el-table-column>
+        <el-table-column label="扫描次数" width="90" align="center">
+          <template #default="{ row }">{{ row.ScanCount || 0 }}</template>
+        </el-table-column>
+        <el-table-column label="操作" width="170" align="center">
+          <template #default="{ row }">
+            <el-button size="small" type="primary" link :icon="RefreshRight" @click="rescanFolder(row.Folder)">重扫</el-button>
+            <el-button size="small" type="danger" link :icon="Delete" @click="removeFolder(row.Folder)">移除</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
     </div>
   </div>
 </template>
@@ -108,7 +138,7 @@
 import { onMounted, ref } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import {
-  Refresh, Plus, FolderOpened, Check, EditPen, Delete, Upload, RefreshRight, MagicStick,
+  Refresh, Plus, FolderOpened, Check, EditPen, Delete, Upload, RefreshRight, MagicStick, Connection,
 } from '@element-plus/icons-vue';
 import { useApi } from '@/composables/use-api';
 import type { ScanConfigDefaults } from '../../../electron/services/config-service';
@@ -174,6 +204,7 @@ function applyDb(db?: DbRow): void {
   dirty.value = false;
   editingIndex.value = null;
   adding.value = false;
+  void loadFolders();
 }
 
 function onDbChange(id: number): void {
@@ -210,6 +241,70 @@ function cancelEdit(): void { editingIndex.value = null; }
 function removeAt(i: number): void {
   paths.value.splice(i, 1);
   dirty.value = true;
+}
+
+/* ---------- 已扫描目录历史 + 本地文件校验 ---------- */
+interface ScannedFolder { Id: number; DBId: number; Folder: string; FirstScanDate: string; LastScanDate: string; ScanCount: number; VideoCount: number; FileCount: number }
+
+const scannedFolders = ref<ScannedFolder[]>([]);
+const foldersLoading = ref(false);
+const verifyResult = ref<{ checked: number; exist: number; missing: number; recovered: number } | null>(null);
+const verifying = ref(false);
+
+async function loadFolders(): Promise<void> {
+  if (!hasApi || !dbId.value) { scannedFolders.value = []; return; }
+  foldersLoading.value = true;
+  try {
+    const r: any = await api.scan.folders({ dbId: dbId.value });
+    scannedFolders.value = (r?.ok && Array.isArray(r.data)) ? r.data : [];
+  } catch {
+    scannedFolders.value = [];
+  } finally {
+    foldersLoading.value = false;
+  }
+}
+
+async function removeFolder(folder: string): Promise<void> {
+  if (!hasApi || !dbId.value) return;
+  try {
+    await api.scan.folderRemove({ dbId: dbId.value, folder });
+    scannedFolders.value = scannedFolders.value.filter(f => f.Folder !== folder);
+    ElMessage.success('已移除该目录记录');
+  } catch (e: any) {
+    ElMessage.error('移除失败：' + (e?.message || e));
+  }
+}
+
+async function rescanFolder(folder: string): Promise<void> {
+  if (!dbId.value) { ElMessage.warning('请先选择数据库'); return; }
+  pushLog(`重新扫描目录：${folder}`);
+  try {
+    const r: any = await api.scan.start({ dbId: dbId.value, scanType: 'byId', paths: [folder], reScan: true });
+    if (r?.ok) ElMessage.success('扫描任务已启动，可在底部状态栏「任务面板」查看进度');
+    else ElMessage.error('扫描启动失败：' + (r?.error || '未知错误'));
+    void loadFolders();
+  } catch (e: any) {
+    ElMessage.error('扫描异常：' + (e?.message || e));
+  }
+}
+
+async function checkLocalFiles(): Promise<void> {
+  if (!dbId.value) { ElMessage.warning('请先选择数据库'); return; }
+  verifying.value = true;
+  verifyResult.value = null;
+  try {
+    const r: any = await api.scan.verify({ dbId: dbId.value });
+    if (r?.ok && r.data) {
+      verifyResult.value = r.data;
+      pushLog(`本地文件校验：共 ${r.data.checked} 个，存在 ${r.data.exist}，丢失 ${r.data.missing}，恢复 ${r.data.recovered}`);
+    } else {
+      ElMessage.error('校验失败：' + (r?.error || '未知错误'));
+    }
+  } catch (e: any) {
+    ElMessage.error('校验异常：' + (e?.message || e));
+  } finally {
+    verifying.value = false;
+  }
 }
 
 async function pickOne(): Promise<void> {
@@ -311,6 +406,13 @@ onMounted(() => void loadDatabases());
 .path-text { font-family: Consolas, Menlo, monospace; font-size: 12px; word-break: break-all; }
 .add-row { display: flex; gap: 8px; margin-top: 10px; max-width: 820px; }
 .ops { display: flex; flex-wrap: wrap; gap: 8px; }
+.verify-box {
+  margin-top: 10px; font-size: 12.5px; color: var(--window-fg);
+  background: var(--sidebar-bg); border-radius: 8px; padding: 8px 12px;
+}
+.verify-box .ok { color: var(--el-color-success); }
+.verify-box .warn { color: var(--el-color-danger); }
+.hint { font-size: 12px; color: var(--window-muted-fg); margin-bottom: 8px; }
 .log-box {
   margin-top: 12px; max-height: 160px; overflow-y: auto;
   background: var(--el-fill-color-light); border-radius: 6px; padding: 8px 12px;

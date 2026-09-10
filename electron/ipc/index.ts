@@ -16,6 +16,7 @@ import { registerDialogIpc } from './dialog.ipc';
 import { registerStatsIpc } from './stats.ipc';
 import { registerActorIpc } from './actor.ipc';
 import { registerR18Ipc } from './r18.ipc';
+import { registerDiscoveryIpc } from './discovery.ipc';
 
 export function registerIpcHandlers(ipcMain: IpcMain, getMainWindow: () => BrowserWindow | null = () => null): void {
   registerDatabaseIpc(ipcMain);
@@ -35,4 +36,5 @@ export function registerIpcHandlers(ipcMain: IpcMain, getMainWindow: () => Brows
   registerStatsIpc(ipcMain);
   registerActorIpc(ipcMain, getMainWindow);
   registerR18Ipc(ipcMain);
+  registerDiscoveryIpc(ipcMain, getMainWindow);
 }

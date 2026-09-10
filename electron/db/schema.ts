@@ -117,6 +117,20 @@ export const APP_DATAS_TABLES: Record<string, string> = {
       UNIQUE(MainDataID,SubDataID,AssociationType)
     )`,
 
+  // ---- 已扫描目录历史（记录每个库从哪些文件夹扫过影片，含最近扫描时间/次数）----
+  common_scan_folders: `
+    CREATE TABLE IF NOT EXISTS common_scan_folders (
+      Id INTEGER PRIMARY KEY AUTOINCREMENT,
+      DBId INTEGER,
+      Folder TEXT,
+      FirstScanDate VARCHAR(30),
+      LastScanDate VARCHAR(30),
+      ScanCount INTEGER DEFAULT 0,
+      VideoCount INTEGER DEFAULT 0,
+      FileCount INTEGER DEFAULT 0,
+      UNIQUE(DBId,Folder)
+    )`,
+
   common_picture_exist: `
     CREATE TABLE IF NOT EXISTS common_picture_exist (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -273,6 +287,8 @@ export const INDEXES: string[] = [
   "CREATE INDEX IF NOT EXISTS common_association_idx_MainDataID ON common_association (MainDataID)",
   "CREATE INDEX IF NOT EXISTS common_association_idx_SubDataID ON common_association (SubDataID)",
   "CREATE INDEX IF NOT EXISTS common_association_idx_MainDataID_SubDataID ON common_association (MainDataID,SubDataID)",
+  // common_scan_folders
+  "CREATE INDEX IF NOT EXISTS common_scan_folders_idx_DBId_Folder ON common_scan_folders (DBId,Folder)",
   // common_picture_exist
   "CREATE INDEX IF NOT EXISTS common_picture_exist_idx_DataID_PathType_ImageType ON common_picture_exist (DataID,PathType,ImageType)",
   // metadata

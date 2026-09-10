@@ -15,7 +15,7 @@ const FILM_COUNT_RE = /\d+\s*(?:部影片|movie\(s\))/i
 export class JavDbActorSource extends BaseActorSource {
   readonly profile: ActorSourceProfile = {
     name: 'javdb',
-    baseUrl: 'https://javdb.com',
+    baseUrl: 'https://javdb580.com',
     capabilities: ['profile'],
     genders: [ActorGender.Female, ActorGender.Male],
   }

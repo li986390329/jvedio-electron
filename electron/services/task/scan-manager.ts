@@ -52,6 +52,8 @@ export class ScanTask extends AbstractTask {
     totalFound: 0, newAdded: 0, updated: 0, skipped: 0, failed: 0, duration: 0,
     /** 扫描完成后自动排入刮削队列的条数 */
     syncedQueued: 0,
+    /** 本次扫描所属的库（供前端查重/查目录用） */
+    dbId: 0,
   }
 
   constructor(params: ScanTaskParams, id?: string) {
@@ -78,6 +80,12 @@ export class ScanTask extends AbstractTask {
   protected async doWork(): Promise<void> {
     const startedAt = Date.now()
     this.checkStatus()
+
+    // 记录本次扫描的目录（即使后续取消/失败，也保留"扫过哪些文件夹"的痕迹）
+    try {
+      scanService.recordScanFolders(this.params.dbId, this.params.scanPaths)
+    } catch { /* 目录记录失败不影响扫描主流程 */ }
+    this.result.dbId = this.params.dbId
 
     // 阶段1: 扫描目录 (0-30)
     this.emitProgress({ phase: 'scan', progress: 0, message: '开始扫描目录...' })

@@ -3,6 +3,8 @@ import type { BrowserWindow, IpcMain } from 'electron'
 import { crawlerService, type WebType, type BatchProgress } from '../services/crawler-service'
 import { DBConnection } from '../db/connection'
 import { logService } from '../services/log-service'
+import { httpPing } from '../utils/net-ping'
+import { getR18Config, testR18Connection } from '../services/r18'
 import { HAS_VID_SQL, INCOMPLETE_INFO_SQL } from '../db/video-scope'
 
 export function registerCrawlerIpc(ipcMain: IpcMain, getMainWindow: () => BrowserWindow | null): void {
@@ -95,6 +97,40 @@ export function registerCrawlerIpc(ipcMain: IpcMain, getMainWindow: () => Browse
     } catch (e: any) {
       logService.error('CrawlerIPC', `[crawler:sites] 异常：${e?.message || e}`)
       return { ok: false, error: e?.message || String(e) }
+    }
+  })
+
+  /**
+   * 连通性检测（对标 C# Jvedio 设置页「测试」按钮 / CrawlerServer.Available）
+   * 对影片刮削站点地址做一次轻量探活，返回 { ok, status, latencyMs, error }。
+   * 上层据此映射到 -1 不可用 / 1 可用 / 2 测试中 / 0 未检测。
+   */
+  ipcMain.handle('crawler:testServer', async (
+    _e, params?: { url?: string; cookies?: string },
+  ): Promise<{ ok: boolean; data?: { ok: boolean; healthy?: boolean; status: number; latencyMs: number; error?: string } }> => {
+    const url = (params?.url || '').trim()
+    if (!url) return { ok: false, data: { ok: false, status: 0, latencyMs: 0, error: '地址为空' } }
+    // r18 是 PostgreSQL 镜像源，地址形如 postgres://...（来自插件 baseUrl 占位），
+    // 其连通性应走本地 PG 连接检测，而非 HTTP 探活（HTTP 探活对 postgres:// 必失败）。
+    if (/^postgres:\/\//i.test(url)) {
+      try {
+        const cfg = getR18Config()
+        const r = await testR18Connection(cfg)
+        const ok = r.ok === true
+        logService.info('CrawlerIPC', `[crawler:testServer] url=${url} 类型=PG 可用=${ok}`)
+        return { ok: true, data: { ok, healthy: ok, status: ok ? 1 : 0, latencyMs: 0, error: r.error } }
+      } catch (e: any) {
+        logService.error('CrawlerIPC', `[crawler:testServer] PG 检测异常 url=${url}：${e?.message || e}`)
+        return { ok: true, data: { ok: false, healthy: false, status: 0, latencyMs: 0, error: e?.message || String(e) } }
+      }
+    }
+    try {
+      const r = await httpPing(url, { cookies: params?.cookies, timeout: 10 })
+      logService.info('CrawlerIPC', `[crawler:testServer] url=${url} 可用=${r.ok} 健康=${r.healthy} status=${r.status} 耗时=${r.latencyMs}ms`)
+      return { ok: true, data: r }
+    } catch (e: any) {
+      logService.error('CrawlerIPC', `[crawler:testServer] 异常 url=${url}：${e?.message || e}`)
+      return { ok: true, data: { ok: false, healthy: false, status: 0, latencyMs: 0, error: e?.message || String(e) } }
     }
   })
 }

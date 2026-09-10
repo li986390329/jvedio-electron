@@ -21,6 +21,8 @@ import { imagePathService } from '../services/image-path-service'
 import { logService } from '../services/log-service'
 import { configService, type ActorSourceSetting } from '../services/config-service'
 import { actorSourceSettings } from '../services/actor'
+import { httpPing } from '../utils/net-ping'
+import { getR18Config, testR18Connection } from '../services/r18'
 
 /** 取消标志：actor:cancel 置位，actor:sync 主循环每次迭代读取，命中即停止后续抓取/写库 */
 let actorSyncAbort = false
@@ -96,6 +98,9 @@ export function registerActorIpc(ipcMain: IpcMain, getMainWindow: () => BrowserW
             ? s.capabilities : ['profile']) as ('profile' | 'image')[],
           apiToken: s.apiToken ? String(s.apiToken) : '',
           note: s.note ? String(s.note) : '',
+          // 连通性结果与默认标记需要随配置持久化，供主页面读取
+          available: typeof s.available === 'number' ? s.available : 0,
+          isDefault: s.isDefault === true,
         }))
       configService.set('ActorSources', clean)
       actorSourceSettings.load(clean)
@@ -104,6 +109,37 @@ export function registerActorIpc(ipcMain: IpcMain, getMainWindow: () => BrowserW
     } catch (e: any) {
       logService.error('ActorIPC', `[actor:sources:set] 异常：${e?.message || e}`)
       return { ok: false, error: e?.message || String(e) }
+    }
+  })
+
+  /**
+   * 演员数据源连通性检测（对标 C# 设置页「测试」）
+   * - r18（postgres:// 或 name=r18）：复用 R18Config 测试本地 PG 连接，不发起 HTTP 请求；
+   * - 其余 HTTP(S) 站点：轻量探活。
+   * 返回 { ok, status, latencyMs, error }。
+   */
+  ipcMain.handle('actor:testSource', async (
+    _e, params?: { name?: string; baseUrl?: string; cookies?: string },
+  ): Promise<{ ok: boolean; data?: { ok: boolean; healthy?: boolean; status: number; latencyMs: number; error?: string } }> => {
+    const name = String(params?.name || '').trim()
+    const baseUrl = (params?.baseUrl || '').trim()
+    try {
+      if (name === 'r18' || /^postgres:\/\//i.test(baseUrl)) {
+        const cfg = getR18Config()
+        const r = await testR18Connection(cfg)
+        const ok = r.ok === true
+        logService.info('ActorIPC', `[actor:testSource] name=${name} 类型=PG 可用=${ok}`)
+        return { ok: true, data: { ok, healthy: ok, status: ok ? 1 : 0, latencyMs: 0, error: r.error } }
+      }
+      if (!/^https?:\/\//i.test(baseUrl)) {
+        return { ok: false, data: { ok: false, healthy: false, status: 0, latencyMs: 0, error: '地址不是合法的 http(s) URL' } }
+      }
+      const r = await httpPing(baseUrl, { cookies: params?.cookies, timeout: 10 })
+      logService.info('ActorIPC', `[actor:testSource] name=${name} url=${baseUrl} 可用=${r.ok} 健康=${r.healthy} status=${r.status} 耗时=${r.latencyMs}ms`)
+      return { ok: true, data: r }
+    } catch (e: any) {
+      logService.error('ActorIPC', `[actor:testSource] 异常 name=${name}：${e?.message || e}`)
+      return { ok: true, data: { ok: false, healthy: false, status: 0, latencyMs: 0, error: e?.message || String(e) } }
     }
   })
 

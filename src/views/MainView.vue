@@ -70,7 +70,7 @@
             v-model:asc="videoStore.filters.asc"
             v-model:keyword="videoStore.filters.keyword"
             v-model:searchField="videoStore.filters.searchField"
-            v-show="currentTab?.type !== 'GeoActor'"
+            v-show="showVideoToolbar"
             :is-edit="isEdit"
             :watched-filter="videoStore.filters.watched"
             :fav-filter="videoStore.filters.fav"
@@ -129,6 +129,15 @@
               :classify="(currentTab?.payload?.classify as any) || 'Label'"
               :db-id="appStore.currentDbId"
               @select="onSelectClassify" />
+
+            <!-- 发现（在线榜单：演员排行榜 / 高评价 / 新发行） -->
+            <DiscoverView
+              v-else-if="currentTab?.type === 'GeoDiscover'"
+              :key="currentTab?.id"
+              :kind="discoverKind"
+              @search-actor="onDiscoverSearchActor"
+              @search-vid="onDiscoverSearchVid"
+              @change="onDiscoverKindChange" />
 
             <!-- 任务 -->
             <TaskPanelPlaceholder
@@ -191,6 +200,7 @@ import VideoPagination from '@/components/video/VideoPagination.vue';
 import EmptyDbHint from '@/components/hints/EmptyDbHint.vue';
 import EmptyTabHint from '@/components/hints/EmptyTabHint.vue';
 import ActorView from '@/views/ActorView.vue';
+import DiscoverView from '@/views/DiscoverView.vue';
 import LabelBrowser from '@/components/hints/LabelBrowser.vue';
 import TaskPanelPlaceholder from '@/components/hints/TaskPanelPlaceholder.vue';
 // 扫描新增 / 扫描进度 / 批量同步 三个对话框
@@ -200,7 +210,7 @@ import BatchSyncDialog from '@/components/dialog/BatchSyncDialog.vue';
 
 import { useTaskStore } from '@/stores/task.store';
 import { useSelectionStore } from '@/stores/selection.store';
-import type { VideoViewMode, VideoItemDetail, ShowImageMode } from '@/types';
+import type { VideoViewMode, VideoItemDetail, ShowImageMode, DiscoverKind } from '@/types';
 import type { BatchSyncScope } from '@/components/dialog/BatchSyncDialog.vue';
 
 const router = useRouter();
@@ -289,6 +299,44 @@ const isVideoListTab = computed(() =>
 
 const currentTabVideoList = computed<VideoItemDetail[]>(() =>
   isVideoListTab.value ? videoStore.list : []);
+
+/** 发现栏目当前子栏目（存在 Tab.payload.kind） */
+const discoverKind = computed<DiscoverKind>(
+  () => (currentTab.value?.payload?.kind as DiscoverKind) || 'actorRanking');
+
+/** 视频工具栏只服务视频列表型 Tab（演员/分类/任务/发现都有自己的头部） */
+const showVideoToolbar = computed(() =>
+  !!currentTab.value && !['GeoActor', 'GeoDiscover', 'GeoTask'].includes(currentTab.value.type));
+
+const DISCOVER_TITLES: Record<DiscoverKind, string> = {
+  actorRanking: '演员排行榜',
+  bestRated: '高评价',
+  newRelease: '新发行',
+};
+
+/** 发现栏目内切换子栏目：同步回当前 Tab 的 payload 与标题，保持 Tab 名与内容一致 */
+function onDiscoverKindChange(kind: DiscoverKind): void {
+  const t = appStore.tabItems.find(x => x.selected);
+  if (!t) return;
+  t.payload = { ...(t.payload || {}), kind };
+  t.name = DISCOVER_TITLES[kind] || t.name;
+}
+
+/** 点击排行榜演员卡片 → 切到视频列表并按演员名搜索其本地作品 */
+function onDiscoverSearchActor(name: string): void {
+  if (!name) return;
+  videoStore.filters.actorId = null;
+  appStore.addTab('GeoVideo', `演员：${name}`, { scope: 'AllVideos' });
+  void nextTick(() => onSearch('actor', name));
+}
+
+/** 点击榜单影片卡片（本地已收录）→ 切到视频列表并按番号搜索 */
+function onDiscoverSearchVid(vid: string): void {
+  if (!vid) return;
+  videoStore.filters.actorId = null;
+  appStore.addTab('GeoVideo', `番号：${vid}`, { scope: 'AllVideos' });
+  void nextTick(() => onSearch('code', vid));
+}
 
 /* ---------- 数据加载 ---------- */
 /** 单条刮削完成（已写库）：静默重载列表，让卡片显示新标题/封面，不打扰用户 */

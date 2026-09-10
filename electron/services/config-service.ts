@@ -90,7 +90,8 @@ export interface CrawlerServerConfig {
   cookies?: string
   enabled: boolean
   headers?: Record<string, string>
-  available: number  // -1/1/2
+  available: number  // -1 不可用 / 1 可用 / 2 测试中 / 0 未检测（默认）
+  isDefault?: boolean  // 是否设为默认影片源（主页面自动选站时优先）
   lastRefreshDate?: string
 }
 /**
@@ -110,6 +111,10 @@ export interface ActorSourceSetting {
   apiToken?: string
   /** 备注说明 */
   note?: string
+  /** 连通性检测结果：-1 不可用 / 1 可用 / 2 测试中 / 0 未检测（默认） */
+  available?: number
+  /** 是否设为默认演员源（同步演员信息时优先） */
+  isDefault?: boolean
 }
 export type ActorSourcesDefaults = ActorSourceSetting[]
 
@@ -291,7 +296,7 @@ export const CONFIG_DEFAULTS: AllConfigKeys = {
     { name: 'minnano',   baseUrl: 'https://www.minnano-av.com', enabled: true,  capabilities: ['profile'], note: '日本女优档案（生日/三围/血型）' },
     { name: 'gfriends',  baseUrl: 'https://raw.githubusercontent.com/gfriends/gfriends/master', enabled: true, capabilities: ['image'], note: '头像仓库（GitHub 源，可换镜像）' },
     { name: 'theporndb', baseUrl: 'https://theporndb.net/graphql', enabled: true, capabilities: ['profile'], apiToken: '', note: '欧美演员档案（需 API Token）' },
-    { name: 'javdb',     baseUrl: 'https://javdb.com', enabled: false, capabilities: ['profile'], note: '默认关闭：需要登录 Cookie 才能搜演员' },
+    { name: 'javdb',     baseUrl: 'https://javdb580.com', enabled: false, capabilities: ['profile'], note: '默认关闭：需要登录 Cookie 才能搜演员' },
     { name: 'wikidata',  baseUrl: 'https://www.wikidata.org', enabled: false, capabilities: ['profile'], note: '默认关闭：请求慢，仅用于补充简介' },
     { name: 'r18',       baseUrl: 'postgres://r18_db', enabled: false, capabilities: ['image', 'profile'], note: '本地 R18 镜像演员库（需先在「R18 数据源」启用并连接）；按名查头像' },
   ],

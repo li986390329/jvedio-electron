@@ -18,7 +18,8 @@ export type TabType =
   | 'GeoAsso'        // 关联
   | 'GeoActor'       // 演员
   | 'GeoLabel'       // 标签/类型/系列/工作室/导演
-  | 'GeoTask';       // 任务
+  | 'GeoTask'        // 任务
+  | 'GeoDiscover';   // 发现（在线榜单：演员排行榜/高评价/新发行）
 
 export interface TabItem {
   id: string;            // 唯一id
@@ -41,11 +42,12 @@ export interface TabItem {
 
 export interface SideNavItem {
   tag: 'All' | 'Favorite' | 'RecentWatch' | 'Actor' | 'Label'
-     | 'Genre' | 'Series' | 'Studio' | 'Director';
+     | 'Genre' | 'Series' | 'Studio' | 'Director'
+     | 'ActorRank' | 'BestRated' | 'NewRelease';
   label: string;         // 显示文本（AllVideo/Favorites/...）
   icon: string;          // element-plus 图标名（VideoStar/Star/Clock/User/CollectionTag等）
   countKey?: string;     // 计数绑定（AllVideoCount/FavoriteVideoCount...）
-  group: 'default' | 'classify';
+  group: 'default' | 'classify' | 'discover';
   /** 点击后打开的 Tab 类型 */
   openTab: TabType;
   /** 额外Tab payload */
@@ -221,5 +223,87 @@ export interface VideoFilterState {
   scraped: 'all' | 'scraped' | 'unscraped' | null;
   page: number;
   pageSize: number;
+}
+
+/* ============================================================
+   发现栏目（侧栏「发现」→ 演员排行榜 / 高评价 / 新发行）
+   数据来自 JavLibrary 榜单页，由主进程 discovery-service 抓取+解析
+   ============================================================ */
+
+/** 发现栏目三个子栏目 */
+export type DiscoverKind = 'actorRanking' | 'bestRated' | 'newRelease';
+
+/** 榜单条目通用返回结构 */
+export interface DiscoveryPayload<T> {
+  /** 榜单标题（页面 .boxtitle，如「最受欢迎演员」） */
+  title: string;
+  /** 数据来源页地址 */
+  sourceUrl: string;
+  /** 内容获取时间（epoch ms） */
+  fetchedAt: number;
+  /** 内容获取时间（可读文本 YYYY-MM-DD HH:mm:ss） */
+  fetchedAtText: string;
+  /** true=来自缓存/降级；false=本次实时抓取 */
+  fromCache: boolean;
+  /** 网络失败降级给出旧数据 */
+  stale?: boolean;
+  /** 降级原因 */
+  error?: string;
+  list: T[];
+  /** 影片榜单：当前筛选模式（上个月 / 全部） */
+  mode?: 'month' | 'all';
+  /** 影片榜单：模式显示名（页面 select 文本） */
+  modeLabel?: string;
+  /** 影片榜单：可选模式 */
+  modes?: { value: 'month' | 'all'; label: string }[];
+  /** 影片榜单：当前页码 / 总页数 */
+  page?: number;
+  pageCount?: number;
+}
+
+/** 影片榜单条目（高评价 / 新发行通用） */
+export interface VideoRankItem {
+  /** 名次（跨页累计） */
+  rank: number;
+  /** 站内影片 ID（详情页文件名） */
+  videoId: string;
+  /** 番号 */
+  vid: string;
+  /** 标题 */
+  title: string;
+  /** 封面远程地址 */
+  coverUrl: string;
+  /** 封面备用地址（img@onerror 的镜像，主图被墙时兜底） */
+  coverFallbackUrl: string;
+  /** 详情页地址 */
+  detailUrl: string;
+  /** 本地库中是否已存在 */
+  inLibrary?: boolean;
+  /** 命中本地库时的 DataID */
+  dataId?: number;
+  /** 本地封面路径（已入库且本地有图时回填） */
+  localCoverPath?: string;
+}
+
+/** 演员排行榜条目（/cn/star_mostfav.php） */
+export interface ActorRankItem {
+  /** 名次，1 起 */
+  rank: number;
+  /** JavLibrary 星级 ID（vl_star.php?s=xxxx） */
+  starId: string;
+  /** 演员名 */
+  name: string;
+  /** 头像绝对地址 */
+  avatarUrl: string;
+  /** 该演员的 JavLibrary 详情页 */
+  starUrl: string;
+  /** 排名趋势：up=上升 / down=下降 / flat=持平 */
+  trend: 'up' | 'down' | 'flat';
+  /** 本地头像绝对路径（本地库 ImagePath 或已缓存文件）；为空表示本地没有 */
+  localAvatarPath?: string;
+  /** 本地库演员 ID（不在库中为 0） */
+  actorId?: number;
+  /** 是否已存在于本地演员库 */
+  inLibrary?: boolean;
 }
 

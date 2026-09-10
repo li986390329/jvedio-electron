@@ -29,8 +29,9 @@
               <el-option
                 v-for="s in sources"
                 :key="s.name"
-                :label="`${s.name}${s.capabilities?.length ? '（' + s.capabilities.map(c => c === 'image' ? '头像' : '档案').join('/') + '）' : ''}`"
-                :value="s.name" />
+                :label="`${s.name}${s.isDefault ? '（默认）' : ''}${s.available === -1 ? ' · 不可用' : ''}${s.capabilities?.length ? '（' + s.capabilities.map(c => c === 'image' ? '头像' : '档案').join('/') + '）' : ''}`"
+                :value="s.name"
+                :disabled="!s.enabled || s.available === -1" />
             </el-option-group>
           </el-select>
         </el-form-item>
@@ -69,8 +70,9 @@ const emit = defineEmits<{
 
 const { api, hasApi } = useApi()
 
-// 已配置的演员数据源（与设置页「演员信息数据源」一致：minnano / gfriends / theporndb / javdb / wikidata）
-const sources = ref<{ name: string; capabilities?: string[] }[]>([])
+// 已配置的演员数据源（与设置页「演员信息数据源」一致：minnano / gfriends / theporndb / javdb / wikidata / r18）
+// 叠加连通性(available)/默认(isDefault)/启用状态，使主页面尊重设置页配置
+const sources = ref<{ name: string; capabilities?: string[]; available?: number; isDefault?: boolean; enabled?: boolean }[]>([])
 const sourcesLoading = ref(false)
 
 const scope = ref<'selected' | 'missing' | 'all'>('missing')
@@ -85,9 +87,19 @@ async function loadSources(): Promise<void> {
     const r: any = await api.actor.sources()
     const list = r?.ok ? (r.data ?? []) : []
     if (Array.isArray(list)) {
-      sources.value = list
+      const mapped = list
         .filter((s: any) => s && s.name)
-        .map((s: any) => ({ name: String(s.name), capabilities: Array.isArray(s.capabilities) ? s.capabilities : [] }))
+        .map((s: any) => ({
+          name: String(s.name),
+          capabilities: Array.isArray(s.capabilities) ? s.capabilities : [],
+          available: typeof s.available === 'number' ? s.available : 0,
+          isDefault: s.isDefault === true,
+          enabled: s.enabled !== false,
+        }))
+      sources.value = mapped
+      // 预选默认且可用的源；没有则回退「自动（多源聚合）」
+      const def = mapped.find(s => s.isDefault && s.enabled && s.available !== -1)
+      site.value = def ? def.name : 'auto'
     }
   } catch {
     /* 加载失败则用空列表 + 「自动」兜底 */

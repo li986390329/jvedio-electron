@@ -24,9 +24,13 @@
               <el-option
                 v-for="s in sites"
                 :key="s.site"
-                :label="s.name"
-                :value="s.site" />
+                :label="s.name + (s.isDefault ? '（默认）' : '') + (s.available === -1 ? ' · 不可用' : '')"
+                :value="s.site"
+                :disabled="!s.enabled || s.available === -1" />
             </el-select>
+            <el-tag v-if="defaultSiteName" size="small" type="success" effect="plain" style="margin-left:8px">
+              {{ defaultSiteName }}
+            </el-tag>
           </div>
           <el-checkbox v-model="overrideInfo">覆盖已有信息</el-checkbox>
           <el-checkbox v-model="downloadPreview">同时下载预览图</el-checkbox>
@@ -58,7 +62,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref } from 'vue';
+import { ref, computed } from 'vue';
 import { FolderOpened, InfoFilled } from '@element-plus/icons-vue';
 import { useApi } from '@/composables/use-api';
 
@@ -77,8 +81,9 @@ const emit = defineEmits<{
 const visible = ref(false);
 const dbName = ref('');
 
-// 数据源：从 crawler:sites 动态加载（与设置页注册的爬虫站点保持一致，含 r18 离线源）
-const sites = ref<{ site: string; name: string; baseUrl: string }[]>([]);
+// 数据源：从 crawler:sites 动态加载（与设置页注册的爬虫站点保持一致，含 r18 离线源），
+// 并叠加设置页「地址配置」的连通性(available)/默认(isDefault)/启用状态，使主页面尊重该配置。
+const sites = ref<{ site: string; name: string; baseUrl: string; available: number; isDefault: boolean; enabled: boolean }[]>([]);
 const sitesLoading = ref(false);
 
 // 同步项配置
@@ -88,16 +93,43 @@ const downloadPreview = ref(false);
 const retryAbandoned = ref(false);
 const limit = ref(50);
 
+// 设置页「地址配置」中标记为默认且可用的站点名（用于提示）
+const defaultSiteName = computed(() => {
+  const d = sites.value.find(s => s.isDefault && s.enabled && s.available !== -1);
+  return d ? d.name : '';
+});
+
 async function loadSites(): Promise<void> {
   if (!hasApi || typeof api.crawler?.sites !== 'function') return;
   sitesLoading.value = true;
   try {
     const r: any = await api.crawler.sites();
-    if (r?.ok && Array.isArray(r.data)) {
-      sites.value = (r.data as any[])
-        .filter((s: any) => s && s.site)
-        .map((s: any) => ({ site: String(s.site), name: String(s.name || s.site), baseUrl: String(s.baseUrl || '') }));
-    }
+    const list = (r?.ok && Array.isArray(r.data) ? r.data : []) as any[];
+    // 叠加设置页「地址配置」：按 pluginID==site 匹配，取连通性/默认/启用状态
+    let serverMap: Record<string, any> = {};
+    try {
+      const servers: any = await api.config.get('Servers');
+      if (Array.isArray(servers)) {
+        for (const s of servers) if (s?.pluginID) serverMap[String(s.pluginID)] = s;
+      }
+    } catch { /* 读不到则用站点默认状态 */ }
+    const built = list
+      .filter((s: any) => s && s.site)
+      .map((s: any) => {
+        const server = serverMap[String(s.site)];
+        return {
+          site: String(s.site),
+          name: String(s.name || s.site),
+          baseUrl: String(s.baseUrl || ''),
+          available: server ? Number(server.available ?? 0) : 0,
+          isDefault: server ? server.isDefault === true : false,
+          enabled: server ? server.enabled !== false : true,
+        };
+      });
+    sites.value = built;
+    // 预选默认源（尊重设置页「设为默认」）；没有则回退「自动选站」
+    const def = built.find(s => s.isDefault && s.enabled && s.available !== -1);
+    site.value = def ? def.site : '';
   } catch {
     /* 加载失败则用空列表 + 「自动选站」兜底 */
   } finally {

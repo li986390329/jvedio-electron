@@ -42,6 +42,34 @@
         </div>
         <div v-if="!logs.length" class="log-empty">等待开始...</div>
       </div>
+
+      <!-- 重复记录：同 VID / 同 Hash 的多个本地文件，扫描完成后可在此选择保留哪个 -->
+      <div v-if="finished && duplicateGroups.length" class="dup-section">
+        <div class="dup-head">
+          <el-icon :size="15"><WarnTriangleFilled /></el-icon>
+          <span>重复记录（{{ duplicateGroups.length }} 组）—— 选择保留的本地文件</span>
+        </div>
+        <div v-if="dupLoading" class="dup-loading">正在分析重复项…</div>
+        <div v-for="g in duplicateGroups" :key="g.key" class="dup-group">
+          <div class="dup-g-title">
+            <b>{{ g.vid || g.hash }}</b>
+            <span class="muted"> · {{ g.candidates.length }} 个文件 · 默认保留「文件存在且体积最大」者</span>
+          </div>
+          <el-radio-group v-model="selected[g.key]" class="dup-radios">
+            <label
+              v-for="c in g.candidates"
+              :key="c.dataId"
+              class="dup-cand"
+              :class="{ missing: !c.fileExists }">
+              <el-radio :value="c.dataId">
+                <span class="cand-path" :title="c.path">{{ c.path }}</span>
+                <span class="cand-meta">{{ (c.size / 1048576).toFixed(1) }} MB · {{ c.fileExists ? '文件存在' : '文件已丢失' }}</span>
+              </el-radio>
+            </label>
+          </el-radio-group>
+          <el-button size="small" type="primary" :loading="resolving" @click="applyDup(g)">应用</el-button>
+        </div>
+      </div>
     </div>
 
     <template #footer>
@@ -57,9 +85,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, ref } from 'vue';
+import { computed, nextTick, reactive, ref } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
-import { CloseBold, List, MagicStick } from '@element-plus/icons-vue';
+import { CloseBold, List, MagicStick, WarnTriangleFilled } from '@element-plus/icons-vue';
 import { useApi } from '@/composables/use-api';
 
 const emit = defineEmits<{ cancel: []; 'open-task': []; close: [] }>();
@@ -91,6 +119,15 @@ const failedCount = ref(0);
 const syncedQueued = ref(0);
 const logs = ref<{ time: string; type: 'info' | 'ok' | 'warn' | 'err'; msg: string }[]>([]);
 const logBoxRef = ref<HTMLElement | null>(null);
+
+/* ---------- 重复记录（同 VID / 同 Hash 的多个本地文件，可选保留哪个） ---------- */
+interface DupCandidate { dataId: number; path: string; size: number; hash: string; fileExists: boolean }
+interface DupGroup { key: string; vid?: string; hash?: string; size: number; candidates: DupCandidate[]; keepDataId: number }
+const dbId = ref(0);
+const duplicateGroups = ref<DupGroup[]>([]);
+const selected = reactive<Record<string, number>>({});
+const dupLoading = ref(false);
+const resolving = ref(false);
 
 const PHASE_MAP: Record<string, string> = {
   scan: '遍历目录',
@@ -131,6 +168,9 @@ function open(): void {
   progress.value = 0;
   phase.value = 'scan';
   scanned.value = imported.value = updated.value = skipped.value = failedCount.value = syncedQueued.value = 0;
+  dbId.value = 0;
+  duplicateGroups.value = [];
+  for (const k of Object.keys(selected)) delete selected[k];
   logs.value = [];
   log('info', '正在启动扫描任务…');
 }
@@ -164,6 +204,7 @@ function finish(result: { ok: boolean; result?: any; error?: string }): void {
     return;
   }
   const r = result.result || {};
+  dbId.value = Number(r.dbId) || 0;
   imported.value = r.newAdded ?? imported.value;
   updated.value = r.updated ?? updated.value;
   skipped.value = r.skipped ?? skipped.value;
@@ -173,6 +214,49 @@ function finish(result: { ok: boolean; result?: any; error?: string }): void {
   phase.value = 'done';
   log('ok', `扫描完成：新增 ${imported.value}，更新 ${updated.value}，跳过 ${skipped.value}` +
     (syncedQueued.value > 0 ? `，已加入同步队列 ${syncedQueued.value} 条` : ''));
+  // 扫描完成后拉取「重复记录」，供用户选择保留哪个本地文件
+  void loadDuplicates();
+}
+
+/** 拉取重复记录（同 VID / 同 Hash 的多个不同本地文件） */
+async function loadDuplicates(): Promise<void> {
+  if (!dbId.value || !hasApi || !api?.scan?.duplicates) return;
+  dupLoading.value = true;
+  try {
+    const r: any = await api.scan.duplicates({ dbId: dbId.value });
+    const groups: DupGroup[] = (r?.ok && Array.isArray(r.data)) ? r.data : [];
+    duplicateGroups.value = groups;
+    for (const g of groups) selected[g.key] = g.keepDataId;
+    if (groups.length) {
+      log('ok', `发现 ${groups.length} 组重复记录，可在下方选择保留的本地文件`);
+    }
+  } catch {
+    /* 查重失败不影响已完成提示 */
+  } finally {
+    dupLoading.value = false;
+  }
+}
+
+/** 应用某组的选择：保留选中的本地文件，其余候选清空路径（自动隐藏） */
+async function applyDup(g: DupGroup): Promise<void> {
+  const keep = selected[g.key];
+  if (!keep) { ElMessage.warning('请先选择要保留的文件'); return; }
+  const others = g.candidates.filter(c => c.dataId !== keep).map(c => c.dataId);
+  resolving.value = true;
+  try {
+    const r: any = await api.scan.resolveDuplicate({ dbId: dbId.value, keepDataId: keep, otherDataIds: others });
+    if (r?.ok) {
+      ElMessage.success('已应用：仅保留所选的本地文件');
+      duplicateGroups.value = duplicateGroups.value.filter(x => x.key !== g.key);
+      delete selected[g.key];
+    } else {
+      ElMessage.error('应用失败：' + (r?.error || '未知错误'));
+    }
+  } catch (e: any) {
+    ElMessage.error('应用异常：' + (e?.message || e));
+  } finally {
+    resolving.value = false;
+  }
 }
 
 async function onCancel(): Promise<void> {
@@ -226,4 +310,27 @@ defineExpose({ open, pushProgress, finish });
 .log-line.warn .m { color: #ffa657; }
 .log-line.err .m { color: #ff7b72; }
 .log-empty { color: #6b7280; padding: 10px 0; }
+.dup-section {
+  border: 1px solid var(--el-color-warning-light-5, #f0d9a8);
+  border-radius: 10px; padding: 10px 12px; background: var(--el-color-warning-light-9, #2a2418);
+}
+.dup-head {
+  display: flex; align-items: center; gap: 6px;
+  font-size: 13px; font-weight: 600; color: var(--el-color-warning);
+  margin-bottom: 8px;
+}
+.dup-loading { font-size: 12.5px; color: var(--window-muted-fg); padding: 6px 0; }
+.dup-group { padding: 8px 0; border-top: 1px dashed var(--divider-color); }
+.dup-group:first-of-type { border-top: none; }
+.dup-g-title { font-size: 12.5px; margin-bottom: 6px; }
+.dup-g-title b { color: var(--window-fg); font-family: Consolas, Menlo, monospace; }
+.dup-g-title .muted { color: var(--window-muted-fg); font-weight: 400; }
+.dup-radios { display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px; }
+.dup-cand { display: flex; align-items: center; }
+.dup-cand.missing :deep(.cand-path) { color: var(--el-color-danger); }
+.cand-path {
+  font-family: Consolas, Menlo, monospace; font-size: 12px; color: var(--window-fg);
+  max-width: 460px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-block;
+}
+.cand-meta { margin-left: 8px; font-size: 11.5px; color: var(--window-muted-fg); }
 </style>

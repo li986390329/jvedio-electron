@@ -182,6 +182,185 @@ export class ScanService {
     }
   }
 
+  // ========== 3.5 扫描目录历史 / 重复检测 / 本地文件校验（新增） ==========
+
+  /** 扫描目录历史记录（已扫描过的文件夹） */
+  recordScanFolders(dbId: number, folders: string[]): void {
+    if (!Array.isArray(folders) || !folders.length || !dbId) return
+    const db = DBConnection.getDatasDB()
+    const now = new Date().toISOString().slice(0, 19).replace('T', ' ')
+    const sel = db.prepare('SELECT Id,ScanCount FROM common_scan_folders WHERE DBId=? AND Folder=?')
+    const ins = db.prepare(
+      `INSERT INTO common_scan_folders (DBId,Folder,FirstScanDate,LastScanDate,ScanCount,VideoCount,FileCount)
+       VALUES (@DBId,@Folder,@now,@now,1,0,0)`)
+    const upd = db.prepare('UPDATE common_scan_folders SET ScanCount=ScanCount+1, LastScanDate=@now WHERE Id=@Id')
+    const tx = db.transaction((list: string[]) => {
+      for (const f of list) {
+        const s = String(f || '').trim()
+        if (!s) continue
+        const row = sel.get(dbId, s) as { Id: number; ScanCount: number } | undefined
+        if (row) upd.run({ Id: row.Id, now })
+        else ins.run({ DBId: dbId, Folder: s, now })
+      }
+    })
+    try { tx(folders) } catch (e) { console.warn('recordScanFolders failed', e) }
+  }
+
+  /** 列出某库已扫描过的目录（最近扫描时间倒序） */
+  listScanFolders(dbId: number): ScanFolderRecord[] {
+    try {
+      return DBConnection.getDatasDB().prepare(
+        `SELECT Id,DBId,Folder,FirstScanDate,LastScanDate,ScanCount,VideoCount,FileCount
+         FROM common_scan_folders WHERE DBId=? ORDER BY LastScanDate DESC`
+      ).all(dbId) as ScanFolderRecord[]
+    } catch { return [] }
+  }
+
+  /** 移除某条已扫描目录记录（仅清记录，不删磁盘文件） */
+  removeScanFolder(dbId: number, folder: string): void {
+    try {
+      DBConnection.getDatasDB().prepare('DELETE FROM common_scan_folders WHERE DBId=? AND Folder=?').run(dbId, folder)
+    } catch { /* ignore */ }
+  }
+
+  /**
+   * 查重：把「同一个 VID（番号）或同一文件 Hash」下、存在多个不同本地路径的影片聚合成
+   * 「重复记录」候选组，供扫描任务里展示并让用户选择保留哪一个。
+   * - 文件存在的候选会标注 fileExists（这就是「检查旧文件是否存在」）；
+   * - keepDataId 给出默认建议：文件仍存在的里挑体积最大的，若都不存在则取第一个。
+   */
+  findDuplicateGroups(dbId: number): DuplicateGroup[] {
+    const db = DBConnection.getDatasDB()
+    const groups = new Map<string, DuplicateGroup>()
+    const addGroup = (key: string, vid: string | undefined, hash: string | undefined, size: number) => {
+      let g = groups.get(key)
+      if (!g) { g = { key, vid, hash, size, candidates: [], keepDataId: 0 }; groups.set(key, g) }
+    }
+
+    // ① 按 VID（番号）分组：先用 SQL 聚合找出「同一 VID 下存在 ≥2 个不同本地路径」的番号，
+    //    再仅拉取这些番号的候选行，避免全表加载（大库性能）。
+    try {
+      const vidGroups = db.prepare(`
+        SELECT v.VID AS grp, COUNT(DISTINCT m.Path) AS pc
+        FROM metadata m INNER JOIN metadata_video v ON v.DataID=m.DataID
+        WHERE m.DBId=? AND v.VID IS NOT NULL AND v.VID<>'' AND m.Path IS NOT NULL AND m.Path<>''
+        GROUP BY v.VID HAVING pc >= 2
+      `).all(dbId) as { grp: string; pc: number }[]
+      for (const vg of vidGroups) {
+        const key = 'vid:' + normalizeVID(vg.grp)
+        const rows = db.prepare(`
+          SELECT m.DataID, m.Path, m.Size, m.Hash, v.VID
+          FROM metadata m INNER JOIN metadata_video v ON v.DataID=m.DataID
+          WHERE m.DBId=? AND v.VID=? AND m.Path IS NOT NULL AND m.Path<>''
+        `).all(dbId, vg.grp) as { DataID: number; Path: string; Size: number; Hash: string; VID: string }[]
+        if (!rows.length) continue
+        addGroup(key, vg.grp, undefined, rows[0].Size)
+        const g = groups.get(key)!
+        for (const r of rows) {
+          g.candidates.push({ dataId: r.DataID, path: r.Path, size: r.Size, hash: r.Hash, fileExists: safeExists(r.Path) })
+        }
+      }
+    } catch { /* ignore */ }
+
+    // ② 按 Hash 分组：覆盖「无番号影片」与「同文件不同番号」，同样先用聚合找出重复 hash
+    try {
+      const hashGroups = db.prepare(`
+        SELECT Hash AS grp, COUNT(DISTINCT DataID) AS dc, COUNT(DISTINCT Path) AS pc
+        FROM metadata
+        WHERE DBId=? AND Hash IS NOT NULL AND Hash<>'' AND Path IS NOT NULL AND Path<>''
+        GROUP BY Hash HAVING pc >= 2 OR dc >= 2
+      `).all(dbId) as { grp: string; dc: number; pc: number }[]
+      for (const hg of hashGroups) {
+        const key = 'hash:' + hg.grp
+        const rows = db.prepare(`
+          SELECT DataID, Path, Size, Hash FROM metadata
+          WHERE DBId=? AND Hash=? AND Path IS NOT NULL AND Path<>''
+        `).all(dbId, hg.grp) as { DataID: number; Path: string; Size: number; Hash: string }[]
+        if (!rows.length) continue
+        addGroup(key, undefined, hg.grp, rows[0].Size)
+        const g = groups.get(key)!
+        for (const r of rows) {
+          g.candidates.push({ dataId: r.DataID, path: r.Path, size: r.Size, hash: r.Hash, fileExists: safeExists(r.Path) })
+        }
+      }
+    } catch { /* ignore */ }
+
+    const out: DuplicateGroup[] = []
+    for (const g of groups.values()) {
+      const distinctPaths = new Set(g.candidates.map(c => c.path))
+      // 真正"重复"：至少 2 条且路径不完全相同（同路径多 VID 不算）
+      if (g.candidates.length >= 2 && distinctPaths.size >= 2) {
+        const exist = g.candidates.filter(c => c.fileExists)
+        const pool = exist.length ? exist : g.candidates
+        pool.sort((a, b) => b.size - a.size)
+        g.keepDataId = pool[0].dataId
+        out.push(g)
+      }
+    }
+    return out
+  }
+
+  /**
+   * 选择保留哪一个：把 keepDataId 的路径置为「有效」（PathExist=1），
+   * 其余候选（同 VID/Hash 的其它 DataID）清空本地路径 → 由 HAS_PATH 作用域自动隐藏，
+   * 实现「只保留用户选中的那一个本地文件」。其余影片的刮削信息保留，后续重新扫描可再次关联。
+   */
+  resolveDuplicate(
+    dbId: number, keepDataId: number, otherDataIds: number[], keepPath?: string
+  ): { ok: boolean; error?: string } {
+    if (!keepDataId) return { ok: false, error: 'keepDataId 必填' }
+    const db = DBConnection.getDatasDB()
+    try {
+      const now = new Date().toISOString().slice(0, 19).replace('T', ' ')
+      const pathRow = db.prepare('SELECT Path FROM metadata WHERE DataID=?').get(keepDataId) as { Path: string } | undefined
+      const keptPath = (keepPath && keepPath.trim()) ? keepPath : (pathRow?.Path || '')
+      const tx = db.transaction(() => {
+        db.prepare(
+          `UPDATE metadata SET Path=@p, PathExist=1, LastScanDate=@t,
+             UpdateDate=STRFTIME('%Y-%m-%d %H:%M:%S','NOW','localtime') WHERE DataID=@id`
+        ).run({ p: keptPath, t: now, id: keepDataId })
+        for (const oid of otherDataIds) {
+          if (oid === keepDataId) continue
+          db.prepare(
+            `UPDATE metadata SET Path='', PathExist=0,
+               UpdateDate=STRFTIME('%Y-%m-%d %H:%M:%S','NOW','localtime') WHERE DataID=@id`
+          ).run({ id: oid })
+        }
+      })
+      tx()
+      return { ok: true }
+    } catch (e: any) {
+      return { ok: false, error: e?.message || String(e) }
+    }
+  }
+
+  /**
+   * 校验本地文件：遍历有路径的影片，用 fs.existsSync 检查磁盘文件是否还在，
+   * 回填 metadata.PathExist（1=在 / 0=丢失），返回统计。用于发现「库里有记录但文件已被删/移动」的情况。
+   */
+  verifyLocalFiles(dbId: number): { checked: number; exist: number; missing: number; recovered: number } {
+    const db = DBConnection.getDatasDB()
+    const rows = db.prepare(
+      'SELECT DataID, Path, PathExist FROM metadata WHERE DBId=? AND Path IS NOT NULL AND Path<>\'\''
+    ).all(dbId) as { DataID: number; Path: string; PathExist: number }[]
+    let checked = 0, exist = 0, missing = 0, recovered = 0
+    const upd = db.prepare('UPDATE metadata SET PathExist=? WHERE DataID=?')
+    const tx = db.transaction(() => {
+      for (const r of rows) {
+        checked++
+        if (safeExists(r.Path)) {
+          exist++
+          if (r.PathExist !== 1) { upd.run(1, r.DataID); recovered++ }
+        } else {
+          missing++
+          if (r.PathExist !== 0) upd.run(0, r.DataID)
+        }
+      }
+    })
+    try { tx() } catch { /* ignore */ }
+    return { checked, exist, missing, recovered }
+  }
+
   // ========== 4. 去重 + 入库（ScanTask.cs:250-378 HandleImport）==========
   // 改为 async：逐批（BATCH）放进一个事务里写库，批次之间用 setImmediate 让出事件循环，
   // 避免上万条影片一次性同步写库 + 无 await 导致主线程长时间阻塞、程序「未响应」。
@@ -588,6 +767,43 @@ export class ScanService {
     onP('done', 100, `完成：新增${r.newAdded} 更新${r.updated} 跳过${r.skipped}`)
     return { ...r, totalFound: files.length, failed: 0, duration: 0 }
   }
+}
+
+// ========== 扫描目录历史 / 重复检测（新增） ==========
+export interface ScanFolderRecord {
+  Id: number
+  DBId: number
+  Folder: string
+  FirstScanDate: string
+  LastScanDate: string
+  ScanCount: number
+  VideoCount: number
+  FileCount: number
+}
+
+export interface DuplicateCandidate {
+  dataId: number
+  path: string
+  size: number
+  hash: string
+  /** 该文件的磁盘是否仍存在（用于「检查旧文件是否存在」） */
+  fileExists: boolean
+}
+
+export interface DuplicateGroup {
+  /** 归一化键：vid:<norm> 或 hash:<hash> */
+  key: string
+  vid?: string
+  hash?: string
+  size: number
+  candidates: DuplicateCandidate[]
+  /** 默认建议保留的 DataID（文件存在且体积最大者） */
+  keepDataId: number
+}
+
+/** 安全封装 existsSync，避免单条异常中断批量校验 */
+function safeExists(p: string): boolean {
+  try { return !!p && fs.existsSync(p) } catch { return false }
 }
 
 export const scanService = new ScanService()

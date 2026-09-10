@@ -96,6 +96,67 @@ export function registerScanIpc(ipcMain: IpcMain, getMainWindow: () => BrowserWi
     }
   })
 
+  /** 已扫描目录列表（记录扫描过的文件夹） */
+  ipcMain.handle('scan:folders', async (_event, params: { dbId: number }) => {
+    try {
+      const dbId = Number(params?.dbId)
+      if (!dbId) return { ok: false, error: 'dbId 必填' }
+      return { ok: true, data: scanService.listScanFolders(dbId) }
+    } catch (e: any) {
+      return { ok: false, error: e?.message || String(e) }
+    }
+  })
+
+  /** 移除一条已扫描目录记录 */
+  ipcMain.handle('scan:folderRemove', async (_event, params: { dbId: number; folder: string }) => {
+    try {
+      const dbId = Number(params?.dbId)
+      if (!dbId || !params?.folder) return { ok: false, error: 'dbId / folder 必填' }
+      scanService.removeScanFolder(dbId, String(params.folder))
+      return { ok: true }
+    } catch (e: any) {
+      return { ok: false, error: e?.message || String(e) }
+    }
+  })
+
+  /** 重复记录：同 VID / 同 Hash 下存在多个不同本地路径的影片 */
+  ipcMain.handle('scan:duplicates', async (_event, params: { dbId: number }) => {
+    try {
+      const dbId = Number(params?.dbId)
+      if (!dbId) return { ok: false, error: 'dbId 必填' }
+      const groups = scanService.findDuplicateGroups(dbId)
+      return { ok: true, data: groups, count: groups.length }
+    } catch (e: any) {
+      return { ok: false, error: e?.message || String(e) }
+    }
+  })
+
+  /** 选择保留哪个：保留 keepDataId，其余候选清空路径（自动隐藏） */
+  ipcMain.handle('scan:resolveDuplicate', async (_event, params: {
+    dbId: number; keepDataId: number; otherDataIds: number[]; keepPath?: string
+  }) => {
+    try {
+      const dbId = Number(params?.dbId)
+      const keepDataId = Number(params?.keepDataId)
+      if (!dbId || !keepDataId) return { ok: false, error: 'dbId / keepDataId 必填' }
+      const r = scanService.resolveDuplicate(dbId, keepDataId, Array.isArray(params?.otherDataIds) ? params!.otherDataIds.map(Number) : [], params?.keepPath)
+      return r.ok ? { ok: true } : { ok: false, error: r.error }
+    } catch (e: any) {
+      return { ok: false, error: e?.message || String(e) }
+    }
+  })
+
+  /** 校验本地文件：检查磁盘文件是否还在，回填 PathExist，返回统计 */
+  ipcMain.handle('scan:verify', async (_event, params: { dbId: number }) => {
+    try {
+      const dbId = Number(params?.dbId)
+      if (!dbId) return { ok: false, error: 'dbId 必填' }
+      return { ok: true, data: scanService.verifyLocalFiles(dbId) }
+    } catch (e: any) {
+      return { ok: false, error: e?.message || String(e) }
+    }
+  })
+
   /**
    * scan:new —— 扫描新增（仅库内未同步影片，自动同步）
    * 与 scan:start（遍历文件系统）不同：
