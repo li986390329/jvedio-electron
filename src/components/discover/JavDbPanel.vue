@@ -1,0 +1,480 @@
+<!--
+  发现 → JavDB：内嵌网页视图（webview 版）
+  用 Electron <webview partition="persist:javdb"> 把站点页面嵌进面板：
+  - 域名取自系统配置 Servers（pluginID='db'，如 https://javdb580.com）
+  - 会话（代理/UA/Cookie/成人确认）由主进程 javdb:ensureSession 幂等准备
+  - webview 是 DOM 内合成，不依赖 WebContentsView 的独立合成层，
+    规避其「内容已加载却不绘制=黑屏」的平台问题
+-->
+<template>
+  <div class="javdb-panel">
+    <div class="toolbar">
+      <button class="tb-btn" :disabled="!canGoBack" title="后退" @click="act('back')">
+        <el-icon><ArrowLeft /></el-icon>
+      </button>
+      <button class="tb-btn" :disabled="!canGoForward" title="前进" @click="act('forward')">
+        <el-icon><ArrowRight /></el-icon>
+      </button>
+      <button v-if="loading" class="tb-btn" title="停止" @click="act('stop')">
+        <el-icon><CircleClose /></el-icon>
+      </button>
+      <button v-else class="tb-btn" title="刷新" @click="act('reload')">
+        <el-icon><Refresh /></el-icon>
+      </button>
+      <button class="tb-btn" title="回到站点首页（配置域名）" @click="goHome">
+        <el-icon><HomeFilled /></el-icon>
+      </button>
+
+      <el-input
+        v-model="addr"
+        class="addr"
+        size="small"
+        placeholder="输入网址后回车跳转"
+        @keyup.enter="navigate">
+        <template #prefix><el-icon><Link /></el-icon></template>
+      </el-input>
+
+      <button class="tb-btn" title="用系统默认浏览器打开" @click="openExternal">
+        <el-icon><ChromeFilled /></el-icon>
+      </button>
+
+      <span class="src" :title="`当前配置的站点域名：${configUrl}`">
+        <el-icon><Connection /></el-icon>
+        {{ configUrl || '未配置' }}
+      </span>
+    </div>
+
+    <div v-show="loading" class="progress"><div class="bar" /></div>
+
+    <div ref="hostRef" class="view-host">
+      <!-- webview 是普通 DOM 元素，跟随布局自动伸缩，无需手动同步 bounds -->
+      <webview
+        v-if="mountWebview"
+        ref="wvRef"
+        class="wv"
+        :src="startUrl"
+        partition="persist:javdb"
+        allowpopups />
+
+      <!-- 占位 / 提示层（盖在 webview 下方，仅未就绪或出错时显示） -->
+      <div v-if="!mountWebview || loading" class="ph">
+        <el-icon class="spin" :size="22"><Loading /></el-icon>
+        <span>{{ mountWebview ? '加载中…' : '正在打开 JavDB…' }}</span>
+        <span v-if="warn" class="ph-warn">{{ warn }}</span>
+      </div>
+
+      <div v-if="error" class="err">
+        <el-icon :size="26"><WarningFilled /></el-icon>
+        <p class="t">页面加载失败</p>
+        <p class="d">{{ error }}</p>
+        <div class="ops">
+          <el-button size="small" type="primary" @click="act('reload')">重试</el-button>
+          <el-button size="small" @click="goHome">回到首页</el-button>
+          <el-button size="small" @click="openExternal">用浏览器打开</el-button>
+        </div>
+        <p class="hint">
+          若域名已失效，请到「设置 → 影片数据源」把 JavDB 的服务器地址换成当前可用域名。
+        </p>
+      </div>
+      <div v-else-if="warn && !loading" class="warnbar" @click="showDiag = !showDiag">
+        <el-icon><InfoFilled /></el-icon>
+        <span class="w">{{ warn }}</span>
+        <span class="more">{{ showDiag ? '收起诊断' : '查看诊断' }}</span>
+      </div>
+
+      <!-- 诊断面板：加载异常时展开查看事件流 -->
+      <div v-if="showDiag" class="diag">
+        <div class="diag-hd">
+          <span>诊断事件流</span>
+          <el-button link size="small" @click="showDiag = false">关闭</el-button>
+        </div>
+        <ul class="diag-list">
+          <li v-for="(l, i) in diag" :key="i">{{ l }}</li>
+          <li v-if="!diag.length" class="muted">暂无记录</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { onBeforeUnmount, onMounted, ref } from 'vue';
+import {
+  ArrowLeft, ArrowRight, Refresh, CircleClose, HomeFilled,
+  ChromeFilled, Link, Connection, Loading, WarningFilled, InfoFilled,
+} from '@element-plus/icons-vue';
+import { useApi } from '@/composables/use-api';
+
+const { api, hasApi } = useApi();
+
+/** webview 常见网络错误码 → 中文（与主进程 friendlyNetError 保持一致） */
+function friendlyNetError(code: number): string {
+  const map: Record<number, string> = {
+    [-7]: '连接超时——网络不通或需要代理',
+    [-21]: '网络已断开',
+    [-100]: '连接被关闭',
+    [-101]: '连接被重置——直连被墙时常见，请检查代理',
+    [-102]: '服务器拒绝——域名可能已失效',
+    [-105]: '域名无法解析——DNS 失败或域名已失效',
+    [-109]: '地址不可达',
+    [-118]: '连接超时',
+    [-200]: '证书错误——系统时间不对或被劫持',
+    [-501]: '被安全策略拦截——证书无效',
+  };
+  return map[code] || `网络错误（code=${code}）`;
+}
+
+const hostRef = ref<HTMLDivElement | null>(null);
+const wvRef = ref<any>(null);
+const mountWebview = ref(false);
+const showDiag = ref(false);
+
+const configUrl = ref('');
+const startUrl = ref('about:blank');
+const addr = ref('');
+const loading = ref(false);
+const canGoBack = ref(false);
+const canGoForward = ref(false);
+const error = ref('');
+const warn = ref('');
+const diag = ref<string[]>([]);
+
+let watchdog: ReturnType<typeof setTimeout> | null = null;
+let ro: ResizeObserver | null = null;
+
+function pushDiag(msg: string): void {
+  const line = `${new Date().toLocaleTimeString('zh-CN', { hour12: false })} ${msg}`;
+  diag.value.push(line);
+  if (diag.value.length > 120) diag.value.splice(0, diag.value.length - 120);
+}
+
+function startWatchdog(): void {
+  stopWatchdog();
+  watchdog = setTimeout(() => {
+    if (!loading.value) return;
+    warn.value = '加载已超过 30 秒——多为网络/代理不通或站点人机验证，可「停止」后重试，或用系统浏览器打开';
+    pushDiag('看门狗：30s 未完成加载');
+  }, 30_000);
+}
+function stopWatchdog(): void {
+  if (watchdog) { clearTimeout(watchdog); watchdog = null; }
+}
+
+/** webview 未 attach 完成前调用其方法会抛异常，统一包一层 */
+function withWv(fn: (wv: any) => void): void {
+  const wv = wvRef.value;
+  if (!wv) return;
+  try { fn(wv); } catch { /* 尚未 attach，忽略 */ }
+}
+
+function act(a: 'back' | 'forward' | 'reload' | 'stop'): void {
+  withWv((wv) => {
+    if (a === 'back' && wv.canGoBack()) wv.goBack();
+    else if (a === 'forward' && wv.canGoForward()) wv.goForward();
+    else if (a === 'reload') wv.reload();
+    else if (a === 'stop') wv.stop();
+  });
+}
+
+function navigate(): void {
+  let url = addr.value.trim();
+  if (!url) return;
+  if (!/^https?:\/\//i.test(url)) url = 'https://' + url.replace(/^\/+/, '');
+  error.value = '';
+  warn.value = '';
+  withWv((wv) => wv.loadURL(url));
+}
+
+function goHome(): void {
+  error.value = '';
+  warn.value = '';
+  const target = configUrl.value || addr.value.trim();
+  if (!target) return;
+  withWv((wv) => wv.loadURL(target));
+}
+
+function openExternal(): void {
+  const url = addr.value.trim() || configUrl.value;
+  if (!url || !hasApi) return;
+  void api.javdb.openExternal(url);
+}
+
+/** webview 事件统一挂到元素上（Vue 的事件绑定对 webview 不可靠，手动 addEventListener） */
+function bindWebview(wv: any): void {
+  const on = (ev: string, fn: (...args: any[]) => void): void => {
+    wv.addEventListener(ev, fn);
+    cleanups.push(() => wv.removeEventListener(ev, fn));
+  };
+
+  on('did-start-loading', () => {
+    loading.value = true;
+    error.value = '';
+    warn.value = '';
+    startWatchdog();
+    pushDiag('开始加载');
+  });
+  on('dom-ready', () => {
+    // DOM 就绪即可交互。站点部分 CDN 子资源可能被墙 hang 住导致 did-stop-loading
+    // 迟迟不来，不能等它 —— 否则就会"一直转圈"。
+    stopWatchdog();
+    loading.value = false;
+    canGoBack.value = !!wv.canGoBack();
+    canGoForward.value = !!wv.canGoForward();
+    pushDiag('DOM 就绪');
+  });
+  on('did-stop-loading', () => {
+    stopWatchdog();
+    loading.value = false;
+    canGoBack.value = !!wv.canGoBack();
+    canGoForward.value = !!wv.canGoForward();
+    pushDiag('加载结束');
+  });
+  on('did-navigate', () => {
+    const url = typeof wv.getURL === 'function' ? wv.getURL() : '';
+    if (url) addr.value = url;
+    canGoBack.value = !!wv.canGoBack();
+    canGoForward.value = !!wv.canGoForward();
+    pushDiag(`导航 → ${url}`);
+  });
+  on('did-navigate-in-page', () => {
+    const url = typeof wv.getURL === 'function' ? wv.getURL() : '';
+    if (url) addr.value = url;
+  });
+  on('page-title-updated', () => { /* 标题暂不展示，保留扩展位 */ });
+  on('did-fail-load', (_e: any, errorCode: number, errorDescription: string) => {
+    const code = Number(errorCode ?? 0);
+    if (code === -3 || code === 0) { loading.value = false; return; } // 用户中断
+    stopWatchdog();
+    loading.value = false;
+    error.value = `${friendlyNetError(code)}｜${errorDescription || ''} (code=${code})`;
+    pushDiag(`加载失败：${error.value}`);
+  });
+  on('render-process-gone', () => {
+    loading.value = false;
+    error.value = '页面渲染进程崩溃，请点「重试」重新加载';
+    pushDiag('渲染进程崩溃');
+  });
+  on('unresponsive', () => {
+    warn.value = '页面长时间无响应，可能被站点脚本卡住，可点「停止」后重试';
+    pushDiag('页面无响应');
+  });
+}
+
+const cleanups: (() => void)[] = [];
+
+onMounted(async () => {
+  if (!hasApi) return;
+  try {
+    const cfg: any = await api.javdb.config();
+    configUrl.value = cfg?.data?.url || '';
+    startUrl.value = configUrl.value || 'about:blank';
+    addr.value = configUrl.value;
+  } catch { /* ignore */ }
+
+  // 会话准备（代理/UA/Cookie）在 webview 挂载前完成
+  try { await api.javdb.ensureSession(); } catch { /* 失败不阻断，webview 仍会尝试加载 */ }
+
+  pushDiag(`准备加载 ${configUrl.value || '(未配置域名)'}`);
+  mountWebview.value = true;
+
+  // webview 元素是运行时插入的，等 nextTick 后绑定事件
+  await new Promise(r => setTimeout(r, 0));
+  if (wvRef.value) bindWebview(wvRef.value);
+
+  // 布局变化时强制 webview 重排（webview 偶发不跟随 flex 容器尺寸变化）
+  if (hostRef.value && typeof ResizeObserver !== 'undefined') {
+    ro = new ResizeObserver(() => withWv((wv) => {
+      // 触发一次内部尺寸重算（无专用 API，读写 offsetWidth 促使 layout）
+      try { const _ = wv.offsetWidth; } catch { /* ignore */ }
+    }));
+    ro.observe(hostRef.value);
+  }
+});
+
+onBeforeUnmount(() => {
+  stopWatchdog();
+  ro?.disconnect();
+  ro = null;
+  for (const c of cleanups) { try { c(); } catch { /* ignore */ } }
+  cleanups.length = 0;
+});
+</script>
+
+<style scoped>
+.javdb-panel {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  background: var(--window-bg);
+  color: var(--window-fg);
+}
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--divider-color);
+  flex-shrink: 0;
+}
+.tb-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--window-sub-fg);
+  cursor: pointer;
+  transition: all .14s;
+}
+.tb-btn:hover:not(:disabled) {
+  color: var(--window-fg);
+  background: var(--el-fill-color-light);
+}
+.tb-btn:disabled { opacity: .38; cursor: not-allowed; }
+
+.addr { flex: 1 1 auto; max-width: 620px; min-width: 120px; }
+
+.src {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+  color: var(--window-muted-fg);
+}
+
+.progress {
+  height: 2px;
+  overflow: hidden;
+  background: transparent;
+  flex-shrink: 0;
+}
+.progress .bar {
+  height: 100%;
+  width: 40%;
+  background: var(--el-color-primary);
+  animation: jdb-slide 1s ease-in-out infinite;
+}
+@keyframes jdb-slide {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(320%); }
+}
+
+/* webview 填满容器；占位/错误层用绝对定位盖在上面（仅在未就绪时显示） */
+.view-host {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+.wv {
+  display: inline-flex;
+  width: 100%;
+  height: 100%;
+}
+
+.ph {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--window-muted-fg);
+  pointer-events: none;
+}
+.ph .ph-warn {
+  max-width: 70%;
+  text-align: center;
+  font-size: 11.5px;
+  color: var(--el-color-warning);
+}
+
+.spin { animation: jdb-rot 1s linear infinite; }
+@keyframes jdb-rot { to { transform: rotate(360deg); } }
+
+.warnbar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  font-size: 11.5px;
+  color: var(--el-color-warning);
+  background: var(--window-bg);
+  border-bottom: 1px solid var(--el-color-warning-light-7, rgba(230, 162, 60, .3));
+  cursor: pointer;
+  user-select: none;
+}
+.warnbar .w { flex: 1 1 auto; }
+.warnbar .more { opacity: .75; white-space: nowrap; }
+
+.err {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 20px;
+  text-align: center;
+  background: var(--window-bg);
+  color: var(--window-muted-fg);
+}
+.err .t { margin: 0; font-size: 14px; font-weight: 600; color: var(--window-fg); }
+.err .d { margin: 0; font-size: 12px; color: var(--el-color-danger); word-break: break-all; }
+.err .ops { display: flex; gap: 8px; margin-top: 6px; }
+.err .hint { margin: 4px 0 0; font-size: 11.5px; opacity: .8; }
+
+.diag {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  max-height: 45%;
+  display: flex;
+  flex-direction: column;
+  background: var(--window-bg);
+  border-top: 1px solid var(--divider-color);
+  box-shadow: 0 -4px 12px rgba(0, 0, 0, .18);
+  z-index: 5;
+}
+.diag-hd {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  border-bottom: 1px solid var(--divider-color);
+}
+.diag-list {
+  margin: 0;
+  padding: 6px 12px;
+  overflow: auto;
+  list-style: none;
+  font-family: Consolas, Menlo, monospace;
+  font-size: 11px;
+  line-height: 1.7;
+  color: var(--window-muted-fg);
+}
+.diag-list .muted { opacity: .6; }
+</style>

@@ -165,7 +165,7 @@ const actors = computed(() => {
 .actor-card:hover { transform: translateY(-2px); box-shadow: 0 4px 12px rgba(0,0,0,0.08); }
 .avatar {
   aspect-ratio: 3 / 4;
-  background: var(--el-color-info-light-8);
+  background: var(--chip-info-bg);
   display: flex; align-items: center; justify-content: center;
   overflow: hidden;
 }

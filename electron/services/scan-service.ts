@@ -15,6 +15,7 @@ import { ActorRepo as _ActorRepoCls } from '../db/repositories/actor.repo'
 import type { TagstampRepo } from '../db/repositories/tagstamp.repo'
 import { TagstampRepo as _TagstampRepoCls } from '../db/repositories/tagstamp.repo'
 import { VALID_VIDEO_SQL, HAS_VID_SQL, INCOMPLETE_INFO_SQL } from '../db/video-scope'
+import { AppDatabasesRepo } from '../db/repositories/app-databases.repo'
 
 // ========== 扩展名全量（来源 ScanTask.cs:24-25 DEFAULT_VIDEO_EXT/PICTURE_EXT）==========
 
@@ -359,6 +360,37 @@ export class ScanService {
     })
     try { tx() } catch { /* ignore */ }
     return { checked, exist, missing, recovered }
+  }
+
+  /**
+   * 清理失效路径：库里仍记着本地路径、但磁盘上文件已经不存在的记录，
+   * 清空其 Path（PathExist=0）→ 被 HAS_PATH 作用域排除，列表中不再显示。
+   * 只清路径，不删记录：刮削信息/Hash 都保留，文件找回后重新扫描仍可自动关联回去。
+   */
+  clearMissingPaths(dbId: number): { checked: number; missing: number; cleared: number } {
+    const db = DBConnection.getDatasDB()
+    const rows = db.prepare(
+      'SELECT DataID, Path FROM metadata WHERE DBId=? AND Path IS NOT NULL AND Path<>\'\''
+    ).all(dbId) as { DataID: number; Path: string }[]
+    let checked = 0, missing = 0, cleared = 0
+    const upd = db.prepare(
+      `UPDATE metadata SET Path='', PathExist=0,
+         UpdateDate=STRFTIME('%Y-%m-%d %H:%M:%S','NOW','localtime') WHERE DataID=?`
+    )
+    const tx = db.transaction(() => {
+      for (const r of rows) {
+        checked++
+        if (safeExists(r.Path)) continue
+        missing++
+        upd.run(r.DataID)
+        cleared++
+      }
+    })
+    try {
+      tx()
+      new AppDatabasesRepo(db).updateCount(dbId)
+    } catch { /* ignore */ }
+    return { checked, missing, cleared }
   }
 
   // ========== 4. 去重 + 入库（ScanTask.cs:250-378 HandleImport）==========

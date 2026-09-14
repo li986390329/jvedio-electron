@@ -143,8 +143,8 @@ const filtered = computed(() => {
 }
 .chip-count {
   font-size: 12px; font-weight: 700;
-  color: var(--el-color-primary);
-  background: var(--el-color-primary-light-8);
+  color: var(--chip-primary-fg);
+  background: var(--chip-primary-bg);
   padding: 1px 8px; border-radius: 999px;
 }
 .text-ellipsis { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; min-width:0; }

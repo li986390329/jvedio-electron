@@ -165,6 +165,7 @@ const discoverItems: SNItem[] = [
   { tag: 'ActorRank',  label: '演员排行榜', icon: 'Trophy',     group: 'discover', openTab: 'GeoDiscover', tabPayload: { kind: 'actorRanking' } },
   { tag: 'BestRated',  label: '高评价',     icon: 'StarFilled', group: 'discover', openTab: 'GeoDiscover', tabPayload: { kind: 'bestRated' } },
   { tag: 'NewRelease', label: '新发行',     icon: 'Promotion',  group: 'discover', openTab: 'GeoDiscover', tabPayload: { kind: 'newRelease' } },
+  { tag: 'JavDb',      label: 'JavDB',      icon: 'ChromeFilled', group: 'discover', openTab: 'GeoDiscover', tabPayload: { kind: 'javdb' } },
 ];
 
 /**

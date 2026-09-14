@@ -29,6 +29,8 @@
         :kind="active === 'newRelease' ? 'newRelease' : 'bestRated'"
         @search-vid="vid => emit('searchVid', vid)" />
 
+      <JavDbPanel v-else-if="active === 'javdb'" />
+
       <div v-else class="coming">
         <el-icon :size="34"><Compass /></el-icon>
         <p class="t">{{ currentLabel }}：即将上线</p>
@@ -43,6 +45,7 @@ import { computed, ref, watch } from 'vue';
 import { Compass } from '@element-plus/icons-vue';
 import ActorRankingPanel from '@/components/discover/ActorRankingPanel.vue';
 import BestRatedPanel from '@/components/discover/BestRatedPanel.vue';
+import JavDbPanel from '@/components/discover/JavDbPanel.vue';
 import type { DiscoverKind } from '@/types';
 
 const props = defineProps<{ kind?: DiscoverKind }>();
@@ -56,6 +59,7 @@ const KINDS: { key: DiscoverKind; label: string; ready: boolean; path: string }[
   { key: 'actorRanking', label: '演员排行榜', ready: true,  path: '/cn/star_mostfav.php' },
   { key: 'bestRated',    label: '高评价',     ready: true,  path: '/cn/vl_bestrated.php' },
   { key: 'newRelease',   label: '新发行',     ready: true,  path: '/cn/vl_newrelease.php' },
+  { key: 'javdb',        label: 'JavDB',      ready: true,  path: '站点首页（系统配置域名）' },
 ];
 
 const active = ref<DiscoverKind>(props.kind || 'actorRanking');
@@ -120,8 +124,9 @@ function select(k: DiscoverKind): void {
   font-size: 10px;
   padding: 0 5px;
   border-radius: 999px;
-  background: var(--el-color-info-light-9);
-  color: var(--el-color-info);
+  background: var(--chip-info-bg);
+  color: var(--chip-info-fg);
+  border: 1px solid var(--chip-info-border);
 }
 
 .discover-body {

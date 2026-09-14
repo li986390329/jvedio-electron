@@ -11,6 +11,7 @@ import { MetadataRepo as _MetadataRepoCls } from '../db/repositories/metadata.re
 import { resolveImagePath, findImageWithExt } from '../utils/path-resolver';
 import { ImageType, PathType } from '../types/enums';
 import { ConfigService } from '../services/config-service';
+import { AppDatabasesRepo } from '../db/repositories/app-databases.repo';
 
 export function registerVideoOpsIpc(ipcMain: IpcMain): void {
   ipcMain.handle('videoOps:play', async (_e, videoPath: string) => {
@@ -127,5 +128,38 @@ export function registerVideoOpsIpc(ipcMain: IpcMain): void {
       return true;
     } catch { return false; }
   });
-  ipcMain.handle('videoOps:deleteFile', async (_e, filePath: string) => VideoService.deleteFile(filePath));
+  /**
+   * 右键「删除文件(T)」：删除视频源文件。
+   * 返回结构化结果 { ok, error, code, trashed, alreadyGone }，失败时带上真实原因。
+   * 删除成功后【清空该条的本地路径】(Path='' + PathExist=0)：
+   * 列表默认 hideNoPath=true，其过滤条件是 HAS_PATH_SQL（Path<>''），
+   * 只置 PathExist=0 并不会让影片消失，必须清空 Path 才会被作用域排除。
+   * 刮削信息/Hash 保留，重新扫描时可再次关联（与 resolveDuplicate 的处理一致）。
+   */
+  ipcMain.handle('videoOps:deleteFile', async (_e, filePath: string, dataId?: string | number) => {
+    const res = await VideoService.deleteFile(filePath);
+    if (res.ok) {
+      try {
+        const db = DBConnection.getDatasDB();
+        const id = typeof dataId === 'string' ? parseInt(dataId, 10) : dataId;
+        const upd = db.prepare(
+          `UPDATE metadata SET Path='', PathExist=0,
+             UpdateDate=STRFTIME('%Y-%m-%d %H:%M:%S','NOW','localtime') WHERE DataID=?`
+        );
+        let dbId: number | undefined;
+        if (id && !isNaN(id)) {
+          const row = db.prepare('SELECT DBId FROM metadata WHERE DataID=?').get(id) as { DBId: number } | undefined;
+          dbId = row?.DBId;
+          upd.run(id);
+        } else if (filePath) {
+          // 没传 dataId 时按路径定位
+          const row = db.prepare('SELECT DataID, DBId FROM metadata WHERE Path=?').get(filePath) as
+            { DataID: number; DBId: number } | undefined;
+          if (row) { dbId = row.DBId; upd.run(row.DataID); }
+        }
+        if (dbId) new AppDatabasesRepo(db).updateCount(dbId);
+      } catch { /* PathExist 列缺失等兼容问题：不影响删除结果 */ }
+    }
+    return res;
+  });
 }

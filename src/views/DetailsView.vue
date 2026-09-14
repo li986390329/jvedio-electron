@@ -732,7 +732,7 @@ watch([computedStage, imageMode], ([v]) => { stageUrl.value = v || ''; }, { imme
 .actor-chip:hover { background: var(--hover-bg, var(--el-color-primary-light-9)); border-color: var(--el-color-primary-light-5); }
 .actor-avatar {
   width:28px; height:28px; flex-shrink:0; border-radius:50%; overflow:hidden;
-  background: var(--el-color-info-light-8); display:flex; align-items:center; justify-content:center;
+  background: var(--chip-info-bg); display:flex; align-items:center; justify-content:center;
   color:var(--window-muted-fg);
 }
 .actor-avatar img { width:100%; height:100%; object-fit:cover; }

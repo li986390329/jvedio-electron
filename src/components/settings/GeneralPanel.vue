@@ -16,9 +16,34 @@
           <el-option label="日本語" value="ja-JP" />
         </el-select>
       </el-form-item>
-      <el-form-item label="深色模式">
-        <el-switch v-model="general.dark" @change="onDarkToggle" />
+      <el-form-item label="外观模式">
+        <el-radio-group
+          :model-value="appStore.themeDark ? 'dark' : 'light'"
+          @update:model-value="onModeChange">
+          <el-radio-button value="dark">深色</el-radio-button>
+          <el-radio-button value="light">浅色</el-radio-button>
+        </el-radio-group>
       </el-form-item>
+
+      <el-form-item label="主题色">
+        <div class="accent-picker">
+          <button
+            v-for="a in THEME_ACCENTS"
+            :key="a.key"
+            type="button"
+            class="accent-dot"
+            :class="{ active: appStore.themeAccent === a.key }"
+            :style="{ background: a.color, '--dot-color': a.color }"
+            :title="a.label"
+            @click="onAccentChange(a.key)">
+            <el-icon v-if="appStore.themeAccent === a.key" :size="14"><Check /></el-icon>
+          </button>
+          <span class="accent-name">
+            {{ THEME_ACCENTS.find(a => a.key === appStore.themeAccent)?.label }}
+          </span>
+        </div>
+      </el-form-item>
+
       <el-form-item label="卡片宽度">
         <el-slider v-model="general.cardWidth" :min="120" :max="360" />
       </el-form-item>
@@ -42,8 +67,11 @@
 
 <script setup lang="ts">
 import { ElMessage } from 'element-plus';
-import { FolderOpened } from '@element-plus/icons-vue';
+import { FolderOpened, Check } from '@element-plus/icons-vue';
 import { useApi } from '@/composables/use-api';
+import { useAppStore } from '@/stores/app.store';
+import { THEME_ACCENTS } from '@/utils/theme';
+import type { ThemeAccent } from '@/utils/theme';
 import type { WindowSettingsConfig } from '../../../electron/services/config-service';
 
 const props = defineProps<{
@@ -54,11 +82,16 @@ const general = props.general;
 const win = props.win;
 
 const { api, hasApi } = useApi();
+const appStore = useAppStore();
 
-function onDarkToggle(val: boolean): void {
-  const html = document.documentElement;
-  if (val) html.classList.add('dark'); else html.classList.remove('dark');
-  try { window.api?.window?.setTitleBarOverlay?.(val); } catch { /* ignore */ }
+/** 切换深色 / 浅色 */
+function onModeChange(val: any): void {
+  appStore.setThemeMode(val === 'dark');
+}
+
+/** 切换主题色 */
+function onAccentChange(key: ThemeAccent): void {
+  appStore.setThemeAccent(key);
 }
 
 async function onPickPlayer(): Promise<void> {
@@ -80,4 +113,24 @@ async function onPickPlayer(): Promise<void> {
 .panel-head h3 { margin: 0 0 4px; font-size: 17px; font-weight: 600; }
 .panel-head .desc { margin: 0; font-size: 12px; color: var(--window-muted-fg); }
 .form { max-width: 760px; }
+
+/* 主题色色板 */
+.accent-picker { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.accent-dot {
+  width: 26px; height: 26px;
+  border-radius: 50%;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  display: inline-flex; align-items: center; justify-content: center;
+  color: #fff;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .12);
+  transition: transform .12s, outline-color .12s;
+}
+.accent-dot:hover { transform: scale(1.1); }
+.accent-dot.active {
+  outline: 2px solid var(--dot-color);
+  outline-offset: 2px;
+}
+.accent-name { font-size: 12px; color: var(--window-muted-fg); }
 </style>

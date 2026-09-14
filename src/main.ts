@@ -14,9 +14,11 @@ import router, { injectAppStoreToRouter } from './router';
 import i18n from './locales';
 import './styles/main.css';
 import { useAppStore } from './stores/app.store';
+import { applyThemeToDom, readStoredTheme } from './utils/theme';
 
-// 默认暗色主题：在挂载前打上 html.dark，避免首屏闪一下亮色
-document.documentElement.classList.add('dark');
+// 挂载前同步应用上次保存的主题（深浅模式 + 主题色），避免首屏闪一下默认深色
+const storedTheme = readStoredTheme();
+applyThemeToDom(storedTheme.dark, storedTheme.accent);
 
 const app = createApp(App);
 const pinia = createPinia();
@@ -31,7 +33,10 @@ app.use(i18n);
 app.use(ElementPlus, { locale: zhCn });
 
 // Pinia 初始化后，把 AppStore 注入 router（用于 requiresDb 守卫）
-injectAppStoreToRouter(useAppStore());
+const appStore = useAppStore();
+injectAppStoreToRouter(appStore);
+// 同步主题状态到 store（DOM 已在挂载前应用过，这里只对齐 ref）
+appStore.initTheme();
 
 app.mount('#app');
 

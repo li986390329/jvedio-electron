@@ -571,18 +571,32 @@ async function ctxExtOpenLocation(): Promise<void> {
   ElMessage.info('在资源管理器打开（演示）');
 }
 async function ctxDeleteFile(): Promise<void> {
-  if (!props.video.Path) { ElMessage.warning('没有文件路径'); return; }
+  const p = props.video.Path || '';
+  if (!p) { ElMessage.warning('没有文件路径'); return; }
   try {
     await ElMessageBox.confirm(
-      `确认删除文件？\n${props.video.Path}\n此操作不可恢复！`,
+      `确认删除文件？\n${p}\n（直接删除；若文件被占用则尝试移入回收站）`,
       '删除文件',
       { type: 'error', confirmButtonText: '确认删除', cancelButtonText: '取消' }
     );
   } catch { return; }
   if (hasApi && api?.videoOps?.deleteFile) {
-    const ok = await api.videoOps.deleteFile(props.video.Path);
-    if (ok) { ElMessage.success('文件已删除'); return; }
-    ElMessage.error('删除文件失败');
+    let r: { ok: boolean; error?: string; trashed?: boolean; alreadyGone?: boolean } | undefined;
+    try {
+      r = await api.videoOps.deleteFile(p, dataId.value);
+    } catch (e: any) {
+      ElMessage.error('删除文件失败：' + (e?.message || e));
+      return;
+    }
+    if (r?.ok) {
+      // 主进程已清空该条的本地路径（Path=''），列表默认隐藏无路径记录，刷新后卡片消失
+      ElMessage.success(
+        (r.trashed ? '文件已移入回收站' : (r.alreadyGone ? '文件已不存在' : '文件已删除')) + '，库中路径已移除'
+      );
+      emit('scraped', dataId.value);
+      return;
+    }
+    ElMessage.error('删除文件失败：' + (r?.error || '未知错误'));
     return;
   }
   ElMessage.info('删除文件（演示）');
@@ -778,8 +792,9 @@ async function ctxDeleteFile(): Promise<void> {
   display: inline-block;
   padding: 2px 10px;
   border-radius: 999px;
-  background: var(--el-color-primary-light-8, #d9ecff);
-  color: var(--el-color-primary, #409eff);
+  background: var(--chip-primary-bg, #ddeeff);
+  color: var(--chip-primary-fg, #3076bf);
+  border: 1px solid var(--chip-primary-border, #96caff);
   font-weight: 700;
   letter-spacing: 0.5px;
   font-size: 12px;
@@ -837,18 +852,18 @@ async function ctxDeleteFile(): Promise<void> {
   line-height: 1.6;
   padding: 0 6px;
   border-radius: 4px;
-  background: var(--el-color-warning-light-9, #fdf6ec);
-  color: var(--el-color-warning, #e6a23c);
-  border: 1px solid var(--el-color-warning-light-7, #f5dab1);
+  background: var(--chip-warning-bg, #fbeedc);
+  color: var(--chip-warning-fg, #ad7a2d);
+  border: 1px solid var(--chip-warning-border, #f1cc94);
   max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .meta-label.is-more {
-  background: var(--el-fill-color-light, #f5f7fa);
-  color: var(--window-muted-fg, #909399);
-  border-color: var(--el-border-color-lighter, #ebeef5);
+  background: var(--chip-default-bg, #f1f2f4);
+  color: var(--chip-default-fg, #5a5f66);
+  border-color: var(--chip-default-border, #d4d7dd);
 }
 .text-ellipsis-line2 {
   display: -webkit-box;

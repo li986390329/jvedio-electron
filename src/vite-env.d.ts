@@ -174,6 +174,8 @@ interface ApiWindow {
     resolveDuplicate: (p: { dbId: number; keepDataId: number; otherDataIds: number[]; keepPath?: string }) => Promise<IpcResult<any>>;
     /** 校验本地文件：检查磁盘文件是否还在 */
     verify: (p: { dbId: number }) => Promise<IpcResult<{ checked: number; exist: number; missing: number; recovered: number }>>;
+    /** 清理失效路径：清空已丢失文件的 Path（信息保留，重新扫描可再次关联） */
+    clearMissing: (p: { dbId: number }) => Promise<IpcResult<{ checked: number; missing: number; cleared: number }>>;
     onProgress: (cb: (p: any) => void) => () => void;
     onComplete: (cb: (r: any) => void) => () => void;
   };
@@ -259,7 +261,10 @@ interface ApiWindow {
     openPath: (type: number, dataID: string) => Promise<boolean>;
     openWeb: (url: string) => Promise<boolean>;
     deleteInfo: (dataID: string) => Promise<boolean>;
-    deleteFile: (filePath: string) => Promise<boolean>;
+    /** 删除视频文件：ok 为结果，error 为可展示的失败原因，trashed 表示已改走回收站 */
+    deleteFile: (filePath: string, dataId?: string | number) => Promise<{
+      ok: boolean; error?: string; code?: string; trashed?: boolean; alreadyGone?: boolean;
+    }>;
   };
   // ========== 发现栏目（JavLibrary 在线榜单）==========
   discovery: {
@@ -296,6 +301,15 @@ interface ApiWindow {
     }) => void) => () => void;
     /** 当前生效的 JavLibrary 站点根地址 */
     libraryBaseUrl: () => Promise<IpcResult<string>>;
+  };
+  // ========== 发现 → JavDB 内嵌网页 ==========
+  javdb: {
+    /** 系统配置里的 JavDB 域名与 Cookie */
+    config: () => Promise<IpcResult<{ url: string; cookies: string }>>;
+    /** 幂等准备 persist:javdb 会话（代理/UA/Cookie），webview 挂载前调用 */
+    ensureSession: () => Promise<IpcResult<boolean>>;
+    /** 用系统默认浏览器打开（不传则用配置域名） */
+    openExternal: (url?: string) => Promise<IpcResult<boolean>>;
   };
   // ========== NFO 导入/导出 ==========
   nfo: {

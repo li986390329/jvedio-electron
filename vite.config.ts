@@ -5,7 +5,14 @@ import path from 'path'
 
 export default defineConfig({
   plugins: [
-    vue(),
+    vue({
+      template: {
+        // 「发现 → JavDB」使用 Electron <webview> 标签内嵌外部站点，按原生自定义元素渲染
+        compilerOptions: {
+          isCustomElement: (tag) => tag === 'webview',
+        },
+      },
+    }),
     electron({
       main: {
         entry: 'electron/main.ts',

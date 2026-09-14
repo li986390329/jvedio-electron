@@ -113,6 +113,8 @@ contextBridge.exposeInMainWorld('api', {
       invokeSafe('scan:resolveDuplicate', params),
     /** 校验本地文件：检查磁盘文件是否还在，回填 PathExist */
     verify: (params: { dbId: number }) => invokeSafe('scan:verify', params),
+    /** 清理失效路径：文件已不在磁盘上的记录清空 Path，从列表中移除（信息保留） */
+    clearMissing: (params: { dbId: number }) => invokeSafe('scan:clearMissing', params),
     onProgress: (callback: (progress: any) => void) => {
       const handler = (_e: any, data: any) => callback(data);
       ipcRenderer.on('scan:progress', handler);
@@ -225,6 +227,16 @@ contextBridge.exposeInMainWorld('api', {
     libraryBaseUrl: () => invokeSafe('discovery:libraryBaseUrl'),
   },
 
+  // ========== 发现 → JavDB 内嵌网页（系统配置的 javdb 域名，webview 渲染）==========
+  javdb: {
+    /** 系统配置里的 JavDB 域名与 Cookie（Servers.pluginID='db'） */
+    config: () => invokeSafe('javdb:config'),
+    /** 幂等准备 persist:javdb 会话（代理/UA/Cookie），webview 挂载前调用 */
+    ensureSession: () => invokeSafe('javdb:ensureSession'),
+    /** 用系统默认浏览器打开（不传则用配置域名） */
+    openExternal: (url?: string) => invokeSafe('javdb:openExternal', url),
+  },
+
   // ========== 刮削全链路（抓取 → 入库 → 下载图片 → 演员 → 预览图）==========
   scrape: {
     /** 单条：传 dataId，或传 vid + dbId 由主进程回查 */
@@ -307,7 +319,9 @@ contextBridge.exposeInMainWorld('api', {
     openPath: (type: number, dataID: string) => invokeSafe('videoOps:openPath', type, dataID),
     openWeb: (url: string) => invokeSafe('videoOps:openWeb', url),
     deleteInfo: (dataID: string) => invokeSafe('videoOps:deleteInfo', dataID),
-    deleteFile: (filePath: string) => invokeSafe('videoOps:deleteFile', filePath),
+    /** 删除视频文件：带 dataId 时删除后会同步把该条 PathExist 置 0 */
+    deleteFile: (filePath: string, dataId?: string | number) =>
+      invokeSafe('videoOps:deleteFile', filePath, dataId),
     copyFile: (videoPath: string) => invokeSafe('videoOps:copyFile', videoPath),
     copyPath: (filePath: string) => invokeSafe('videoOps:copyPath', filePath),
     openImageFolder: (dataID: string | number) => invokeSafe('videoOps:openImageFolder', dataID)

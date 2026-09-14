@@ -144,8 +144,8 @@ function fetchSug(q: string, cb: (items: any[]) => void): void {
 }
 .sug-kw { flex: 1; min-width: 0; color: var(--window-fg); }
 .sug-field {
-  font-size: 11px; color: var(--window-muted-fg);
-  background: var(--el-color-info-light-8);
+  font-size: 11px; color: var(--chip-info-fg);
+  background: var(--chip-info-bg);
   padding: 1px 6px; border-radius: 999px;
 }
 </style>

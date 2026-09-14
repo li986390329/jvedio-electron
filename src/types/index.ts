@@ -43,7 +43,7 @@ export interface TabItem {
 export interface SideNavItem {
   tag: 'All' | 'Favorite' | 'RecentWatch' | 'Actor' | 'Label'
      | 'Genre' | 'Series' | 'Studio' | 'Director'
-     | 'ActorRank' | 'BestRated' | 'NewRelease';
+     | 'ActorRank' | 'BestRated' | 'NewRelease' | 'JavDb';
   label: string;         // 显示文本（AllVideo/Favorites/...）
   icon: string;          // element-plus 图标名（VideoStar/Star/Clock/User/CollectionTag等）
   countKey?: string;     // 计数绑定（AllVideoCount/FavoriteVideoCount...）
@@ -230,8 +230,8 @@ export interface VideoFilterState {
    数据来自 JavLibrary 榜单页，由主进程 discovery-service 抓取+解析
    ============================================================ */
 
-/** 发现栏目三个子栏目 */
-export type DiscoverKind = 'actorRanking' | 'bestRated' | 'newRelease';
+/** 发现栏目子栏目：演员排行榜 / 高评价 / 新发行 / JavDB（内嵌网页） */
+export type DiscoverKind = 'actorRanking' | 'bestRated' | 'newRelease' | 'javdb';
 
 /** 榜单条目通用返回结构 */
 export interface DiscoveryPayload<T> {

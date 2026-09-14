@@ -2,6 +2,11 @@ import { app, BrowserWindow, shell, ipcMain, Tray, Menu, nativeImage } from 'ele
 import path from 'path';
 import url from 'url';
 import fs from 'fs';
+
+// GPU 兼容开关：JVEDIO_NO_GPU=1 时禁用硬件加速（排查 WebContentsView 黑屏等合成问题）
+if (process.env.JVEDIO_NO_GPU === '1') {
+  app.disableHardwareAcceleration();
+}
 import { registerIpcHandlers } from './ipc';
 import { DBConnection } from './db/connection';
 import { initializeAll } from './db/schema';
@@ -138,7 +143,10 @@ function createWindow(): void {
       preload: path.join(__dirname, 'preload.js'),
       nodeIntegration: false,
       contextIsolation: true,
-      webSecurity: false
+      webSecurity: false,
+      // 「发现 → JavDB」用 <webview> 嵌入外部站点（DOM 内合成，避开
+      // WebContentsView 在部分 Windows 环境不合成=黑屏的问题）
+      webviewTag: true,
     },
     // 无边框自定义窗口：Windows 用 titleBarOverlay 保留原生控制钮区域；Mac 使用 hiddenInset
     frame: false,

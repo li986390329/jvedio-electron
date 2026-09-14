@@ -5,6 +5,18 @@
 import * as path from 'path';
 import * as fs from 'fs';
 import { shell, clipboard } from 'electron';
+import { logService } from './log-service';
+
+/** 删除失败时落日志，便于事后定位（{userData}/data/log/{日期}.log） */
+function logDelete(level: 'warn' | 'error', msg: string): void {
+  try {
+    if (level === 'warn') logService.warn('video-service', msg);
+    else logService.error('video-service', msg);
+  } catch { /* 日志不可用时不影响主流程 */ }
+  try {
+    if (level === 'warn') console.warn(msg); else console.error(msg);
+  } catch { /* ignore */ }
+}
 
 /**
  * 打开外部播放器播放指定视频
@@ -60,14 +72,114 @@ export async function openExternalUrl(url: string): Promise<boolean> {
   }
 }
 
-export async function deleteFile(filePath: string): Promise<boolean> {
-  try {
-    if (!filePath || !fs.existsSync(filePath)) return false;
-    fs.unlinkSync(filePath);
-    return true;
-  } catch {
-    return false;
+/** 删除结果：带失败原因，便于 UI 展示真实错误而不是一句「删除失败」 */
+export interface DeleteFileResult {
+  ok: boolean;
+  /** 可直接展示给用户的原因 */
+  error?: string;
+  /** 原始错误码：EPERM / EBUSY / ENOENT ... */
+  code?: string;
+  /** 直删失败后已改走回收站 */
+  trashed?: boolean;
+  /** 文件此前已不存在（视为目的已达） */
+  alreadyGone?: boolean;
+}
+
+const sleep = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
+
+/** 规范化路径：去引号、去 file:// 前缀、统一分隔符 */
+function normalizePath(raw: string): string {
+  let p = String(raw || '').trim();
+  if (!p) return '';
+  const first = p[0];
+  if ((first === '"' || first === "'") && p.length > 1 && p[p.length - 1] === first) {
+    p = p.slice(1, -1).trim();
   }
+  if (/^file:\/\/\/?/i.test(p)) {
+    p = decodeURIComponent(p.replace(/^file:\/\/\/?/i, ''));
+  }
+  if (path.sep === '\\') p = p.replace(/\//g, '\\');
+  return p;
+}
+
+/** 解析出真实存在的路径；必要时补齐 \\?\ 前缀（Windows 长路径 >260 字符） */
+function resolveExisting(raw: string): string {
+  const p = normalizePath(raw);
+  if (!p) return '';
+  if (fs.existsSync(p)) return p;
+  const abs = path.resolve(p);
+  if (fs.existsSync(abs)) return abs;
+  if (process.platform === 'win32' && /^[a-zA-Z]:\\/.test(abs)) {
+    const extended = '\\\\?\\' + abs;
+    if (fs.existsSync(extended)) return extended;
+  }
+  return p;
+}
+
+function friendlyError(e: any): string {
+  const code = e?.code || '';
+  if (code === 'EPERM' || code === 'EACCES') return '没有删除权限（文件可能是只读，或正被其它程序占用）';
+  if (code === 'EBUSY') return '文件被占用，请先关闭正在使用该文件的播放器/预览程序';
+  if (code === 'ENOENT') return '文件不存在或路径不可访问';
+  if (code === 'EISDIR') return '目标是一个文件夹，已取消删除';
+  if (code === 'ENOTEMPTY') return '目标目录非空';
+  if (code === 'EROFS') return '所在磁盘为只读';
+  return e?.message || '未知错误';
+}
+
+/** 可重试的错误码（占用/权限竞争/IO 抖动） */
+const RETRY_CODES = new Set(['EBUSY', 'EPERM', 'EACCES', 'EIO', 'UNKNOWN']);
+
+async function unlinkWithRetry(target: string): Promise<{ ok: boolean; err?: any }> {
+  // 只读属性在部分系统上会直接导致 unlink 报 EPERM，先放开写权限
+  try { fs.chmodSync(target, 0o666); } catch { /* 忽略 */ }
+  let lastErr: any = null;
+  for (let i = 0; i < 5; i++) {
+    try {
+      fs.unlinkSync(target);
+      if (!fs.existsSync(target)) return { ok: true };
+    } catch (e: any) {
+      lastErr = e;
+      if (!RETRY_CODES.has(e?.code)) return { ok: false, err: e };
+      await sleep(200 * (i + 1));
+      try { fs.chmodSync(target, 0o666); } catch { /* 忽略 */ }
+    }
+  }
+  return { ok: false, err: lastErr || new Error('未知错误') };
+}
+
+export async function deleteFile(filePath: string): Promise<DeleteFileResult> {
+  const target = resolveExisting(filePath);
+  if (!target) return { ok: false, error: '文件路径为空', code: 'EINVAL' };
+
+  if (!fs.existsSync(target)) {
+    return { ok: true, alreadyGone: true };
+  }
+  try {
+    if (fs.statSync(target).isDirectory()) {
+      return { ok: false, error: '目标是一个文件夹，已取消删除', code: 'EISDIR' };
+    }
+  } catch (e: any) {
+    return { ok: false, error: `无法访问文件（${e?.code || '未知'}）`, code: e?.code };
+  }
+
+  const r = await unlinkWithRetry(target);
+  if (r.ok) return { ok: true };
+
+  // 直删失败 → 回退到回收站（与 C# 版 RecycleOption.SendToRecycleBin 一致，且成功率更高）
+  try {
+    await shell.trashItem(target);
+    if (!fs.existsSync(target)) {
+      logDelete('warn', `直删失败(${r.err?.code})，已改走回收站: ${target}`);
+      return { ok: true, trashed: true };
+    }
+  } catch (e: any) {
+    logDelete('error', `删除文件失败(回收站亦失败) ${target}: ${e?.code || ''} ${e?.message || ''}`);
+    return { ok: false, error: friendlyError(r.err || e), code: r.err?.code || e?.code };
+  }
+
+  logDelete('error', `删除文件失败 ${target}: ${r.err?.code || ''} ${r.err?.message || ''}`);
+  return { ok: false, error: friendlyError(r.err), code: r.err?.code };
 }
 
 /** 复制文件路径到剪贴板（常用快捷操作） */

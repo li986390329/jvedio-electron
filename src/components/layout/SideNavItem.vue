@@ -76,8 +76,8 @@ const iconComp = computed<any>(() => {
   font-size: 11px;
   padding: 1px 7px;
   border-radius: 999px;
-  background: var(--el-color-primary-light-8);
-  color: var(--el-color-primary);
+  background: var(--chip-primary-bg);
+  color: var(--chip-primary-fg);
   font-weight: 600;
 }
 .side-nav-item.active .badge {

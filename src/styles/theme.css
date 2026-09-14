@@ -1,0 +1,341 @@
+/* ============================================================
+   主题色系统 theme.css（自动生成，勿手改；改配色请重新生成）
+   ------------------------------------------------------------
+   1) 多主题色：html[data-accent="blue|green|purple|orange|cyan|rose"]
+      每套主题色同时给出「浅色」与「深色」两套 EP 色阶，
+      算法与 Element Plus 官方一致：
+        浅色 light-N = mix(原色, 白, N/10)，dark-2 = mix(原色, 黑, .2)
+        深色 light-N = mix(原色, #141414, N/10)，dark-2 = mix(原色, 白, .2)
+      → 默认 blue + dark 的取值与改造前逐字相同，深色观感零变化。
+   2) 标签对比度：--chip-<tone>-{bg,fg,border}
+      浅色模式此前直接用 light-8/9（近白）当标签底色，压在白卡片上几乎看不见；
+      现改为「加深文字(dark-2→更暗) + 实一点的底 + 明确描边」，白底上可辨。
+      深色模式沿用原观感（近黑底 + 原色字），不加描边，保持现有深色不变。
+   ============================================================ */
+
+/* ========== 浅色：默认主题色（blue），无 data-accent 时兜底 ========== */
+:root {
+  --el-color-primary: #409EFF;
+  --el-color-primary-light-3: #79BBFF;
+  --el-color-primary-light-5: #A0CFFF;
+  --el-color-primary-light-7: #C6E2FF;
+  --el-color-primary-light-8: #D9ECFF;
+  --el-color-primary-light-9: #ECF5FF;
+  --el-color-primary-dark-2: #337ECC;
+  --accent-color: #409EFF;
+  --sidebar-active-bg: #ECF5FF;
+  --sidebar-active-fg: #409EFF;
+  --tabbar-active-bg: #ECF5FF;
+}
+
+:root {
+  --chip-primary-bg: #DDEEFF;
+  --chip-primary-fg: #3077BF;
+  --chip-primary-border: #96CAFF;
+}
+
+/* ========== 浅色：各主题色 ========== */
+/* 经典蓝 */
+html[data-accent="blue"] {
+  --el-color-primary: #409EFF;
+  --el-color-primary-light-3: #79BBFF;
+  --el-color-primary-light-5: #A0CFFF;
+  --el-color-primary-light-7: #C6E2FF;
+  --el-color-primary-light-8: #D9ECFF;
+  --el-color-primary-light-9: #ECF5FF;
+  --el-color-primary-dark-2: #337ECC;
+  --accent-color: #409EFF;
+  --sidebar-active-bg: #ECF5FF;
+  --sidebar-active-fg: #409EFF;
+  --tabbar-active-bg: #ECF5FF;
+}
+html[data-accent="blue"] {
+  --chip-primary-bg: #DDEEFF;
+  --chip-primary-fg: #3077BF;
+  --chip-primary-border: #96CAFF;
+}
+
+/* 青翠绿 */
+html[data-accent="green"] {
+  --el-color-primary: #22A06B;
+  --el-color-primary-light-3: #64BD97;
+  --el-color-primary-light-5: #91D0B5;
+  --el-color-primary-light-7: #BDE3D3;
+  --el-color-primary-light-8: #D3ECE1;
+  --el-color-primary-light-9: #E9F6F0;
+  --el-color-primary-dark-2: #1B8056;
+  --accent-color: #22A06B;
+  --sidebar-active-bg: #E9F6F0;
+  --sidebar-active-fg: #22A06B;
+  --tabbar-active-bg: #E9F6F0;
+}
+html[data-accent="green"] {
+  --chip-primary-bg: #D7EEE4;
+  --chip-primary-fg: #1A7850;
+  --chip-primary-border: #85CBAE;
+}
+
+/* 优雅紫 */
+html[data-accent="purple"] {
+  --el-color-primary: #9B5DE5;
+  --el-color-primary-light-3: #B98EED;
+  --el-color-primary-light-5: #CDAEF2;
+  --el-color-primary-light-7: #E1CEF7;
+  --el-color-primary-light-8: #EBDFFA;
+  --el-color-primary-light-9: #F5EFFC;
+  --el-color-primary-dark-2: #7C4AB7;
+  --accent-color: #9B5DE5;
+  --sidebar-active-bg: #F5EFFC;
+  --sidebar-active-fg: #9B5DE5;
+  --tabbar-active-bg: #F5EFFC;
+}
+html[data-accent="purple"] {
+  --chip-primary-bg: #EDE2FA;
+  --chip-primary-fg: #7446AC;
+  --chip-primary-border: #C8A6F1;
+}
+
+/* 活力橙 */
+html[data-accent="orange"] {
+  --el-color-primary: #E07C4A;
+  --el-color-primary-light-3: #E9A380;
+  --el-color-primary-light-5: #F0BEA5;
+  --el-color-primary-light-7: #F6D8C9;
+  --el-color-primary-light-8: #F9E5DB;
+  --el-color-primary-light-9: #FCF2ED;
+  --el-color-primary-dark-2: #B3633B;
+  --accent-color: #E07C4A;
+  --sidebar-active-bg: #FCF2ED;
+  --sidebar-active-fg: #E07C4A;
+  --tabbar-active-bg: #FCF2ED;
+}
+html[data-accent="orange"] {
+  --chip-primary-bg: #F9E7DE;
+  --chip-primary-fg: #A85D38;
+  --chip-primary-border: #EEB79B;
+}
+
+/* 碧海青 */
+html[data-accent="cyan"] {
+  --el-color-primary: #00A3C4;
+  --el-color-primary-light-3: #4DBFD6;
+  --el-color-primary-light-5: #80D1E2;
+  --el-color-primary-light-7: #B3E3ED;
+  --el-color-primary-light-8: #CCEDF3;
+  --el-color-primary-light-9: #E6F6F9;
+  --el-color-primary-dark-2: #00829D;
+  --accent-color: #00A3C4;
+  --sidebar-active-bg: #E6F6F9;
+  --sidebar-active-fg: #00A3C4;
+  --tabbar-active-bg: #E6F6F9;
+}
+html[data-accent="cyan"] {
+  --chip-primary-bg: #D1EEF4;
+  --chip-primary-fg: #007A93;
+  --chip-primary-border: #73CCDF;
+}
+
+/* 玫瑰粉 */
+html[data-accent="rose"] {
+  --el-color-primary: #E8547C;
+  --el-color-primary-light-3: #EF87A3;
+  --el-color-primary-light-5: #F4AABE;
+  --el-color-primary-light-7: #F8CCD8;
+  --el-color-primary-light-8: #FADDE5;
+  --el-color-primary-light-9: #FDEEF2;
+  --el-color-primary-dark-2: #BA4363;
+  --accent-color: #E8547C;
+  --sidebar-active-bg: #FDEEF2;
+  --sidebar-active-fg: #E8547C;
+  --tabbar-active-bg: #FDEEF2;
+}
+html[data-accent="rose"] {
+  --chip-primary-bg: #FBE0E7;
+  --chip-primary-fg: #AE3F5D;
+  --chip-primary-border: #F2A1B7;
+}
+
+/* ========== 深色：默认主题色（blue），无 data-accent 时兜底 ========== */
+html.dark {
+  --el-color-primary: #409EFF;
+  --el-color-primary-light-3: #3375B9;
+  --el-color-primary-light-5: #2A598A;
+  --el-color-primary-light-7: #213D5B;
+  --el-color-primary-light-8: #1D3043;
+  --el-color-primary-light-9: #18222B;
+  --el-color-primary-dark-2: #66B1FF;
+  --accent-color: #409EFF;
+  --sidebar-active-bg: #2B5278;
+  --sidebar-active-fg: #79BBFF;
+  --tabbar-active-bg: #2B5278;
+}
+
+html.dark {
+  --chip-primary-bg: #1D3043;
+  --chip-primary-fg: #409EFF;
+  --chip-primary-border: transparent;
+}
+
+/* ========== 深色：各主题色 ========== */
+/* 经典蓝 */
+html.dark[data-accent="blue"] {
+  --el-color-primary: #409EFF;
+  --el-color-primary-light-3: #3375B9;
+  --el-color-primary-light-5: #2A598A;
+  --el-color-primary-light-7: #213D5B;
+  --el-color-primary-light-8: #1D3043;
+  --el-color-primary-light-9: #18222B;
+  --el-color-primary-dark-2: #66B1FF;
+  --accent-color: #409EFF;
+  --sidebar-active-bg: #2B5278;
+  --sidebar-active-fg: #79BBFF;
+  --tabbar-active-bg: #2B5278;
+}
+html.dark[data-accent="blue"] {
+  --chip-primary-bg: #1D3043;
+  --chip-primary-fg: #409EFF;
+  --chip-primary-border: transparent;
+}
+
+/* 青翠绿 */
+html.dark[data-accent="green"] {
+  --el-color-primary: #22A06B;
+  --el-color-primary-light-3: #1E7651;
+  --el-color-primary-light-5: #1B5A40;
+  --el-color-primary-light-7: #183E2E;
+  --el-color-primary-light-8: #173025;
+  --el-color-primary-light-9: #15221D;
+  --el-color-primary-dark-2: #4EB389;
+  --accent-color: #22A06B;
+  --sidebar-active-bg: #235440;
+  --sidebar-active-fg: #64BD97;
+  --tabbar-active-bg: #235440;
+}
+html.dark[data-accent="green"] {
+  --chip-primary-bg: #173025;
+  --chip-primary-fg: #22A06B;
+  --chip-primary-border: transparent;
+}
+
+/* 优雅紫 */
+html.dark[data-accent="purple"] {
+  --el-color-primary: #9B5DE5;
+  --el-color-primary-light-3: #7347A6;
+  --el-color-primary-light-5: #58397D;
+  --el-color-primary-light-7: #3D2A53;
+  --el-color-primary-light-8: #2F233E;
+  --el-color-primary-light-9: #221B29;
+  --el-color-primary-dark-2: #AF7DEA;
+  --accent-color: #9B5DE5;
+  --sidebar-active-bg: #4A3170;
+  --sidebar-active-fg: #B98EED;
+  --tabbar-active-bg: #4A3170;
+}
+html.dark[data-accent="purple"] {
+  --chip-primary-bg: #2F233E;
+  --chip-primary-fg: #9B5DE5;
+  --chip-primary-border: transparent;
+}
+
+/* 活力橙 */
+html.dark[data-accent="orange"] {
+  --el-color-primary: #E07C4A;
+  --el-color-primary-light-3: #A35D3A;
+  --el-color-primary-light-5: #7A482F;
+  --el-color-primary-light-7: #513324;
+  --el-color-primary-light-8: #3D291F;
+  --el-color-primary-light-9: #281E19;
+  --el-color-primary-dark-2: #E6966E;
+  --accent-color: #E07C4A;
+  --sidebar-active-bg: #7A4526;
+  --sidebar-active-fg: #E9A380;
+  --tabbar-active-bg: #7A4526;
+}
+html.dark[data-accent="orange"] {
+  --chip-primary-bg: #3D291F;
+  --chip-primary-fg: #E07C4A;
+  --chip-primary-border: transparent;
+}
+
+/* 碧海青 */
+html.dark[data-accent="cyan"] {
+  --el-color-primary: #00A3C4;
+  --el-color-primary-light-3: #06788F;
+  --el-color-primary-light-5: #0A5C6C;
+  --el-color-primary-light-7: #0E3F49;
+  --el-color-primary-light-8: #103137;
+  --el-color-primary-light-9: #122226;
+  --el-color-primary-dark-2: #33B5D0;
+  --accent-color: #00A3C4;
+  --sidebar-active-bg: #14525F;
+  --sidebar-active-fg: #4DBFD6;
+  --tabbar-active-bg: #14525F;
+}
+html.dark[data-accent="cyan"] {
+  --chip-primary-bg: #103137;
+  --chip-primary-fg: #00A3C4;
+  --chip-primary-border: transparent;
+}
+
+/* 玫瑰粉 */
+html.dark[data-accent="rose"] {
+  --el-color-primary: #E8547C;
+  --el-color-primary-light-3: #A8415D;
+  --el-color-primary-light-5: #7E3448;
+  --el-color-primary-light-7: #542733;
+  --el-color-primary-light-8: #3E2129;
+  --el-color-primary-light-9: #291A1E;
+  --el-color-primary-dark-2: #ED7696;
+  --accent-color: #E8547C;
+  --sidebar-active-bg: #752B44;
+  --sidebar-active-fg: #EF87A3;
+  --tabbar-active-bg: #752B44;
+}
+html.dark[data-accent="rose"] {
+  --chip-primary-bg: #3E2129;
+  --chip-primary-fg: #E8547C;
+  --chip-primary-border: transparent;
+}
+
+/* ========== 功能色标签（success/warning/danger/info），不随主题色变化 ========== */
+:root {
+  --chip-success-bg: #E4F4DC;
+  --chip-success-fg: #4D922C;
+  --chip-success-border: #ABDD93;
+  --chip-warning-bg: #FBEEDC;
+  --chip-warning-fg: #AD7A2D;
+  --chip-warning-border: #F1CC94;
+  --chip-danger-bg: #FDE5E5;
+  --chip-danger-fg: #B85151;
+  --chip-danger-border: #FAAEAE;
+  --chip-info-bg: #EBECED;
+  --chip-info-fg: #6C6E73;
+  --chip-info-border: #C2C4C7;
+}
+
+html.dark {
+  --chip-success-bg: #25371C;
+  --chip-success-fg: #67C23A;
+  --chip-success-border: transparent;
+  --chip-warning-bg: #3E301C;
+  --chip-warning-fg: #E6A23C;
+  --chip-warning-border: transparent;
+  --chip-danger-bg: #412626;
+  --chip-danger-fg: #F56C6C;
+  --chip-danger-border: transparent;
+  --chip-info-bg: #2D2D2F;
+  --chip-info-fg: #909399;
+  --chip-info-border: transparent;
+}
+
+/* ========== 中性标签（default）：浅色加描边，深色沿用原观感 ========== */
+:root {
+  --chip-default-bg: #f1f2f4;
+  --chip-default-fg: #5a5f66;
+  --chip-default-border: #d4d7dd;
+}
+html.dark {
+  --chip-default-bg: #34343a;
+  --chip-default-fg: #c9ccd1;
+  --chip-default-border: transparent;
+}

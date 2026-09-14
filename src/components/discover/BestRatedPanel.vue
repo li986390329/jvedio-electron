@@ -120,7 +120,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import { ElMessage } from 'element-plus';
 import { Refresh, Link, InfoFilled, WarningFilled, Trophy } from '@element-plus/icons-vue';
 import { useApi } from '@/composables/use-api';
@@ -252,6 +252,19 @@ function rankClass(rank: number): string {
 }
 
 onMounted(() => void load(false, 1));
+
+// 切换栏目（高评价 ↔ 新发行）时 kind 变化，但组件被复用，onMounted 不会重跑，
+// 需在此监听 kind 变化并重新拉取对应榜单，否则下方内容不随标题切换。
+watch(
+  () => props.kind,
+  () => {
+    payload.value = null;
+    broken.value = {};
+    errorText.value = '';
+    mode.value = 'month';
+    void load(false, 1);
+  },
+);
 
 defineExpose({ load });
 </script>

@@ -239,8 +239,8 @@ function onDragEnd(): void { dragIdx.value = -1; dragOverIdx.value = -1; dropHin
 }
 
 .action-btn.pin:hover {
-  background: var(--el-color-warning-light-8);
-  color: var(--el-color-warning);
+  background: var(--chip-warning-bg);
+  color: var(--chip-warning-fg);
 }
 
 .loading-anim {

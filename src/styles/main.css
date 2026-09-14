@@ -1,5 +1,7 @@
 @import 'element-plus/dist/index.css';
 @import './variables.css';
+/* 主题色系统（多主题色 + 标签对比度 token），须在 variables.css 之后以覆盖其默认值 */
+@import './theme.css';
 
 /* 原版 + Element 色板 */
 :root {

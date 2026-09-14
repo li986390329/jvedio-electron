@@ -287,7 +287,7 @@ defineExpose({ open, pushProgress, finish });
 .sync-chip {
   display: inline-flex; align-items: center; gap: 4px; margin-left: 10px;
   padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 600;
-  color: var(--el-color-primary); background: var(--el-color-primary-light-8);
+  color: var(--chip-primary-fg); background: var(--chip-primary-bg);
 }
 .scan-stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
 .stat {

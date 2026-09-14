@@ -722,7 +722,7 @@ onBeforeUnmount(() => { if (syncUnsub) { try { syncUnsub() } catch { /* ignore *
 .actor-root { width:100%; height:100%; flex:1; min-width:0; min-height:0; display:flex; flex-direction:column; background:var(--window-bg); color:var(--window-fg); overflow:hidden; }
 .actor-body { flex:1; min-width:0; min-height:0; overflow:hidden; display:flex; flex-direction:column; padding: 12px 16px; }
 .toolbar { display:flex; align-items:center; gap:8px; margin-bottom:10px; }
-.batch-bar { display:flex; align-items:center; gap:12px; margin-bottom:8px; padding:6px 12px; background: var(--el-color-primary-light-8); border-radius:8px; font-size:13px; }
+.batch-bar { display:flex; align-items:center; gap:12px; margin-bottom:8px; padding:6px 12px; background: var(--chip-primary-bg); color: var(--chip-primary-fg); border-radius:8px; font-size:13px; }
 .actor-content { flex:1; min-height:0; display:grid; grid-template-columns: 1fr 380px; gap: 14px; overflow:hidden; }
 .actor-list-pane { overflow:auto; min-height:0; padding-right: 4px; }
 .actor-grid { display:grid; grid-template-columns: repeat(auto-fill, minmax(140px,1fr)); gap: 12px; padding: 4px; }
@@ -790,6 +790,6 @@ onBeforeUnmount(() => { if (syncUnsub) { try { syncUnsub() } catch { /* ignore *
 .ctx-item { display:flex; align-items:center; gap:8px; padding:7px 12px; border-radius:6px; cursor:pointer; font-size:13px; }
 .ctx-item:hover { background: var(--sidebar-hover-bg); }
 .ctx-item.danger { color: var(--el-color-danger); }
-.ctx-item.danger:hover { background: var(--el-color-danger-light-9); }
+.ctx-item.danger:hover { background: var(--chip-danger-bg); }
 .ctx-sep { height:1px; background: var(--divider-color); margin:4px 2px; }
 </style>

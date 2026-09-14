@@ -5,6 +5,8 @@
 import { defineStore } from 'pinia';
 import { reactive, ref, computed } from 'vue';
 import type { TabItem, TabType } from '@/types';
+import { applyThemeToDom, readStoredTheme, writeStoredTheme } from '@/utils/theme';
+import type { ThemeAccent } from '@/utils/theme';
 
 export const useAppStore = defineStore('app', () => {
   /* ---------- state ---------- */
@@ -18,6 +20,7 @@ export const useAppStore = defineStore('app', () => {
   const showFilter = ref(true);     // FilterConfig 显示筛选
   const showStatusBar = ref(true);  // Main.DisplayStatusBar
   const themeDark = ref(true);      // 默认暗色主题（与 main.ts 启动时打的 html.dark 保持一致）
+  const themeAccent = ref<ThemeAccent>('blue');  // 主题色，写入 <html data-accent>
   const currentLanguage = ref('zh-CN');
 
   // 主界面 UI 状态
@@ -62,15 +65,32 @@ export const useAppStore = defineStore('app', () => {
   function setLoading(val: boolean) { isLoading.value = val; }
   function markReady() { appReady.value = true; }
 
+  /** 把当前主题（深/浅 + 主题色）写入 DOM 并持久化 */
+  function applyTheme(): void {
+    applyThemeToDom(themeDark.value, themeAccent.value);
+    writeStoredTheme(themeDark.value, themeAccent.value);
+  }
+
+  /** 启动时恢复上次选择（main.ts 在挂载前已同步应用过一次，这里只同步 store 状态） */
+  function initTheme(): void {
+    const saved = readStoredTheme();
+    themeDark.value = saved.dark;
+    themeAccent.value = saved.accent;
+    applyTheme();
+  }
+
+  function setThemeMode(dark: boolean): void {
+    themeDark.value = dark;
+    applyTheme();
+  }
+
+  function setThemeAccent(accent: ThemeAccent): void {
+    themeAccent.value = accent;
+    applyTheme();
+  }
+
   function toggleTheme(dark?: boolean): void {
-    const next = typeof dark === 'boolean' ? dark : !themeDark.value;
-    themeDark.value = next;
-    const root = document.documentElement;
-    if (next) root.classList.add('dark'); else root.classList.remove('dark');
-    // 同步更新 Windows 原生标题栏叠加层颜色（缩小/放大/关闭钮底色跟随主题）
-    try {
-      window.api?.window?.setTitleBarOverlay?.(next);
-    } catch {}
+    setThemeMode(typeof dark === 'boolean' ? dark : !themeDark.value);
     try {
       if (window.api?.config) {
         window.api.config.set('WindowConfig.Settings.CurrentLanguage', currentLanguage.value);
@@ -203,14 +223,14 @@ export const useAppStore = defineStore('app', () => {
   return {
     // state
     isLoading, appVersion, appReady, hasLegacyData,
-    sideGridWidth, showFilter, showStatusBar, themeDark, currentLanguage,
+    sideGridWidth, showFilter, showStatusBar, themeDark, themeAccent, currentLanguage,
     showSoft, dragInFile, waiting, waitingMsg, showFirstRun, startupAutoOpenCreate,
     tabItems, currentTabIndex, currentDbId, databases,
     setting,
     // computed
     currentTab,
     // actions
-    setLoading, markReady, toggleTheme,
+    setLoading, markReady, toggleTheme, initTheme, setThemeMode, setThemeAccent,
     addTab, selectTab, closeTab, pinTab,
     closeOtherTabs, closeLeftTabs, closeRightTabs, closeAllTabs,
     moveTabToFirst, moveTabToLast, swapTabs,

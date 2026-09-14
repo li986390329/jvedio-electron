@@ -43,29 +43,32 @@ const iconComp = computed(() => (ICONS as any)[props.icon] || ICONS.Grid);
   color: var(--window-fg);
   font-weight: 600;
 }
-.chip.theme-primary:hover  { color: var(--el-color-primary); background: var(--el-color-primary-light-9); }
-.chip.theme-success:hover  { color: var(--el-color-success); background: var(--el-color-success-light-9); }
-.chip.theme-warning:hover  { color: var(--el-color-warning); background: var(--el-color-warning-light-9); }
-.chip.theme-info:hover     { color: var(--el-color-info);    background: var(--el-color-info-light-9); }
-.chip.theme-danger:hover   { color: var(--el-color-danger);  background: var(--el-color-danger-light-9); }
+/* 标签/角标统一走语义 chip token：浅色模式「加深文字 + 实底 + 描边」，
+   避免原来的 light-8/9 近白色底压在白卡片上完全看不见 */
+.chip.theme-primary:hover  { color: var(--chip-primary-fg); background: var(--chip-primary-bg); }
+.chip.theme-success:hover  { color: var(--chip-success-fg); background: var(--chip-success-bg); }
+.chip.theme-warning:hover  { color: var(--chip-warning-fg); background: var(--chip-warning-bg); }
+.chip.theme-info:hover     { color: var(--chip-info-fg);    background: var(--chip-info-bg); }
+.chip.theme-danger:hover   { color: var(--chip-danger-fg);  background: var(--chip-danger-bg); }
 
 .chip-label { font-size: 12px; }
 .chip-badge {
   min-width: 18px;
   padding: 0 5px;
   height: 16px;
-  line-height: 16px;
+  line-height: 14px;
   text-align: center;
   font-size: 10.5px;
   font-weight: 700;
-  background: var(--el-color-info-light-8);
-  color: var(--el-color-info);
+  background: var(--chip-default-bg);
+  color: var(--chip-default-fg);
+  border: 1px solid var(--chip-default-border);
   border-radius: 999px;
 }
-.badge-default { background: var(--el-color-info-light-8); color: var(--el-color-info); }
-.badge-primary { background: var(--el-color-primary-light-8); color: var(--el-color-primary); }
-.badge-success { background: var(--el-color-success-light-8); color: var(--el-color-success); }
-.badge-warning { background: var(--el-color-warning-light-8); color: var(--el-color-warning); }
-.badge-info    { background: var(--el-color-info-light-8);    color: var(--el-color-info); }
-.badge-danger  { background: var(--el-color-danger-light-8);  color: var(--el-color-danger); }
+.badge-default { background: var(--chip-default-bg); color: var(--chip-default-fg); border-color: var(--chip-default-border); }
+.badge-primary { background: var(--chip-primary-bg); color: var(--chip-primary-fg); border-color: var(--chip-primary-border); }
+.badge-success { background: var(--chip-success-bg); color: var(--chip-success-fg); border-color: var(--chip-success-border); }
+.badge-warning { background: var(--chip-warning-bg); color: var(--chip-warning-fg); border-color: var(--chip-warning-border); }
+.badge-info    { background: var(--chip-info-bg);    color: var(--chip-info-fg);    border-color: var(--chip-info-border); }
+.badge-danger  { background: var(--chip-danger-bg);  color: var(--chip-danger-fg);  border-color: var(--chip-danger-border); }
 </style>

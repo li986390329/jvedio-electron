@@ -312,6 +312,7 @@ const DISCOVER_TITLES: Record<DiscoverKind, string> = {
   actorRanking: '演员排行榜',
   bestRated: '高评价',
   newRelease: '新发行',
+  javdb: 'JavDB',
 };
 
 /** 发现栏目内切换子栏目：同步回当前 Tab 的 payload 与标题，保持 Tab 名与内容一致 */

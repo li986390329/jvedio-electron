@@ -158,6 +158,20 @@ export function registerScanIpc(ipcMain: IpcMain, getMainWindow: () => BrowserWi
   })
 
   /**
+   * 清理失效路径：文件已不在磁盘上的记录，清空其 Path（PathExist=0），
+   * 使其从列表（默认 hideNoPath=true）中消失；不删记录，信息保留可重新关联。
+   */
+  ipcMain.handle('scan:clearMissing', async (_event, params: { dbId: number }) => {
+    try {
+      const dbId = Number(params?.dbId)
+      if (!dbId) return { ok: false, error: 'dbId 必填' }
+      return { ok: true, data: scanService.clearMissingPaths(dbId) }
+    } catch (e: any) {
+      return { ok: false, error: e?.message || String(e) }
+    }
+  })
+
+  /**
    * scan:new —— 扫描新增（仅库内未同步影片，自动同步）
    * 与 scan:start（遍历文件系统）不同：
    *  1. 不扫描目录，只查询库中「信息缺失」的影片（WebUrl/ImageUrls/Title 为空）；

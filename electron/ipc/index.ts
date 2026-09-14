@@ -17,6 +17,7 @@ import { registerStatsIpc } from './stats.ipc';
 import { registerActorIpc } from './actor.ipc';
 import { registerR18Ipc } from './r18.ipc';
 import { registerDiscoveryIpc } from './discovery.ipc';
+import { registerJavDbIpc } from './javdb.ipc';
 
 export function registerIpcHandlers(ipcMain: IpcMain, getMainWindow: () => BrowserWindow | null = () => null): void {
   registerDatabaseIpc(ipcMain);
@@ -37,4 +38,5 @@ export function registerIpcHandlers(ipcMain: IpcMain, getMainWindow: () => Brows
   registerActorIpc(ipcMain, getMainWindow);
   registerR18Ipc(ipcMain);
   registerDiscoveryIpc(ipcMain, getMainWindow);
+  registerJavDbIpc(ipcMain, getMainWindow);
 }

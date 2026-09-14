@@ -93,7 +93,7 @@
         <el-button :icon="Upload" type="primary" :disabled="!dbId" @click="runScan('byId')">扫描新增（仅新文件）</el-button>
         <el-button :icon="RefreshRight" :disabled="!dbId" @click="runScan('full')">重新扫描全量</el-button>
         <el-button :icon="MagicStick" :disabled="!dbId" @click="runScrape">批量补全信息</el-button>
-        <el-button :icon="Delete" type="danger" plain :disabled="!dbId" @click="cleanupMissing">清理失效记录</el-button>
+        <el-button :icon="Delete" type="danger" plain :loading="cleaning" :disabled="!dbId" @click="cleanupMissing">清理失效路径</el-button>
         <el-button :icon="Connection" :loading="verifying" :disabled="!dbId" @click="checkLocalFiles">校验本地文件</el-button>
       </div>
       <div v-if="verifyResult" class="verify-box">
@@ -250,6 +250,7 @@ const scannedFolders = ref<ScannedFolder[]>([]);
 const foldersLoading = ref(false);
 const verifyResult = ref<{ checked: number; exist: number; missing: number; recovered: number } | null>(null);
 const verifying = ref(false);
+const cleaning = ref(false);
 
 async function loadFolders(): Promise<void> {
   if (!hasApi || !dbId.value) { scannedFolders.value = []; return; }
@@ -380,10 +381,30 @@ async function runScrape(): Promise<void> {
 async function cleanupMissing(): Promise<void> {
   if (!dbId.value) { ElMessage.warning('请先选择数据库'); return; }
   try {
-    await ElMessageBox.confirm('确认清理库中路径已失效的影片记录？（不会删除磁盘文件）', '清理失效记录', { type: 'warning' });
+    await ElMessageBox.confirm(
+      '将检查库中所有已记录本地路径的影片，把「磁盘上文件已不存在」的记录清空本地路径，' +
+      '使其不再显示。\n影片信息（番号/演员/封面等）保留，文件找回后重新扫描可再次关联。\n不会删除任何磁盘文件。\n' +
+      '⚠ 若影片放在未连接的移动硬盘/网络盘上，请先连接后再清理，否则会被误判为失效。',
+      '清理失效路径',
+      { type: 'warning', confirmButtonText: '确认清理', cancelButtonText: '取消' }
+    );
   } catch { return; }
-  ElMessage.info('清理任务已派发');
-  pushLog('清理失效记录：任务已派发');
+  cleaning.value = true;
+  try {
+    const r: any = await api.scan.clearMissing({ dbId: dbId.value });
+    if (r?.ok && r.data) {
+      const { checked, missing, cleared } = r.data;
+      ElMessage.success(`已清理 ${cleared} 条失效路径（检查 ${checked} 条，丢失 ${missing} 条）`);
+      pushLog(`清理失效路径：检查 ${checked} 条，丢失 ${missing} 条，已清理 ${cleared} 条`);
+      verifyResult.value = null;
+    } else {
+      ElMessage.error('清理失败：' + (r?.error || '未知错误'));
+    }
+  } catch (e: any) {
+    ElMessage.error('清理异常：' + (e?.message || e));
+  } finally {
+    cleaning.value = false;
+  }
 }
 
 onMounted(() => void loadDatabases());

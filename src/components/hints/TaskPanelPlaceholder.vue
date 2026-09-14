@@ -240,7 +240,7 @@ onBeforeUnmount(() => { if (stop) { stop(); stop = null; } });
 .vid-chip {
   display: inline-block; margin-left: 8px; padding: 1px 6px;
   border-radius: 4px; font-size: 11px; font-weight: 700;
-  color: var(--el-color-primary); background: var(--el-color-primary-light-8);
+  color: var(--chip-primary-fg); background: var(--chip-primary-bg);
 }
 .msg-cell { font-size: 12px; color: var(--window-muted-fg); }
 .log-pre {

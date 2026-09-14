@@ -292,9 +292,9 @@ function formatDate(d?: number | string): string {
   flex-shrink: 0;
   display: flex; align-items: center; flex-wrap: wrap; gap: 6px;
   padding: 8px 14px;
-  background: var(--el-color-primary-light-8);
-  border: 1px solid var(--el-color-primary-light-6);
-  color: var(--el-color-primary);
+  background: var(--chip-primary-bg);
+  border: 1px solid var(--chip-primary-border);
+  color: var(--chip-primary-fg);
   border-radius: 8px;
   margin-bottom: 10px;
   font-size: 13px;
@@ -361,8 +361,8 @@ function formatDate(d?: number | string): string {
 .mini-cover.tl { width: 80px; height: 110px; }
 .vid-cell {
   display: inline-block;
-  background: var(--el-color-primary-light-8);
-  color: var(--el-color-primary);
+  background: var(--chip-primary-bg);
+  color: var(--chip-primary-fg);
   font-weight: 700;
   padding: 2px 8px;
   border-radius: 4px;
