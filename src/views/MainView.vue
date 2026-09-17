@@ -76,6 +76,13 @@
             :fav-filter="videoStore.filters.fav"
             :rating-filter="videoStore.filters.rating"
             :scraped-filter="videoStore.filters.scraped || 'all'"
+            :video-type="videoStore.filters.videoType"
+            :year-from="videoStore.filters.yearFrom"
+            :year-to="videoStore.filters.yearTo"
+            :duration-from="videoStore.filters.durationFrom"
+            :duration-to="videoStore.filters.durationTo"
+            :size-from="videoStore.filters.sizeFrom"
+            :size-to="videoStore.filters.sizeTo"
             :actor-list="actorList"
             :actor-id="videoStore.filters.actorId"
             :selected-count="selection.count"
@@ -173,6 +180,7 @@
           <ScanDialog ref="scanDialogRef" @start="onScanNewStart" />
           <ScanProgressDialog ref="scanProgressRef" @open-task="onOpenTask('scrape')" @close="cleanupScanSubs" />
           <BatchSyncDialog ref="batchSyncRef" @confirm="onBatchSyncConfirm" />
+          <!-- 注：视频压缩对话框挂在 App.vue（设置页唤起时 MainView 已卸载，不能挂这里） -->
         </template>
       </div>
     </div>
@@ -212,7 +220,6 @@ import { useTaskStore } from '@/stores/task.store';
 import { useSelectionStore } from '@/stores/selection.store';
 import type { VideoViewMode, VideoItemDetail, ShowImageMode, DiscoverKind } from '@/types';
 import type { BatchSyncScope } from '@/components/dialog/BatchSyncDialog.vue';
-
 const router = useRouter();
 const appStore = useAppStore();
 const dbStore = useDatabaseStore();
@@ -243,7 +250,6 @@ const videoGridRef = ref<InstanceType<typeof VideoGrid> | null>(null);
 const scanDialogRef = ref<InstanceType<typeof ScanDialog> | null>(null);
 const scanProgressRef = ref<InstanceType<typeof ScanProgressDialog> | null>(null);
 const batchSyncRef = ref<InstanceType<typeof BatchSyncDialog> | null>(null);
-
 // 全局任务中心（状态栏计数 + 任务面板数据源，事件驱动实时刷新）
 const taskStore = useTaskStore();
 // 全局批量选择中心（跨页/跨 Tab 保持选中集）
@@ -368,8 +374,9 @@ watch(() => appStore.tabItems.map(t => t.id + '_' + t.selected).join('|'),
     }
     // 【问题 F】Tab 切换时：从 payload 反写筛选条件到 videoStore.filters + favoriteOnly
     //          （这样点击侧栏「我的收藏/最近/演员作品/分类」才会真实生效）
-    if (isVideoListTab.value && currentTab.value?.payload) {
-      applyTabPayloadToFilters(currentTab.value.payload);
+    //          applyTabFilters 内部会先把旧筛选全部清空，避免上一个栏目的条件串味
+    if (isVideoListTab.value) {
+      videoStore.applyTabFilters(currentTab.value?.payload || {});
     }
     if (isVideoListTab.value && !videoStore.loading) {
       await nextTick();
@@ -380,57 +387,12 @@ watch(() => appStore.tabItems.map(t => t.id + '_' + t.selected).join('|'),
 /**
  * 【问题 F】把 Tab.payload 的筛选条件同步到 videoStore.filters
  * 支持的 payload 字段：scope='Favorite/RecentPlay/AllVideos' / actorId / classify / value
+ *
+ * 实现已下沉到 videoStore.applyTabFilters（先清空旧筛选再应用），
+ * 侧栏导航与顶部 TabBar 切换共用同一套逻辑，避免两处行为不一致。
  */
 function applyTabPayloadToFilters(payload: Record<string, any>): void {
-  if (!payload) return;
-  const scope = payload.scope as string | undefined;
-  // 默认：收藏态不强制、最近不强制
-  let fav: 'all' | 'only' | 'not' | null = videoStore.filters.fav;
-  if (scope === 'Favorite')      fav = 'only';
-  else if (scope === 'AllVideos') fav = null;
-  videoStore.filters.fav = fav;
-  // 兼容旧字段：favoriteOnly=true 时等同于 fav='only'
-  if (typeof payload.favoriteOnly === 'boolean') {
-    videoStore.filters.favoriteOnly = payload.favoriteOnly;
-  }
-  // 演员筛选
-  if (typeof payload.actorId === 'number' && payload.actorId > 0) {
-    videoStore.filters.actorId = payload.actorId;
-    // 清空会叠加导致结果为空的其他筛选
-    videoStore.filters.keyword = '';
-    videoStore.filters.searchField = 'code';
-    videoStore.filters.fav = null;
-    videoStore.filters.watched = null;
-    videoStore.filters.favoriteOnly = false;
-    videoStore.filters.classify = null;
-    videoStore.filters.classifyValue = null;
-  } else if ('actorId' in payload && (payload.actorId == null || payload.actorId === 0)) {
-    videoStore.filters.actorId = null;
-  }
-  // 分类/标签/系列/工作室/导演 → 用 classify 精确/模糊筛选（不再用 keyword=code，那永远匹配不到）
-  if (payload.classify && typeof payload.value === 'string' && payload.value) {
-    // 清空会与之冲突的其它筛选
-    videoStore.filters.keyword = '';
-    videoStore.filters.searchField = 'code';
-    videoStore.filters.actorId = null;
-    videoStore.filters.fav = null;
-    videoStore.filters.watched = null;
-    videoStore.filters.favoriteOnly = false;
-    videoStore.filters.classify = payload.classify;
-    videoStore.filters.classifyValue = payload.value;
-  } else if (typeof payload.value === 'string' && payload.value) {
-    // 兼容旧 payload：退化为 keyword（code 模糊）
-    videoStore.filters.keyword = payload.value;
-    videoStore.filters.searchField = 'code';
-  } else {
-    videoStore.filters.classify = null;
-    videoStore.filters.classifyValue = null;
-  }
-  // 最近观看：watched='watched'
-  if (scope === 'RecentPlay') {
-    videoStore.filters.watched = 'watched';
-  }
-  videoStore.filters.page = 1;
+  videoStore.applyTabFilters(payload);
 }
 
 watch(() => appStore.currentDbId, id => {
@@ -463,12 +425,20 @@ function onSortChange(key: string, asc: boolean): void {
   videoStore.filters.page = 1;
   void videoStore.loadList();
 }
-function onFilterChange(key: string, value: string | null): void {
+function onFilterChange(key: string, value: any): void {
+  const f = videoStore.filters as any;
   switch (key) {
-    case 'watched': videoStore.filters.watched = value as any; break;
-    case 'fav':     videoStore.filters.fav = value as any;     break;
-    case 'rating':  videoStore.filters.rating = value;         break;
-    case 'scraped': videoStore.filters.scraped = (value as any) || 'all'; break;
+    case 'watched':      f.watched = value; break;
+    case 'fav':          f.fav = value;     break;
+    case 'rating':       f.rating = value;  break;
+    case 'scraped':      f.scraped = value || 'all'; break;
+    case 'videoType':    f.videoType = (value === '' || value == null) ? null : Number(value); break;
+    case 'yearFrom':     f.yearFrom = value;     break;
+    case 'yearTo':       f.yearTo = value;       break;
+    case 'durationFrom': f.durationFrom = value; break;
+    case 'durationTo':   f.durationTo = value;   break;
+    case 'sizeFrom':     f.sizeFrom = value;     break;
+    case 'sizeTo':       f.sizeTo = value;       break;
   }
   videoStore.filters.page = 1;
   void videoStore.loadList();
@@ -480,12 +450,8 @@ function onActorChange(v: number | null): void {
 }
 function onFilterCmd(cmd: string): void {
   if (cmd === 'clear') {
-    videoStore.filters.watched = null;
-    videoStore.filters.fav = null;
-    videoStore.filters.rating = null;
-    videoStore.filters.scraped = 'all';
-    videoStore.filters.actorId = null;
-    videoStore.filters.keyword = '';
+    // 清空全部筛选（排序/每页条数作为浏览偏好保留）
+    videoStore.resetFilters();
     void videoStore.loadList();
     return;
   }
@@ -900,7 +866,8 @@ function onOpenTask(kind: string): void {
     case 'import':
     case 'scrape':
     case 'screenshot':
-    case 'export': {
+    case 'export':
+    case 'compress': {
       // 若主视图没有该类任务，则提示并打开任务面板
       const title = mapTitle[kind] || '任务面板';
       const cnt = counts[kind] || 0;

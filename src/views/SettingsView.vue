@@ -73,6 +73,7 @@
             <DownloadPanel v-else-if="activeNav === 'download'" :dl="dlCfg" :ff="ffCfg" />
             <NetworkPanel v-else-if="activeNav === 'network'" :px="pxCfg" :win="windowSettings" />
             <RenamePanel v-else-if="activeNav === 'rename'" :rn="rnCfg" />
+            <VideoCompressPanel v-else-if="activeNav === 'video-compress'" :compress="cpCfg" />
           </div>
         </el-scrollbar>
       </div>
@@ -96,10 +97,12 @@ import DownloadPanel from '@/components/settings/DownloadPanel.vue';
 import NetworkPanel from '@/components/settings/NetworkPanel.vue';
 import RenamePanel from '@/components/settings/RenamePanel.vue';
 import R18Panel from '@/components/settings/R18Panel.vue';
+import VideoCompressPanel from '@/components/settings/VideoCompressPanel.vue';
 import { useApi } from '@/composables/use-api';
 import type {
   ScanConfigDefaults, DownloadConfigDefaults, FFmpegConfigDefaults,
-  ProxyConfigDefaults, WindowSettingsConfig, RenameConfigDefaults
+  ProxyConfigDefaults, WindowSettingsConfig, RenameConfigDefaults,
+  CompressConfigDefaults
 } from '../../electron/services/config-service';
 
 interface NavItem {
@@ -128,6 +131,7 @@ const navGroups: { title: string; items: NavItem[] }[] = [
       { key: 'download', label: '下载',   desc: '刮削下载项与 FFmpeg 截图参数',      icon: Picture },
       { key: 'network',  label: '网络',   desc: '代理与 HTTP 超时设置',              icon: Connection },
       { key: 'rename',   label: '重命名', desc: '批量重命名的默认规则',              icon: EditPen },
+      { key: 'video-compress', label: '视频压缩', desc: 'FFmpeg 无损压缩：档位、输出方式与批量任务', icon: Coin },
     ],
   },
 ];
@@ -157,7 +161,9 @@ const scanCfg = reactive<ScanConfigDefaults>({
   CopyNFOScreenShot: true, CopyNFOActorPath: '.actor',
   CopyNFOScreenShotPath: '.screenshot', CopyNFOPreviewPath: '.preview',
   FetchVID: true, LoadDataAfterScan: true,
-  DataExistsIndexAfterScan: true, ImageExistsIndexAfterScan: true, ScanNfo: true
+  DataExistsIndexAfterScan: true, ImageExistsIndexAfterScan: true, ScanNfo: true,
+  AutoScanEnabled: false, AutoScanMode: 'daily' as 'daily' | 'interval', AutoScanTime: '03:00',
+  AutoScanIntervalHours: 6, AutoScanAutoSync: false,
 });
 const dlCfg = reactive<DownloadConfigDefaults>({
   DownloadInfo: true, DownloadThumbNail: true, DownloadPoster: true,
@@ -172,6 +178,10 @@ const ffCfg = reactive<FFmpegConfigDefaults>({
 const pxCfg = reactive<ProxyConfigDefaults>({
   ProxyMode: 1, ProxyType: 1, Server: null, Port: 0,
   UserName: null, Password: null, HttpTimeout: 10
+});
+const cpCfg = reactive<CompressConfigDefaults>({
+  PresetId: 'visual-lossless-h265', Mode: 'replace', KeepBackup: false,
+  Concurrency: 1, Threads: 0, FFmpegPath: null,
 });
 const rnCfg = reactive<RenameConfigDefaults>({
   RemoveTitleSpace: false, AddRenameTag: false,
@@ -199,6 +209,7 @@ async function loadAll(): Promise<void> {
     if (all?.FFmpegConfig) Object.assign(ffCfg, all.FFmpegConfig);
     if (all?.ProxyConfig) Object.assign(pxCfg, all.ProxyConfig);
     if (all?.RenameConfig) Object.assign(rnCfg, all.RenameConfig);
+    if (all?.CompressConfig) Object.assign(cpCfg, all.CompressConfig);
     if (all?.['WindowConfig.Settings']) {
       Object.assign(windowSettings, all['WindowConfig.Settings']);
       uiState.general.CurrentLanguage = windowSettings.CurrentLanguage || 'zh-CN';
@@ -213,7 +224,7 @@ async function loadAll(): Promise<void> {
 }
 
 function hookDirties(): void {
-  for (const t of [scanCfg, dlCfg, ffCfg, pxCfg, rnCfg, windowSettings]) {
+  for (const t of [scanCfg, dlCfg, ffCfg, pxCfg, rnCfg, cpCfg, windowSettings]) {
     watch(t, () => { if (loaded.value) dirty.value = true; }, { deep: true });
   }
   watch(uiState.general, () => { if (loaded.value) dirty.value = true; }, { deep: true });
@@ -234,6 +245,7 @@ async function onSave(): Promise<void> {
       ['FFmpegConfig', plain(ffCfg)],
       ['ProxyConfig', plain(pxCfg)],
       ['RenameConfig', plain(rnCfg)],
+      ['CompressConfig', plain(cpCfg)],
       ['WindowConfig.Settings', plain(windowSettings)]
     ];
     for (const [k, v] of batch) {

@@ -66,12 +66,81 @@ export const useVideoStore = defineStore('video', () => {
     rating: null,
     actorId: null,
     favoriteOnly: false,
+    videoType: null,
+    yearFrom: null,
+    yearTo: null,
+    durationFrom: null,
+    durationTo: null,
+    sizeFrom: null,
+    sizeTo: null,
     classify: null,
     classifyValue: null,
     scraped: 'all',
     page: 1,
     pageSize: 48,
   });
+
+  /** 默认筛选值（resetFilters 用；排序/分页大小不在重置范围内，属于用户偏好） */
+  const DEFAULT_FILTERS: Omit<VideoFilterState, 'sort' | 'asc' | 'page' | 'pageSize'> = {
+    keyword: '',
+    searchField: 'code',
+    watched: null,
+    fav: null,
+    rating: null,
+    actorId: null,
+    favoriteOnly: false,
+    videoType: null,
+    yearFrom: null,
+    yearTo: null,
+    durationFrom: null,
+    durationTo: null,
+    sizeFrom: null,
+    sizeTo: null,
+    classify: null,
+    classifyValue: null,
+    scraped: 'all',
+  };
+
+  /**
+   * 清空所有筛选条件（切库 / 左侧导航切换 / 点「清空筛选」时调用）。
+   * 排序与每页条数属于浏览偏好，保留不动；页码回到第 1 页。
+   */
+  function resetFilters(): void {
+    Object.assign(filters, structuredClone(DEFAULT_FILTERS));
+    favoriteOnly.value = false;
+    searchText.value = '';
+    filters.page = 1;
+  }
+
+  /**
+   * 切换 Tab / 点左侧导航：先清空旧筛选，再按 Tab.payload 应用该栏目自己的条件。
+   * 此前只改 favoriteOnly/fav/watched，keyword、评分、类型、年份等残留下来，
+   * 表现为「切到我的收藏却只有两条」这类串味结果。
+   */
+  function applyTabFilters(payload?: Record<string, any> | null): void {
+    resetFilters();
+    if (!payload) return;
+    const scope = payload.scope as string | undefined;
+    if (scope === 'Favorite') {
+      filters.favoriteOnly = true;
+      filters.fav = 'only';
+    } else if (scope === 'RecentPlay') {
+      filters.watched = 'watched';
+    }
+    if (typeof payload.favoriteOnly === 'boolean') filters.favoriteOnly = payload.favoriteOnly;
+    // 演员筛选
+    if (typeof payload.actorId === 'number' && payload.actorId > 0) filters.actorId = payload.actorId;
+    // 分类（类型/系列/工作室/导演/标签）→ classify 精确或模糊匹配
+    if (payload.classify && typeof payload.value === 'string' && payload.value) {
+      filters.classify = payload.classify;
+      filters.classifyValue = payload.value;
+    } else if (typeof payload.value === 'string' && payload.value) {
+      // 兼容旧 payload：退化为番号模糊搜索
+      filters.keyword = payload.value;
+      filters.searchField = 'code';
+    }
+    filters.page = 1;
+  }
 
   /* ---------- 双向同步：filters <-> 旧字段（兼容老代码） ---------- */
   // filters -> 旧字段（单向写，保持旧 API 不被破坏但优先用 filters）
@@ -165,6 +234,21 @@ export const useVideoStore = defineStore('video', () => {
     // 演员名搜索走专门的 actorName 过滤（metadata 没有 m.ActorName 列）
     const isActorSearch = filters.searchField === 'actor'
 
+    // 评分区间：'4-5' → gradeFrom/gradeTo；'0' → 未评分（Grade=0）
+    // 【修复】此前 filters.rating 只存在前端状态里、从未进入查询条件，
+    //        选了「4~5 分」列表毫无变化（筛选项形同虚设）。
+    let gradeFrom: number | undefined
+    let gradeTo: number | undefined
+    if (filters.rating && filters.rating !== 'all') {
+      const m = String(filters.rating).match(/^(\d+(?:\.\d+)?)\s*-\s*(\d+(?:\.\d+)?)$/)
+      if (m) { gradeFrom = Number(m[1]); gradeTo = Number(m[2]) }
+      else if (/^\d+(\.\d+)?$/.test(String(filters.rating))) {
+        gradeFrom = Number(filters.rating); gradeTo = Number(filters.rating)
+      }
+    }
+    const num = (v: any): number | undefined =>
+      (typeof v === 'number' && isFinite(v) && v > 0) ? v : undefined
+
     return {
       dbId: dbStore.currentDbId || 0,
       dataType: 0,
@@ -180,6 +264,16 @@ export const useVideoStore = defineStore('video', () => {
       classify: filters.classify || undefined,
       classifyValue: filters.classifyValue || undefined,
       actorName: isActorSearch ? (kw || undefined) : undefined,
+      videoType: filters.videoType ?? undefined,
+      releaseYearFrom: num(filters.yearFrom),
+      releaseYearTo: num(filters.yearTo),
+      durationFrom: num(filters.durationFrom),
+      durationTo: num(filters.durationTo),
+      // 文件大小：UI 用 MB 输入，DB 存字节
+      sizeFrom: num(filters.sizeFrom) ? num(filters.sizeFrom)! * 1024 * 1024 : undefined,
+      sizeTo: num(filters.sizeTo) ? num(filters.sizeTo)! * 1024 * 1024 : undefined,
+      gradeFrom,
+      gradeTo,
       filterField: (!isActorSearch && kw && SUPPORTED_SEARCH_FIELDS.has(filters.searchField))
         ? filters.searchField
         : undefined,
@@ -298,5 +392,6 @@ export const useVideoStore = defineStore('video', () => {
     // actions
     loadList, setPage, setPageSize, setSort,
     setViewMode, setImageWidth, doSearch, clearSearch, toggleFavoriteOnly,
+    resetFilters, applyTabFilters,
   };
 });

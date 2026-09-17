@@ -230,7 +230,40 @@ export function registerVideoIpc(ipcMain: IpcMain): void {
         LEFT JOIN metadata_video v ON v.DataID=m.DataID
         WHERE m.DBId=? AND m.DataType=0 AND m.DataID>? ORDER BY m.DataID ASC LIMIT 1
       `).get(row.DBId, dataId) as any
-      return { ok: true, data: { prev: prev ?? null, next: next ?? null } }
+      // 当前是第几部 / 共多少部（用于详情页顶部翻页器显示进度）
+      const totalRow = db.prepare(
+        `SELECT COUNT(*) AS c FROM metadata WHERE DBId=? AND DataType=0`
+      ).get(row.DBId) as { c: number } | undefined
+      const beforeRow = db.prepare(
+        `SELECT COUNT(*) AS c FROM metadata WHERE DBId=? AND DataType=0 AND DataID<=?`
+      ).get(row.DBId, dataId) as { c: number } | undefined
+      const total = Number(totalRow?.c || 0)
+      const index = Math.min(total, Math.max(1, Number(beforeRow?.c || 1)))
+      return { ok: true, data: { prev: prev ?? null, next: next ?? null, index, total } }
+    } catch (e: any) {
+      return { ok: false, error: e?.message || String(e) }
+    }
+  })
+
+  /**
+   * 详情页「跳至第 N 部」：以当前影片所在的库为准，按 DataID 顺序取第 index 条。
+   * index 为 1-based，超出范围返回失败（前端会提示并不跳转）。
+   */
+  ipcMain.handle('video:atIndex', async (_e, id: string | number, index: number) => {
+    const dataId = typeof id === 'string' ? parseInt(id, 10) : id
+    if (isNaN(dataId)) return { ok: false, error: 'invalid id' }
+    const target = Math.max(1, Math.floor(Number(index) || 1))
+    try {
+      const db = DBConnection.getDatasDB()
+      const row = db.prepare(`SELECT DBId FROM metadata WHERE DataID=?`).get(dataId) as { DBId: number } | undefined
+      if (!row) return { ok: false, error: 'video not found' }
+      const hit = db.prepare(`
+        SELECT m.DataID FROM metadata m
+         WHERE m.DBId=? AND m.DataType=0
+         ORDER BY m.DataID LIMIT 1 OFFSET ?
+      `).get(row.DBId, target - 1) as { DataID: number } | undefined
+      if (!hit) return { ok: false, error: 'index out of range' }
+      return { ok: true, data: { DataID: hit.DataID, index: target } }
     } catch (e: any) {
       return { ok: false, error: e?.message || String(e) }
     }

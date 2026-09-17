@@ -21,6 +21,7 @@
       <StatusChip icon="Upload"       :count="importCount"     label="导入" :color="'warning'" @click="$emit('open-task', 'import')" />
       <StatusChip icon="MagicStick"   :count="scrapeCount"     label="补全" :color="'info'"    @click="$emit('open-task', 'scrape')" />
       <StatusChip icon="Promotion"    :count="exportCount"     label="导出" :color="'danger'"  @click="$emit('open-task', 'export')" />
+      <StatusChip icon="Histogram"    :count="compressCount"   label="压缩" :color="'warning'" @click="$emit('open-task', 'compress')" />
       <el-button size="small" text @click="$emit('open-task', 'all')">
         <el-icon style="margin-right:4px"><List /></el-icon>任务面板
       </el-button>
@@ -75,6 +76,7 @@ const props = withDefaults(defineProps<{
   importCount?: number;
   scrapeCount?: number;
   exportCount?: number;
+  compressCount?: number;
   cpuPct?: number | null;
   memMb?: number | null;
   jvedioStatus?: string;
@@ -88,6 +90,7 @@ const props = withDefaults(defineProps<{
   importCount: 0,
   scrapeCount: 0,
   exportCount: 0,
+  compressCount: 0,
   cpuPct: null,
   memMb: null,
   jvedioStatus: '未运行',

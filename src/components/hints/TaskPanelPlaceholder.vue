@@ -137,6 +137,7 @@ let stop: (() => void) | null = null;
 const LABELS: Record<string, string> = {
   screenshot: '截图', scan: '扫描', download: '下载',
   import: '导入', scrape: '补全', export: '导出', actor: '演员',
+  compress: '压缩',
 };
 function kindLabel(k: string): string { return LABELS[k] || k; }
 const STATE_TEXT = ['等待中', '进行中', '已完成', '失败', '已取消'] as const;
@@ -166,7 +167,7 @@ const filtered = computed(() =>
 
 /** 支持「继续」的任务类型：仅这 4 类接入了 task:resume（有持久化载荷可重建）
  *  actor 同步 / import / export 未纳入任务持久化，点继续会失败，故不显示该按钮 */
-const RESUMABLE_KINDS = ['download', 'screenshot', 'scrape', 'scan'];
+const RESUMABLE_KINDS = ['download', 'screenshot', 'scrape', 'scan', 'compress'];
 /** 继续：失败/取消的任务可继续（下载走断点续传，其它类型重新执行） */
 function canResume(row: TaskItem): boolean {
   if (!RESUMABLE_KINDS.includes(row.kind)) return false;

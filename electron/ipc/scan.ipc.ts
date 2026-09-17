@@ -4,6 +4,7 @@ import { scanManager, normalizeSite } from '../services/task/scan-manager'
 import type { ScanProgress, ScanTaskParams } from '../services/task/scan-manager'
 import { scrapeManager } from '../services/task/scrape-manager'
 import { scanService } from '../services/scan-service'
+import { autoScanScheduler } from '../services/auto-scan-scheduler'
 import { logService } from '../services/log-service'
 
 /** 防止「扫描新增」并发：它是同步查询+入队，瞬间完成后才允许下一次 */
@@ -114,6 +115,64 @@ export function registerScanIpc(ipcMain: IpcMain, getMainWindow: () => BrowserWi
       if (!dbId || !params?.folder) return { ok: false, error: 'dbId / folder 必填' }
       scanService.removeScanFolder(dbId, String(params.folder))
       return { ok: true }
+    } catch (e: any) {
+      return { ok: false, error: e?.message || String(e) }
+    }
+  })
+
+  /** 批量设置「已扫描目录」的自动扫描标记（folders 为空 = 该库全部目录） */
+  ipcMain.handle('scan:folderAuto', async (_event, params: {
+    dbId: number; folders: string[]; auto: boolean
+  }) => {
+    try {
+      const dbId = Number(params?.dbId)
+      if (!dbId) return { ok: false, error: 'dbId 必填' }
+      const changed = scanService.setFoldersAutoScan(
+        dbId, Array.isArray(params?.folders) ? params.folders : [], !!params?.auto)
+      return { ok: true, changed }
+    } catch (e: any) {
+      return { ok: false, error: e?.message || String(e) }
+    }
+  })
+
+  /** 自动扫描状态（配置 + 上次/下次运行 + 是否运行中） */
+  ipcMain.handle('scan:autoStatus', async () => ({ ok: true, data: autoScanScheduler.status() }))
+
+  /** 某库勾选了「自动扫描」的目录列表（含未扫描过、仅勾选的配置目录） */
+  ipcMain.handle('scan:autoFolders', async (_event, params: { dbId: number }) => {
+    try {
+      const dbId = Number(params?.dbId)
+      if (!dbId) return { ok: true, data: [] }
+      const group = scanService.listAutoScanFolders(dbId).find(g => g.dbId === dbId)
+      return { ok: true, data: group ? group.folders : [] }
+    } catch (e: any) {
+      return { ok: false, error: e?.message || String(e) }
+    }
+  })
+
+  /** 更新自动扫描配置：{ enabled?, mode?, time?, intervalHours?, autoSync? } */
+  ipcMain.handle('scan:autoConfig', async (_event, patch: {
+    enabled?: boolean; mode?: 'daily' | 'interval'; time?: string;
+    intervalHours?: number; autoSync?: boolean;
+  }) => {
+    try {
+      const p: Record<string, any> = {}
+      if (typeof patch?.enabled === 'boolean') p.AutoScanEnabled = patch.enabled
+      if (patch?.mode) p.AutoScanMode = patch.mode
+      if (patch?.time) p.AutoScanTime = patch.time
+      if (typeof patch?.intervalHours === 'number') p.AutoScanIntervalHours = patch.intervalHours
+      if (typeof patch?.autoSync === 'boolean') p.AutoScanAutoSync = patch.autoSync
+      return { ok: true, data: autoScanScheduler.updateConfig(p as any) }
+    } catch (e: any) {
+      return { ok: false, error: e?.message || String(e) }
+    }
+  })
+
+  /** 立即执行一次后台自动扫描 */
+  ipcMain.handle('scan:autoRun', async () => {
+    try {
+      const r = await autoScanScheduler.runNow('手动')
+      return r.ok ? { ok: true, data: autoScanScheduler.status() } : { ok: false, error: r.error }
     } catch (e: any) {
       return { ok: false, error: e?.message || String(e) }
     }

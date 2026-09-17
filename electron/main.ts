@@ -14,6 +14,7 @@ import { configureNetProxy } from './utils/http-client';
 import { configService } from './services/config-service';
 import { logService } from './services/log-service';
 import { initTaskPersistence, restoreTaskState, saveNow } from './services/task/task-persistence';
+import { autoScanScheduler } from './services/auto-scan-scheduler';
 import log from 'electron-log';
 
 /* ====== 全局日志初始化：确保 electron-log 主进程控制台 + 文件都输出 ======
@@ -282,7 +283,7 @@ function createWindow(): void {
 
       navigateDetailWindow(detailWin, targetRoute);
       if (VITE_DEV_SERVER_URL) {
-        detailWin.webContents.openDevTools({ mode: 'detach' });
+        // detailWin.webContents.openDevTools({ mode: 'detach' });
       }
       return { ok: true, id: detailWin.id };
     } catch (err: any) {
@@ -362,7 +363,7 @@ function createWindow(): void {
   });
 
   if (VITE_DEV_SERVER_URL) {
-    win.webContents.openDevTools({ mode: 'detach' });
+    // win.webContents.openDevTools({ mode: 'detach' });
   }
 
   if (VITE_DEV_SERVER_URL) {
@@ -424,6 +425,13 @@ app.whenReady().then(async () => {
     logService.info('Main', 'Task persistence initialized');
   } catch (e: any) {
     logService.error('Main', 'Task persistence init failed', e);
+  }
+
+  // 3.6 启动自动扫描调度器（按配置定时扫描勾选了「自动扫描」的目录，全程后台不阻塞）
+  try {
+    autoScanScheduler.start(getMainWindow);
+  } catch (e: any) {
+    logService.error('Main', `Auto scan scheduler init failed: ${e?.message || e}`);
   }
 
   app.on('activate', () => {

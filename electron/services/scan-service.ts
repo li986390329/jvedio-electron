@@ -4,6 +4,7 @@ import * as fs from 'fs'
 import * as path from 'path'
 import { calcFileHash } from '../utils/hash'
 import { parseVID, stripSubsection, SUBSECTION_RE, normalizeVID } from '../utils/vid-parser'
+import { handleSubSection, SUBSECTION_FEATURE, SUBSECTION_SEP } from '../utils/subsection'
 import { DBConnection } from '../db/connection'
 import type { MetaData, MetadataVideo } from '../../src/types/video'
 import type { MetadataRepo } from '../db/repositories/metadata.repo'
@@ -51,6 +52,12 @@ export interface ParsedFile {
   isCHS: boolean
   isHDV: boolean
   subSection: string
+  /**
+   * 分段视频合并后的完整路径列表（按文件名排序）。
+   * 对齐 C#：同番号判定为分段时合并为【一条】记录，
+   * Path 取第一个分段，Size 取各段之和，SubSection 存全部分段路径。
+   */
+  subSectionPaths?: string[]
   releaseDate?: string
   actorNamesInFile?: string[]
   skip?: boolean
@@ -132,6 +139,55 @@ export class ScanService {
     return []
   }
 
+  /**
+   * 异步版目录枚举：与 enumerateFiles 等价，但每处理 50 个目录就让出一次事件循环。
+   * 后台自动扫描往往面对上万文件的目录树，同步递归会把主进程独占几百毫秒到数秒，
+   * 期间 IPC/渲染进程全部「未响应」；这里改成显式栈 + 定期 await，全程不阻塞。
+   * @param shouldStop 返回 true 时提前结束（用于任务取消）
+   */
+  async enumerateFilesAsync(
+    scanPaths: string[],
+    exts: Set<string>,
+    onFile?: (f: string) => void,
+    shouldStop?: () => boolean,
+  ): Promise<string[]> {
+    const results: string[] = []
+    const seen = new Set<string>()
+    const excludeDirs = new Set(['$RECYCLE.BIN', 'System Volume Information', '@eadir', '.thumbnails', 'node_modules'])
+    const stack: string[] = []
+    for (const p of scanPaths) {
+      if (this.validatePath(p)) stack.push(p)
+    }
+
+    let processed = 0
+    while (stack.length) {
+      if (shouldStop && shouldStop()) return results
+      const dir = stack.pop()!
+      let entries: fs.Dirent[]
+      try { entries = fs.readdirSync(dir, { withFileTypes: true }) } catch { continue }
+
+      for (const e of entries) {
+        const full = path.join(dir, e.name)
+        if (e.isDirectory()) {
+          if (excludeDirs.has(e.name)) continue
+          let real = full
+          try { real = fs.realpathSync(full) } catch { real = full }
+          if (seen.has(real)) continue
+          seen.add(real)
+          stack.push(full)
+        } else if (e.isFile()) {
+          if (exts.has(path.extname(e.name).toLowerCase())) {
+            results.push(full)
+            onFile?.(full)
+          }
+        }
+      }
+
+      if (++processed % 50 === 0) await new Promise<void>(r => setImmediate(r))
+    }
+    return results
+  }
+
   // ========== 2. 分段视频识别（ScanHelper.cs:254-345）==========
   detectSegmentedVideos(files: string[]): Map<string, string[]> {
     const map = new Map<string, string[]>()
@@ -183,6 +239,76 @@ export class ScanService {
     }
   }
 
+  /**
+   * 分段视频合并 / 重复视频取舍
+   * 对齐 Jvedio-master ScanHelper.cs:400-465：一个 VID 对应多个文件时
+   *  · 判定为分段（-1/-2、cd1/cd2、_1/_2、A/B/C…）→ 合并为【一条】记录，
+   *    Path=排序后第一个分段，Size=各段之和，subSectionPaths=全部分段路径
+   *  · 判定为重复（文件名不符分段特征）→ 只导入体积最大的一个，其余记 RepetitiveVID
+   */
+  mergeSubSections(
+    items: ParsedFile[],
+    feature: string = SUBSECTION_FEATURE,
+  ): { items: ParsedFile[]; notImported: { file: string; reason: NotImportReason }[] } {
+    const out: ParsedFile[] = []
+    const notImported: { file: string; reason: NotImportReason }[] = []
+    const groups = new Map<string, ParsedFile[]>()
+
+    for (const it of items) {
+      // 无 VID / 显式跳过的项原样透传
+      if (!it || it.skip || !it.vid) { out.push(it); continue }
+      const key = normalizeVID(it.vid)
+      if (!groups.has(key)) groups.set(key, [])
+      groups.get(key)!.push(it)
+    }
+
+    for (const group of groups.values()) {
+      if (group.length === 1) { out.push(group[0]); continue }
+
+      let res = { isSubSection: false, subSectionList: [] as string[], notSubSection: group.map(x => x.filePath) }
+      try {
+        res = handleSubSection(group.map(x => x.filePath), feature)
+      } catch {
+        /* 解析异常按「非分段」处理 */
+      }
+
+      // ① 分段视频 → 合并
+      if (res.isSubSection && res.subSectionList.length > 1) {
+        const byPath = new Map(group.map(x => [x.filePath, x]))
+        const merged = res.subSectionList
+          .map(p => byPath.get(p))
+          .filter((x): x is ParsedFile => !!x)
+        if (merged.length > 1) {
+          const first = merged[0]
+          const totalSize = merged.reduce((s, x) => s + (Number(x.fileSize) || 0), 0)
+          out.push({
+            ...first,
+            fileSize: totalSize,
+            subSectionPaths: res.subSectionList,
+            // C# 里分段记录的 SubSection 存的是全部路径，不是 "-1" 这种特征串
+            subSection: res.subSectionList.join(SUBSECTION_SEP),
+          })
+          continue
+        }
+      }
+
+      // ② 重复视频 → 只保留体积最大的一个
+      const candidatePaths = res.notSubSection.length ? res.notSubSection : group.map(x => x.filePath)
+      const candidates = candidatePaths
+        .map(p => group.find(x => x.filePath === p))
+        .filter((x): x is ParsedFile => !!x)
+      if (!candidates.length) continue
+      let maxItem = candidates[0]
+      for (const c of candidates) if ((Number(c.fileSize) || 0) > (Number(maxItem.fileSize) || 0)) maxItem = c
+      out.push(maxItem)
+      for (const c of candidates) {
+        if (c !== maxItem) notImported.push({ file: c.filePath, reason: NotImportReason.RepetitiveVID })
+      }
+    }
+
+    return { items: out, notImported }
+  }
+
   // ========== 3.5 扫描目录历史 / 重复检测 / 本地文件校验（新增） ==========
 
   /** 扫描目录历史记录（已扫描过的文件夹） */
@@ -207,14 +333,107 @@ export class ScanService {
     try { tx(folders) } catch (e) { console.warn('recordScanFolders failed', e) }
   }
 
-  /** 列出某库已扫描过的目录（最近扫描时间倒序） */
+  /**
+   * 列出某库已扫描过的目录（最近扫描时间倒序）
+   * 附带 Exists（磁盘上是否还在）与自动扫描标记，便于设置页直接展示。
+   */
   listScanFolders(dbId: number): ScanFolderRecord[] {
     try {
-      return DBConnection.getDatasDB().prepare(
-        `SELECT Id,DBId,Folder,FirstScanDate,LastScanDate,ScanCount,VideoCount,FileCount
+      const rows = DBConnection.getDatasDB().prepare(
+        `SELECT Id,DBId,Folder,FirstScanDate,LastScanDate,ScanCount,VideoCount,FileCount,
+                AutoScan,LastScanStatus,LastNewAdded,LastFileCount,LastDurationMs
          FROM common_scan_folders WHERE DBId=? ORDER BY LastScanDate DESC`
       ).all(dbId) as ScanFolderRecord[]
+      for (const r of rows) {
+        try { (r as any).Exists = this.validatePath(r.Folder) } catch { (r as any).Exists = false }
+        r.AutoScan = Number(r.AutoScan || 0)
+      }
+      return rows
     } catch { return [] }
+  }
+
+  /**
+   * 批量设置目录的「自动扫描」标记（folders 为空则作用于该库全部目录）。
+   * 【重要】未扫描过的配置目录在 common_scan_folders 里没有记录，
+   * 这里用 upsert 直接补一条 ScanCount=0 的「仅勾选」记录，
+   * 让用户在「扫描目录」列表勾选自动扫描不依赖"是否扫描过"；
+   * 之后真正扫描时 recordScanFolders 会命中已有记录只累加次数，AutoScan 标记保留。
+   */
+  setFoldersAutoScan(dbId: number, folders: string[], auto: boolean): number {
+    if (!dbId) return 0
+    try {
+      const db = DBConnection.getDatasDB()
+      const list = (folders || []).map(f => String(f || '').trim()).filter(Boolean)
+      const v = auto ? 1 : 0
+      if (!list.length) {
+        return db.prepare('UPDATE common_scan_folders SET AutoScan=? WHERE DBId=?').run(v, dbId).changes
+      }
+      const upsert = db.prepare(
+        `INSERT INTO common_scan_folders (DBId,Folder,ScanCount,AutoScan) VALUES (@dbId,@folder,0,@auto)
+         ON CONFLICT(DBId,Folder) DO UPDATE SET AutoScan=excluded.AutoScan`)
+      const tx = db.transaction((fs: string[]) => {
+        let n = 0
+        for (const f of fs) {
+          if (!f) continue
+          n += upsert.run({ dbId, folder: f, auto: v }).changes
+        }
+        return n
+      })
+      return Number(tx(list) || 0)
+    } catch { return 0 }
+  }
+
+  /** 列出所有勾选了自动扫描的目录，按库分组（不传 dbId 则跨库） */
+  listAutoScanFolders(dbId?: number): AutoScanGroup[] {
+    try {
+      const db = DBConnection.getDatasDB()
+      const rows = (dbId
+        ? db.prepare('SELECT DBId,Folder FROM common_scan_folders WHERE AutoScan=1 AND DBId=? ORDER BY DBId,Folder').all(dbId)
+        : db.prepare('SELECT DBId,Folder FROM common_scan_folders WHERE AutoScan=1 ORDER BY DBId,Folder').all()
+      ) as { DBId: number; Folder: string }[]
+      const map = new Map<number, string[]>()
+      for (const r of rows) {
+        const id = Number(r.DBId)
+        if (!map.has(id)) map.set(id, [])
+        map.get(id)!.push(r.Folder)
+      }
+      return [...map.entries()].map(([k, v]) => ({ dbId: k, folders: v }))
+    } catch { return [] }
+  }
+
+  /**
+   * 扫描收尾：把本次结果（新增数/文件数/耗时/状态）回写到目录记录，
+   * 让设置页能看到「上次扫描新增了多少、耗时多久、是否失败」。
+   */
+  updateScanFolderStats(dbId: number, folders: string[], stats: {
+    status: 'ok' | 'fail' | 'cancel' | 'running';
+    newAdded?: number; fileCount?: number; durationMs?: number;
+  }): void {
+    if (!dbId || !Array.isArray(folders) || !folders.length) return
+    try {
+      const db = DBConnection.getDatasDB()
+      const now = new Date().toISOString().slice(0, 19).replace('T', ' ')
+      const stmt = db.prepare(
+        `UPDATE common_scan_folders
+            SET LastScanStatus=@status, LastNewAdded=@newAdded, LastFileCount=@fileCount,
+                LastDurationMs=@durationMs, FileCount=@fileCount, LastScanDate=@now
+          WHERE DBId=@dbId AND Folder=@folder`
+      )
+      const payload = {
+        status: stats.status,
+        newAdded: Number(stats.newAdded || 0),
+        fileCount: Number(stats.fileCount || 0),
+        durationMs: Number(stats.durationMs || 0),
+        now,
+      }
+      const tx = db.transaction((fs: string[]) => {
+        for (const f of fs) {
+          const s = String(f || '').trim()
+          if (s) stmt.run({ ...payload, dbId, folder: s })
+        }
+      })
+      tx(folders)
+    } catch { /* 统计回写失败不影响主流程 */ }
   }
 
   /** 移除某条已扫描目录记录（仅清记录，不删磁盘文件） */
@@ -441,6 +660,9 @@ export class ScanService {
     // 同批次内已处理的 path 去重
     const seenInBatch = new Set<string>()
 
+    // 安全封装 existsSync：单条磁盘检查失败不中断整个入库事务
+    const fileExists = (p: string): boolean => { try { return !!p && fs.existsSync(p) } catch { return false } }
+
     const now = new Date().toISOString().slice(0, 19).replace('T', ' ')
 
     // 分批写入：每批 1000 条放进一个事务，批间让出事件循环
@@ -459,6 +681,53 @@ export class ScanService {
       if (it.vid) {
         const nvid = normalizeVID(it.vid)
         const list = existingVIDs.get(nvid) || []
+
+        // ⓪ 分段视频合并项：一条记录承载多个分段（Path=首段，SubSection=全部路径，Size=各段之和）
+        //    同时把历史遗留的「CD1/CD2 各一条」独立记录合并掉，避免同番号多条目
+        if (it.subSectionPaths && it.subSectionPaths.length > 1) {
+          try {
+            const joined = it.subSectionPaths.join(SUBSECTION_SEP)
+            const main = list.find(x => x.Path === it.filePath)
+            if (main) {
+              metadataRepo.update(main.DataID, {
+                Path: it.filePath, Size: it.fileSize, Hash: it.hash,
+                LastScanDate: now, PathExist: 1,
+              })
+              db.prepare('UPDATE metadata_video SET SubSection=? WHERE DataID=?').run(joined, main.DataID)
+              result.updated++
+              it.reuseDataId = main.DataID
+              result.updatedDataIds.push(main.DataID)
+              main.Path = it.filePath
+              main.Size = it.fileSize
+              main.SubSection = joined
+            } else {
+              const newId = this.insertOne(metadataRepo, it, dbId, now)
+              this.postInsert(db, actorRepo, tagRepo, newId, it)
+              existingVIDs.set(nvid, [...(existingVIDs.get(nvid) || []), {
+                DataID: newId, Path: it.filePath, Size: it.fileSize, SubSection: joined, VID: it.vid,
+              }])
+              result.newAdded++
+              result.newDataIds.push(newId)
+            }
+            const mainId = main ? main.DataID : 0
+            const stale = list.filter(x =>
+              x.DataID !== mainId && it.subSectionPaths!.includes(x.Path))
+            if (stale.length) {
+              try {
+                metadataRepo.deleteByIds(stale.map(x => x.DataID))
+              } catch (e) {
+                console.warn('delete stale subsection records failed', e)
+              }
+              for (const s of stale) {
+                const idx = list.indexOf(s)
+                if (idx >= 0) list.splice(idx, 1)
+              }
+            }
+            continue
+          } catch (e) {
+            console.warn('merge subsection failed', e)
+          }
+        }
 
         // ① 同 path + 同 size → 跳过（完全重复）
         const samePathSameSize = list.find(x => x.Path === it.filePath && x.Size === it.fileSize)
@@ -480,13 +749,32 @@ export class ScanService {
           } catch {}
         }
 
+        // ②.5【对齐 C# ScanTask.cs 第 3 条】不同 path + 不同 size + 同 VID + 旧文件存在 + 分段相同
+        //     → 跳过（同一段位的剪辑版/重压制版，不能抢走仍有文件的记录的路径）
+        const cutVersion = list.find(x =>
+          x.Path !== it.filePath && x.Size !== it.fileSize &&
+          (x.SubSection || '') === (it.subSection || '') && fileExists(x.Path))
+        if (cutVersion) {
+          result.skipped++
+          result.notImported.push({ file: it.filePath, reason: NotImportReason.RepetitiveVID })
+          continue
+        }
+
         // ③ 同 VID + (不同 path 或不同 SubSection) → update 路径，复用 DataID
-        const sameVIDMatch = list.find(x => {
-          return (x.Path !== it.filePath) || (x.SubSection !== it.subSection)
-        })
-        if (sameVIDMatch) {
+        // 【移动文件场景】文件从 A 挪到 B 时旧记录的文件已不在磁盘，
+        // 优先挑「旧文件已不存在」的记录来承接新路径，避免覆盖仍有文件的记录；
+        // 若候选记录的旧文件都还在：SubSection 相同视为重复 → 跳过，
+        // SubSection 不同（同番号新分段如 CD2）→ 落到 insert 新增，而不是覆盖 CD1 的记录
+        const candidates = list.filter(x =>
+          x.Path !== it.filePath || (x.SubSection || '') !== (it.subSection || ''))
+        let target = candidates.find(x => !fileExists(x.Path)) || null
+        if (!target && !candidates.length && list.length) {
+          // 同 path + 同 SubSection 但 size 不同：文件被原地替换（重编码），直接更新该记录
+          target = list[0]
+        }
+        if (target) {
           try {
-            metadataRepo.update(sameVIDMatch.DataID, {
+            metadataRepo.update(target.DataID, {
               Path: it.filePath,
               Size: it.fileSize,
               Hash: it.hash,
@@ -495,19 +783,25 @@ export class ScanService {
             })
             if (it.subSection) {
               db.prepare('UPDATE metadata_video SET SubSection=? WHERE DataID=?')
-                .run(it.subSection, sameVIDMatch.DataID)
+                .run(it.subSection, target.DataID)
             }
             result.updated++
-            it.reuseDataId = sameVIDMatch.DataID
-            result.updatedDataIds.push(sameVIDMatch.DataID)
+            it.reuseDataId = target.DataID
+            result.updatedDataIds.push(target.DataID)
             // 给后续流程用：更新索引
-            sameVIDMatch.Path = it.filePath
-            sameVIDMatch.Size = it.fileSize
-            sameVIDMatch.SubSection = it.subSection
+            target.Path = it.filePath
+            target.Size = it.fileSize
+            target.SubSection = it.subSection
             continue
           } catch (e) {
             console.warn('update vid match failed', e)
           }
+        }
+        // 所有候选记录的文件都还在且 SubSection 相同 → 纯重复，跳过
+        if (candidates.some(x => (x.SubSection || '') === (it.subSection || ''))) {
+          result.skipped++
+          result.notImported.push({ file: it.filePath, reason: NotImportReason.RepetitiveVID })
+          continue
         }
 
         // ④ 剩余 → insert
@@ -535,8 +829,32 @@ export class ScanService {
         }
 
         // ② 同 Hash + 不同 path → update
+        // 【移动文件场景】优先挑「旧文件已不在磁盘」的记录承接新路径；
+        // 若所有记录的文件都还在（同内容复制了一份）→ 跳过，避免覆盖已有记录的路径
+        const hashCandidates = list.filter(x => x.Path !== it.filePath)
+        const hashTarget = hashCandidates.find(x => !fileExists(x.Path)) || null
+        if (hashTarget) {
+          try {
+            metadataRepo.update(hashTarget.DataID, {
+              Path: it.filePath, Size: it.fileSize,
+              LastScanDate: now, PathExist: 1,
+            })
+            result.updated++
+            it.reuseDataId = hashTarget.DataID
+            result.updatedDataIds.push(hashTarget.DataID)
+            hashTarget.Path = it.filePath
+            continue
+          } catch {}
+        }
+        if (hashCandidates.length) {
+          // 同内容的另一份副本（旧文件仍在磁盘）→ 重复
+          result.skipped++
+          result.notImported.push({ file: it.filePath, reason: NotImportReason.RepetitiveVideo })
+          continue
+        }
         const sameHash = list[0]
         if (sameHash) {
+          // 同 path + 同 hash 但 size 不同：文件被原地替换，更新记录
           try {
             metadataRepo.update(sameHash.DataID, {
               Path: it.filePath, Size: it.fileSize,
@@ -564,6 +882,27 @@ export class ScanService {
       // 无 VID 无 Hash：只按 path+size 查
       const samePathSize = metadataRepo.existsByPath(dbId, it.filePath)
       if (samePathSize) { result.skipped++; continue }
+      // 【移动兜底】Hash 计算失败的文件换个目录会被当新增，这里按「文件名+大小」
+      // 匹配旧记录，且旧文件必须已不在磁盘（否则视为两份拷贝）→ 只更新路径
+      try {
+        const baseName = path.basename(it.filePath)
+        const rows = db.prepare(
+          `SELECT DataID, Path FROM metadata
+            WHERE DBId=? AND Size=? AND Path IS NOT NULL AND Path<>'' AND Path<>?
+            ORDER BY DataID LIMIT 50`
+        ).all(dbId, it.fileSize, it.filePath) as { DataID: number; Path: string }[]
+        const moved = rows.find(r => path.basename(r.Path) === baseName && !fileExists(r.Path))
+        if (moved) {
+          metadataRepo.update(moved.DataID, {
+            Path: it.filePath, Size: it.fileSize, Hash: it.hash,
+            LastScanDate: now, PathExist: 1,
+          })
+          result.updated++
+          it.reuseDataId = moved.DataID
+          result.updatedDataIds.push(moved.DataID)
+          continue
+        }
+      } catch { /* 兜底失败走新增 */ }
       const newId = this.insertOne(metadataRepo, it, dbId, now)
       this.postInsert(db, actorRepo, tagRepo, newId, it)
           result.newAdded++
@@ -679,7 +1018,7 @@ export class ScanService {
     const video: Partial<MetadataVideo> = {
       VID: it.vid,
       VideoType: it.videoType,
-      SubSection: it.subSection,
+      SubSection: it.subSectionPaths?.length ? it.subSectionPaths.join(SUBSECTION_SEP) : it.subSection,
       Series: '', Director: '', Studio: '', Publisher: '',
       Plot: '', Outline: '', Duration: 0,
       ImageUrls: '', WebType: '', WebUrl: '', ExtraInfo: '',
@@ -787,13 +1126,21 @@ export class ScanService {
       if (pct !== (30 + Math.floor((i / files.length) * 30))) onP('parse', pct, `解析 ${i + 1}/${files.length}`)
     }
 
+    // 分段视频合并 / 重复视频取舍（对齐 C# ScanHelper：一个 VID 多个文件时合并或取最大）
+    onP('parse', 58, '合并分段视频...')
+    const merged = this.mergeSubSections(parsed)
+
     onP('import', 60, '去重入库...')
-    const r = await this.handleImport(parsed, c.dbId)
+    const r = await this.handleImport(merged.items, c.dbId)
+    if (merged.notImported.length) {
+      r.skipped += merged.notImported.length
+      r.notImported.push(...merged.notImported)
+    }
     onP('import', 70, `新增${r.newAdded} 更新${r.updated} 跳过${r.skipped}`)
 
     if (scanNfo) {
       onP('nfo', 70, '导入NFO...')
-      const nUpd = this.handleImportNFO(parsed.filter(x => x.reuseDataId !== undefined || true), c.dbId)
+      const nUpd = this.handleImportNFO(merged.items, c.dbId)
       r.updated += nUpd
     }
     onP('done', 100, `完成：新增${r.newAdded} 更新${r.updated} 跳过${r.skipped}`)
@@ -811,6 +1158,19 @@ export interface ScanFolderRecord {
   ScanCount: number
   VideoCount: number
   FileCount: number
+  /** 是否参与自动扫描（1/0） */
+  AutoScan?: number
+  /** 最近一次扫描结果：ok / fail / cancel / running */
+  LastScanStatus?: string
+  LastNewAdded?: number
+  LastFileCount?: number
+  LastDurationMs?: number
+}
+
+/** 自动扫描分组：一个库 + 该库下勾选了自动扫描的目录 */
+export interface AutoScanGroup {
+  dbId: number
+  folders: string[]
 }
 
 export interface DuplicateCandidate {

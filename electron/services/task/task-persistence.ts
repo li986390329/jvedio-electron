@@ -11,6 +11,7 @@ import { app } from 'electron'
 import { setTaskChangeHook, type PersistedTask } from './base-manager'
 import { downloadManager } from './download-manager'
 import { screenshotManager } from './screenshot-manager'
+import { compressManager } from './compress-manager'
 import { scanManager } from './scan-manager'
 import { scrapeManager } from './scrape-manager'
 import { logService } from '../log-service'
@@ -25,6 +26,7 @@ function collectState(): PersistedTask[] {
   const all: PersistedTask[] = []
   try { all.push(...downloadManager.serializeTasks()) } catch (e) { logService.warn('TaskPersist', `[collect] download: ${e}`); }
   try { all.push(...screenshotManager.serializeTasks()) } catch (e) { logService.warn('TaskPersist', `[collect] screenshot: ${e}`); }
+  try { all.push(...compressManager.serializeTasks()) } catch (e) { logService.warn('TaskPersist', `[collect] compress: ${e}`); }
   try { all.push(...scrapeManager.serializeTasks()) } catch (e) { logService.warn('TaskPersist', `[collect] scrape: ${e}`); }
   try { all.push(...scanManager.serializeTasks()) } catch (e) { logService.warn('TaskPersist', `[collect] scan: ${e}`); }
   return all
@@ -72,6 +74,7 @@ export function restoreTaskState(): void {
     try {
       if (kind === 'download') downloadManager.hydrate(list)
       else if (kind === 'screenshot') screenshotManager.hydrate(list)
+      else if (kind === 'compress') compressManager.hydrate(list)
       else if (kind === 'scrape') scrapeManager.hydrate(list)
       else if (kind === 'scan') scanManager.hydrate(list)
     } catch (e) {

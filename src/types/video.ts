@@ -77,6 +77,12 @@ export interface VideoListQuery {
   releaseYearTo?: number
   gradeFrom?: number
   gradeTo?: number
+  /** 时长区间（分钟，metadata_video.Duration） */
+  durationFrom?: number
+  durationTo?: number
+  /** 文件大小区间（字节，metadata.Size） */
+  sizeFrom?: number
+  sizeTo?: number
   // 分类筛选（类型/系列/工作室/导演/标签）：按 classify 字段精确/模糊匹配
   classify?: string
   classifyValue?: string

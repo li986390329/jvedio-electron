@@ -10,6 +10,14 @@ export interface ScreenshotTaskOptions {
   count?: number
   ignoreStart?: number
   ignoreEnd?: number
+  /**
+   * 文件名前缀，默认 'ScreenShot'。
+   * 详情页按「以 VID 打头」列举截图（video:images），所以按影片截图时
+   * 必须传 `${VID}_ScreenShot`，否则生成的图详情页读不到。
+   */
+  prefix?: string
+  width?: number
+  threadNum?: number
 }
 
 export interface GifTaskOptions {
@@ -46,10 +54,13 @@ export class ScreenshotTask extends AbstractTask {
       this.setProgress(10, `时长 ${info.duration.toFixed(0)}s，开始截取 ${count} 张...`)
 
       const times = ffmpegService.getEqualTimePoints(info.duration, count, ignoreStart, ignoreEnd)
+      const prefix = this.opts.prefix || 'ScreenShot'
       for (let i = 0; i < times.length; i++) {
         this.checkStatus()
-        const outFile = `${this.opts.outputDir}/ScreenShot-${String(i + 1).padStart(2, '0')}.jpg`
-        await ffmpegService.takeSingleScreenshot(this.opts.videoPath, outFile, times[i])
+        const outFile = `${this.opts.outputDir}/${prefix}-${String(i + 1).padStart(2, '0')}.jpg`
+        await ffmpegService.takeSingleScreenshot(
+          this.opts.videoPath, outFile, times[i], this.opts.width, this.opts.threadNum ?? 1
+        )
         this.outputFiles.push(outFile)
         this.setProgress(10 + Math.floor(((i + 1) / times.length) * 90), `已完成 ${i + 1}/${times.length}`)
       }

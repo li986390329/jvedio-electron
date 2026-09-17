@@ -77,8 +77,10 @@ contextBridge.exposeInMainWorld('api', {
     get: (id: string) => invokeSafe('video:get', id),
     /** 详情页本地图片清单：{ big, small, extra[], screenshot[], gif }（file:// URL） */
     images: (id: string) => invokeSafe('video:images', id),
-    /** 详情页上一部/下一部：{ prev, next } */
+    /** 详情页上一部/下一部：{ prev, next, index(1-based), total } */
     neighbors: (id: string) => invokeSafe('video:neighbors', id),
+    /** 详情页「跳至第 N 部」：以当前影片所在库为准，返回 { DataID, index } */
+    atIndex: (id: string, index: number) => invokeSafe('video:atIndex', id, index),
     update: (id: string, data: any) => invokeSafe('video:update', id, data),
     delete: (id: string) => invokeSafe('video:delete', id),
     insert: (data: any) => invokeSafe('video:insert', data),
@@ -106,6 +108,19 @@ contextBridge.exposeInMainWorld('api', {
     folders: (params: { dbId: number }) => invokeSafe('scan:folders', params),
     /** 移除一条已扫描目录记录 */
     folderRemove: (params: { dbId: number; folder: string }) => invokeSafe('scan:folderRemove', params),
+    /** 批量设置「自动扫描」标记（folders 为空 = 该库全部目录） */
+    folderAuto: (params: { dbId: number; folders: string[]; auto: boolean }) => invokeSafe('scan:folderAuto', params),
+    /** 自动扫描状态：配置 + 上次/下次运行 + 是否运行中 */
+    autoStatus: () => invokeSafe('scan:autoStatus'),
+    /** 某库勾选了「自动扫描」的目录列表（含未扫描过、仅勾选的配置目录） */
+    autoFolders: (params: { dbId: number }) => invokeSafe('scan:autoFolders', params),
+    /** 更新自动扫描配置（enabled/mode/time/intervalHours/autoSync） */
+    autoConfig: (patch: {
+      enabled?: boolean; mode?: 'daily' | 'interval'; time?: string;
+      intervalHours?: number; autoSync?: boolean;
+    }) => invokeSafe('scan:autoConfig', patch),
+    /** 立即执行一次后台自动扫描 */
+    autoRun: () => invokeSafe('scan:autoRun'),
     /** 重复记录：同 VID / 同 Hash 下存在多个不同本地路径的影片 */
     duplicates: (params: { dbId: number }) => invokeSafe('scan:duplicates', params),
     /** 选择保留哪个重复项 */
@@ -124,6 +139,12 @@ contextBridge.exposeInMainWorld('api', {
       const handler = (_e: any, data: any) => callback(data);
       ipcRenderer.on('scan:complete', handler);
       return () => ipcRenderer.removeListener('scan:complete', handler);
+    },
+    /** 自动扫描状态推送（配置变更 / 开始 / 结束） */
+    onAutoStatus: (callback: (status: any) => void) => {
+      const handler = (_e: any, data: any) => callback(data);
+      ipcRenderer.on('scan:auto', handler);
+      return () => ipcRenderer.removeListener('scan:auto', handler);
     }
   },
   crawler: {
@@ -265,7 +286,30 @@ contextBridge.exposeInMainWorld('api', {
   ffmpeg: {
     screenshot: (params: any) => invokeSafe('ffmpeg:screenshot', params),
     gif: (params: any) => invokeSafe('ffmpeg:gif', params),
-    info: (filePath: string) => invokeSafe('ffmpeg:info', filePath)
+    info: (filePath: string) => invokeSafe('ffmpeg:info', filePath),
+    /** 环境自检：ffmpeg/ffprobe 路径、版本、可用编码器 */
+    check: () => invokeSafe('ffmpeg:check'),
+    /** 压缩预设列表 */
+    presets: () => invokeSafe('ffmpeg:presets'),
+    /** 探测可用的硬件编码器（NVENC / QSV / AMF，带冒烟验证） */
+    hwencoders: (force?: boolean) => invokeSafe('ffmpeg:hwencoders', force),
+    /** 生成截图（后台任务，输出目录与主程序读取截图的位置一致） */
+    screenshotTask: (o?: { dataId?: number; videoPath?: string; count?: number; force?: boolean }) =>
+      invokeSafe('ffmpeg:screenshotTask', o),
+    /** 生成 GIF（后台任务） */
+    gifTask: (o?: { dataId?: number; videoPath?: string; duration?: number; width?: number; height?: number }) =>
+      invokeSafe('ffmpeg:gifTask', o),
+    /** 单部压缩（后台任务，立即返回 taskId） */
+    compress: (opts: { input: string; dataId?: number; presetId?: string; mode?: 'replace' | 'new-file'; keepBackup?: boolean; outputSuffix?: string; threads?: number }) =>
+      invokeSafe('ffmpeg:compress', opts),
+    /** 批量压缩 */
+    compressBatch: (list: Array<{ input: string; dataId?: number; presetId?: string; mode?: 'replace' | 'new-file'; keepBackup?: boolean; outputSuffix?: string; threads?: number }>, concurrency?: number) =>
+      invokeSafe('ffmpeg:compressBatch', list, concurrency),
+    /** 设置压缩并发数（1~4） */
+    compressConcurrency: (n: number) => invokeSafe('ffmpeg:compressConcurrency', n),
+    /** 批量压缩的候选影片（直接查库，含 Path/Size/VID） */
+    compressCandidates: (o?: { dbId?: number; minSizeMB?: number; limit?: number }) =>
+      invokeSafe('ffmpeg:compressCandidates', o),
   },
   config: {
     get: (key: string) => invokeSafe('config:get', key),

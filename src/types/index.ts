@@ -213,9 +213,21 @@ export interface VideoFilterState {
   asc: boolean;
   watched: 'all' | 'watched' | 'unwatched' | null;
   fav: 'all' | 'only' | 'not' | null;
-  rating: string | null; // e.g. "7-9"
+  /** 用户评分区间：'0-2' 形式；'0' = 未评分；null = 全部 */
+  rating: string | null; // e.g. "4-5"
   actorId: number | null;
   favoriteOnly: boolean;
+  /** 视频类型：1=无码 2=有码 3=欧美；null=全部 */
+  videoType: number | null;
+  /** 发行年份区间（含边界） */
+  yearFrom: number | null;
+  yearTo: number | null;
+  /** 时长区间（分钟，含边界） */
+  durationFrom: number | null;
+  durationTo: number | null;
+  /** 文件大小区间（MB，含边界） */
+  sizeFrom: number | null;
+  sizeTo: number | null;
   // 分类筛选（类型/系列/工作室/导演/标签）
   classify: string | null;
   classifyValue: string | null;

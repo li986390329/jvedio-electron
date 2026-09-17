@@ -225,28 +225,19 @@ function onDbChange(newId: number): void {
 }
 
 function onNavClick(item: SNItem): void {
+  const sameNav = activeTag.value === item.tag;
   activeTag.value = item.tag;
+  // 【修复】先清空上一栏目残留的筛选（搜索词/评分/类型/年份/演员…），
+  // 再按 payload 应用本栏目自己的条件，否则会串味：
+  // 例如搜过番号后点「我的收藏」，会变成「收藏 ∩ 该番号」而几乎为空。
+  // 视频列表型栏目才需要；分类/发现栏目有自己的页面，不复用视频筛选。
+  if (['GeoVideo', 'GeoStar', 'GeoRecentPlay'].includes(item.openTab)) {
+    videoStore.applyTabFilters(item.tabPayload || {});
+  }
   const idx = appStore.addTab(item.openTab, item.label, item.tabPayload || {});
   if (idx >= 0 && (item.openTab === 'GeoVideo' || item.openTab === 'GeoStar' || item.openTab === 'GeoRecentPlay')) {
-    // 【问题 F】同步写入 videoStore.filters 而不是只改 favoriteOnly 旧字段，
-    //  这样 buildQuery 才会在 IPC 查询层面应用筛选（favoriteOnly/最近观看）
-    if (item.tag === 'Favorite') {
-      videoStore.favoriteOnly = true;
-      videoStore.filters.favoriteOnly = true;
-      videoStore.filters.fav = 'only';
-    } else if (item.tag === 'RecentWatch') {
-      videoStore.favoriteOnly = false;
-      videoStore.filters.favoriteOnly = false;
-      videoStore.filters.fav = null;
-      videoStore.filters.watched = 'watched';
-    } else {
-      videoStore.favoriteOnly = false;
-      videoStore.filters.favoriteOnly = false;
-      videoStore.filters.fav = null;
-      videoStore.filters.watched = null;
-    }
-    videoStore.filters.page = 1;
-    void videoStore.loadList();
+    // 重复点击已选中的导航项时 tabItems 不变、watch 不触发，这里补一次刷新
+    if (sameNav) void videoStore.loadList();
   }
 }
 

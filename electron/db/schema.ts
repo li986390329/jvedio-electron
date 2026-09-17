@@ -128,6 +128,11 @@ export const APP_DATAS_TABLES: Record<string, string> = {
       ScanCount INTEGER DEFAULT 0,
       VideoCount INTEGER DEFAULT 0,
       FileCount INTEGER DEFAULT 0,
+      AutoScan INTEGER DEFAULT 0,
+      LastScanStatus TEXT,
+      LastNewAdded INTEGER DEFAULT 0,
+      LastFileCount INTEGER DEFAULT 0,
+      LastDurationMs INTEGER DEFAULT 0,
       UNIQUE(DBId,Folder)
     )`,
 
@@ -354,6 +359,16 @@ export const EXTRA_COLUMNS: Record<string, Record<string, string>> = {
     HideSync: 'INTEGER DEFAULT 0',
     // 刮削连续失败次数：达到阈值后才置 HideSync=1；成功刮削会清零
     SyncFailCount: 'INTEGER DEFAULT 0',
+  },
+  // 已扫描目录：自动扫描相关列（老库升级补列）
+  common_scan_folders: {
+    // 是否参与「自动扫描」（用户可逐目录勾选）
+    AutoScan: 'INTEGER DEFAULT 0',
+    // 最近一次扫描结果：ok / fail / cancel
+    LastScanStatus: 'TEXT',
+    LastNewAdded: 'INTEGER DEFAULT 0',
+    LastFileCount: 'INTEGER DEFAULT 0',
+    LastDurationMs: 'INTEGER DEFAULT 0',
   },
 }
 

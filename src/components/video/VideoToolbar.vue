@@ -94,10 +94,22 @@
             <span class="fp-lbl">评分</span>
             <el-select v-model="ratingVal" size="small" class="fp-sel" @change="emitFilter('rating', $event)">
               <el-option label="全部评分" value="all" />
-              <el-option label="0 ~ 2" value="0-2" />
-              <el-option label="2 ~ 3" value="2-3" />
-              <el-option label="3 ~ 4" value="3-4" />
-              <el-option label="4 ~ 5" value="4-5" />
+              <el-option label="未评分" value="0" />
+              <el-option label="1 星以下" value="0-1" />
+              <el-option label="1 ~ 2 星" value="1-2" />
+              <el-option label="2 ~ 3 星" value="2-3" />
+              <el-option label="3 ~ 4 星" value="3-4" />
+              <el-option label="4 ~ 5 星" value="4-5" />
+            </el-select>
+          </div>
+
+          <div class="fp-row">
+            <span class="fp-lbl">类型</span>
+            <el-select v-model="videoTypeVal" size="small" class="fp-sel" placeholder="全部类型" @change="emitFilter('videoType', $event)">
+              <el-option label="全部类型" :value="''" />
+              <el-option label="无码" :value="1" />
+              <el-option label="有码" :value="2" />
+              <el-option label="欧美" :value="3" />
             </el-select>
           </div>
 
@@ -108,6 +120,53 @@
               <el-radio-button value="scraped">有刮削</el-radio-button>
               <el-radio-button value="unscraped">无刮削</el-radio-button>
             </el-radio-group>
+          </div>
+
+          <div class="fp-row">
+            <span class="fp-lbl">年份</span>
+            <div class="fp-range">
+              <el-input-number
+                v-model="yearFromVal" size="small" class="fp-num"
+                :min="1900" :max="2100" :controls="false" placeholder="起"
+                @change="emitFilter('yearFrom', $event ?? null)" />
+              <span class="fp-sep">—</span>
+              <el-input-number
+                v-model="yearToVal" size="small" class="fp-num"
+                :min="1900" :max="2100" :controls="false" placeholder="止"
+                @change="emitFilter('yearTo', $event ?? null)" />
+            </div>
+          </div>
+
+          <div class="fp-row">
+            <span class="fp-lbl">时长</span>
+            <div class="fp-range">
+              <el-input-number
+                v-model="durFromVal" size="small" class="fp-num"
+                :min="0" :max="9999" :controls="false" placeholder="最短"
+                @change="emitFilter('durationFrom', $event ?? null)" />
+              <span class="fp-sep">—</span>
+              <el-input-number
+                v-model="durToVal" size="small" class="fp-num"
+                :min="0" :max="9999" :controls="false" placeholder="最长"
+                @change="emitFilter('durationTo', $event ?? null)" />
+              <span class="fp-unit">分钟</span>
+            </div>
+          </div>
+
+          <div class="fp-row">
+            <span class="fp-lbl">大小</span>
+            <div class="fp-range">
+              <el-input-number
+                v-model="sizeFromVal" size="small" class="fp-num"
+                :min="0" :max="999999" :controls="false" placeholder="最小"
+                @change="emitFilter('sizeFrom', $event ?? null)" />
+              <span class="fp-sep">—</span>
+              <el-input-number
+                v-model="sizeToVal" size="small" class="fp-num"
+                :min="0" :max="999999" :controls="false" placeholder="最大"
+                @change="emitFilter('sizeTo', $event ?? null)" />
+              <span class="fp-unit">MB</span>
+            </div>
           </div>
 
           <div class="fp-row">
@@ -221,6 +280,17 @@ const props = withDefaults(defineProps<{
   sortFields?: SortField[];
   /** 刮削信息筛选：'all' 全部 / 'scraped' 有刮削信息 / 'unscraped' 无刮削信息 */
   scrapedFilter?: 'all' | 'scraped' | 'unscraped';
+  /** 视频类型：1=无码 2=有码 3=欧美；null/0=全部 */
+  videoType?: number | null;
+  /** 发行年份区间 */
+  yearFrom?: number | null;
+  yearTo?: number | null;
+  /** 时长区间（分钟） */
+  durationFrom?: number | null;
+  durationTo?: number | null;
+  /** 文件大小区间（MB） */
+  sizeFrom?: number | null;
+  sizeTo?: number | null;
   /* ---- 批量选择（SelectionStore 透传，供按钮禁用/徽标）---- */
   selectedCount?: number;
   /** 当前页「信息未同步」条数 */
@@ -241,6 +311,13 @@ const props = withDefaults(defineProps<{
   ratingFilter: null,
   actorId: null,
   scrapedFilter: 'all',
+  videoType: null,
+  yearFrom: null,
+  yearTo: null,
+  durationFrom: null,
+  durationTo: null,
+  sizeFrom: null,
+  sizeTo: null,
   selectedCount: 0,
   unsyncedCount: 0,
   keyword: '',
@@ -304,6 +381,14 @@ const watchedVal = ref(props.watchedFilter ?? 'all');
 const favVal     = ref(props.favFilter ?? 'all');
 const ratingVal  = ref(props.ratingFilter ?? 'all');
 const scrapedVal = ref(props.scrapedFilter ?? 'all');
+/* ---- 新增筛选项：类型 / 年份 / 时长 / 文件大小 ---- */
+const videoTypeVal = ref<number | ''>(props.videoType ?? '');
+const yearFromVal  = ref<number | null>(props.yearFrom ?? null);
+const yearToVal    = ref<number | null>(props.yearTo ?? null);
+const durFromVal   = ref<number | null>(props.durationFrom ?? null);
+const durToVal     = ref<number | null>(props.durationTo ?? null);
+const sizeFromVal  = ref<number | null>(props.sizeFrom ?? null);
+const sizeToVal    = ref<number | null>(props.sizeTo ?? null);
 
 watch(() => props.viewMode,   v => localViewMode.value = v);
 watch(() => props.sort,       v => localSort.value = v);
@@ -315,6 +400,13 @@ watch(() => props.watchedFilter, v => watchedVal.value = v ?? 'all');
 watch(() => props.favFilter,     v => favVal.value = v ?? 'all');
 watch(() => props.ratingFilter,  v => ratingVal.value = v ?? 'all');
 watch(() => props.scrapedFilter, v => scrapedVal.value = v ?? 'all');
+watch(() => props.videoType,    v => videoTypeVal.value = v ?? '');
+watch(() => props.yearFrom,     v => yearFromVal.value = v ?? null);
+watch(() => props.yearTo,       v => yearToVal.value = v ?? null);
+watch(() => props.durationFrom, v => durFromVal.value = v ?? null);
+watch(() => props.durationTo,   v => durToVal.value = v ?? null);
+watch(() => props.sizeFrom,     v => sizeFromVal.value = v ?? null);
+watch(() => props.sizeTo,       v => sizeToVal.value = v ?? null);
 
 /* ---------- 视图 / 排序 ---------- */
 function onViewModeChange(v: any): void {
@@ -346,11 +438,16 @@ const activeFilterCount = computed(() => {
   if (ratingVal.value && ratingVal.value !== 'all') n++;
   if (scrapedVal.value && scrapedVal.value !== 'all') n++;
   if (localActorId.value != null) n++;
+  if (videoTypeVal.value !== '' && videoTypeVal.value != null) n++;
+  if (yearFromVal.value != null || yearToVal.value != null) n++;
+  if (durFromVal.value != null || durToVal.value != null) n++;
+  if (sizeFromVal.value != null || sizeToVal.value != null) n++;
   return n;
 });
 
-function emitFilter(key: string, val: string | null): void {
-  emit('filter-change', key, val === 'all' ? null : val);
+function emitFilter(key: string, val: any): void {
+  // 下拉的「全部」用 'all' 表示，统一转成 null 交给上层
+  emit('filter-change', key, (val === 'all' || val === '' || val == null) ? null : val);
 }
 
 function clearFilters(): void {
@@ -359,6 +456,13 @@ function clearFilters(): void {
   ratingVal.value = 'all';
   scrapedVal.value = 'all';
   localActorId.value = null;
+  videoTypeVal.value = '';
+  yearFromVal.value = null;
+  yearToVal.value = null;
+  durFromVal.value = null;
+  durToVal.value = null;
+  sizeFromVal.value = null;
+  sizeToVal.value = null;
   emit('filter-cmd', 'clear');
 }
 
@@ -446,6 +550,12 @@ function fetchSug(q: string, cb: (items: any[]) => void): void {
   color: var(--window-muted-fg);
 }
 .fp-sel { flex: 1; min-width: 0; }
+/* 区间型筛选：两个紧凑数字框 + 分隔线 + 单位 */
+.fp-range { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; }
+.fp-num { flex: 1; min-width: 0; }
+.fp-num :deep(.el-input__inner) { text-align: center; }
+.fp-sep { color: var(--window-muted-fg); font-size: 12px; flex-shrink: 0; }
+.fp-unit { color: var(--window-muted-fg); font-size: 12px; flex-shrink: 0; }
 .fp-foot {
   display: flex;
   align-items: center;

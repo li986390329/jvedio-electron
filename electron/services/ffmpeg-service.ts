@@ -68,10 +68,396 @@ function execFile(cmd: string, args: string[], timeout = 0): Promise<{ stdout: s
   })
 }
 
+/** 探测某个可执行文件能否正常执行（用于选择 ffmpeg/ffprobe） */
+function probeExecutable(cmd: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    if (!cmd) return resolve(false)
+    try {
+      const p = childProcess.spawn(cmd, ['-version'], { windowsHide: true, stdio: 'ignore' })
+      let settled = false
+      const done = (v: boolean) => { if (!settled) { settled = true; resolve(v) } }
+      const timer = setTimeout(() => { try { p.kill() } catch { /* ignore */ } done(false) }, 8000)
+      p.on('error', () => { clearTimeout(timer); done(false) })
+      p.on('close', (code) => { clearTimeout(timer); done(code === 0) })
+    } catch { resolve(false) }
+  })
+}
+
+/* ============================================================
+   压缩预设
+   ------------------------------------------------------------
+   「无损」分两种：
+     - 真·无损（remux）：不重新编码，视音频流原样复制，画质 100% 不变
+     - 视觉无损（CRF 重编码）：用 H.265/H.264 的低 CRF 重编码，肉眼几乎
+       看不出差别；音轨始终 copy，保证声音与字幕零损失
+   ============================================================ */
+export type CompressVideoCodec =
+  | 'copy' | 'libx264' | 'libx265'
+  | 'hevc_nvenc' | 'h264_nvenc'
+  | 'hevc_qsv'   | 'h264_qsv'
+  | 'hevc_amf'   | 'h264_amf'
+
+export type CompressAudioMode = 'copy' | 'aac192' | 'aac128'
+
+/** 硬件编码方案 */
+export type HwVendor = 'nvenc' | 'qsv' | 'amf'
+
+/** 编码速度档位：越快，体积越大 */
+export type SpeedTier = 'fast' | 'balanced' | 'quality'
+
+export const SPEED_LABELS: Record<SpeedTier, string> = {
+  fast: '速度优先（体积略大）',
+  balanced: '均衡',
+  quality: '压缩率优先（明显更慢）',
+}
+
+export interface CompressPreset {
+  id: string
+  name: string
+  desc: string
+  /** true = 不重编码，画质 100% 保留 */
+  lossless: boolean
+  videoCodec: CompressVideoCodec
+  /** CRF / CQ（copy 模式忽略）：越小画质越好、体积越大 */
+  crf: number
+  /** 编码器速度预设：越慢压缩率越高 */
+  preset: string
+  audio: CompressAudioMode
+  keepSubtitles: boolean
+  /** 硬件编码方案；未设置 = 纯 CPU */
+  hw?: HwVendor
+  /** 预设分组（UI 分组展示用） */
+  group?: 'lossless' | 'cpu' | 'gpu'
+}
+
+/** 编码器归属的视频家族，用于「源已是目标编码就跳过重编码」 */
+export function codecFamily(codec: string): 'copy' | 'hevc' | 'h264' {
+  const c = String(codec || '').toLowerCase()
+  if (c === 'copy') return 'copy'
+  if (/hevc|x265|265/.test(c)) return 'hevc'
+  return 'h264'
+}
+
+/** 各速度档位 → 编码器 preset 实参 */
+const CPU_PRESET_BY_SPEED: Record<SpeedTier, string> = {
+  fast: 'veryfast', balanced: 'medium', quality: 'slow',
+}
+const NVENC_PRESET_BY_SPEED: Record<SpeedTier, string> = {
+  fast: 'p1', balanced: 'p4', quality: 'p6',
+}
+const QSV_PRESET_BY_SPEED: Record<SpeedTier, string> = {
+  fast: 'veryfast', balanced: 'medium', quality: 'slow',
+}
+const AMF_QUALITY_BY_SPEED: Record<SpeedTier, string> = {
+  fast: 'speed', balanced: 'balanced', quality: 'quality',
+}
+
+/** 硬件编码对应的硬件解码方式 */
+export const HWACCEL_BY_VENDOR: Record<HwVendor, string> = {
+  nvenc: 'cuda', qsv: 'qsv', amf: 'd3d11va',
+}
+export const HW_VENDOR_LABEL: Record<HwVendor, string> = {
+  nvenc: 'NVIDIA NVENC', qsv: 'Intel 核显 QSV', amf: 'AMD AMF',
+}
+
+/** 硬件编码探测结果 */
+export interface HwEncoderInfo {
+  /** ffmpeg 编译里列出的硬件编码器 */
+  declared: HwVendor[]
+  /** 冒烟编码实际通过的（真正可用） */
+  available: HwVendor[]
+  /** 根据硬件推荐的预设 id */
+  recommendedPresetId: string
+  /** 显卡名称（best-effort，取不到为空） */
+  gpuName: string
+  /** NVIDIA 驱动版本（能取到时），用于判断 NVENC API 是否够新 */
+  driver?: string
+  tested: boolean
+  /** 冒烟失败的具体原因（如驱动版本过低），UI 用来给出针对性建议 */
+  failures?: Record<string, string>
+}
+
+export function emptyHwInfo(): HwEncoderInfo {
+  return { declared: [], available: [], recommendedPresetId: 'visual-lossless-h265', gpuName: '', tested: false }
+}
+
+/** best-effort 取显卡名与驱动版本：NVIDIA 走 nvidia-smi，其余走 WMI */
+async function detectGpu(): Promise<{ name: string; driver: string }> {
+  try {
+    const { stdout } = await execFile(
+      'nvidia-smi', ['--query-gpu=name,driver_version', '--format=csv,noheader'], 8000)
+    const line = String(stdout || '').split('\n').find(x => x.trim()) || ''
+    const parts = line.split(',').map(s => s.trim())
+    if (parts[0]) return { name: parts[0], driver: parts[1] || '' }
+  } catch { /* 没有 NVIDIA */ }
+  if (process.platform === 'win32') {
+    try {
+      const { stdout } = await execFile('powershell', ['-NoProfile', '-NonInteractive', '-Command',
+        "(Get-CimInstance Win32_VideoController | Select-Object -ExpandProperty Name) -join '; '"], 15000)
+      const s = String(stdout || '').trim()
+      if (s) return { name: s.split(';')[0].trim(), driver: '' }
+    } catch { /* ignore */ }
+  }
+  return { name: '', driver: '' }
+}
+
+export const COMPRESS_PRESETS: CompressPreset[] = [
+  {
+    id: 'remux',
+    name: '无损重封装（不重编码）',
+    desc: '视音频流原样复制，画质 100% 不变，速度最快；仅清理冗余轨道与封装开销',
+    lossless: true, videoCodec: 'copy', crf: 0, preset: 'veryfast',
+    audio: 'copy', keepSubtitles: true, group: 'lossless',
+  },
+  /* ---------- CPU 软编码 ---------- */
+  {
+    id: 'visual-lossless-h265',
+    name: '视觉无损 · H.265（CPU）',
+    desc: 'HEVC CRF 22 重编码 + 音轨原样复制，肉眼几乎无差别，体积通常减少 40%~60%；CPU 编码很慢',
+    lossless: false, videoCodec: 'libx265', crf: 22, preset: 'medium',
+    audio: 'copy', keepSubtitles: false, group: 'cpu',
+  },
+  {
+    id: 'visual-lossless-h264',
+    name: '视觉无损 · H.264（CPU · 兼容性优先）',
+    desc: 'AVC CRF 18 重编码 + 音轨原样复制，老设备/电视也能直接播放，体积减少 20%~40%',
+    lossless: false, videoCodec: 'libx264', crf: 18, preset: 'medium',
+    audio: 'copy', keepSubtitles: false, group: 'cpu',
+  },
+  {
+    id: 'high-h265',
+    name: '高压缩 · H.265（CPU · 最慢）',
+    desc: 'HEVC CRF 26 + slow 档，体积最小但有轻微画质损失，耗时极长，建议只对少量珍藏片使用',
+    lossless: false, videoCodec: 'libx265', crf: 26, preset: 'slow',
+    audio: 'aac128', keepSubtitles: false, group: 'cpu',
+  },
+  /* ---------- GPU 硬件编码 ---------- */
+  {
+    id: 'gpu-hevc-nvenc',
+    name: '显卡加速 · H.265（NVIDIA）',
+    desc: 'NVENC 硬件编码，速度通常是 CPU 的 20~40 倍；为保住观感用 CQ 24，体积比 CPU 档大约 10%~20%',
+    lossless: false, videoCodec: 'hevc_nvenc', crf: 24, preset: 'p4',
+    audio: 'copy', keepSubtitles: false, hw: 'nvenc', group: 'gpu',
+  },
+  {
+    id: 'gpu-h264-nvenc',
+    name: '显卡加速 · H.264（NVIDIA）',
+    desc: 'NVENC H.264，兼容性最好，速度最快；CQ 20，老设备/电视可直接播放',
+    lossless: false, videoCodec: 'h264_nvenc', crf: 20, preset: 'p4',
+    audio: 'copy', keepSubtitles: false, hw: 'nvenc', group: 'gpu',
+  },
+  {
+    id: 'gpu-hevc-qsv',
+    name: '显卡加速 · H.265（Intel 核显）',
+    desc: 'QSV 硬件编码，速度约是 CPU 的 8~15 倍；适合没有独显的笔记本',
+    lossless: false, videoCodec: 'hevc_qsv', crf: 24, preset: 'medium',
+    audio: 'copy', keepSubtitles: false, hw: 'qsv', group: 'gpu',
+  },
+  {
+    id: 'gpu-h264-qsv',
+    name: '显卡加速 · H.264（Intel 核显）',
+    desc: 'QSV H.264 硬件编码，兼容性好，速度快',
+    lossless: false, videoCodec: 'h264_qsv', crf: 20, preset: 'medium',
+    audio: 'copy', keepSubtitles: false, hw: 'qsv', group: 'gpu',
+  },
+  {
+    id: 'gpu-hevc-amf',
+    name: '显卡加速 · H.265（AMD）',
+    desc: 'AMF 硬件编码，速度约是 CPU 的 10~20 倍',
+    lossless: false, videoCodec: 'hevc_amf', crf: 24, preset: 'balanced',
+    audio: 'copy', keepSubtitles: false, hw: 'amf', group: 'gpu',
+  },
+  {
+    id: 'gpu-h264-amf',
+    name: '显卡加速 · H.264（AMD）',
+    desc: 'AMF H.264 硬件编码，兼容性好，速度快',
+    lossless: false, videoCodec: 'h264_amf', crf: 20, preset: 'balanced',
+    audio: 'copy', keepSubtitles: false, hw: 'amf', group: 'gpu',
+  },
+]
+
+export function getCompressPreset(id?: string): CompressPreset {
+  return COMPRESS_PRESETS.find(p => p.id === id) || COMPRESS_PRESETS[1]
+}
+
+/** 构造压缩命令参数（纯函数，便于单测） */
+export interface BuildCompressArgsInput {
+  input: string
+  output: string
+  preset: CompressPreset
+  /** 0/未传 = 交给 ffmpeg 自动决定；用于限制 CPU 占用避免卡界面 */
+  threads?: number
+  /** 硬件解码方式（cuda / qsv / d3d11va / dxva2…）；留空 = 纯软解 */
+  hwaccel?: string
+  /** 输出最大高度（如 1080 / 720）；0 或未传 = 保持原始分辨率。只缩不放 */
+  maxHeight?: number
+  /** 速度档位，覆盖预设自带的 preset */
+  speed?: SpeedTier
+}
+export function buildCompressArgs(o: BuildCompressArgsInput): string[] {
+  const p = o.preset
+  const args: string[] = ['-y', '-hide_banner', '-nostdin']
+
+  // 硬件解码必须在 -i 之前。
+  // cuda 必须同时指定 -hwaccel_output_format cuda，否则解码后的帧会先拷回内存再上传给
+  // NVENC，来回搬运反而比纯软解慢一倍（实测 9.45s vs 2.76s）。
+  if (o.hwaccel) {
+    args.push('-hwaccel', o.hwaccel)
+    if (o.hwaccel === 'qsv') args.push('-hwaccel_output_format', 'qsv')
+    else if (o.hwaccel === 'cuda') args.push('-hwaccel_output_format', 'cuda')
+  }
+  if (o.threads && o.threads > 0) args.push('-threads', String(o.threads))
+  args.push('-i', o.input)
+
+  // 流选择：主视频 + 全部音轨（+ 可选字幕）
+  args.push('-map', '0:v:0', '-map', '0:a?')
+  if (p.keepSubtitles) args.push('-map', '0:s?')
+
+  // 降分辨率：min(H,ih) 保证只缩不放。
+  // 帧留在显存时（cuda surface）普通 scale 无法处理，必须用 scale_cuda，
+  // 否则 ffmpeg 直接报 "Function not implemented" 失败。
+  if (o.maxHeight && o.maxHeight > 0) {
+    const h = `min(${o.maxHeight}\\,ih)`
+    args.push('-vf', o.hwaccel === 'cuda' ? `scale_cuda=-2:${h}` : `scale=-2:${h}`)
+  }
+
+  // 视频编码
+  if (p.videoCodec === 'copy') {
+    args.push('-c:v', 'copy')
+  } else if (p.hw === 'nvenc') {
+    const sp = o.speed ? NVENC_PRESET_BY_SPEED[o.speed] : (p.preset || 'p4')
+    args.push('-c:v', p.videoCodec, '-rc', 'vbr', '-cq', String(p.crf), '-preset', sp, '-tune', 'hq', '-b:v', '0')
+  } else if (p.hw === 'qsv') {
+    const sp = o.speed ? QSV_PRESET_BY_SPEED[o.speed] : (p.preset || 'medium')
+    args.push('-c:v', p.videoCodec, '-global_quality', String(p.crf), '-preset', sp)
+  } else if (p.hw === 'amf') {
+    const q = o.speed ? AMF_QUALITY_BY_SPEED[o.speed] : (p.preset || 'balanced')
+    args.push('-c:v', p.videoCodec, '-rc', 'cqp', '-qp_i', String(p.crf), '-qp_p', String(p.crf), '-quality', q, '-usage', 'transcoding')
+  } else {
+    const sp = o.speed ? CPU_PRESET_BY_SPEED[o.speed] : (p.preset || 'medium')
+    args.push('-c:v', p.videoCodec, '-crf', String(p.crf), '-preset', sp)
+    if (p.videoCodec === 'libx265' && /\.mp4$/i.test(o.output)) args.push('-tag:v', 'hvc1')
+  }
+
+  // 音频：默认原样复制（零损失）
+  if (p.audio === 'copy') {
+    args.push('-c:a', 'copy')
+  } else {
+    args.push('-c:a', 'aac', '-b:a', p.audio === 'aac192' ? '192k' : '128k')
+  }
+  if (p.keepSubtitles) args.push('-c:s', 'copy')
+
+  args.push('-map_metadata', '0')
+  args.push('-max_muxing_queue_size', '1024')
+  if (/\.mp4$/i.test(o.output)) args.push('-movflags', '+faststart')
+  args.push(o.output)
+  return args
+}
+
+/** ffmpeg -progress 输出的单帧进度 */
+export interface FfmpegProgress {
+  frame: number
+  fps: number
+  bitrateKbps: number
+  totalSize: number
+  outTimeSec: number
+  /** 处理速度倍率，如 2.5 */
+  speed: number
+  done: boolean
+}
+
+function parseHms(s: string): number {
+  // 00:01:23.456
+  const m = /^(\d+):(\d{1,2}):(\d{1,2})(?:\.(\d+))?$/.exec(String(s || '').trim())
+  if (!m) return 0
+  return Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]) + (m[4] ? Number('0.' + m[4]) : 0)
+}
+
+/**
+ * 增量解析 ffmpeg `-progress pipe:1 -nostats` 输出。
+ * 每遇到 `progress=continue|end` 产出一条快照。
+ */
+export function createProgressParser(): (chunk: string) => FfmpegProgress[] {
+  let buf = ''
+  let cur: Record<string, string> = {}
+  const snapshot = (m: Record<string, string>): FfmpegProgress => {
+    const us = Number(m.out_time_us)
+    const ms = Number(m.out_time_ms)
+    let outTimeSec = 0
+    if (Number.isFinite(us) && us > 0) outTimeSec = us / 1e6
+    else if (Number.isFinite(ms) && ms > 0) outTimeSec = ms / 1e3
+    else outTimeSec = parseHms(m.out_time || '')
+    const speed = parseFloat(String(m.speed || '').replace(/x$/i, ''))
+    return {
+      frame: Number(m.frame) || 0,
+      fps: Number(m.fps) || 0,
+      bitrateKbps: parseFloat(String(m.bitrate || '')) || 0,
+      totalSize: Number(m.total_size) || 0,
+      outTimeSec: Number.isFinite(outTimeSec) ? outTimeSec : 0,
+      speed: Number.isFinite(speed) ? speed : 0,
+      done: String(m.progress) === 'end',
+    }
+  }
+  return (chunk: string): FfmpegProgress[] => {
+    buf += chunk
+    const out: FfmpegProgress[] = []
+    let idx = buf.indexOf('\n')
+    while (idx >= 0) {
+      const line = buf.slice(0, idx).trim()
+      buf = buf.slice(idx + 1)
+      idx = buf.indexOf('\n')
+      if (!line) continue
+      const eq = line.indexOf('=')
+      if (eq <= 0) continue
+      const k = line.slice(0, eq)
+      const v = line.slice(eq + 1).trim()
+      cur[k] = v
+      if (k === 'progress') { out.push(snapshot(cur)); cur = {} }
+    }
+    return out
+  }
+}
+
+export interface CompressOptions {
+  input: string
+  output: string
+  /** 预设 id；也允许直接传预设对象（调用方自定义参数） */
+  presetId?: string | CompressPreset
+  /** 限制编码线程数（0/未传 = ffmpeg 自动） */
+  threads?: number
+  /** 启用硬件解码（cuda / qsv / d3d11va）；留空 = 软解。仅对硬件编码有意义 */
+  hwaccel?: string
+  /** 输出最大高度（只缩不放），0/未传 = 保持原分辨率 */
+  maxHeight?: number
+  /** 速度档位 */
+  speed?: SpeedTier
+}
+
+export interface CompressResult {
+  output: string
+  inputSize: number
+  outputSize: number
+  durationSec: number
+  /** 源视频已是目标编码 → 自动改为「只复制不重编码」，避免无谓重编码导致画质下降 */
+  skippedEncode: boolean
+  /** 实际生效的预设 */
+  preset: CompressPreset
+  /** 自动降级说明（硬件不可用回退等） */
+  note?: string
+}
+
 export class FFmpegService {
   private static instance: FFmpegService | null = null
   private ffmpegPath: string
   private ffprobePath: string
+  /** 用户在设置里指定的自定义路径（优先级最高） */
+  private customFfmpegPath: string = ''
+  private customFfprobePath: string = ''
+  /** 探测结果缓存（避免每次调用都 spawn -version） */
+  private resolved: boolean = false
+  private encodersCache: { libx264: boolean; libx265: boolean; aac: boolean } | null = null
+  /** 硬件编码器探测结果缓存（含 1 秒冒烟测试，不能每次都跑） */
+  private hwCache: HwEncoderInfo | null = null
 
   private constructor() {
     this.ffmpegPath = ffmpegInstalledPath || 'ffmpeg'
@@ -84,12 +470,159 @@ export class FFmpegService {
   }
 
   public getFFmpegPath(): string { return this.ffmpegPath }
-  public setFFmpegPath(p: string): void { this.ffmpegPath = p }
   public getFFprobePath(): string { return this.ffprobePath }
-  public setFFprobePath(p: string): void { this.ffprobePath = p }
+  public setFFmpegPath(p: string): void {
+    this.customFfmpegPath = p || ''
+    if (p) this.ffmpegPath = p
+    this.resolved = false
+    this.encodersCache = null
+    this.hwCache = null
+  }
+  public setFFprobePath(p: string): void {
+    this.customFfprobePath = p || ''
+    if (p) this.ffprobePath = p
+    this.resolved = false
+  }
+
+  /**
+   * 选择可用的 ffmpeg / ffprobe，优先级：
+   *   用户在设置里指定的自定义路径 → 系统 PATH（全局安装的 ffmpeg）→ 打包内置的 @ffmpeg-installer
+   * 用户环境已全局安装 ffmpeg 时会优先使用系统版本（功能最完整）。
+   */
+  async resolveExecutables(): Promise<{ ffmpeg: string; ffprobe: string; source: string }> {
+    if (this.resolved) {
+      return { ffmpeg: this.ffmpegPath, ffprobe: this.ffprobePath, source: this.ffmpegPath === 'ffmpeg' ? 'system' : 'custom' }
+    }
+    const ffCandidates = [this.customFfmpegPath, 'ffmpeg', ffmpegInstalledPath]
+      .filter((x): x is string => !!x)
+    for (const c of ffCandidates) {
+      if (await probeExecutable(c)) { this.ffmpegPath = c; break }
+    }
+    const probeCandidates = [this.customFfprobePath, 'ffprobe', ffprobeInstalledPath]
+      .filter((x): x is string => !!x)
+    for (const c of probeCandidates) {
+      if (await probeExecutable(c)) { this.ffprobePath = c; break }
+    }
+    this.resolved = true
+    const source = this.ffmpegPath === 'ffmpeg' ? 'system' : (this.ffmpegPath === ffmpegInstalledPath ? 'bundled' : 'custom')
+    return { ffmpeg: this.ffmpegPath, ffprobe: this.ffprobePath, source }
+  }
+
+  /** 环境自检：ffmpeg/ffprobe 路径 + 版本 + 可用编码器（UI 展示用） */
+  async checkEnvironment(): Promise<{
+    ok: boolean
+    ffmpeg: string
+    ffprobe: string
+    source: string
+    version: string
+    encoders: { libx264: boolean; libx265: boolean; aac: boolean }
+    hw: HwEncoderInfo
+    error?: string
+  }> {
+    try {
+      const { ffmpeg, ffprobe, source } = await this.resolveExecutables()
+      let version = ''
+      let encoders = { libx264: false, libx265: false, aac: false }
+      try {
+        const { stdout } = await execFile(ffmpeg, ['-version'], 8000)
+        const line = String(stdout || '').split('\n')[0] || ''
+        const m = /ffmpeg version\s+([^\s]+)/i.exec(line)
+        version = m ? m[1] : line.slice(0, 40)
+      } catch (e: any) {
+        return {
+          ok: false, ffmpeg, ffprobe, source, version, encoders, error: 'ffmpeg 无法执行：' + (e?.message || e),
+          hw: emptyHwInfo(),
+        }
+      }
+      encoders = await this.getEncoders()
+      const hw = await this.detectHwEncoders()
+      return { ok: true, ffmpeg, ffprobe, source, version, encoders, hw }
+    } catch (e: any) {
+      return {
+        ok: false, ffmpeg: this.ffmpegPath, ffprobe: this.ffprobePath, source: 'unknown',
+        version: '', encoders: { libx264: false, libx265: false, aac: false },
+        hw: { declared: [], available: [], recommendedPresetId: 'visual-lossless-h265', gpuName: '', tested: false },
+        error: e?.message || String(e),
+      }
+    }
+  }
+
+  /** 解析 `ffmpeg -encoders` 判断是否支持 H.264 / H.265 / AAC */
+  async getEncoders(): Promise<{ libx264: boolean; libx265: boolean; aac: boolean }> {
+    if (this.encodersCache) return this.encodersCache
+    const out = { libx264: false, libx265: false, aac: false }
+    try {
+      const { stdout } = await execFile(this.ffmpegPath, ['-hide_banner', '-encoders'], 15000)
+      const s = String(stdout || '')
+      out.libx264 = /libx264\b/.test(s)
+      out.libx265 = /libx265\b/.test(s)
+      out.aac = /\baac\b/.test(s)
+    } catch { /* 检测失败按不支持处理，UI 会给出提示 */ }
+    this.encodersCache = out
+    return out
+  }
+
+  /** 硬件编码可用性（列出 ≠ 能用，逐个做 1 秒冒烟编码验证） */
+  async detectHwEncoders(force = false): Promise<HwEncoderInfo> {
+    if (!force && this.hwCache) return this.hwCache
+    await this.resolveExecutables()
+    const declared: HwVendor[] = []
+    try {
+      const { stdout } = await execFile(this.ffmpegPath, ['-hide_banner', '-encoders'], 15000)
+      const s = String(stdout || '')
+      if (/hevc_nvenc|h264_nvenc/.test(s)) declared.push('nvenc')
+      if (/hevc_qsv|h264_qsv/.test(s)) declared.push('qsv')
+      if (/hevc_amf|h264_amf/.test(s)) declared.push('amf')
+    } catch { /* 探测失败按不支持处理 */ }
+
+    const available: HwVendor[] = []
+    const failures: Record<string, string> = {}
+    for (const v of declared) {
+      const r = await this.smokeTestEncoder(v)
+      if (r.ok) available.push(v)
+      else failures[v] = r.error || '不可用'
+    }
+    // 即使硬件不可用也要拿到显卡名与驱动版本，UI 需要据此判断「升级驱动」是否可行
+    const gpu = (declared.length || available.length) ? await detectGpu() : { name: '', driver: '' }
+    const recommendedPresetId = available.includes('nvenc') ? 'gpu-hevc-nvenc'
+      : available.includes('qsv') ? 'gpu-hevc-qsv'
+        : available.includes('amf') ? 'gpu-hevc-amf'
+          : 'visual-lossless-h265'
+    const out: HwEncoderInfo = {
+      declared, available, recommendedPresetId,
+      gpuName: gpu.name, driver: gpu.driver, tested: true, failures,
+    }
+    this.hwCache = out
+    return out
+  }
+
+  /** 用 1 帧 lavfi 源试编码一次，验证驱动/会话数是否真的可用 */
+  private async smokeTestEncoder(v: HwVendor): Promise<{ ok: boolean; error?: string }> {
+    const codec = v === 'nvenc' ? 'hevc_nvenc' : v === 'qsv' ? 'hevc_qsv' : 'hevc_amf'
+    const extra = v === 'qsv'
+      ? ['-preset', 'veryfast']
+      : v === 'amf'
+        ? ['-usage', 'transcoding', '-quality', 'speed']
+        : ['-preset', 'p1']
+    try {
+      await execFile(this.ffmpegPath, [
+        '-y', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc=size=256x144:rate=25:duration=1',
+        '-c:v', codec, ...extra, '-f', 'null', '-',
+      ], 30000)
+      return { ok: true }
+    } catch (e: any) {
+      // 取出最有信息量的那行（驱动版本、API 版本、权限等）
+      const s = String(e?.stderr || e?.message || '')
+      const key = /nvenc|nvidia|driver|qsv|amf|d3d11|dxva|permission|not support|no device|failed/i
+      const line = s.split('\n').map(x => x.trim()).filter(Boolean)
+        .find(x => key.test(x) && x.length < 200)
+      return { ok: false, error: line || s.slice(0, 160) || '未知错误' }
+    }
+  }
 
   // ========== ffprobe 视频信息 ==========
   async getVideoInfo(videoPath: string): Promise<VideoInfo> {
+    await this.resolveExecutables()
     if (!fs.existsSync(videoPath)) throw new Error(`File not found: ${videoPath}`)
     const stat = fs.statSync(videoPath)
 
@@ -255,6 +788,135 @@ export class FFmpegService {
     } catch {
       return 0
     }
+  }
+
+  /* ============================================================
+     压缩（无损 / 视觉无损）
+     - 通过 `-progress pipe:1` 实时解析进度，回调给任务层
+     - shouldStop 返回 true 时立即 kill 掉 ffmpeg（取消任务）
+     ============================================================ */
+  async compress(
+    opts: CompressOptions,
+    onProgress?: (p: FfmpegProgress, percent: number) => void,
+    shouldStop?: () => boolean
+  ): Promise<CompressResult> {
+    await this.resolveExecutables()
+    if (!fs.existsSync(opts.input)) throw new Error(`File not found: ${opts.input}`)
+
+    const base = typeof opts.presetId === 'string' || opts.presetId === undefined
+      ? getCompressPreset(opts.presetId as string | undefined)
+      : (opts.presetId as CompressPreset)
+
+    // 拿时长用于算百分比；拿编码用于「已是目标编码就不再重编码」。
+    // ffprobe 缺失时不能让整个压缩失败，降级为未知信息（进度按帧数/体积退化显示）。
+    let info: VideoInfo | null = null
+    try { info = await this.getVideoInfo(opts.input) } catch { info = null }
+    const srcCodec = String(info?.codec || '').toLowerCase()
+    const durationSec = Number(info?.duration || 0)
+    // 源视频已经是目标编码 → 重编码只会白白损失画质，自动降级为「只复制」
+    let preset = base
+    let skippedEncode = false
+    if (!base.lossless) {
+      const target = codecFamily(base.videoCodec)
+      if (target !== 'copy' && codecFamily(srcCodec) === target) {
+        preset = { ...base, videoCodec: 'copy', lossless: true }
+        skippedEncode = true
+      }
+    }
+
+    // 硬件编码不可用（驱动/会话数限制）→ 回退到同家族 CPU 编码器，而不是让任务直接失败
+    let hwaccel = opts.hwaccel || (preset.hw ? HWACCEL_BY_VENDOR[preset.hw] : '')
+    let note: string | undefined
+    if (!preset.lossless && preset.hw) {
+      const smoke = await this.smokeTestEncoder(preset.hw)
+      if (!smoke.ok) {
+        const fam = codecFamily(preset.videoCodec)
+        preset = {
+          ...preset, hw: undefined, preset: 'medium',
+          videoCodec: fam === 'hevc' ? 'libx265' : 'libx264',
+        }
+        hwaccel = ''
+        note = `硬件编码不可用（${smoke.error || '未知原因'}），已自动回退 CPU 软编码（${preset.videoCodec}）`
+      }
+    }
+
+    const outDir = path.dirname(opts.output)
+    if (!fs.existsSync(outDir)) fs.mkdirSync(outDir, { recursive: true })
+
+    // 单次执行；带硬件解码失败时会自动降级为纯软解重试一次
+    const runOnce = (hw: string): Promise<void> => new Promise<void>((resolve, reject) => {
+      const args = buildCompressArgs({
+        input: opts.input, output: opts.output, preset,
+        threads: opts.threads, hwaccel: hw, maxHeight: opts.maxHeight, speed: opts.speed,
+      })
+      // 进度写到 stdout，日志写到 stderr，两者分开避免互相污染
+      const full = ['-progress', 'pipe:1', '-nostats', ...args]
+
+      let stderrTail = ''
+      const parser = createProgressParser()
+      let killed = false
+
+      const proc = childProcess.spawn(this.ffmpegPath, full, {
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      })
+
+      // 轮询取消标志（ffmpeg 不响应 stdin，只能直接 kill）
+      const stopTimer = setInterval(() => {
+        if (!shouldStop || !shouldStop()) return
+        killed = true
+        try { proc.kill('SIGKILL') } catch { /* ignore */ }
+      }, 400)
+
+      const finish = (err?: Error) => {
+        clearInterval(stopTimer)
+        err ? reject(err) : resolve()
+      }
+
+      proc.stdout?.on('data', (d: Buffer) => {
+        let snapshots: FfmpegProgress[] = []
+        try { snapshots = parser(String(d)) } catch { /* 解析失败忽略 */ }
+        if (!snapshots.length || !onProgress) return
+        const last = snapshots[snapshots.length - 1]
+        const pct = durationSec > 0
+          ? Math.max(0, Math.min(99.9, (last.outTimeSec / durationSec) * 100))
+          : 0
+        onProgress(last, pct)
+      })
+      proc.stderr?.on('data', (d: Buffer) => {
+        stderrTail += String(d)
+        if (stderrTail.length > 8000) stderrTail = stderrTail.slice(-8000)
+      })
+      proc.on('error', (e) => finish(new Error(`无法启动 ffmpeg(${this.ffmpegPath})：${e.message}`)))
+      proc.on('close', (code) => {
+        if (killed) {
+          const err = new Error('CANCELED')
+          err.name = 'TaskCanceledError'
+          finish(err)
+          return
+        }
+        if (code === 0) { finish(); return }
+        const tail = stderrTail.split('\n').filter(Boolean).slice(-4).join(' | ')
+        finish(new Error(`ffmpeg 退出码 ${code}：${tail || '未知错误'}`))
+      })
+    })
+
+    try {
+      await runOnce(hwaccel)
+    } catch (e: any) {
+      // 硬件解码不可用（ffmpeg 未编译 cuda/驱动问题）→ 自动降级软解重试，不让整批失败
+      if (hwaccel && e?.name !== 'TaskCanceledError') {
+        note = `${note ? note + '；' : ''}硬件解码不可用，已改用软件解码重试`
+        await runOnce('')
+      } else {
+        throw e
+      }
+    }
+
+    if (!fs.existsSync(opts.output)) throw new Error('压缩完成但未生成输出文件')
+    const inputSize = fs.statSync(opts.input).size
+    const outputSize = fs.statSync(opts.output).size
+    return { output: opts.output, inputSize, outputSize, durationSec, skippedEncode, preset, note }
   }
 }
 

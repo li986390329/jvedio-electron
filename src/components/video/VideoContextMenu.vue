@@ -88,6 +88,37 @@
             </Transition>
           </div>
 
+          <!-- FFmpeg 工具（子菜单）：压缩 / 截图 / GIF / 媒体信息 -->
+          <div
+            class="ctx-item has-sub"
+            @mouseenter="showFfSub = true"
+            @mouseleave="showFfSub = false">
+            <el-icon :size="16"><VideoCamera /></el-icon>
+            <span class="ctx-label">FFmpeg 工具</span>
+            <span class="ctx-arrow">▸</span>
+            <Transition name="ctx-fade">
+              <div v-if="showFfSub" class="ctx-submenu">
+                <div class="ctx-item" @click.stop="act('ffCompress')">
+                  <el-icon :size="14"><Coin /></el-icon>
+                  <span class="ctx-label">无损压缩…</span>
+                </div>
+                <div class="ctx-item" @click.stop="act('ffScreenshot')">
+                  <el-icon :size="14"><Camera /></el-icon>
+                  <span class="ctx-label">生成截图</span>
+                </div>
+                <div class="ctx-item" @click.stop="act('ffGif')">
+                  <el-icon :size="14"><Film /></el-icon>
+                  <span class="ctx-label">生成 GIF 预览</span>
+                </div>
+                <div class="ctx-divider" />
+                <div class="ctx-item" @click.stop="act('ffMediaInfo')">
+                  <el-icon :size="14"><InfoFilled /></el-icon>
+                  <span class="ctx-label">查看媒体信息</span>
+                </div>
+              </div>
+            </Transition>
+          </div>
+
           <!-- 加入清单 -->
           <div class="ctx-item" @click="act('addToList')">
             <el-icon :size="16"><List /></el-icon>
@@ -184,6 +215,7 @@ import {
   Delete, WarningFilled, DeleteFilled,
   Document, DocumentCopy,
   CircleClose,
+  VideoCamera, Camera, Film, InfoFilled, Coin,
 } from '@element-plus/icons-vue';
 
 const visible = ref(false);
@@ -192,6 +224,7 @@ const menuRef = ref<HTMLElement | null>(null);
 const showOpenLocSub = ref(false);
 const showAdvSyncSub = ref(false);
 const showExtSub = ref(false);
+const showFfSub = ref(false);
 
 /** 当前影片是否已标记为「不需要同步」（决定菜单项文案） */
 const props = withDefaults(defineProps<{ hideSync?: boolean }>(), { hideSync: false });
@@ -212,6 +245,11 @@ const emit = defineEmits<{
   extNfo: [];
   extCopyPath: [];
   extOpenLocation: [];
+  extCompress: [];
+  ffCompress: [];
+  ffScreenshot: [];
+  ffGif: [];
+  ffMediaInfo: [];
   close: [];
 }>();
 
@@ -221,6 +259,7 @@ function open(x: number, y: number): void {
   showOpenLocSub.value = false;
   showAdvSyncSub.value = false;
   showExtSub.value = false;
+  showFfSub.value = false;
   // 确保菜单不超出视口
   nextTick(() => {
     if (!menuRef.value) return;
@@ -237,6 +276,7 @@ function close(): void {
   showOpenLocSub.value = false;
   showAdvSyncSub.value = false;
   showExtSub.value = false;
+  showFfSub.value = false;
   emit('close');
 }
 

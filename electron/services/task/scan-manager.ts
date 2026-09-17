@@ -48,6 +48,8 @@ export interface ScanTaskParams {
 export class ScanTask extends AbstractTask {
   params: ScanTaskParams
   emitter: EventEmitter
+  /** 取消标记：异步枚举需要主动查询它（基类 token 是私有的） */
+  private canceledFlag = false
   result = {
     totalFound: 0, newAdded: 0, updated: 0, skipped: 0, failed: 0, duration: 0,
     /** 扫描完成后自动排入刮削队列的条数 */
@@ -65,6 +67,12 @@ export class ScanTask extends AbstractTask {
 
   /** 持久化载荷：重新扫描要用到原始扫描参数 */
   get payload(): any { return this.params }
+
+  /** 取消：置位后立即返回，异步枚举/解析循环会在下一个检查点退出 */
+  override cancel(): void {
+    this.canceledFlag = true
+    super.cancel()
+  }
 
   on(event: 'progress', listener: (p: ScanProgress) => void): this
   on(event: string, listener: (...args: any[]) => void): this {
@@ -87,15 +95,38 @@ export class ScanTask extends AbstractTask {
     } catch { /* 目录记录失败不影响扫描主流程 */ }
     this.result.dbId = this.params.dbId
 
+    // 收尾：无论成功/失败/取消，都把本次结果写回目录记录（设置页展示「上次扫描」）
+    const finish = (status: 'ok' | 'fail' | 'cancel') => {
+      try {
+        scanService.updateScanFolderStats(this.params.dbId, this.params.scanPaths, {
+          status,
+          newAdded: this.result.newAdded,
+          fileCount: this.result.totalFound,
+          durationMs: Date.now() - startedAt,
+        })
+      } catch { /* ignore */ }
+    }
+
+    try {
+      await this.doWorkInner(startedAt)
+      finish('ok')
+    } catch (e) {
+      finish(e instanceof Error && e.name === 'TaskCanceledError' ? 'cancel' : 'fail')
+      throw e
+    }
+  }
+
+  private async doWorkInner(startedAt: number): Promise<void> {
+
     // 阶段1: 扫描目录 (0-30)
     this.emitProgress({ phase: 'scan', progress: 0, message: '开始扫描目录...' })
     const dataType = this.params.dataType ?? 0
 
-    const files = scanService.enumerateFiles(
+    // 异步枚举：每 50 个目录让出一次事件循环，后台扫描大目录树也不阻塞主进程
+    const files = await scanService.enumerateFilesAsync(
       this.params.scanPaths,
       dataType === 1 ? scanService.PICTURE_EXT : scanService.VIDEO_EXT,
       (file) => {
-        this.checkStatus()
         this.result.totalFound++
         // 进度回调节流：每 200 个文件才推送一次，避免上万文件时同步 IPC 洪水阻塞主线程
         if (this.result.totalFound % 200 === 0) {
@@ -106,8 +137,10 @@ export class ScanTask extends AbstractTask {
             currentFile: file
           })
         }
-      }
+      },
+      () => this.canceledFlag,
     )
+    this.checkStatus()
     this.result.totalFound = files.length
     this.emitProgress({ phase: 'scan', progress: 30, message: `扫描完成，共发现 ${files.length} 个文件`, totalFound: files.length })
 
@@ -143,9 +176,17 @@ export class ScanTask extends AbstractTask {
     }
     this.emitProgress({ phase: 'parse', progress: 60, message: `解析完成，${parsedItems.length} 个有效文件` })
 
+    // 阶段2.5: 分段视频合并 / 重复视频取舍（对齐 C# ScanHelper：同番号多文件合并或取最大）
+    this.emitProgress({ phase: 'parse', progress: 60, message: '合并分段视频...' })
+    const merged = scanService.mergeSubSections(parsedItems)
+
     // 阶段3: 去重 + 入库 (60-70)
     this.emitProgress({ phase: 'import', progress: 60, message: '去重并入库...' })
-    const importResult = await scanService.handleImport(parsedItems, this.params.dbId)
+    const importResult = await scanService.handleImport(merged.items, this.params.dbId)
+    if (merged.notImported.length) {
+      importResult.skipped += merged.notImported.length
+      importResult.notImported.push(...merged.notImported)
+    }
     this.result.newAdded = importResult.newAdded
     this.result.updated = importResult.updated
     this.result.skipped = importResult.skipped
@@ -159,7 +200,7 @@ export class ScanTask extends AbstractTask {
     if (this.params.scanNfo) {
       this.emitProgress({ phase: 'nfo', progress: 70, message: '导入 NFO...' })
       try {
-        const nfoUpdated = scanService.handleImportNFO(parsedItems, this.params.dbId, (i, total) => {
+        const nfoUpdated = scanService.handleImportNFO(merged.items, this.params.dbId, (i, total) => {
           this.setProgress(70 + Math.floor((i / total) * 10), `NFO 导入: ${i}/${total}`)
         })
         this.result.updated += nfoUpdated

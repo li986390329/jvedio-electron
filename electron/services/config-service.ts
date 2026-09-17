@@ -25,6 +25,16 @@ export interface ScanConfigDefaults {
   DataExistsIndexAfterScan: boolean
   ImageExistsIndexAfterScan: boolean
   ScanNfo: boolean
+  /** 自动扫描总开关：到点后扫描所有勾选了「自动扫描」的目录 */
+  AutoScanEnabled: boolean
+  /** 自动扫描模式：daily=每天固定时间；interval=每隔 N 小时 */
+  AutoScanMode: 'daily' | 'interval'
+  /** daily 模式的触发时间（HH:mm，24 小时制，如 '03:00'） */
+  AutoScanTime: string
+  /** interval 模式的间隔小时数（>=1） */
+  AutoScanIntervalHours: number
+  /** 自动扫描入库后是否顺带把未同步影片投进刮削队列 */
+  AutoScanAutoSync: boolean
 }
 
 export interface FFmpegConfigDefaults {
@@ -234,8 +244,25 @@ export interface WindowEditConfig { MoreExpanded: boolean }
 export interface WindowDetailConfig { ShowScreenShot: boolean; InfoSelectedIndex: number }
 export interface WindowFilterConfig { X: number; Y: number; Width: number; Height: number }
 
+/** 视频压缩（无损 / 视觉无损）默认参数 */
+export interface CompressConfigDefaults {
+  /** 压缩预设 id（见 ffmpeg-service.COMPRESS_PRESETS）；'auto' = 跟随本机硬件自动选最优档 */
+  PresetId: string
+  /** replace = 压缩后替换原文件；new-file = 保留原文件另存一份 */
+  Mode: 'replace' | 'new-file'
+  /** replace 模式下是否保留原文件备份（.jvbackup） */
+  KeepBackup: boolean
+  /** 同时编码的任务数（1~4，默认 1，避免占满 CPU 影响界面） */
+  Concurrency: number
+  /** 每个任务的编码线程数上限（0 = ffmpeg 自动） */
+  Threads: number
+  /** ffmpeg 可执行文件路径（留空 = 自动探测：系统 PATH → 内置） */
+  FFmpegPath: string | null
+}
+
 export interface AllConfigKeys {
   ScanConfig: ScanConfigDefaults
+  CompressConfig: CompressConfigDefaults
   FFmpegConfig: FFmpegConfigDefaults
   ProxyConfig: ProxyConfigDefaults
   DownloadConfig: DownloadConfigDefaults
@@ -264,7 +291,9 @@ export const CONFIG_DEFAULTS: AllConfigKeys = {
     CopyNFOScreenShot: true, CopyNFOActorPath: '.actor',
     CopyNFOScreenShotPath: '.screenshot', CopyNFOPreviewPath: '.preview',
     FetchVID: true, LoadDataAfterScan: true,
-    DataExistsIndexAfterScan: true, ImageExistsIndexAfterScan: true, ScanNfo: true
+    DataExistsIndexAfterScan: true, ImageExistsIndexAfterScan: true, ScanNfo: true,
+    AutoScanEnabled: false, AutoScanMode: 'daily', AutoScanTime: '03:00',
+    AutoScanIntervalHours: 6, AutoScanAutoSync: false,
   },
   FFmpegConfig: {
     Path: null, ThreadNum: 2, TimeOut: 0, ScreenShotNum: 5,
@@ -279,6 +308,11 @@ export const CONFIG_DEFAULTS: AllConfigKeys = {
   DownloadConfig: {
     DownloadInfo: true, DownloadThumbNail: true, DownloadPoster: true,
     DownloadPreviewImage: false, DownloadActor: true, OverrideInfo: false
+  },
+  CompressConfig: {
+    // 'auto'：有可用硬件编码器时自动选显卡档，否则回落 CPU 档
+    PresetId: 'auto', Mode: 'replace', KeepBackup: false,
+    Concurrency: 1, Threads: 0, FFmpegPath: null
   },
   RenameConfig: {
     RemoveTitleSpace: false, AddRenameTag: false,

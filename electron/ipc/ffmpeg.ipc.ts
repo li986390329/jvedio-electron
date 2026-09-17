@@ -1,6 +1,17 @@
-// ffmpeg.ipc.ts：视频处理 IPC（截图/GIF/信息）
+// ffmpeg.ipc.ts：视频处理 IPC（截图/GIF/信息/压缩）
 import type { IpcMain } from 'electron'
-import { ffmpegService, type ScreenshotOptions as SsOpts, type GifOptions as GfOpts } from '../services/ffmpeg-service'
+import * as fsSync from 'fs'
+import * as path from 'path'
+import {
+  ffmpegService, COMPRESS_PRESETS,
+  type ScreenshotOptions as SsOpts, type GifOptions as GfOpts,
+} from '../services/ffmpeg-service'
+import { compressManager, type CompressTaskOptions } from '../services/task/compress-manager'
+import { screenshotManager } from '../services/task/screenshot-manager'
+import { ConfigService } from '../services/config-service'
+import { DBConnection } from '../db/connection'
+import { getImageTypeDir } from '../utils/path-resolver'
+import { ImageType } from '../types/enums'
 
 type ScreenshotOptions = Partial<SsOpts> & { videoPath?: string; outputDir?: string }
 type GifOptions = Partial<GfOpts> & { videoPath?: string; outputPath?: string }
@@ -44,6 +55,181 @@ export function registerFfmpegIpc(ipcMain: IpcMain): void {
       if (!filePath) return { ok: false, error: 'filePath required' }
       const info = await ffmpegService.getVideoInfo(filePath)
       return { ok: true, data: info }
+    } catch (e: any) {
+      return { ok: false, error: e?.message || String(e) }
+    }
+  })
+
+  /* ================= 压缩（无损 / 视觉无损） ================= */
+
+  /** 环境自检：ffmpeg / ffprobe 路径、版本、可用编码器 */
+  ipcMain.handle('ffmpeg:check', async () => {
+    try {
+      // 设置里指定了自定义路径则优先使用（压缩页 → 下载页的 FFmpeg 配置）
+      try {
+        const custom =
+          (ConfigService.get('CompressConfig', null) as any)?.FFmpegPath ||
+          (ConfigService.get('FFmpegConfig', null) as any)?.Path ||
+          ''
+        if (custom) ffmpegService.setFFmpegPath(String(custom))
+      } catch { /* 未配置则用探测结果 */ }
+      const env = await ffmpegService.checkEnvironment()
+      return { ok: true, data: env }
+    } catch (e: any) {
+      return { ok: false, error: e?.message || String(e) }
+    }
+  })
+
+  /** 压缩预设列表 */
+  ipcMain.handle('ffmpeg:presets', async () => {
+    return { ok: true, data: COMPRESS_PRESETS }
+  })
+
+  /** 探测可用的硬件编码器（带 1 秒冒烟编码验证），force=true 强制重新探测 */
+  ipcMain.handle('ffmpeg:hwencoders', async (_e, force?: boolean) => {
+    try {
+      const hw = await ffmpegService.detectHwEncoders(!!force)
+      return { ok: true, data: hw }
+    } catch (e: any) {
+      return { ok: false, error: e?.message || String(e) }
+    }
+  })
+
+  /** 单部压缩（加入后台任务队列，立即返回任务 id） */
+  ipcMain.handle('ffmpeg:compress', async (_e, opts: CompressTaskOptions) => {
+    try {
+      if (!opts?.input) return { ok: false, error: 'input required' }
+      const id = compressManager.addCompressTask(opts)
+      return { ok: true, data: { taskId: id } }
+    } catch (e: any) {
+      return { ok: false, error: e?.message || String(e) }
+    }
+  })
+
+  /** 批量压缩 */
+  ipcMain.handle('ffmpeg:compressBatch', async (_e, list: CompressTaskOptions[], concurrency?: number) => {
+    try {
+      const items = Array.isArray(list) ? list.filter(x => x && x.input) : []
+      if (!items.length) return { ok: false, error: 'empty list' }
+      if (concurrency && concurrency > 0) compressManager.setConcurrency(concurrency)
+      const ids = compressManager.addBatch(items)
+      return { ok: true, data: { taskIds: ids, count: ids.length } }
+    } catch (e: any) {
+      return { ok: false, error: e?.message || String(e) }
+    }
+  })
+
+  /**
+   * 批量压缩的候选影片：直接查库，避免前端为了拿路径去翻整张列表
+   * 过滤条件：指定库 / 最小体积 / 跳过已是 H.265 的
+   */
+  ipcMain.handle('ffmpeg:compressCandidates', async (_e, opts: {
+    dbId?: number; minSizeMB?: number; skipHevc?: boolean; limit?: number;
+  }) => {
+    try {
+      const db = DBConnection.getDatasDB()
+      const dbId = Number(opts?.dbId || 0)
+      const minBytes = Number(opts?.minSizeMB || 0) * 1024 * 1024
+      const limit = Math.max(1, Math.min(20000, Number(opts?.limit || 5000)))
+      const where: string[] = ['m.DataType=0', "COALESCE(m.Path,'')<>''"]
+      const args: any[] = []
+      if (dbId > 0) { where.push('m.DBId=?'); args.push(dbId) }
+      if (minBytes > 0) { where.push('COALESCE(m.Size,0)>=?'); args.push(minBytes) }
+      const rows = db.prepare(`
+        SELECT m.DataID, m.Path, m.Size, v.VID, m.Title
+          FROM metadata m
+          LEFT JOIN metadata_video v ON v.DataID=m.DataID
+         WHERE ${where.join(' AND ')}
+         ORDER BY m.Size DESC LIMIT ?
+      `).all(...args, limit) as any[]
+      // 是否跳过 H.265 需要读实际编码，代价高；这里按扩展名+体积粗筛，
+      // 真正的「已是目标编码」判断在压缩任务里用 ffprobe 精确处理（会自动降级为只复制）。
+      return { ok: true, data: rows.map(r => ({
+        DataID: r.DataID, VID: r.VID || '', Title: r.Title || '',
+        Path: r.Path, Size: Number(r.Size || 0),
+      })) }
+    } catch (e: any) {
+      return { ok: false, error: e?.message || String(e) }
+    }
+  })
+
+  /* ================= FFmpeg 工具：截图 / GIF（后台任务，不阻塞界面） ================= */
+
+  /** 按 dataId 解析影片的 VID/Hash/Path（截图与 GIF 需要它来定位输出目录） */
+  function resolveVideoForMedia(dataId?: number, videoPath?: string): { Path: string; VID: string; Hash: string } {
+    if (dataId && Number(dataId) > 0) {
+      const db = DBConnection.getDatasDB()
+      const row = db.prepare(`
+        SELECT m.Path, m.Hash, v.VID FROM metadata m
+        LEFT JOIN metadata_video v ON v.DataID=m.DataID
+        WHERE m.DataID=?
+      `).get(Number(dataId)) as { Path: string; VID: string; Hash: string } | undefined
+      if (row) return { Path: row.Path || '', VID: (row.VID || '').trim(), Hash: (row.Hash || '').trim() }
+    }
+    return { Path: String(videoPath || ''), VID: '', Hash: '' }
+  }
+
+  function currentPathType(): number {
+    try {
+      const n = Number(ConfigService.get('WindowConfig.Settings.PicPathMode', 1))
+      return isNaN(n) ? 1 : n
+    } catch { return 1 }
+  }
+
+  /** 生成截图（后台任务）：输出目录/命名与详情页读取截图保持一致 */
+  ipcMain.handle('ffmpeg:screenshotTask', async (_e, opts: {
+    dataId?: number; videoPath?: string; count?: number; force?: boolean;
+  }) => {
+    try {
+      const { Path: p, VID, Hash } = resolveVideoForMedia(opts?.dataId, opts?.videoPath)
+      if (!p) return { ok: false, error: '影片路径为空' }
+      if (!fsSync.existsSync(p)) return { ok: false, error: '文件不存在：' + p }
+      const nameKey = VID || Hash || path.basename(p, path.extname(p))
+      const dataDir = path.dirname(p)
+      const outDir = getImageTypeDir(currentPathType(), ImageType.ScreenShot, dataDir)
+      const count = Number(opts?.count || ConfigService.get('FFmpegConfig.ScreenShotNum', 5)) || 5
+      const id = screenshotManager.addScreenshotTask(p, outDir, {
+        count,
+        prefix: `${nameKey}_ScreenShot`,
+        ignoreStart: Number(ConfigService.get('FFmpegConfig.ScreenShotIgnoreStart', 1)) || 1,
+        ignoreEnd: Number(ConfigService.get('FFmpegConfig.ScreenShotIgnoreEnd', 1)) || 1,
+        threadNum: Number(ConfigService.get('FFmpegConfig.ThreadNum', 2)) || 2,
+      })
+      return { ok: true, data: { taskId: id, outputDir: outDir } }
+    } catch (e: any) {
+      return { ok: false, error: e?.message || String(e) }
+    }
+  })
+
+  /** 生成 GIF（后台任务）：输出到 Gif 目录，命名与详情页读取一致 */
+  ipcMain.handle('ffmpeg:gifTask', async (_e, opts: {
+    dataId?: number; videoPath?: string; duration?: number; width?: number; height?: number;
+  }) => {
+    try {
+      const { Path: p, VID, Hash } = resolveVideoForMedia(opts?.dataId, opts?.videoPath)
+      if (!p) return { ok: false, error: '影片路径为空' }
+      if (!fsSync.existsSync(p)) return { ok: false, error: '文件不存在：' + p }
+      const nameKey = VID || Hash || path.basename(p, path.extname(p))
+      const dataDir = path.dirname(p)
+      const gifDir = getImageTypeDir(currentPathType(), ImageType.Gif, dataDir)
+      try { fsSync.mkdirSync(gifDir, { recursive: true }) } catch { /* ignore */ }
+      const outFile = path.join(gifDir, `${nameKey}.gif`)
+      const id = screenshotManager.addGifTask(p, outFile, {
+        duration: Number(opts?.duration || ConfigService.get('FFmpegConfig.GifDuration', 3)) || 3,
+        width: Number(opts?.width || ConfigService.get('FFmpegConfig.GifWidth', 300)) || 300,
+        height: Number(opts?.height || ConfigService.get('FFmpegConfig.GifHeight', 168)) || 168,
+      })
+      return { ok: true, data: { taskId: id, outputFile: outFile } }
+    } catch (e: any) {
+      return { ok: false, error: e?.message || String(e) }
+    }
+  })
+
+  /** 设置压缩并发数（1~4） */
+  ipcMain.handle('ffmpeg:compressConcurrency', async (_e, n: number) => {
+    try {
+      compressManager.setConcurrency(Number(n) || 1)
+      return { ok: true, data: { concurrency: compressManager.getConcurrency() } }
     } catch (e: any) {
       return { ok: false, error: e?.message || String(e) }
     }

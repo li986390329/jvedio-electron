@@ -141,6 +141,20 @@ export class MetadataRepo {
     if (q.releaseYearTo)   { where.push('m.ReleaseYear<=@ryt'); args.ryt = q.releaseYearTo }
     if (q.gradeFrom !== undefined) { where.push('m.Grade>=@grf'); args.grf = q.gradeFrom }
     if (q.gradeTo !== undefined)   { where.push('m.Grade<=@grt'); args.grt = q.gradeTo }
+    // 时长（分钟）：未刮削的条目 Duration 为 0/NULL，区间下界为 0 时视为不限制
+    if (typeof q.durationFrom === 'number' && q.durationFrom > 0) {
+      where.push('COALESCE(v.Duration,0)>=@duf'); args.duf = q.durationFrom
+    }
+    if (typeof q.durationTo === 'number' && q.durationTo > 0) {
+      where.push('COALESCE(v.Duration,0)<=@dut'); args.dut = q.durationTo
+    }
+    // 文件大小（字节）
+    if (typeof q.sizeFrom === 'number' && q.sizeFrom > 0) {
+      where.push('COALESCE(m.Size,0)>=@szf'); args.szf = q.sizeFrom
+    }
+    if (typeof q.sizeTo === 'number' && q.sizeTo > 0) {
+      where.push('COALESCE(m.Size,0)<=@szt'); args.szt = q.sizeTo
+    }
 
     const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : ''
     // 排序字段：必须带表别名（metadata=m / metadata_video=v），否则两表都有 DataID 列时会

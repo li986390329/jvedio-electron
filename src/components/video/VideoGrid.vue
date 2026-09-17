@@ -61,6 +61,10 @@
         @play="$emit('play', $event)"
         @favorite="(vid:number, isFav:boolean) => $emit('favorite', vid, isFav)"
         @toggle-edit="onToggleEdit"
+        @ctx-compress="onCtxCompress"
+        @ctx-ff-screenshot="onCtxFfScreenshot"
+        @ctx-ff-gif="onCtxFfGif"
+        @ctx-ff-media-info="onCtxFfMediaInfo"
         @scraped="(id:number) => $emit('scraped', id)" />
 
       <!-- 列表视图 -->
@@ -146,12 +150,15 @@
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
+import { ElMessage, ElMessageBox } from 'element-plus';
+import { useApi } from '@/composables/use-api';
 import { EditPen, VideoCamera, Star, Select, MagicStick, Refresh, PriceTag, Delete } from '@element-plus/icons-vue';
 import VideoCard from './VideoCard.vue';
 import EmptyState from './EmptyState.vue';
 import type { VideoItemDetail, VideoViewMode } from '@/types';
 import { VideoUtils } from '@/utils/video.utils';
 import { useSelectionStore } from '@/stores/selection.store';
+import { useCompressDialog } from '@/composables/use-compress-dialog';
 
 const props = withDefaults(defineProps<{
   list: VideoItemDetail[];
@@ -239,6 +246,129 @@ function onSelectUnsynced(): void {
   selection.selectAll(ids);
 }
 function onClearSel(): void { selection.deselectAll(props.list.map(it => it.Id)); }
+
+/**
+ * 右键「无损压缩」：
+ * - 若处于批量选择模式且该片已被勾选 → 压缩所有勾选的影片
+ * - 否则只压缩这一部
+ */
+const { api, hasApi } = useApi();
+const compressDlg = useCompressDialog();
+function onCtxCompress(v: VideoItemDetail): void {
+  const picked = selection.active && selection.isSelected(v.Id)
+    ? props.list.filter(it => selection.isSelected(it.Id))
+    : [v];
+  const list = picked.map(it => ({
+    DataID: Number(it.DataID ?? it.Id),
+    VID: it.Code || '',
+    Title: it.Title || '',
+    Path: String((it as any).Path || ''),
+    Size: Number((it as any).Size || 0),
+  })).filter(x => !!x.Path);
+  // Path 为空（未扫描到本地文件）时 dialog.open 会静默丢弃，这里给出明确提示
+  if (!list.length) {
+    ElMessage.warning('所选影片没有本地文件路径，无法压缩（请先扫描入库或重新关联文件）');
+    return;
+  }
+  if (list.length < picked.length) {
+    ElMessage.warning(`已跳过 ${picked.length - list.length} 部没有本地文件路径的影片`);
+  }
+  compressDlg.open(list);
+}
+
+/* ---------- FFmpeg 工具：截图 / GIF / 媒体信息 ---------- */
+
+/** 右键时取「勾选的多部」还是「仅这一部」，与压缩保持一致 */
+function targetsOf(v: VideoItemDetail): VideoItemDetail[] {
+  return selection.active && selection.isSelected(v.Id)
+    ? props.list.filter(it => selection.isSelected(it.Id))
+    : [v];
+}
+
+/** 过滤掉没有本地路径的，并给出提示（ffmpeg 吃不到文件就没法干活） */
+function withPaths(picked: VideoItemDetail[], action: string): VideoItemDetail[] {
+  const ok = picked.filter(it => !!(it as any).Path);
+  if (!ok.length) {
+    ElMessage.warning(`所选影片没有本地文件路径，无法${action}（请先扫描入库或重新关联文件）`);
+    return [];
+  }
+  if (ok.length < picked.length) {
+    ElMessage.warning(`已跳过 ${picked.length - ok.length} 部没有本地文件路径的影片`);
+  }
+  return ok;
+}
+
+/** 生成截图：走后台任务（screenshotManager），不阻塞界面 */
+async function onCtxFfScreenshot(v: VideoItemDetail): Promise<void> {
+  if (!hasApi) { ElMessage.info('当前环境不支持'); return; }
+  const list = withPaths(targetsOf(v), '生成截图');
+  if (!list.length) return;
+  let okCount = 0;
+  for (const it of list) {
+    try {
+      const r: any = await api.ffmpeg.screenshotTask({
+        dataId: Number(it.DataID ?? it.Id),
+        videoPath: String((it as any).Path || ''),
+      });
+      if (r?.ok) okCount++;
+      else ElMessage.error(`${it.Code || it.Title || '影片'}：${r?.error || '提交失败'}`);
+    } catch (e: any) {
+      ElMessage.error(`${it.Code || it.Title || '影片'}：${e?.message || e}`);
+    }
+  }
+  if (okCount) ElMessage.success(`已提交 ${okCount} 个截图任务，可在任务面板查看进度`);
+}
+
+/** 生成 GIF 预览：同样走后台任务 */
+async function onCtxFfGif(v: VideoItemDetail): Promise<void> {
+  if (!hasApi) { ElMessage.info('当前环境不支持'); return; }
+  const list = withPaths(targetsOf(v), '生成 GIF');
+  if (!list.length) return;
+  let okCount = 0;
+  for (const it of list) {
+    try {
+      const r: any = await api.ffmpeg.gifTask({
+        dataId: Number(it.DataID ?? it.Id),
+        videoPath: String((it as any).Path || ''),
+      });
+      if (r?.ok) okCount++;
+      else ElMessage.error(`${it.Code || it.Title || '影片'}：${r?.error || '提交失败'}`);
+    } catch (e: any) {
+      ElMessage.error(`${it.Code || it.Title || '影片'}：${e?.message || e}`);
+    }
+  }
+  if (okCount) ElMessage.success(`已提交 ${okCount} 个 GIF 任务，可在任务面板查看进度`);
+}
+
+/** 查看媒体信息：读一次 ffprobe，弹窗展示（单部，多了没意义） */
+async function onCtxFfMediaInfo(v: VideoItemDetail): Promise<void> {
+  if (!hasApi) { ElMessage.info('当前环境不支持'); return; }
+  const p = String((v as any).Path || '');
+  if (!p) { ElMessage.warning('没有本地文件路径，无法读取媒体信息'); return; }
+  try {
+    const r: any = await api.ffmpeg.info(p);
+    if (!r?.ok || !r?.data) { ElMessage.error('读取失败：' + (r?.error || '未知错误')); return; }
+    const d = r.data;
+    const rows: [string, string][] = [
+      ['文件', d.fileName || ''],
+      ['时长', d.duration ? `${Math.floor(d.duration / 60)} 分 ${Math.round(d.duration % 60)} 秒` : '—'],
+      ['分辨率', d.resolution || '—'],
+      ['帧率', d.fps ? `${d.fps} fps` : '—'],
+      ['视频编码', d.codec || '—'],
+      ['音频编码', d.audioCodec || '—'],
+      ['封装格式', d.format || '—'],
+      ['码率', d.bitrate ? `${Math.round(d.bitrate / 1000)} kbps` : '—'],
+      ['体积', d.size ? (d.size / 1024 / 1024).toFixed(1) + ' MB' : '—'],
+    ];
+    ElMessageBox.alert(
+      rows.map(([k, val]) => `<div style="display:flex;gap:12px;line-height:1.9"><span style="width:76px;color:#909399">${k}</span><span>${val}</span></div>`).join(''),
+      `媒体信息 · ${v.Code || v.Title || ''}`,
+      { dangerouslyUseHTMLString: true, confirmButtonText: '关闭' }
+    );
+  } catch (e: any) {
+    ElMessage.error('读取异常：' + (e?.message || e));
+  }
+}
 function clearSelection(): void { selection.clear(); }
 
 /**

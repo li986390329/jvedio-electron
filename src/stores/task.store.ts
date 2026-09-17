@@ -17,7 +17,7 @@ import { computed, ref } from 'vue';
 import { useApi } from '@/composables/use-api';
 
 /** 任务类型：scrape=同步/补全，scan=扫描，download=下载，screenshot=截图，actor=演员同步 */
-export type TaskKind = 'scrape' | 'scan' | 'download' | 'screenshot' | 'import' | 'export' | 'actor';
+export type TaskKind = 'scrape' | 'scan' | 'download' | 'screenshot' | 'compress' | 'import' | 'export' | 'actor';
 
 /** 任务状态：0 等待 1 进行 2 完成 3 失败 4 取消 */
 export type TaskStatusCode = 0 | 1 | 2 | 3 | 4;
@@ -47,14 +47,14 @@ export interface TaskStatBucket {
 }
 /** 任务统计（task:stats 返回） */
 export interface TaskStats extends TaskStatBucket {
-  byKind: Record<'scan' | 'scrape' | 'download' | 'screenshot', TaskStatBucket>;
+  byKind: Record<'scan' | 'scrape' | 'download' | 'screenshot' | 'compress', TaskStatBucket>;
 }
 
-const KIND_ORDER: TaskKind[] = ['scrape', 'scan', 'download', 'screenshot', 'import', 'export', 'actor'];
+const KIND_ORDER: TaskKind[] = ['scrape', 'scan', 'download', 'screenshot', 'compress', 'import', 'export', 'actor'];
 
 function emptyStats(): TaskStats {
   const bucket = () => ({ total: 0, pending: 0, running: 0, completed: 0, failed: 0, canceled: 0 });
-  return { ...bucket(), byKind: { scan: bucket(), scrape: bucket(), download: bucket(), screenshot: bucket() } };
+  return { ...bucket(), byKind: { scan: bucket(), scrape: bucket(), download: bucket(), screenshot: bucket(), compress: bucket() } };
 }
 
 function toKind(raw: unknown, fallback: TaskKind): TaskKind {

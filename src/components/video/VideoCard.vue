@@ -138,6 +138,11 @@
       @ext-nfo="ctxExtNfo"
       @ext-copy-path="ctxExtCopyPath"
       @ext-open-location="ctxExtOpenLocation"
+      @ext-compress="ctxExtCompress"
+      @ff-compress="ctxFfCompress"
+      @ff-screenshot="ctxFfScreenshot"
+      @ff-gif="ctxFfGif"
+      @ff-media-info="ctxFfMediaInfo"
       :hide-sync="!!video.HideSync" />
   </div>
 </template>
@@ -179,6 +184,12 @@ const emit = defineEmits<{
   play: [v: VideoItemDetail];
   favorite: [vid: number, isFav: boolean];
   'toggle-edit': [id: number, checked: boolean, mods?: { index?: number; shift?: boolean; ctrl?: boolean }];
+  /** 右键「无损压缩」：交给父级（VideoGrid）汇总选中的影片后弹窗 */
+  'ctx-compress': [v: VideoItemDetail];
+  /** 右键 FFmpeg 工具：截图 / GIF / 媒体信息，同样交父级统一处理（支持多选批量） */
+  'ctx-ff-screenshot': [v: VideoItemDetail];
+  'ctx-ff-gif': [v: VideoItemDetail];
+  'ctx-ff-media-info': [v: VideoItemDetail];
   /** 刮削完成且已写库，父级可据此刷新列表 */
   scraped: [dataId: number];
 }>();
@@ -570,6 +581,20 @@ async function ctxExtOpenLocation(): Promise<void> {
   }
   ElMessage.info('在资源管理器打开（演示）');
 }
+
+/**
+ * 右键「无损压缩」：本卡片只负责上报，
+ * 由 VideoGrid 汇总「当前勾选的多部 / 仅本片」后统一弹窗（那里才有完整列表）。
+ */
+function ctxExtCompress(): void {
+  emit('ctx-compress', props.video);
+}
+
+/** FFmpeg 工具：截图 / GIF / 媒体信息，统一上报给 VideoGrid（那里才知道勾了哪些） */
+function ctxFfCompress(): void { emit('ctx-compress', props.video); }
+function ctxFfScreenshot(): void { emit('ctx-ff-screenshot', props.video); }
+function ctxFfGif(): void { emit('ctx-ff-gif', props.video); }
+function ctxFfMediaInfo(): void { emit('ctx-ff-media-info', props.video); }
 async function ctxDeleteFile(): Promise<void> {
   const p = props.video.Path || '';
   if (!p) { ElMessage.warning('没有文件路径'); return; }

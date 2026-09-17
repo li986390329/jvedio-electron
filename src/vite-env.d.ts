@@ -11,13 +11,31 @@ declare module '*.vue' {
 export type WindowStateChange = { maximized?: boolean; fullscreen?: boolean };
 export type IpcResult<T = any> = { ok: boolean; data?: T; error?: string };
 
+/** 单个压缩任务的参数 */
+export type CompressTaskPayload = {
+  input: string;
+  dataId?: number;
+  presetId?: string;
+  /** replace = 压缩后替换原文件；new-file = 保留原文件另存一份 */
+  mode?: 'replace' | 'new-file';
+  keepBackup?: boolean;
+  outputSuffix?: string;
+  threads?: number;
+  /** 硬件解码方式（cuda / qsv / d3d11va）；留空 = 软解 */
+  hwaccel?: string;
+  /** 输出最大高度（只缩不放），0 = 保持原始分辨率 */
+  maxHeight?: number;
+  /** 速度档位 */
+  speed?: 'fast' | 'balanced' | 'quality';
+};
+
 /** 任务统计（task:stats 返回） */
 export type TaskStatBucket = {
   total: number; pending: number; running: number;
   completed: number; failed: number; canceled: number;
 };
 export type TaskStats = TaskStatBucket & {
-  byKind: Record<'scan' | 'scrape' | 'download' | 'screenshot', TaskStatBucket>;
+  byKind: Record<'scan' | 'scrape' | 'download' | 'screenshot' | 'compress', TaskStatBucket>;
 };
 
 /** 演员信息数据源配置项（设置页「演员信息数据源」增删改查模型） */
@@ -40,6 +58,7 @@ export type ActorSourceSetting = {
   isDefault?: boolean;
 };
 
+/** 自动扫描状态（后台定时扫描），类型见 declare global */
 interface ApiWindow {
   // ========== 窗口控制 ==========
   window: {
@@ -77,10 +96,14 @@ interface ApiWindow {
     images: (i: string) => Promise<IpcResult<{
       big: string; small: string; extra: string[]; screenshot: string[]; gif: string;
     }>>;
-    /** 详情页上一部/下一部 */
+    /** 详情页上一部/下一部 + 当前序号/总数（供顶部翻页器显示进度） */
     neighbors: (i: string) => Promise<IpcResult<{
-      prev: { DataID: number } | null; next: { DataID: number } | null;
+      prev: { DataID: number; VID?: string; Title?: string } | null;
+      next: { DataID: number; VID?: string; Title?: string } | null;
+      index?: number; total?: number;
     }>>;
+    /** 跳至第 N 部（按 DataID 顺序，1-based），返回 { DataID, index } */
+    atIndex: (i: string, index: number) => Promise<IpcResult<{ DataID: number; index: number }>>;
     update: (i: string, d: any) => Promise<IpcResult<any>>;
     delete: (i: string) => Promise<IpcResult>;
     insert: (d: any) => Promise<IpcResult<any>>;
@@ -168,6 +191,19 @@ interface ApiWindow {
     folders: (p: { dbId: number }) => Promise<IpcResult<any[]>>;
     /** 移除一条已扫描目录记录 */
     folderRemove: (p: { dbId: number; folder: string }) => Promise<IpcResult<any>>;
+    /** 批量设置「自动扫描」标记（folders 为空 = 该库全部目录） */
+    folderAuto: (p: { dbId: number; folders: string[]; auto: boolean }) => Promise<IpcResult<{ changed: number }>>;
+    /** 自动扫描状态（配置 + 上次/下次运行 + 是否运行中） */
+    autoStatus: () => Promise<IpcResult<AutoScanStatus>>;
+    /** 某库勾选了「自动扫描」的目录列表（含未扫描过、仅勾选的配置目录） */
+    autoFolders: (p: { dbId: number }) => Promise<IpcResult<string[]>>;
+    /** 更新自动扫描配置 */
+    autoConfig: (p: {
+      enabled?: boolean; mode?: 'daily' | 'interval'; time?: string;
+      intervalHours?: number; autoSync?: boolean;
+    }) => Promise<IpcResult<AutoScanStatus>>;
+    /** 立即执行一次后台自动扫描 */
+    autoRun: () => Promise<IpcResult<AutoScanStatus>>;
     /** 重复记录：同 VID / 同 Hash 下存在多个不同本地路径的影片 */
     duplicates: (p: { dbId: number }) => Promise<IpcResult<{ key: string; vid?: string; hash?: string; size: number; candidates: any[]; keepDataId: number }[]>>;
     /** 选择保留哪个重复项 */
@@ -178,6 +214,8 @@ interface ApiWindow {
     clearMissing: (p: { dbId: number }) => Promise<IpcResult<{ checked: number; missing: number; cleared: number }>>;
     onProgress: (cb: (p: any) => void) => () => void;
     onComplete: (cb: (r: any) => void) => () => void;
+    /** 自动扫描状态推送 */
+    onAutoStatus: (cb: (s: AutoScanStatus) => void) => () => void;
   };
   crawler: {
     fetch: (p: any) => Promise<IpcResult<any>>;
@@ -215,6 +253,56 @@ interface ApiWindow {
     screenshot: (p: any) => Promise<IpcResult<string[]>>;
     gif: (p: any) => Promise<IpcResult<string>>;
     info: (f: string) => Promise<IpcResult<any>>;
+    /** 环境自检：ffmpeg/ffprobe 路径、来源、版本、可用编码器 */
+    check: () => Promise<IpcResult<{
+      ok: boolean; ffmpeg: string; ffprobe: string;
+      source: 'system' | 'bundled' | 'custom' | 'unknown';
+      version: string;
+      encoders: { libx264: boolean; libx265: boolean; aac: boolean };
+      hw: {
+        declared: Array<'nvenc' | 'qsv' | 'amf'>;
+        available: Array<'nvenc' | 'qsv' | 'amf'>;
+        recommendedPresetId: string;
+        gpuName: string;
+        tested: boolean;
+        failures?: Record<string, string>;
+        driver?: string;
+      };
+      error?: string;
+    }>>;
+    /** 探测可用硬件编码器 */
+    hwencoders: (force?: boolean) => Promise<IpcResult<{
+      declared: Array<'nvenc' | 'qsv' | 'amf'>;
+      available: Array<'nvenc' | 'qsv' | 'amf'>;
+      recommendedPresetId: string;
+      gpuName: string;
+      tested: boolean;
+      failures?: Record<string, string>;
+      driver?: string;
+    }>>;
+    /** 压缩预设 */
+    presets: () => Promise<IpcResult<Array<{
+      id: string; name: string; desc: string; lossless: boolean;
+      videoCodec: string; crf: number;
+      preset: string; audio: 'copy' | 'aac192' | 'aac128'; keepSubtitles: boolean;
+      hw?: 'nvenc' | 'qsv' | 'amf'; group?: 'lossless' | 'cpu' | 'gpu';
+    }>>>;
+    /** 生成截图（后台任务） */
+    screenshotTask: (o?: { dataId?: number; videoPath?: string; count?: number; force?: boolean }) =>
+      Promise<IpcResult<{ taskId: string; outputDir: string }>>;
+    /** 生成 GIF（后台任务） */
+    gifTask: (o?: { dataId?: number; videoPath?: string; duration?: number; width?: number; height?: number }) =>
+      Promise<IpcResult<{ taskId: string; outputFile: string }>>;
+    /** 单部压缩（后台任务，返回 taskId） */
+    compress: (o: CompressTaskPayload) => Promise<IpcResult<{ taskId: string }>>;
+    /** 批量压缩 */
+    compressBatch: (list: CompressTaskPayload[], concurrency?: number) =>
+      Promise<IpcResult<{ taskIds: string[]; count: number }>>;
+    /** 设置并发（1~4） */
+    compressConcurrency: (n: number) => Promise<IpcResult<{ concurrency: number }>>;
+    /** 批量压缩的候选影片：直接查库返回带路径的条目 */
+    compressCandidates: (o?: { dbId?: number; minSizeMB?: number; limit?: number }) =>
+      Promise<IpcResult<Array<{ DataID: number; VID: string; Title: string; Path: string; Size: number }>>>;
   };
   config: {
     get: (k: string) => Promise<any>;
@@ -344,6 +432,21 @@ interface ApiWindow {
   };
 }
 declare global {
+  /** 自动扫描状态（后台定时扫描） */
+  interface AutoScanStatus {
+    enabled: boolean;
+    mode: 'daily' | 'interval';
+    /** daily 模式触发时间 HH:mm */
+    time: string;
+    intervalHours: number;
+    autoSync: boolean;
+    lastRunAt: string;
+    lastResult: string;
+    lastError: string;
+    nextRunAt: string;
+    running: boolean;
+    folderCount: number;
+  }
   interface Window { api: ApiWindow; }
 }
 export {};

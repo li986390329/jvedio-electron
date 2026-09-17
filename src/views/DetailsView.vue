@@ -29,6 +29,50 @@
       :prevent-close="true"
       @close-click="onClose" />
 
+    <!-- ===== 顶部功能栏（原底部栏上移）：返回 / 翻页 / 操作 =====
+         翻页：按钮点击、← → 方向键、中间序号框直接跳转 -->
+    <div class="details-top-bar">
+      <div class="tb-side tb-left">
+        <el-button :icon="BackToMain" size="small" text @click="onClose" title="返回 (Esc)">返回</el-button>
+      </div>
+
+      <div class="tb-pager">
+        <button
+          class="pager-btn" :class="{ 'is-disabled': !neighbors.prev }"
+          :disabled="!neighbors.prev" :title="prevTip" @click="onPrev">
+          <el-icon :size="15"><ArrowLeftBold /></el-icon>
+          <span class="pager-text">
+            <span class="pager-main">上一部</span>
+            <span class="pager-sub">{{ prevCode || '已是第一部' }}</span>
+          </span>
+        </button>
+
+        <div class="pager-pos" :title="navTotal ? `共 ${navTotal} 部，可在输入框内直接输入序号回车跳转` : ''">
+          <span>第</span>
+          <el-input
+            v-model="jumpText" class="pager-jump" size="small" :disabled="!navTotal"
+            @keyup.enter="onJump" @blur="syncJumpText" />
+          <span>/ {{ navTotal || '—' }} 部</span>
+        </div>
+
+        <button
+          class="pager-btn pager-btn-next" :class="{ 'is-disabled': !neighbors.next }"
+          :disabled="!neighbors.next" :title="nextTip" @click="onNext">
+          <span class="pager-text">
+            <span class="pager-main">下一部</span>
+            <span class="pager-sub">{{ nextCode || '已是最后一部' }}</span>
+          </span>
+          <el-icon :size="15"><ArrowRightBold /></el-icon>
+        </button>
+      </div>
+
+      <div class="tb-side tb-right">
+        <el-button :icon="RefreshRight" size="small" :loading="syncing" @click="onSyncInfo">同步信息</el-button>
+        <el-button :icon="EditPen" size="small" type="primary" @click="onEdit">编辑</el-button>
+        <el-button :icon="Close" size="small" @click="onClose" title="关闭 (Esc)">关闭</el-button>
+      </div>
+    </div>
+
     <div class="details-body" v-loading="loading">
       <!-- ===== 左侧：大图 + 缩略图带 ===== -->
       <section class="left-pane">
@@ -55,8 +99,9 @@
             <span class="strip-count">{{ thumbList.length }} 张</span>
           </div>
 
-          <el-scrollbar class="strip-scroll" v-if="thumbList.length">
-            <div class="thumbs">
+          <el-scrollbar ref="stripRef" class="strip-scroll" v-if="thumbList.length">
+            <!-- 预览图是横向排列：滚轮默认只会纵向滚动，这里把滚轮（含触控板）转成横向滚动 -->
+            <div class="thumbs" @wheel="onStripWheel">
               <div
                 v-for="(src, i) in thumbList" :key="src + i"
                 class="thumb" :class="{ active: imageMode !== 0 && i === curThumbIdx }"
@@ -76,10 +121,7 @@
 
       <!-- ===== 右侧信息 400px（对齐原版 InfoGrid） ===== -->
       <aside class="right-pane">
-        <el-tabs v-model="activeTab" stretch>
-          <!-- Tab "信息" -->
-          <el-tab-pane label="信息" name="info">
-            <div class="info-scroll">
+        <div class="info-scroll">
               <!-- 顶部固定区：VID 大字 + 复制 + 标签戳 + 日期/时长 + 评分星级 -->
               <div class="info-header">
                 <div class="vid-row">
@@ -150,7 +192,6 @@
                 <InfoRow label="系列" :value="currentVideo?.Series" @click="showSame('Series', currentVideo?.Series)" />
                 <InfoRow label="制作组" :value="currentVideo?.Studio" @click="showSame('Studio', currentVideo?.Studio)" />
                 <InfoRow label="发行" :value="currentVideo?.Publisher" @click="showSame('Publisher', currentVideo?.Publisher)" />
-                <InfoRow label="文件大小" :value="formatSize(currentVideo?.Size)" />
               </div>
 
               <!-- 分类 -->
@@ -217,83 +258,81 @@
                 </template>
               </el-dialog>
 
+              <!-- 文件：原「视频信息」tab 里唯一有实际价值的内容（路径 + 打开文件夹）合并到这里 -->
+              <div class="section">
+                <div class="sec-title">文件</div>
+                <div class="info-grid">
+                  <InfoRow label="文件名" :value="fileName" copy @click-copy="onCopyFileName" />
+                  <InfoRow label="文件大小" :value="formatSize(currentVideo?.Size)" />
+                </div>
+                <div class="path-box">
+                  <el-input :model-value="currentVideo?.Path" readonly>
+                    <template #append>
+                      <el-button :icon="FolderOpened" @click="onOpenVideoFolder" title="打开所在文件夹" />
+                    </template>
+                  </el-input>
+                </div>
+                <div class="path-actions">
+                  <el-button size="small" text :icon="DocumentCopy" @click="onCopyPath">复制路径</el-button>
+                  <el-button size="small" text :icon="FolderOpened" @click="onOpenVideoFolder">打开所在文件夹</el-button>
+                </div>
+                <!-- 分段视频：合并记录只保存了第一段路径，这里列出全部分段供单独播放 -->
+                <div v-if="sectionPaths.length > 1" class="sub-sections">
+                  <span class="sub-label">分段（{{ sectionPaths.length }}）</span>
+                  <el-button
+                    v-for="(p, i) in sectionPaths" :key="p"
+                    size="small" :type="p === currentVideo?.Path ? 'primary' : 'default'"
+                    :title="p" @click="onPlaySection(p)">
+                    {{ i + 1 }}
+                  </el-button>
+                </div>
+              </div>
+
               <!-- 剧情简介 -->
               <div class="section">
                 <div class="sec-title">剧情简介</div>
                 <el-input v-model="plotText" type="textarea" :rows="4" resize="none" placeholder="暂无简介" @blur="onSavePlot" />
               </div>
-            </div>
-          </el-tab-pane>
 
-          <!-- Tab "视频信息" -->
-          <el-tab-pane label="视频信息" name="videoinfo">
-            <div class="info-scroll">
-              <div v-if="loadingVideoInfo" class="loading-center">
-                <el-icon :size="28" class="loading-anim"><Loading /></el-icon><span>读取媒体信息中...</span>
+              <!-- 媒体信息：依赖 ffmpeg，没有就不占版面；默认收起，点「读取」才解析 -->
+              <div class="section">
+                <div class="sec-title">
+                  媒体信息
+                  <el-button
+                    size="small" text type="primary" :loading="loadingVideoInfo"
+                    @click="toggleMediaInfo">
+                    {{ mediaInfoOpen ? '收起' : (hasMediaInfo ? '展开' : '读取') }}
+                  </el-button>
+                </div>
+                <template v-if="mediaInfoOpen">
+                  <div v-if="loadingVideoInfo" class="loading-center">
+                    <el-icon :size="28" class="loading-anim"><Loading /></el-icon><span>读取媒体信息中...</span>
+                  </div>
+                  <template v-else-if="hasMediaInfo">
+                    <div class="sec-sub">视频</div>
+                    <div class="info-grid">
+                      <InfoRow label="格式" :value="videoInfo?.format" />
+                      <InfoRow label="时长" :value="videoInfo?.duration" />
+                      <InfoRow label="帧率" :value="videoInfo?.frameRate" />
+                      <InfoRow label="码率" :value="videoInfo?.bitRate" />
+                      <InfoRow label="分辨率" :value="videoInfo?.resolution" />
+                      <InfoRow label="DAR" :value="videoInfo?.displayAspectRatio" />
+                      <InfoRow label="位深" :value="videoInfo?.bitDepth" />
+                      <InfoRow label="总帧数" :value="videoInfo?.frameCount" />
+                    </div>
+                    <div class="sec-sub">音频</div>
+                    <div class="info-grid">
+                      <InfoRow label="格式" :value="videoInfo?.audioFormat" />
+                      <InfoRow label="码率" :value="videoInfo?.audioBitRate" />
+                      <InfoRow label="采样率" :value="videoInfo?.audioSamplingRate" />
+                      <InfoRow label="声道" :value="videoInfo?.channel" />
+                    </div>
+                  </template>
+                  <div v-else class="empty-inline">未读取到媒体信息（需要 ffmpeg，或文件已被移动 / 删除）</div>
+                </template>
               </div>
-              <template v-else>
-                <div class="section">
-                  <div class="sec-title">视频</div>
-                  <div class="info-grid">
-                    <InfoRow label="格式" :value="videoInfo?.format" />
-                    <InfoRow label="时长" :value="videoInfo?.duration" />
-                    <InfoRow label="帧率" :value="videoInfo?.frameRate" />
-                    <InfoRow label="码率" :value="videoInfo?.bitRate" />
-                    <InfoRow label="分辨率" :value="videoInfo?.resolution" />
-                    <InfoRow label="DAR" :value="videoInfo?.displayAspectRatio" />
-                    <InfoRow label="位深" :value="videoInfo?.bitDepth" />
-                    <InfoRow label="总帧数" :value="videoInfo?.frameCount" />
-                  </div>
-                </div>
-
-                <div class="section">
-                  <div class="sec-title">音频</div>
-                  <div class="info-grid">
-                    <InfoRow label="格式" :value="videoInfo?.audioFormat" />
-                    <InfoRow label="码率" :value="videoInfo?.audioBitRate" />
-                    <InfoRow label="采样率" :value="videoInfo?.audioSamplingRate" />
-                    <InfoRow label="声道" :value="videoInfo?.channel" />
-                  </div>
-                </div>
-
-                <div class="section">
-                  <div class="sec-title">文件</div>
-                  <div class="info-grid">
-                    <InfoRow label="扩展名" :value="videoInfo?.fileExtension" />
-                    <InfoRow label="文件大小" :value="videoInfo?.fileSize" />
-                    <InfoRow label="文件名" :value="videoInfo?.fileName" copy @click-copy="onCopyFileName" />
-                  </div>
-                  <div class="path-box">
-                    <el-input :model-value="currentVideo?.Path" readonly>
-                      <template #append>
-                        <el-button :icon="FolderOpened" @click="onOpenVideoFolder" title="打开文件夹" />
-                      </template>
-                    </el-input>
-                  </div>
-                </div>
-              </template>
             </div>
-          </el-tab-pane>
-        </el-tabs>
       </aside>
-    </div>
-
-    <!-- 底部功能栏 -->
-    <div class="details-bottom-bar">
-      <div class="bottom-bar-left">
-        <el-button :icon="BackToMain" size="small" text @click="onClose">返回</el-button>
-      </div>
-      <div class="bottom-bar-center">
-        <el-button-group size="small">
-          <el-button :icon="CaretLeft" :disabled="!neighbors.prev" @click="onPrev" title="上一部">上一部</el-button>
-          <el-button :icon="CaretRight" :disabled="!neighbors.next" @click="onNext" title="下一部">下一部</el-button>
-        </el-button-group>
-      </div>
-      <div class="bottom-bar-right">
-        <el-button :icon="RefreshRight" size="small" :loading="syncing" @click="onSyncInfo">同步信息</el-button>
-        <el-button :icon="EditPen" size="small" type="primary" @click="onEdit">编辑</el-button>
-        <el-button :icon="Close" size="small" @click="onClose">关闭</el-button>
-      </div>
     </div>
   </div>
 </template>
@@ -303,7 +342,7 @@ import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import {
-  CaretLeft, CaretRight, VideoCamera, VideoPlay, StarFilled, User, Plus,
+  ArrowLeftBold, ArrowRightBold, VideoCamera, VideoPlay, StarFilled, User, Plus,
   RefreshRight, EditPen, Close, FolderOpened, Loading, Back as BackToMain,
   DocumentCopy, Calendar, Timer,
 } from '@element-plus/icons-vue';
@@ -329,8 +368,8 @@ const dataId = computed(() => currentId.value);
 function navigateTo(id: number | string): void {
   const n = parseId(id);
   if (!n) return;
+  // 只改 currentId，加载交给下面的 watch(dataId)，避免双份请求
   if (n !== currentId.value) currentId.value = n;
-  void loadDetail();
 }
 
 const loading = ref(false);
@@ -361,15 +400,44 @@ const computedStage = computed(() => {
   return thumbList.value[curThumbIdx.value] || images.value.big || '';
 });
 
-const activeTab = ref<'info' | 'videoinfo'>('info');
 const rating = ref(0);
 const plotText = ref('');
 const loadingVideoInfo = ref(false);
 const videoInfo = ref<any>({});
+/** 媒体信息默认收起：依赖 ffmpeg，没有时不占版面，点「读取」才解析 */
+const mediaInfoOpen = ref(false);
+const hasMediaInfo = computed(() => {
+  const v = videoInfo.value || {};
+  return Object.keys(v).some(k => v[k] !== undefined && v[k] !== null && v[k] !== '');
+});
 const neighbors = ref<{ prev: any; next: any }>({ prev: null, next: null });
+/** 翻页进度：当前第几部 / 共多少部 */
+const navIndex = ref(0);
+const navTotal = ref(0);
+const jumpText = ref('');
 
 const actorList = computed(() =>
   (currentVideo.value?.ActorList || []).map(name => ({ name, thumb: '' })));
+
+/** 文件名（从 Path 里取，不依赖 ffmpeg） */
+const fileName = computed(() => {
+  const p = String(currentVideo.value?.Path || '');
+  if (!p) return '';
+  const seg = p.replace(/\\/g, '/').split('/');
+  return seg[seg.length - 1] || p;
+});
+
+/** 上一部 / 下一部的番号，直接显示在翻页按钮上，翻之前就知道翻到哪 */
+const prevCode = computed(() => String(neighbors.value.prev?.VID || '').trim());
+const nextCode = computed(() => String(neighbors.value.next?.VID || '').trim());
+const prevTip = computed(() => {
+  const n = neighbors.value.prev;
+  return n ? `上一部：${n.VID || n.DataID}${n.Title ? `　${n.Title}` : ''}　（← 键）` : '已经是第一部';
+});
+const nextTip = computed(() => {
+  const n = neighbors.value.next;
+  return n ? `下一部：${n.VID || n.DataID}${n.Title ? `　${n.Title}` : ''}　（→ 键）` : '已经是最后一部';
+});
 
 function formatDate(v: any): string {
   if (!v) return '';
@@ -391,6 +459,7 @@ async function loadDetail(): Promise<void> {
   loading.value = true;
   curThumbIdx.value = 0;
   brokenThumbs.value = new Set();
+  videoInfo.value = {};   // 换影片后旧的 ffmpeg 结果不能留，避免串片
   try {
     if (hasApi) {
       const r = await api.video.get(String(dataId.value));
@@ -408,6 +477,7 @@ async function loadDetail(): Promise<void> {
     rating.value = rawRating > 5 ? rawRating / 2 : (isNaN(rawRating) ? 0 : rawRating);
     plotText.value = (currentVideo.value as any)?.raw?.Plot || '';
     await Promise.all([loadImages(), loadNeighbors()]);
+    if (mediaInfoOpen.value) void loadVideoInfo();
   } finally {
     loading.value = false;
   }
@@ -435,8 +505,48 @@ async function loadNeighbors(): Promise<void> {
   if (!hasApi || !api?.video?.neighbors) return;
   try {
     const r = await api.video.neighbors(String(dataId.value));
-    if (r?.ok && r.data) neighbors.value = { prev: r.data.prev ?? null, next: r.data.next ?? null };
+    if (r?.ok && r.data) {
+      neighbors.value = { prev: r.data.prev ?? null, next: r.data.next ?? null };
+      navIndex.value = Number(r.data.index || 0);
+      navTotal.value = Number(r.data.total || 0);
+      syncJumpText();
+    }
   } catch { /* 导航按钮置灰即可 */ }
+}
+
+/** 序号输入框：跟随当前影片同步显示 */
+function syncJumpText(): void {
+  jumpText.value = navIndex.value ? String(navIndex.value) : '';
+}
+/** 回车跳转到指定序号（1-based，越界会提示） */
+async function onJump(): Promise<void> {
+  const n = parseInt(String(jumpText.value || '').trim(), 10);
+  if (!n || n === navIndex.value) { syncJumpText(); return; }
+  if (navTotal.value && (n < 1 || n > navTotal.value)) {
+    ElMessage.warning(`序号需在 1 ~ ${navTotal.value} 之间`);
+    syncJumpText();
+    return;
+  }
+  if (!hasApi || !api?.video?.atIndex) { ElMessage.info('当前环境不支持跳转'); syncJumpText(); return; }
+  try {
+    const r = await api.video.atIndex(String(dataId.value), n);
+    if (!r?.ok || !r.data?.DataID) { ElMessage.error('跳转失败：' + (r?.error || '未找到该序号')); syncJumpText(); return; }
+    goto({ DataID: r.data.DataID });
+  } catch (e: any) {
+    ElMessage.error('跳转异常：' + (e?.message || e));
+    syncJumpText();
+  }
+}
+
+/**
+ * 媒体信息：折叠式，展开时才调用 ffmpeg 解析一次。
+ * 解析结果为空（没装 ffmpeg / 文件已移动）时给出明确说明，不再留一片空白 tab。
+ */
+async function toggleMediaInfo(): Promise<void> {
+  if (mediaInfoOpen.value) { mediaInfoOpen.value = false; return; }
+  mediaInfoOpen.value = true;
+  if (Object.keys(videoInfo.value || {}).length) return;
+  await loadVideoInfo();
 }
 
 async function loadVideoInfo(): Promise<void> {
@@ -470,6 +580,39 @@ function onPlay(): void {
     api.videoOps.play(currentVideo.value.Path);
     void api.video?.markWatched?.(String(dataId.value)).catch(() => {});
   } else ElMessage.info(`[demo] 播放 ${currentVideo.value.Path}`);
+}
+
+/**
+ * 分段视频：扫描时同番号的分段会合并成一条记录（Path 只指向第一段），
+ * 全部分段路径保存在 SubSection 字段里（'|' 分隔，与 C# 原版一致）。
+ */
+const sectionPaths = computed<string[]>(() => {
+  const raw = String((currentVideo.value as any)?.SubSection || '').trim();
+  if (!raw) return [];
+  return raw.split(/[|;,\u0007]/).map(s => s.trim()).filter(Boolean);
+});
+function onPlaySection(p: string): void {
+  if (!p) return;
+  if (hasApi) {
+    api.videoOps.play(p);
+    void api.video?.markWatched?.(String(dataId.value)).catch(() => {});
+  } else ElMessage.info(`[demo] 播放 ${p}`);
+}
+
+/* 预览图条：横排展示，把滚轮/触控板的滚动量转成横向滚动 */
+const stripRef = ref<any>(null);
+function onStripWheel(e: WheelEvent): void {
+  const sb: any = stripRef.value;
+  const wrap = sb?.wrapRef;
+  if (!wrap) return;
+  const max = wrap.scrollWidth - wrap.clientWidth;
+  if (max <= 2) return;                    // 内容没超出，交给默认行为
+  // 触控板横向滚动（deltaX）优先，否则用纵向滚轮量
+  const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+  e.preventDefault();
+  const next = Math.min(max, Math.max(0, wrap.scrollLeft + delta));
+  if (typeof sb.setScrollLeft === 'function') sb.setScrollLeft(next);
+  else wrap.scrollLeft = next;
 }
 
 function goto(neighbor: any): void {
@@ -616,6 +759,12 @@ function onOpenVideoFolder(): void {
   if (hasApi && currentVideo.value) api.videoOps.openPath(0, String(currentVideo.value.DataID ?? currentVideo.value.Id));
 }
 function onCopyFileName(): void { ElMessage.success('已复制文件名'); }
+async function onCopyPath(): Promise<void> {
+  const p = currentVideo.value?.Path || '';
+  if (!p) { ElMessage.warning('无路径可复制'); return; }
+  try { await navigator.clipboard.writeText(p); ElMessage.success('已复制路径'); }
+  catch { ElMessage.info(p); }
+}
 async function onCopyVid(): Promise<void> {
   const code = currentVideo.value?.Code || '';
   if (!code) return;
@@ -623,14 +772,56 @@ async function onCopyVid(): Promise<void> {
   catch { ElMessage.info(code); }
 }
 
+/**
+ * 键盘翻页 / 快捷键：
+ *   ← 上一部、→ 下一部、空格 播放、Esc 关闭
+ * 焦点在输入框/文本域（如剧情简介、序号跳转框）或标签弹窗打开时不拦截。
+ */
+function isTypingTarget(t: EventTarget | null): boolean {
+  const el = t as HTMLElement | null;
+  if (!el || !el.tagName) return false;
+  const tag = String(el.tagName).toLowerCase();
+  return tag === 'input' || tag === 'textarea' || tag === 'select' || el.isContentEditable === true;
+}
+function onGlobalKey(e: KeyboardEvent): void {
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (isTypingTarget(e.target)) return;
+  if (labelDialogVisible.value) return;   // 标签管理弹窗打开时不抢按键
+  switch (e.key) {
+    case 'ArrowLeft':
+      if (neighbors.value.prev) { e.preventDefault(); onPrev(); }
+      break;
+    case 'ArrowRight':
+      if (neighbors.value.next) { e.preventDefault(); onNext(); }
+      break;
+    case ' ':
+    case 'Spacebar':
+      e.preventDefault(); onPlay();
+      break;
+    case 'Escape':
+      e.preventDefault(); void onClose();
+      break;
+  }
+}
+
 let offDetailsNav: (() => void) | undefined;
 onMounted(async () => {
   // 订阅主窗口「跨窗口切换影片」指令，复用同一详情窗口实例（不整页重载）
   offDetailsNav = api.window.onDetailsNavigate?.((id: any) => navigateTo(id));
+  window.addEventListener('keydown', onGlobalKey);
   await loadDetail();
-  watch(activeTab, (t) => { if (t === 'videoinfo') void loadVideoInfo(); }, { immediate: true });
 });
-onBeforeUnmount(() => { try { offDetailsNav?.() } catch {} });
+onBeforeUnmount(() => {
+  try { offDetailsNav?.() } catch {}
+  window.removeEventListener('keydown', onGlobalKey);
+});
+// 路由参数变化（上一部/下一部在本窗口内 replace 路由）→ 更新当前影片
+watch(() => route.params.id, (v) => {
+  const n = parseId(v);
+  if (n && n !== currentId.value) currentId.value = n;
+});
+// 当前影片变化 → 重新加载详情（翻页按钮 / ← → 键 / 序号跳转 / 跨窗口指令都汇聚到这里）
+watch(dataId, (n, o) => { if (n && n !== o) void loadDetail(); });
 // 大图区跟随模式/选中项
 watch([computedStage, imageMode], ([v]) => { stageUrl.value = v || ''; }, { immediate: true });
 </script>
@@ -694,10 +885,7 @@ watch([computedStage, imageMode], ([v]) => { stageUrl.value = v || ''; }, { imme
   display:flex; flex-direction:column; min-width:0; min-height:0;
   border-left:1px solid var(--divider-color);
 }
-.right-pane :deep(.el-tabs) { flex:1; display:flex; flex-direction:column; min-height:0; }
-.right-pane :deep(.el-tabs__content) { flex:1; min-height:0; overflow:hidden; }
-.right-pane :deep(.el-tab-pane) { height:100%; }
-.info-scroll { height:100%; overflow:auto; }
+.info-scroll { flex:1; min-height:0; height:100%; overflow:auto; }
 
 /* 顶部固定区：VID 大字 + 标签戳 + 日期/时长 + 评分星级（原版 infoGrid.Row0） */
 .info-header { padding: 14px 18px 10px; border-bottom:1px solid var(--divider-color); }
@@ -738,20 +926,58 @@ watch([computedStage, imageMode], ([v]) => { stageUrl.value = v || ''; }, { imme
 .actor-avatar img { width:100%; height:100%; object-fit:cover; }
 .actor-name { font-size:13px; line-height:1.2; color:var(--window-fg); }
 .info-grid { display:flex; flex-direction:column; gap:6px; }
+.sec-sub { font-size:12px; color:var(--window-sub-fg); margin:6px 0 2px; font-weight:600; }
 .empty-inline { color:var(--window-muted-fg); font-size:13px; }
 .path-box { margin-top:8px; }
+.path-actions { display:flex; align-items:center; gap:2px; margin-top:4px; }
+.sub-sections { display:flex; align-items:center; flex-wrap:wrap; gap:6px; margin-top:8px; }
+.sub-sections .sub-label { font-size:12px; color:var(--window-muted-fg); margin-right:2px; }
 .loading-center { display:flex; align-items:center; gap:10px; padding:40px; color:var(--window-muted-fg); justify-content:center; }
 .loading-anim { animation:spin .9s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .text-ellipsis { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; min-width:0; }
 
-/* ========== 底部功能栏 ========== */
-.details-bottom-bar {
-  flex-shrink:0; display:flex; align-items:center; justify-content:space-between;
-  padding: 8px 16px; background: var(--tabbar-bg, var(--window-bg));
-  border-top: 1px solid var(--divider-color); min-height:44px; z-index:10;
+/* ========== 顶部功能栏（返回 / 翻页 / 操作） ========== */
+.details-top-bar {
+  flex-shrink:0; display:flex; align-items:center; gap:8px;
+  padding: 6px 14px; background: var(--tabbar-bg, var(--window-bg));
+  border-bottom: 1px solid var(--divider-color); min-height:52px; z-index:10;
 }
-.bottom-bar-left, .bottom-bar-center, .bottom-bar-right { display:flex; align-items:center; gap:8px; }
+.tb-side { display:flex; align-items:center; gap:8px; min-width:0; }
+.tb-left { flex-shrink:0; }
+.tb-right { flex-shrink:0; margin-left:auto; }
+
+/* 翻页器：左箭头 + 序号框 + 右箭头，居中 */
+.tb-pager {
+  flex:1; display:flex; align-items:center; justify-content:center; gap:10px; min-width:0;
+}
+.pager-btn {
+  display:flex; align-items:center; gap:7px; padding:5px 12px;
+  border:1px solid var(--divider-color); border-radius:8px;
+  background: var(--sidebar-bg); color: var(--window-fg);
+  cursor:pointer; transition: background .15s, border-color .15s, color .15s;
+}
+.pager-btn:hover:not(.is-disabled) {
+  background: var(--el-color-primary-light-9);
+  border-color: var(--el-color-primary-light-5);
+  color: var(--el-color-primary);
+}
+.pager-btn.is-disabled { opacity:.45; cursor:not-allowed; }
+.pager-btn .pager-text { display:flex; flex-direction:column; align-items:flex-start; line-height:1.25; min-width:0; }
+.pager-btn-next .pager-text { align-items:flex-end; }
+.pager-main { font-size:13px; font-weight:600; white-space:nowrap; }
+.pager-sub {
+  font-size:11px; color:var(--window-muted-fg); white-space:nowrap;
+  max-width:120px; overflow:hidden; text-overflow:ellipsis;
+}
+
+/* 序号框：直接输入序号回车跳转 */
+.pager-pos {
+  display:flex; align-items:center; gap:6px; font-size:13px;
+  color:var(--window-sub-fg); white-space:nowrap;
+}
+.pager-jump { width:64px; flex-shrink:0; }
+.pager-jump :deep(.el-input__inner) { text-align:center; padding:0 4px; }
 
 /* ========== 标签管理对话框 ========== */
 .label-editor { display:flex; flex-direction:column; gap:16px; }

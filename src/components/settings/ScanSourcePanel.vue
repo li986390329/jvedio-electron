@@ -34,12 +34,24 @@
         <el-button size="small" :icon="Plus" @click="startAdd">手动添加</el-button>
         <el-button size="small" :icon="FolderOpened" @click="pickOne">浏览...</el-button>
         <el-button size="small" type="primary" :icon="FolderOpened" @click="pickMulti">选择多个目录</el-button>
+        <el-button size="small" :icon="Check" :disabled="!dbId || !pathSelected.length" @click="setPathAuto(true)">开启自动</el-button>
+        <el-button size="small" :icon="CircleClose" :disabled="!dbId || !pathSelected.length" @click="setPathAuto(false)">关闭自动</el-button>
         <el-button size="small" type="success" :icon="Check" :disabled="!dbId || !dirty" :loading="saving" @click="save">
           {{ dirty ? '保存目录' : '已保存' }}
         </el-button>
       </div>
+      <div class="hint">
+        每个目录可用「自动扫描」开关单独控制是否参与定时自动扫描（无需先扫描过）；
+        勾选多行后可用「开启/关闭自动」批量设置。目录修改后记得点「保存目录」。
+      </div>
 
-      <el-table :data="paths" size="small" border stripe empty-text="暂无扫描目录，请点击上方按钮添加">
+      <el-table
+        ref="pathTableRef"
+        :data="pathRows"
+        :row-key="(r: PathRow) => r.path"
+        size="small" border stripe empty-text="暂无扫描目录，请点击上方按钮添加"
+        @selection-change="onPathSelectionChange">
+        <el-table-column type="selection" width="42" />
         <el-table-column type="index" label="#" width="50" align="center" />
         <el-table-column label="目录路径" min-width="360">
           <template #default="{ row, $index }">
@@ -48,7 +60,29 @@
               v-model="editingValue"
               size="small"
               @keyup.enter="confirmEdit" />
-            <span v-else class="path-text" :title="row">{{ row }}</span>
+            <span v-else class="path-text" :title="row.path">{{ row.path }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="上次扫描" width="172" align="center">
+          <template #default="{ row }">
+            <template v-if="row.lastScan">
+              <el-tooltip
+                v-if="row.lastStatus"
+                placement="top"
+                :content="`${statusText(row.lastStatus)} · 共扫描 ${row.scanCount || 0} 次`">
+                <span>{{ row.lastScan }}</span>
+              </el-tooltip>
+              <span v-else>{{ row.lastScan }}</span>
+            </template>
+            <el-tag v-else size="small" type="info" effect="plain">未扫描</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="自动扫描" width="92" align="center">
+          <template #default="{ row }">
+            <el-switch
+              :model-value="autoFolderSet.has(row.path)"
+              :disabled="!dbId"
+              @change="(v: any) => onPathAutoChange(row.path, !!v)" />
           </template>
         </el-table-column>
         <el-table-column label="操作" width="150" align="center">
@@ -110,20 +144,63 @@
     <div class="block">
       <div class="block-head">
         <span class="block-title">已扫描目录（{{ scannedFolders.length }}）</span>
+        <div class="spacer" />
+        <el-button size="small" type="primary" :icon="RefreshRight" :disabled="!dbId || !selected.length" :loading="rescanning" @click="rescanSelected">
+          重扫选中{{ selected.length ? `（${selected.length}）` : '' }}
+        </el-button>
+        <el-button size="small" :icon="Check" :disabled="!dbId || !selected.length" @click="setAuto(true)">开启自动</el-button>
+        <el-button size="small" :icon="CircleClose" :disabled="!dbId || !selected.length" @click="setAuto(false)">关闭自动</el-button>
+        <el-button size="small" type="danger" plain :icon="Delete" :disabled="!dbId || !selected.length" @click="removeSelected">移除</el-button>
         <el-button size="small" :loading="foldersLoading" @click="loadFolders">刷新</el-button>
       </div>
-      <div class="hint">这里记录本库曾经扫描过的所有文件夹，便于回溯与快速重扫。</div>
-      <el-table :data="scannedFolders" size="small" border stripe empty-text="暂无扫描记录" max-height="260">
-        <el-table-column label="目录路径" min-width="320">
-          <template #default="{ row }"><span class="path-text" :title="row.Folder">{{ row.Folder }}</span></template>
+      <div class="hint">
+        这里记录本库曾经扫描过的所有文件夹。勾选后即可「批量重扫」；打开「自动」开关的目录会参与自动定时扫描。
+        扫描在后台执行，不阻塞界面操作，进度可在底部「任务面板」查看。
+      </div>
+      <el-table
+        ref="folderTableRef"
+        :data="scannedFolders"
+        :row-key="(r: ScannedFolder) => r.Folder"
+        size="small" border stripe
+        empty-text="暂无扫描记录"
+        max-height="320"
+        @selection-change="onSelectionChange">
+        <el-table-column type="selection" width="46" />
+        <el-table-column label="目录路径" min-width="300">
+          <template #default="{ row }">
+            <span class="path-text" :title="row.Folder">{{ row.Folder }}</span>
+            <el-tag v-if="row.Exists === false" size="small" type="danger" effect="plain" style="margin-left:6px">目录不存在</el-tag>
+          </template>
         </el-table-column>
-        <el-table-column label="最近扫描" width="170">
-          <template #default="{ row }">{{ row.LastScanDate || '—' }}</template>
+        <el-table-column label="自动扫描" width="92" align="center">
+          <template #default="{ row }">
+            <el-switch
+              v-model="row.AutoScan"
+              :active-value="1" :inactive-value="0"
+              :disabled="!dbId"
+              @change="(v: number) => onAutoChange(row, v)" />
+          </template>
         </el-table-column>
-        <el-table-column label="扫描次数" width="90" align="center">
+        <el-table-column label="上次结果" width="130" align="center">
+          <template #default="{ row }">
+            <el-tooltip v-if="row.LastScanStatus" placement="top" :content="lastScanTip(row)">
+              <el-tag size="small" :type="statusTagType(row.LastScanStatus)" effect="plain">
+                {{ statusText(row.LastScanStatus) }}
+              </el-tag>
+            </el-tooltip>
+            <span v-else class="muted">—</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="最近扫描" width="150">
+          <template #default="{ row }">
+            <el-tag v-if="!row.LastScanDate" size="small" type="info" effect="plain">从未扫描</el-tag>
+            <span v-else>{{ row.LastScanDate }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="次数" width="70" align="center">
           <template #default="{ row }">{{ row.ScanCount || 0 }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="170" align="center">
+        <el-table-column label="操作" width="120" align="center">
           <template #default="{ row }">
             <el-button size="small" type="primary" link :icon="RefreshRight" @click="rescanFolder(row.Folder)">重扫</el-button>
             <el-button size="small" type="danger" link :icon="Delete" @click="removeFolder(row.Folder)">移除</el-button>
@@ -131,14 +208,71 @@
         </el-table-column>
       </el-table>
     </div>
+
+    <!-- 自动扫描：到点扫描所有勾选了「自动」的目录，全程后台执行 -->
+    <div class="block">
+      <div class="block-head">
+        <span class="block-title">自动扫描</span>
+        <div class="spacer" />
+        <el-tag v-if="autoStatus?.running" size="small" type="primary" effect="dark">正在扫描…</el-tag>
+        <el-tag v-else-if="autoStatus?.enabled" size="small" type="success" effect="plain">
+          下次：{{ nextRunText }}
+        </el-tag>
+        <el-tag v-else size="small" type="info" effect="plain">未启用</el-tag>
+      </div>
+      <div class="hint">
+        仅扫描「扫描目录」和「已扫描目录」里打开了「自动」开关的条目（当前 {{ autoStatus?.folderCount ?? 0 }} 个）。
+        到点后由后台任务执行，不会阻塞界面；期间可在任务面板查看进度或取消。
+      </div>
+      <el-form label-width="140px" class="form">
+        <el-form-item label="启用自动扫描">
+          <el-switch v-model="autoForm.enabled" @change="applyAutoConfig" />
+        </el-form-item>
+        <el-form-item label="触发方式">
+          <el-radio-group v-model="autoForm.mode" :disabled="!autoForm.enabled" @change="applyAutoConfig">
+            <el-radio value="daily">每天固定时间</el-radio>
+            <el-radio value="interval">每隔 N 小时</el-radio>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item v-if="autoForm.mode === 'daily'" label="扫描时间">
+          <!-- value-format 必须显式指定：否则 el-time-picker 要求 Date 对象，
+               传入字符串 '03:00' 会在渲染期抛 "reading 'hour'" 异常，
+               中断同页面 el-table 的列注册布局，表格会塌成一条空黑条 -->
+          <el-time-picker
+            v-model="autoTime" :disabled="!autoForm.enabled"
+            format="HH:mm" value-format="HH:mm" placeholder="选择时间" style="width:140px"
+            @change="applyAutoConfig" />
+        </el-form-item>
+        <el-form-item v-else label="间隔（小时）">
+          <el-input-number
+            v-model="autoForm.intervalHours" :min="1" :max="720" :disabled="!autoForm.enabled"
+            style="width:140px" @change="applyAutoConfig" />
+        </el-form-item>
+        <el-form-item label="扫描后自动同步">
+          <el-switch v-model="autoForm.autoSync" :disabled="!autoForm.enabled" @change="applyAutoConfig" />
+          <span class="muted" style="margin-left:10px">把本次新增且信息缺失的影片自动投进刮削队列</span>
+        </el-form-item>
+        <el-form-item label=" ">
+          <el-button type="primary" :icon="RefreshRight" :loading="autoRunning" :disabled="!autoForm.enabled" @click="runAutoNow">
+            立即扫描
+          </el-button>
+          <span v-if="autoStatus?.lastRunAt" class="muted" style="margin-left:12px">
+            上次：{{ formatTime(autoStatus.lastRunAt) }}
+            <template v-if="autoStatus.lastResult"> · {{ autoStatus.lastResult }}</template>
+            <template v-if="autoStatus.lastError"> · <b class="err-text">{{ autoStatus.lastError }}</b></template>
+          </span>
+        </el-form-item>
+      </el-form>
+    </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import {
   Refresh, Plus, FolderOpened, Check, EditPen, Delete, Upload, RefreshRight, MagicStick, Connection,
+  CircleClose,
 } from '@element-plus/icons-vue';
 import { useApi } from '@/composables/use-api';
 import type { ScanConfigDefaults } from '../../../electron/services/config-service';
@@ -162,6 +296,75 @@ const adding = ref(false);
 const addValue = ref('');
 const editingIndex = ref<number | null>(null);
 const editingValue = ref('');
+
+/* 「扫描目录」的自动扫描勾选：直接对配置目录设置，不依赖是否扫描过 */
+interface PathRow {
+  path: string;
+  /** 上次扫描时间（空 = 从没扫描过） */
+  lastScan: string;
+  scanCount: number;
+  lastStatus: string;
+}
+/** el-table 必须用对象数组：字符串行在带 selection 列时会触发
+    element-plus 内部 WeakMap("Invalid value used as weak map key") 异常导致整表渲染失败 */
+const pathRows = computed<PathRow[]>(() => {
+  const rec = new Map(scannedFolders.value.map(f => [f.Folder, f] as const));
+  return paths.value.map(p => {
+    const r = rec.get(p);
+    return {
+      path: p,
+      lastScan: r?.LastScanDate || '',
+      scanCount: Number(r?.ScanCount || 0),
+      lastStatus: r?.LastScanStatus || '',
+    };
+  });
+});
+const autoFolderSet = ref<Set<string>>(new Set());
+const pathTableRef = ref<any>(null);
+const pathSelected = ref<string[]>([]);
+
+function onPathSelectionChange(rows: PathRow[]): void { pathSelected.value = (rows || []).map(r => r.path); }
+
+/** 读取本库勾选了自动扫描的目录（含未扫描过、仅勾选的配置目录） */
+async function loadAutoFolders(): Promise<void> {
+  if (!hasApi || !dbId.value || !api.scan?.autoFolders) { autoFolderSet.value = new Set(); return; }
+  try {
+    const r: any = await api.scan.autoFolders({ dbId: dbId.value });
+    autoFolderSet.value = new Set((r?.ok && Array.isArray(r.data)) ? r.data.map(String) : []);
+  } catch { autoFolderSet.value = new Set(); }
+}
+
+/** 单个目录开关：后端 upsert（未扫描过的目录会补一条仅勾选的记录） */
+async function onPathAutoChange(folder: string, auto: boolean): Promise<void> {
+  if (!hasApi || !dbId.value) return;
+  try {
+    const r: any = await api.scan.folderAuto({ dbId: dbId.value, folders: [folder], auto });
+    if (!r?.ok) { ElMessage.error('设置失败：' + (r?.error || '未知错误')); return; }
+    const next = new Set(autoFolderSet.value);
+    if (auto) next.add(folder); else next.delete(folder);
+    autoFolderSet.value = next;
+    void loadAutoStatus();
+  } catch (e: any) {
+    ElMessage.error('设置异常：' + (e?.message || e));
+  }
+}
+
+/** 勾选多行后批量开启/关闭自动扫描 */
+async function setPathAuto(auto: boolean): Promise<void> {
+  if (!hasApi || !dbId.value || !pathSelected.value.length) return;
+  const folders = pathSelected.value.slice();
+  try {
+    const r: any = await api.scan.folderAuto({ dbId: dbId.value, folders, auto });
+    if (!r?.ok) { ElMessage.error('设置失败：' + (r?.error || '未知错误')); return; }
+    const next = new Set(autoFolderSet.value);
+    for (const f of folders) { if (auto) next.add(f); else next.delete(f); }
+    autoFolderSet.value = next;
+    ElMessage.success(auto ? `已开启 ${folders.length} 个目录的自动扫描` : `已关闭 ${folders.length} 个目录的自动扫描`);
+    void loadAutoStatus();
+  } catch (e: any) {
+    ElMessage.error('设置异常：' + (e?.message || e));
+  }
+}
 
 function pushLog(text: string): void {
   const n = new Date();
@@ -205,6 +408,7 @@ function applyDb(db?: DbRow): void {
   editingIndex.value = null;
   adding.value = false;
   void loadFolders();
+  void loadAutoFolders();
 }
 
 function onDbChange(id: number): void {
@@ -244,10 +448,209 @@ function removeAt(i: number): void {
 }
 
 /* ---------- 已扫描目录历史 + 本地文件校验 ---------- */
-interface ScannedFolder { Id: number; DBId: number; Folder: string; FirstScanDate: string; LastScanDate: string; ScanCount: number; VideoCount: number; FileCount: number }
+interface ScannedFolder {
+  Id: number; DBId: number; Folder: string; FirstScanDate: string; LastScanDate: string;
+  ScanCount: number; VideoCount: number; FileCount: number;
+  AutoScan?: number; LastScanStatus?: string; LastNewAdded?: number;
+  LastFileCount?: number; LastDurationMs?: number; Exists?: boolean;
+}
 
 const scannedFolders = ref<ScannedFolder[]>([]);
 const foldersLoading = ref(false);
+const rescanning = ref(false);
+const folderTableRef = ref<any>(null);
+const selected = ref<ScannedFolder[]>([]);
+
+function onSelectionChange(rows: ScannedFolder[]): void { selected.value = rows || []; }
+
+function statusText(s?: string): string {
+  if (s === 'ok') return '成功';
+  if (s === 'fail') return '失败';
+  if (s === 'cancel') return '已取消';
+  if (s === 'running') return '进行中';
+  return s || '—';
+}
+function statusTagType(s?: string): 'success' | 'danger' | 'warning' | 'info' {
+  if (s === 'ok') return 'success';
+  if (s === 'fail') return 'danger';
+  if (s === 'cancel') return 'warning';
+  return 'info';
+}
+function lastScanTip(row: ScannedFolder): string {
+  const parts: string[] = [];
+  if (row.LastFileCount != null) parts.push(`发现 ${row.LastFileCount} 个文件`);
+  if (row.LastNewAdded != null) parts.push(`新增 ${row.LastNewAdded}`);
+  if (row.LastDurationMs) parts.push(`耗时 ${(row.LastDurationMs / 1000).toFixed(1)}s`);
+  return parts.join('，') || `状态：${statusText(row.LastScanStatus)}`;
+}
+
+async function setAuto(auto: boolean): Promise<void> {
+  if (!hasApi || !dbId.value || !selected.value.length) return;
+  const folders = selected.value.map(f => f.Folder);
+  try {
+    const r: any = await api.scan.folderAuto({ dbId: dbId.value, folders, auto });
+    if (!r?.ok) { ElMessage.error('设置失败：' + (r?.error || '未知错误')); return; }
+    for (const f of folders) {
+      const row = scannedFolders.value.find(x => x.Folder === f);
+      if (row) row.AutoScan = auto ? 1 : 0;
+    }
+    ElMessage.success(auto ? `已开启 ${folders.length} 个目录的自动扫描` : `已关闭 ${folders.length} 个目录的自动扫描`);
+    void loadAutoStatus();
+  } catch (e: any) {
+    ElMessage.error('设置异常：' + (e?.message || e));
+  }
+}
+
+async function onAutoChange(row: ScannedFolder, v: number): Promise<void> {
+  if (!hasApi || !dbId.value) return;
+  const auto = Number(v) === 1;
+  try {
+    const r: any = await api.scan.folderAuto({ dbId: dbId.value, folders: [row.Folder], auto });
+    if (!r?.ok) { row.AutoScan = auto ? 0 : 1; ElMessage.error('设置失败：' + (r?.error || '未知错误')); return; }
+    void loadAutoStatus();
+  } catch {
+    row.AutoScan = auto ? 0 : 1;
+  }
+}
+
+async function rescanSelected(): Promise<void> {
+  if (!dbId.value) { ElMessage.warning('请先选择数据库'); return; }
+  const folders = selected.value.map(f => f.Folder).filter(Boolean);
+  if (!folders.length) { ElMessage.warning('请先勾选要重扫的目录'); return; }
+  rescanning.value = true;
+  pushLog(`重新扫描 ${folders.length} 个目录：${folders.join(' | ')}`);
+  try {
+    const r: any = await api.scan.start({ dbId: dbId.value, scanType: 'byId', paths: folders, reScan: true });
+    if (r?.ok) {
+      ElMessage.success(`已启动 ${folders.length} 个目录的扫描，可在「任务面板」查看进度`);
+      folderTableRef.value?.clearSelection?.();
+    } else {
+      ElMessage.error('扫描启动失败：' + (r?.error || '未知错误'));
+    }
+  } catch (e: any) {
+    ElMessage.error('扫描异常：' + (e?.message || e));
+  } finally {
+    rescanning.value = false;
+    void loadFolders();
+  }
+}
+
+async function removeSelected(): Promise<void> {
+  if (!dbId.value || !selected.value.length) return;
+  try {
+    await ElMessageBox.confirm(
+      `确认移除 ${selected.value.length} 条已扫描目录记录？\n仅清除记录，不会删除磁盘上的任何文件。`,
+      '移除扫描记录', { type: 'warning', confirmButtonText: '确认移除', cancelButtonText: '取消' }
+    );
+  } catch { return; }
+  const folders = selected.value.map(f => f.Folder);
+  for (const f of folders) {
+    try { await api.scan.folderRemove({ dbId: dbId.value, folder: f }); } catch { /* 单条失败继续 */ }
+  }
+  scannedFolders.value = scannedFolders.value.filter(f => !folders.includes(f.Folder));
+  ElMessage.success(`已移除 ${folders.length} 条记录`);
+  void loadAutoStatus();
+}
+
+/* ---------- 自动扫描 ---------- */
+interface AutoForm { enabled: boolean; mode: 'daily' | 'interval'; intervalHours: number; autoSync: boolean }
+
+const autoStatus = ref<AutoScanStatus | null>(null);
+const autoForm = ref<AutoForm>({ enabled: false, mode: 'daily', intervalHours: 6, autoSync: false });
+const autoTime = ref('03:00');
+const autoRunning = ref(false);
+let offAuto: (() => void) | null = null;
+let offComplete: (() => void) | null = null;
+
+const nextRunText = computed<string>(() => {
+  const s = autoStatus.value;
+  if (!s) return '—';
+  if (!s.enabled) return '未启用';
+  if (s.running) return '正在扫描…';
+  if (!s.nextRunAt) return '—';
+  const d = new Date(s.nextRunAt);
+  if (Number.isNaN(d.getTime())) return '—';
+  const p = (x: number) => String(x).padStart(2, '0');
+  const hm = `${p(d.getHours())}:${p(d.getMinutes())}`;
+  const now = new Date();
+  if (d.toDateString() === now.toDateString()) return `今天 ${hm}`;
+  const tmr = new Date(now.getTime() + 86400000);
+  return d.toDateString() === tmr.toDateString() ? `明天 ${hm}` : `${d.getMonth() + 1}/${d.getDate()} ${hm}`;
+});
+
+function formatTime(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso || '—';
+  const p = (x: number) => String(x).padStart(2, '0');
+  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+async function loadAutoStatus(): Promise<void> {
+  if (!hasApi || !api.scan?.autoStatus) return;
+  try {
+    const r: any = await api.scan.autoStatus();
+    if (r?.ok && r.data) {
+      autoStatus.value = r.data;
+      autoForm.value.enabled = !!r.data.enabled;
+      autoForm.value.mode = r.data.mode === 'interval' ? 'interval' : 'daily';
+      autoForm.value.intervalHours = Number(r.data.intervalHours) || 6;
+      autoForm.value.autoSync = !!r.data.autoSync;
+      if (r.data.time) autoTime.value = String(r.data.time);
+    }
+  } catch { /* ignore */ }
+}
+
+/**
+ * 立即写入后端配置（不走「保存设置」按钮，避免用户忘记保存）。
+ * 同时把值同步回父组件的 scan 配置对象，防止之后点「保存设置」把自动扫描配置覆盖回去。
+ */
+async function applyAutoConfig(): Promise<void> {
+  if (!hasApi || !api.scan?.autoConfig) return;
+  const time = /^\d{1,2}:\d{2}$/.test(autoTime.value) ? autoTime.value : '03:00';
+  const patch = {
+    enabled: autoForm.value.enabled,
+    mode: autoForm.value.mode,
+    time,
+    intervalHours: autoForm.value.intervalHours,
+    autoSync: autoForm.value.autoSync,
+  };
+  try {
+    const r: any = await api.scan.autoConfig(patch);
+    if (r?.ok && r.data) autoStatus.value = r.data;
+  } catch (e: any) {
+    ElMessage.error('保存自动扫描设置失败：' + (e?.message || e));
+    return;
+  }
+  // 同步回父组件持有的 ScanConfig，避免「保存设置」时回写旧值
+  try {
+    props.scan.AutoScanEnabled = patch.enabled;
+    props.scan.AutoScanMode = patch.mode;
+    props.scan.AutoScanTime = patch.time;
+    props.scan.AutoScanIntervalHours = patch.intervalHours;
+    props.scan.AutoScanAutoSync = patch.autoSync;
+  } catch { /* ignore */ }
+}
+
+async function runAutoNow(): Promise<void> {
+  if (!hasApi || !api.scan?.autoRun) return;
+  autoRunning.value = true;
+  pushLog('自动扫描：立即执行');
+  try {
+    const r: any = await api.scan.autoRun();
+    if (r?.ok) {
+      ElMessage.success('后台扫描已启动，可在「任务面板」查看进度');
+      if (r.data) autoStatus.value = r.data;
+    } else {
+      ElMessage.error('启动失败：' + (r?.error || '未知错误'));
+    }
+  } catch (e: any) {
+    ElMessage.error('启动异常：' + (e?.message || e));
+  } finally {
+    autoRunning.value = false;
+    void loadAutoStatus();
+    void loadFolders();
+  }
+}
 const verifyResult = ref<{ checked: number; exist: number; missing: number; recovered: number } | null>(null);
 const verifying = ref(false);
 const cleaning = ref(false);
@@ -335,6 +738,7 @@ async function save(): Promise<void> {
   if (!dbId.value) { ElMessage.warning('请先选择数据库'); return; }
   if (!hasApi) { ElMessage.warning('当前环境不支持保存'); return; }
   saving.value = true;
+  const prev = paths.value.slice();
   try {
     const r: any = await api.db.update(dbId.value, { ScanPath: paths.value.slice() });
     if (!r?.ok) { ElMessage.error('保存失败：' + (r?.error || '未知错误')); return; }
@@ -343,6 +747,18 @@ async function save(): Promise<void> {
     dirty.value = false;
     pushLog(`已保存扫描目录：共 ${paths.value.length} 条`);
     ElMessage.success('扫描目录已保存到数据库');
+    // 【复盘修复】从配置里移除的目录，同步清掉 common_scan_folders 里的残留记录
+    //（否则其 AutoScan=1 标记还在，自动扫描到点仍会去扫已移除的目录）
+    const removed = prev.filter(p => !paths.value.includes(p));
+    for (const f of removed) {
+      try { await api.scan.folderRemove({ dbId: dbId.value, folder: f }); } catch { /* 单条失败继续 */ }
+    }
+    if (removed.length) {
+      ElMessage.info(`已同步移除 ${removed.length} 个目录的扫描记录`);
+      void loadFolders();
+      void loadAutoFolders();
+      void loadAutoStatus();
+    }
   } catch (e: any) {
     ElMessage.error('保存异常：' + (e?.message || e));
   } finally {
@@ -407,7 +823,33 @@ async function cleanupMissing(): Promise<void> {
   }
 }
 
-onMounted(() => void loadDatabases());
+onMounted(() => {
+  void loadDatabases();
+  void loadAutoStatus();
+  // 后台自动扫描的状态（开始/结束/配置变更）由主进程推送，实时更新「下次运行」
+  try {
+    offAuto = api.scan?.onAutoStatus?.((s: any) => {
+      if (!s) return;
+      autoStatus.value = s;
+      autoForm.value.enabled = !!s.enabled;
+      autoForm.value.mode = s.mode === 'interval' ? 'interval' : 'daily';
+      autoForm.value.intervalHours = Number(s.intervalHours) || 6;
+      autoForm.value.autoSync = !!s.autoSync;
+      if (s.time) autoTime.value = String(s.time);
+    }) || null;
+  } catch { offAuto = null; }
+  // 扫描任务完成（成功/失败/取消）后刷新目录列表，让「上次扫描」时间实时更新
+  try {
+    offComplete = api.scan?.onComplete?.(() => { void loadFolders(); void loadAutoStatus(); }) || null;
+  } catch { offComplete = null; }
+});
+
+onBeforeUnmount(() => {
+  try { offAuto?.(); } catch { /* ignore */ }
+  try { offComplete?.(); } catch { /* ignore */ }
+  offAuto = null;
+  offComplete = null;
+});
 </script>
 
 <style scoped>
@@ -441,5 +883,6 @@ onMounted(() => void loadDatabases());
 }
 .log-line { line-height: 1.7; }
 .log-time { color: var(--el-color-primary); margin-right: 8px; }
+.err-text { color: var(--el-color-danger); font-weight: 500; }
 .muted { font-size: 12px; color: var(--window-muted-fg); }
 </style>

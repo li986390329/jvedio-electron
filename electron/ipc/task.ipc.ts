@@ -4,6 +4,7 @@
 import type { BrowserWindow, IpcMain } from 'electron'
 import { downloadManager } from '../services/task/download-manager'
 import { screenshotManager } from '../services/task/screenshot-manager'
+import { compressManager } from '../services/task/compress-manager'
 import { scanManager } from '../services/task/scan-manager'
 import { scrapeManager } from '../services/task/scrape-manager'
 import { logService } from '../services/log-service'
@@ -40,7 +41,8 @@ export function registerTaskIpc(ipcMain: IpcMain, _getMainWindow: () => BrowserW
       const downloads = downloadManager.listDownloads()
       const screenshots = screenshotManager.listTasks()
       const scans = scanManager.listTasks()
-      return { ok: true, data: [...downloads, ...screenshots, ...scans] }
+      const compresses = compressManager.listTasks()
+      return { ok: true, data: [...downloads, ...screenshots, ...scans, ...compresses] }
     } catch (e: any) {
       return { ok: false, error: e?.message || String(e) }
     }
@@ -53,11 +55,12 @@ export function registerTaskIpc(ipcMain: IpcMain, _getMainWindow: () => BrowserW
         ...(downloadManager.listDownloads() as any[]),
         ...(screenshotManager.listTasks() as any[]),
         ...(scanManager.listTasks() as any[]),
+        ...(compressManager.listTasks() as any[]),
         ...(scrapeManager.listScrapeSnapshots() as any[]),
       ]
       const byKind: Record<string, StatBucket> = {
         scan: emptyBucket(), scrape: emptyBucket(),
-        download: emptyBucket(), screenshot: emptyBucket(),
+        download: emptyBucket(), screenshot: emptyBucket(), compress: emptyBucket(),
       }
       const overall = emptyBucket()
       for (const t of all) {
@@ -86,6 +89,8 @@ export function registerTaskIpc(ipcMain: IpcMain, _getMainWindow: () => BrowserW
       if (downloadManager.cancelDownload(taskId)) return { ok: true }
       // 截图任务
       if (screenshotManager.cancelTask(taskId)) return { ok: true }
+      // 压缩任务
+      if (compressManager.cancelTask(taskId)) return { ok: true }
       return { ok: false, error: 'Task not found' }
     } catch (e: any) {
       return { ok: false, error: e?.message || String(e) }
@@ -99,6 +104,7 @@ export function registerTaskIpc(ipcMain: IpcMain, _getMainWindow: () => BrowserW
       scrapeManager.cancelAll()
       downloadManager.cancelAll()
       screenshotManager.cancelAll()
+      compressManager.cancelAll()
       logService.info('TaskIPC', '[task:cancelAll] 已请求取消全部任务')
       return { ok: true }
     } catch (e: any) {
@@ -118,6 +124,9 @@ export function registerTaskIpc(ipcMain: IpcMain, _getMainWindow: () => BrowserW
       const beforeS = (screenshotManager.listTasks() as any[]).length
       screenshotManager.removeCompleted()
       cleared += beforeS - (screenshotManager.listTasks() as any[]).length
+      const beforeC = (compressManager.listTasks() as any[]).length
+      compressManager.removeCompleted()
+      cleared += beforeC - (compressManager.listTasks() as any[]).length
       return { ok: true, cleared }
     } catch (e: any) {
       return { ok: false, error: e?.message || String(e) }
@@ -133,6 +142,7 @@ export function registerTaskIpc(ipcMain: IpcMain, _getMainWindow: () => BrowserW
         scrapeManager.getTaskLogs(taskId) ||
         downloadManager.getTaskLogs(taskId) ||
         screenshotManager.getTaskLogs(taskId) ||
+        compressManager.getTaskLogs(taskId) ||
         []
       return { ok: true, data: logs }
     } catch (e: any) {
@@ -178,6 +188,7 @@ export function registerTaskIpc(ipcMain: IpcMain, _getMainWindow: () => BrowserW
       else if (kind === 'screenshot') ok = screenshotManager.resume(taskId)
       else if (kind === 'scrape') ok = scrapeManager.resume(taskId)
       else if (kind === 'scan') ok = scanManager.resume(taskId)
+      else if (kind === 'compress') ok = compressManager.resume(taskId)
       if (ok) return { ok: true }
       return { ok: false, error: '任务不存在或无法继续' }
     } catch (e: any) {
