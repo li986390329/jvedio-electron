@@ -5,35 +5,6 @@
 -->
 <template>
   <div class="video-grid-container" :class="['view-' + viewMode]">
-  <!-- 批量操作条：进入选择模式即常驻，实时显示选中数与批量入口 -->
-  <div v-if="isEdit" class="edit-banner">
-    <el-icon :size="16"><EditPen /></el-icon>
-    <span class="sel-count">已选 <b>{{ selection.count }}</b> 项</span>
-    <el-divider direction="vertical" />
-    <el-button size="small" text @click="onSelectAll">全选本页</el-button>
-    <el-button size="small" text @click="onInvert">反选本页</el-button>
-    <el-button size="small" text @click="onSelectUnsynced">
-      <el-icon style="margin-right:3px"><MagicStick /></el-icon>选择未同步
-    </el-button>
-    <el-button size="small" text @click="onClearSel">清空选择</el-button>
-
-    <div class="banner-spacer" />
-
-    <el-button size="small" type="success" plain :disabled="!selection.count" @click="$emit('edit-action', 'sync')">
-      <el-icon style="margin-right:4px"><Refresh /></el-icon>批量同步
-    </el-button>
-    <el-button size="small" type="primary" plain :disabled="!selection.count" @click="$emit('edit-action', 'tag')">
-      <el-icon style="margin-right:4px"><PriceTag /></el-icon>批量打标
-    </el-button>
-    <el-button size="small" plain :disabled="!selection.count" @click="$emit('edit-action', 'fav')">
-      <el-icon style="margin-right:4px"><Star /></el-icon>批量收藏
-    </el-button>
-    <el-button size="small" type="warning" plain :disabled="!selection.count" @click="$emit('edit-action', 'move')">移动到</el-button>
-    <el-button size="small" type="danger"  plain :disabled="!selection.count" @click="$emit('edit-action', 'delete')">
-      <el-icon style="margin-right:4px"><Delete /></el-icon>删除
-    </el-button>
-  </div>
-
     <!-- 主体：网格/紧凑/列表 -->
     <div v-if="list.length"
       class="grid-inner"
@@ -62,6 +33,7 @@
         @favorite="(vid:number, isFav:boolean) => $emit('favorite', vid, isFav)"
         @toggle-edit="onToggleEdit"
         @ctx-compress="onCtxCompress"
+        @ctx-trim="onCtxTrim"
         @ctx-ff-screenshot="onCtxFfScreenshot"
         @ctx-ff-gif="onCtxFfGif"
         @ctx-ff-media-info="onCtxFfMediaInfo"
@@ -88,12 +60,15 @@
             :class="{ checked: selection.isSelected(it.Id) }"
             @click="onCardClick(it)"
             @dblclick="$emit('open-detail', it)">
-            <span class="col-check">
+            <!-- col-check 上的 @click.stop 用于阻止原生 click 冒泡到 .list-row（避免同时触发行选中）；
+                 el-checkbox 的 @change 是组件事件、载荷为布尔值，绝不能加 .stop，
+                 否则会对布尔值调用 stopPropagation() 抛错，导致勾选完全失效。 -->
+            <span class="col-check" @click.stop="() => {}">
               <el-checkbox
                 v-if="isEdit"
                 :model-value="selection.isSelected(it.Id)"
                 size="small"
-                @change.stop="onToggleEdit(it.Id, !selection.isSelected(it.Id), { index: idx, shift: ($event as any)?.shiftKey })" />
+                @change="onToggleEdit(it.Id, !selection.isSelected(it.Id), { index: idx })" />
             </span>
             <span class="col-cover">
               <img v-if="it.SmallPicUrl" :src="it.SmallPicUrl" loading="lazy" class="mini-cover" />
@@ -152,13 +127,14 @@
 import { computed, ref, watch } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { useApi } from '@/composables/use-api';
-import { EditPen, VideoCamera, Star, Select, MagicStick, Refresh, PriceTag, Delete } from '@element-plus/icons-vue';
+import { EditPen, VideoCamera, Star, Select, MagicStick, Refresh, PriceTag, Delete, Camera } from '@element-plus/icons-vue';
 import VideoCard from './VideoCard.vue';
 import EmptyState from './EmptyState.vue';
 import type { VideoItemDetail, VideoViewMode } from '@/types';
 import { VideoUtils } from '@/utils/video.utils';
 import { useSelectionStore } from '@/stores/selection.store';
 import { useCompressDialog } from '@/composables/use-compress-dialog';
+import { useTrimDialog } from '@/composables/use-trim-dialog';
 
 const props = withDefaults(defineProps<{
   list: VideoItemDetail[];
@@ -276,6 +252,33 @@ function onCtxCompress(v: VideoItemDetail): void {
   compressDlg.open(list);
 }
 
+/**
+ * 右键「截断片头（去广告）」：
+ * - 若处于批量选择模式且该片已被勾选 → 截断所有勾选的影片
+ * - 否则只截断这一部
+ */
+const trimDlg = useTrimDialog();
+function onCtxTrim(v: VideoItemDetail): void {
+  const picked = selection.active && selection.isSelected(v.Id)
+    ? props.list.filter(it => selection.isSelected(it.Id))
+    : [v];
+  const list = picked.map(it => ({
+    DataID: Number(it.DataID ?? it.Id),
+    VID: it.Code || '',
+    Title: it.Title || '',
+    Path: String((it as any).Path || ''),
+    Size: Number((it as any).Size || 0),
+  })).filter(x => !!x.Path);
+  if (!list.length) {
+    ElMessage.warning('所选影片没有本地文件路径，无法截断（请先扫描入库或重新关联文件）');
+    return;
+  }
+  if (list.length < picked.length) {
+    ElMessage.warning(`已跳过 ${picked.length - list.length} 部没有本地文件路径的影片`);
+  }
+  trimDlg.open(list);
+}
+
 /* ---------- FFmpeg 工具：截图 / GIF / 媒体信息 ---------- */
 
 /** 右键时取「勾选的多部」还是「仅这一部」，与压缩保持一致 */
@@ -298,11 +301,11 @@ function withPaths(picked: VideoItemDetail[], action: string): VideoItemDetail[]
   return ok;
 }
 
-/** 生成截图：走后台任务（screenshotManager），不阻塞界面 */
-async function onCtxFfScreenshot(v: VideoItemDetail): Promise<void> {
-  if (!hasApi) { ElMessage.info('当前环境不支持'); return; }
-  const list = withPaths(targetsOf(v), '生成截图');
-  if (!list.length) return;
+/** 批量提交截图任务（edit-banner 批量截图 / 右键多选截图复用） */
+async function submitScreenshotTasks(items: VideoItemDetail[], actionName = '生成截图'): Promise<number> {
+  if (!hasApi) { ElMessage.info('当前环境不支持'); return 0; }
+  const list = withPaths(items, actionName);
+  if (!list.length) return 0;
   let okCount = 0;
   for (const it of list) {
     try {
@@ -316,7 +319,21 @@ async function onCtxFfScreenshot(v: VideoItemDetail): Promise<void> {
       ElMessage.error(`${it.Code || it.Title || '影片'}：${e?.message || e}`);
     }
   }
+  return okCount;
+}
+
+/** 生成截图：走后台任务（screenshotManager），不阻塞界面 */
+async function onCtxFfScreenshot(v: VideoItemDetail): Promise<void> {
+  const okCount = await submitScreenshotTasks(targetsOf(v), '生成截图');
   if (okCount) ElMessage.success(`已提交 ${okCount} 个截图任务，可在任务面板查看进度`);
+}
+
+/** 编辑态工具栏：批量截图 */
+async function onBatchScreenshot(): Promise<void> {
+  const ids = selection.ids();
+  const items = props.list.filter(it => ids.includes(it.Id));
+  const okCount = await submitScreenshotTasks(items, '批量截图');
+  if (okCount) ElMessage.success(`已提交 ${okCount} 个批量截图任务，可在任务面板查看进度`);
 }
 
 /** 生成 GIF 预览：同样走后台任务 */
@@ -391,8 +408,10 @@ defineExpose({
   getSelectedIds: () => selection.ids(),
   getUnsyncedIds: () => unsyncedIds.value,
   selectAll: () => onSelectAll(),
+  invert: () => onInvert(),
   selectUnsynced: () => onSelectUnsynced(),
   clearSelection,
+  batchScreenshot: () => onBatchScreenshot(),
 });
 
 function onCardClick(it: VideoItemDetail): void {
@@ -418,21 +437,6 @@ function formatDate(d?: number | string): string {
   padding: 10px;
   min-width: 0; min-height: 0;
 }
-.edit-banner {
-  flex-shrink: 0;
-  display: flex; align-items: center; flex-wrap: wrap; gap: 6px;
-  padding: 8px 14px;
-  background: var(--chip-primary-bg);
-  border: 1px solid var(--chip-primary-border);
-  color: var(--chip-primary-fg);
-  border-radius: 8px;
-  margin-bottom: 10px;
-  font-size: 13px;
-  font-weight: 600;
-}
-.edit-banner .sel-count b { font-size: 15px; margin: 0 2px; }
-.edit-banner .banner-spacer { flex: 1 1 auto; min-width: 8px; }
-
 .grid-inner {
   flex: 1; min-height: 0; min-width: 0;
   overflow: auto;

@@ -1,6 +1,6 @@
 import { createApp } from 'vue';
 import { createPinia } from 'pinia';
-import ElementPlus from 'element-plus';
+import ElementPlus, { ElMessage } from 'element-plus';
 import 'element-plus/dist/index.css';
 // 【关键】Element Plus 暗色主题 CSS 变量：不引入的话，即使给 <html> 加了 dark 类，
 // 所有 Element Plus 组件（弹窗/复选框/输入框…）仍按亮色变量渲染，
@@ -31,6 +31,32 @@ app.use(pinia);
 app.use(router);
 app.use(i18n);
 app.use(ElementPlus, { locale: zhCn });
+
+/**
+ * 全局前端异常兜底：
+ *  1) 未捕获的渲染/更新异常以前会中断 Vue 的批量更新队列，
+ *     导致「点了任务面板但标签栏不更新、整个内容区白屏」这类静默故障；
+ *  2) 安装 errorHandler 后异常会被捕获并继续完成本轮更新，同时以
+ *     弹窗 + 控制台两种方式暴露真实报错，便于第一时间定位。
+ */
+/** 相同报错去重：同一条消息 10s 内只提示一次，避免每帧弹窗刷屏 */
+const recentErrors = new Map<string, number>();
+function reportError(tag: string, err: unknown): void {
+  console.error(`[${tag}]`, err);
+  try {
+    const msg = err instanceof Error ? err.message : String(err);
+    const now = Date.now();
+    const last = recentErrors.get(msg) || 0;
+    if (now - last < 10_000) return;
+    recentErrors.set(msg, now);
+    ElMessage.error({ message: `前端异常：${msg}（${tag}）`, duration: 8000, showClose: true });
+  } catch { /* 弹窗失败时不二次抛出 */ }
+}
+
+app.config.errorHandler = (err, _instance, info) => reportError(`Vue:${info}`, err);
+// Vue 之外的异步异常（事件回调、未处理的 Promise 等）同样纳入上报
+window.addEventListener('error', (e) => reportError('window.error', e.error || e.message));
+window.addEventListener('unhandledrejection', (e) => reportError('unhandledrejection', e.reason));
 
 // Pinia 初始化后，把 AppStore 注入 router（用于 requiresDb 守卫）
 const appStore = useAppStore();

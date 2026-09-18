@@ -18,10 +18,9 @@
       <StatusChip icon="Camera"       :count="screenshotCount" label="截图" @click="$emit('open-task', 'screenshot')" />
       <StatusChip icon="View"         :count="scanCount"       label="扫描" :color="'primary'" @click="$emit('open-task', 'scan')" />
       <StatusChip icon="Download"     :count="downloadCount"   label="下载" :color="'success'" @click="$emit('open-task', 'download')" />
-      <StatusChip icon="Upload"       :count="importCount"     label="导入" :color="'warning'" @click="$emit('open-task', 'import')" />
       <StatusChip icon="MagicStick"   :count="scrapeCount"     label="补全" :color="'info'"    @click="$emit('open-task', 'scrape')" />
-      <StatusChip icon="Promotion"    :count="exportCount"     label="导出" :color="'danger'"  @click="$emit('open-task', 'export')" />
       <StatusChip icon="Histogram"    :count="compressCount"   label="压缩" :color="'warning'" @click="$emit('open-task', 'compress')" />
+      <StatusChip icon="Scissor"      :count="trimCount"       label="截断" :color="'danger'"  @click="$emit('open-task', 'trim')" />
       <el-button size="small" text @click="$emit('open-task', 'all')">
         <el-icon style="margin-right:4px"><List /></el-icon>任务面板
       </el-button>
@@ -73,10 +72,9 @@ const props = withDefaults(defineProps<{
   screenshotCount?: number;
   scanCount?: number;
   downloadCount?: number;
-  importCount?: number;
   scrapeCount?: number;
-  exportCount?: number;
   compressCount?: number;
+  trimCount?: number;
   cpuPct?: number | null;
   memMb?: number | null;
   jvedioStatus?: string;
@@ -87,10 +85,9 @@ const props = withDefaults(defineProps<{
   screenshotCount: 0,
   scanCount: 0,
   downloadCount: 0,
-  importCount: 0,
   scrapeCount: 0,
-  exportCount: 0,
   compressCount: 0,
+  trimCount: 0,
   cpuPct: null,
   memMb: null,
   jvedioStatus: '未运行',

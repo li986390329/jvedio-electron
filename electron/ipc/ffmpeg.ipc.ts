@@ -1,4 +1,4 @@
-// ffmpeg.ipc.ts：视频处理 IPC（截图/GIF/信息/压缩）
+// ffmpeg.ipc.ts：视频处理 IPC（截图/GIF/信息/压缩/截断）
 import type { IpcMain } from 'electron'
 import * as fsSync from 'fs'
 import * as path from 'path'
@@ -7,14 +7,20 @@ import {
   type ScreenshotOptions as SsOpts, type GifOptions as GfOpts,
 } from '../services/ffmpeg-service'
 import { compressManager, type CompressTaskOptions } from '../services/task/compress-manager'
+import { trimManager, type TrimTaskOptions } from '../services/task/trim-manager'
 import { screenshotManager } from '../services/task/screenshot-manager'
-import { ConfigService } from '../services/config-service'
+import { ConfigService, CONFIG_DEFAULTS, type TrimConfigDefaults } from '../services/config-service'
 import { DBConnection } from '../db/connection'
 import { getImageTypeDir } from '../utils/path-resolver'
 import { ImageType } from '../types/enums'
 
 type ScreenshotOptions = Partial<SsOpts> & { videoPath?: string; outputDir?: string }
 type GifOptions = Partial<GfOpts> & { videoPath?: string; outputPath?: string }
+
+/** 截断 encode 模式允许的编码速度档（越靠左越快、体积越大） */
+const TRIM_PRESET_WHITELIST = [
+  'ultrafast', 'superfast', 'veryfast', 'faster', 'fast', 'medium', 'slow', 'slower', 'veryslow',
+]
 
 export function registerFfmpegIpc(ipcMain: IpcMain): void {
   ipcMain.handle('ffmpeg:screenshot', async (_e, params: ScreenshotOptions) => {
@@ -119,6 +125,73 @@ export function registerFfmpegIpc(ipcMain: IpcMain): void {
     }
   })
 
+  /** 单部截断（去掉片头，加入后台任务队列，立即返回任务 id） */
+  ipcMain.handle('ffmpeg:trim', async (_e, opts: TrimTaskOptions) => {
+    try {
+      if (!opts?.input) return { ok: false, error: 'input required' }
+      if (!(Number(opts.startSec) > 0)) return { ok: false, error: 'startSec must be > 0' }
+      const id = trimManager.addTrimTask(opts)
+      return { ok: true, data: { taskId: id } }
+    } catch (e: any) {
+      return { ok: false, error: e?.message || String(e) }
+    }
+  })
+
+  /** 批量截断（右键菜单勾选多部 / 批量选择模式下发起） */
+  ipcMain.handle('ffmpeg:trimBatch', async (_e, list: TrimTaskOptions[], concurrency?: number) => {
+    try {
+      const items = Array.isArray(list) ? list.filter(x => x && x.input && Number(x.startSec) > 0) : []
+      if (!items.length) return { ok: false, error: 'empty list' }
+      if (concurrency && concurrency > 0) trimManager.setConcurrency(concurrency)
+      const ids = trimManager.addBatch(items)
+      return { ok: true, data: { taskIds: ids, count: ids.length } }
+    } catch (e: any) {
+      return { ok: false, error: e?.message || String(e) }
+    }
+  })
+
+  /** 读截断配置（预设秒数 / 默认秒数 / 后缀 / 模式…） */
+  ipcMain.handle('ffmpeg:trimConfig', async () => {
+    try {
+      return { ok: true, data: ConfigService.get('TrimConfig', CONFIG_DEFAULTS.TrimConfig) }
+    } catch (e: any) {
+      return { ok: false, error: e?.message || String(e) }
+    }
+  })
+
+  /** 写截断配置：做类型与范围收敛，避免脏配置把任务打挂 */
+  ipcMain.handle('ffmpeg:setTrimConfig', async (_e, cfg: Partial<TrimConfigDefaults>) => {
+    try {
+      const cur = ConfigService.get('TrimConfig', CONFIG_DEFAULTS.TrimConfig)
+      const next = {
+        ...cur,
+        Presets: Array.isArray(cfg?.Presets)
+          ? Array.from(new Set(cfg.Presets
+              .map((n: any) => Number(n))
+              .filter((n: number) => Number.isFinite(n) && n > 0)))
+              .sort((a: number, b: number) => a - b)
+              .slice(0, 20)
+          : cur.Presets,
+        DefaultSeconds: Number(cfg?.DefaultSeconds) > 0 ? Number(cfg?.DefaultSeconds) : cur.DefaultSeconds,
+        Mode: cfg?.Mode === 'encode' ? 'encode' : 'copy',
+        Suffix: typeof cfg?.Suffix === 'string' ? cfg.Suffix : cur.Suffix,
+        Crf: Number.isFinite(Number(cfg?.Crf))
+          ? Math.max(0, Math.min(51, Math.floor(Number(cfg.Crf)))) : cur.Crf,
+        Concurrency: Number.isFinite(Number(cfg?.Concurrency))
+          ? Math.max(1, Math.min(4, Math.floor(Number(cfg.Concurrency)))) : cur.Concurrency,
+        Preset: TRIM_PRESET_WHITELIST.includes(String(cfg?.Preset))
+          ? String(cfg?.Preset) : (cur.Preset || 'veryfast'),
+        Faststart: typeof cfg?.Faststart === 'boolean' ? cfg.Faststart : !!cur.Faststart,
+        OutputDir: typeof cfg?.OutputDir === 'string'
+          ? (cfg.OutputDir.trim() || null) : (cur.OutputDir ?? null),
+      }
+      ConfigService.set('TrimConfig', next)
+      return { ok: true, data: next }
+    } catch (e: any) {
+      return { ok: false, error: e?.message || String(e) }
+    }
+  })
+
   /**
    * 批量压缩的候选影片：直接查库，避免前端为了拿路径去翻整张列表
    * 过滤条件：指定库 / 最小体积 / 跳过已是 H.265 的
@@ -176,9 +249,9 @@ export function registerFfmpegIpc(ipcMain: IpcMain): void {
     } catch { return 1 }
   }
 
-  /** 生成截图（后台任务）：输出目录/命名与详情页读取截图保持一致 */
+  /** 生成截图（后台任务）：输出目录/命名与详情页读取截图保持一致；默认随机截 10 张 */
   ipcMain.handle('ffmpeg:screenshotTask', async (_e, opts: {
-    dataId?: number; videoPath?: string; count?: number; force?: boolean;
+    dataId?: number; videoPath?: string; count?: number; force?: boolean; random?: boolean;
   }) => {
     try {
       const { Path: p, VID, Hash } = resolveVideoForMedia(opts?.dataId, opts?.videoPath)
@@ -187,9 +260,11 @@ export function registerFfmpegIpc(ipcMain: IpcMain): void {
       const nameKey = VID || Hash || path.basename(p, path.extname(p))
       const dataDir = path.dirname(p)
       const outDir = getImageTypeDir(currentPathType(), ImageType.ScreenShot, dataDir)
-      const count = Number(opts?.count || ConfigService.get('FFmpegConfig.ScreenShotNum', 5)) || 5
+      // 默认随机截 10 张；仅当调用方显式传入 count 时才用传入值（避免被旧持久化配置 ScreenShotNum=5 覆盖）
+      const count = Number(opts?.count) || 10
       const id = screenshotManager.addScreenshotTask(p, outDir, {
         count,
+        random: opts?.random !== false, // 默认随机
         prefix: `${nameKey}_ScreenShot`,
         ignoreStart: Number(ConfigService.get('FFmpegConfig.ScreenShotIgnoreStart', 1)) || 1,
         ignoreEnd: Number(ConfigService.get('FFmpegConfig.ScreenShotIgnoreEnd', 1)) || 1,

@@ -96,11 +96,8 @@
             @actor-change="onActorChange"
             @refresh="refresh"
             @scan-new="onScanNew"
-            @batch-sync="onBatchSync"
-            @batch-fav="onBatchFav"
-            @batch-tag="onBatchTag"
-            @batch-delete="onBatchDelete"
-            @open-task="onOpenTask"
+            @edit-action="onEditAction"
+            @selection-cmd="onSelectionCmd"
             @search="onSearch"
             @advanced="onAdvancedSearch" />
 
@@ -170,9 +167,9 @@
             :screenshot-count="taskStore.countByKind.screenshot || 0"
             :scan-count="taskStore.countByKind.scan || 0"
             :download-count="taskStore.countByKind.download || 0"
-            :import-count="taskStore.countByKind.import || 0"
             :scrape-count="taskStore.countByKind.scrape || 0"
-            :export-count="taskStore.countByKind.export || 0"
+            :compress-count="taskStore.countByKind.compress || 0"
+            :trim-count="taskStore.countByKind.trim || 0"
             jvedio-status="运行中"
             @open-task="onOpenTask" />
 
@@ -780,14 +777,26 @@ async function onBatchDelete(): Promise<void> {
   await videoStore.loadList();
 }
 
-/** 选中汇总条（edit-banner）的按钮分发 */
+/** 选中汇总条（工具栏选择操作条）的按钮分发 */
 function onEditAction(action: string): void {
   switch (action) {
     case 'sync':   void onBatchSync('selected'); break;
     case 'tag':    void onBatchTag(); break;
     case 'delete': void onBatchDelete(); break;
+    case 'fav':    void onBatchFav(); break;
+    case 'screenshot': videoGridRef.value?.batchScreenshot?.(); break;
     case 'move':   ElMessage.info('移动到：开发中'); break;
   }
+}
+
+/** 选择操作条的选择范围指令（全选/反选/选未同步/清空） */
+function onSelectionCmd(cmd: string): void {
+  const g = videoGridRef.value;
+  if (!g) return;
+  if (cmd === 'select-all') g.selectAll();
+  else if (cmd === 'invert') g.invert();
+  else if (cmd === 'select-unsynced') g.selectUnsynced();
+  else if (cmd === 'clear') g.clearSelection();
 }
 function onChooseActor(actorId: number): void {
   // 【修复】此前往只设 actorId，但 keyword/fav/watched 等筛选仍可能残留，
@@ -849,25 +858,23 @@ function onSelectClassify(classify: string, value: string): void {
 function onOpenTask(kind: string): void {
   const mapTitle: Record<string, string> = {
     screenshot: '截图任务', scan: '扫描任务', download: '下载任务',
-    import: '导入任务',     scrape: '补全任务', export: '导出任务',
+    scrape: '补全任务', compress: '压缩任务', trim: '截断任务',
   };
   const counts: Record<string, number> = {
     screenshot: taskStore.countByKind.screenshot || 0,
     scan:       taskStore.countByKind.scan || 0,
     download:   taskStore.countByKind.download || 0,
-    import:     taskStore.countByKind.import || 0,
     scrape:     taskStore.countByKind.scrape || 0,
-    export:     taskStore.countByKind.export || 0,
+    compress:   taskStore.countByKind.compress || 0,
   };
 
   switch (kind) {
     case 'scan':
     case 'download':
-    case 'import':
     case 'scrape':
     case 'screenshot':
-    case 'export':
-    case 'compress': {
+    case 'compress':
+    case 'trim': {
       // 若主视图没有该类任务，则提示并打开任务面板
       const title = mapTitle[kind] || '任务面板';
       const cnt = counts[kind] || 0;
@@ -884,7 +891,7 @@ function onOpenTask(kind: string): void {
     default:
       appStore.addTab('GeoTask', '任务面板', {});
       break;
-  }
+    }
 }
 
 /* ---------- 快捷键 ---------- */
@@ -990,9 +997,15 @@ onBeforeUnmount(() => {
   background: var(--window-bg);
 }
 .work-area {
+  /* 显式声明 flex，不再只依赖全局原子类 .flex-1：
+     内容区必须拿到确定高度，否则子视图的 height:100% / flex:1 高度链会塌缩为 0，
+     表现为「切换到该 Tab 后整页空白」。 */
+  flex: 1 1 0%;
+  /* 高度兜底：即使 flex 高度链异常，内容区也至少保留 180px 可见高度，
+     避免出现「整片空白」却无法察觉内部到底渲染了什么。 */
+  min-height: 180px;
   display: flex;
   min-width: 0;
-  min-height: 0;
   overflow: hidden;
   background: var(--window-bg);
 }

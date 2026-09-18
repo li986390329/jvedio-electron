@@ -62,9 +62,13 @@
         <el-icon :size="24"><VideoPlay /></el-icon>
       </button>
 
-      <!-- 编辑态 勾选框 -->
-      <label v-if="isEdit" class="corner-check">
-        <el-checkbox v-model="_checked" size="large" @change.stop="onCheckedChange" />
+      <!-- 编辑态 勾选框
+           注意：el-checkbox 的 change 是「组件事件」，载荷是布尔值而非 Event，
+           若写 @change.stop，Vue 的 .stop 修饰会对布尔值调用 stopPropagation() 而抛错
+           （e.stopPropagation is not a function），导致 emit('toggle-edit') 永不触发、
+           已选数恒为 0。这里改为去掉 .stop，原生 click 的冒泡由外层 label 的 @click.stop 拦截。 -->
+      <label v-if="isEdit" class="corner-check" @click.stop="() => {}">
+        <el-checkbox v-model="_checked" size="large" @change="onCheckedChange" />
       </label>      <!-- 标签戳：未看/已看/中字/不同步 -->
       <div class="card-stamps">
         <span v-if="video.HideSync" class="stamp nosync">不同步</span>
@@ -140,6 +144,7 @@
       @ext-open-location="ctxExtOpenLocation"
       @ext-compress="ctxExtCompress"
       @ff-compress="ctxFfCompress"
+      @ff-trim="ctxFfTrim"
       @ff-screenshot="ctxFfScreenshot"
       @ff-gif="ctxFfGif"
       @ff-media-info="ctxFfMediaInfo"
@@ -186,6 +191,7 @@ const emit = defineEmits<{
   'toggle-edit': [id: number, checked: boolean, mods?: { index?: number; shift?: boolean; ctrl?: boolean }];
   /** 右键「无损压缩」：交给父级（VideoGrid）汇总选中的影片后弹窗 */
   'ctx-compress': [v: VideoItemDetail];
+  'ctx-trim': [v: VideoItemDetail];
   /** 右键 FFmpeg 工具：截图 / GIF / 媒体信息，同样交父级统一处理（支持多选批量） */
   'ctx-ff-screenshot': [v: VideoItemDetail];
   'ctx-ff-gif': [v: VideoItemDetail];
@@ -302,6 +308,9 @@ function onCardDblClick(): void {
   emit('open-detail', props.video);
 }
 function onCoverClick(e: MouseEvent): void {
+  // 编辑态下点击勾选框本身只由 el-checkbox 的 change 处理，
+  // 这里若再 toggle 一次会与之抵消，导致「点了却没勾上」。
+  if (props.isEdit && (e.target as HTMLElement)?.closest?.('.corner-check')) return;
   // 编辑态下点击图片 = 勾选/取消，而不是打开详情窗口
   if (props.isEdit) { toggleChecked({ shift: e.shiftKey }); return; }
   // Ctrl/Cmd + 单击图片同样只勾选
@@ -592,6 +601,8 @@ function ctxExtCompress(): void {
 
 /** FFmpeg 工具：截图 / GIF / 媒体信息，统一上报给 VideoGrid（那里才知道勾了哪些） */
 function ctxFfCompress(): void { emit('ctx-compress', props.video); }
+/** 右键「截断片头」→ 交给父级（VideoGrid）打开截断对话框 */
+function ctxFfTrim(): void { emit('ctx-trim', props.video); }
 function ctxFfScreenshot(): void { emit('ctx-ff-screenshot', props.video); }
 function ctxFfGif(): void { emit('ctx-ff-gif', props.video); }
 function ctxFfMediaInfo(): void { emit('ctx-ff-media-info', props.video); }

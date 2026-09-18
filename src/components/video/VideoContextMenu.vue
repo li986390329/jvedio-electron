@@ -30,13 +30,13 @@
           <!-- 高级同步（子菜单） -->
           <div
             class="ctx-item has-sub"
-            @mouseenter="showAdvSyncSub = true"
-            @mouseleave="showAdvSyncSub = false">
+            @mouseenter="onSubEnter('advSync', $event)"
+            @mouseleave="onSubLeave('advSync')">
             <el-icon :size="16"><RefreshRight /></el-icon>
             <span class="ctx-label">高级同步</span>
             <span class="ctx-arrow">▸</span>
             <Transition name="ctx-fade">
-              <div v-if="showAdvSyncSub" class="ctx-submenu">
+              <div v-if="showAdvSyncSub" class="ctx-submenu" :style="subStyle('advSync')">
                 <div class="ctx-item" @click.stop="act('advSync', { downloadPreview: false })">
                   <el-icon :size="14"><Document /></el-icon>
                   <span class="ctx-label">仅同步信息</span>
@@ -65,13 +65,13 @@
           <!-- 扩展功能（子菜单） -->
           <div
             class="ctx-item has-sub"
-            @mouseenter="showExtSub = true"
-            @mouseleave="showExtSub = false">
+            @mouseenter="onSubEnter('ext', $event)"
+            @mouseleave="onSubLeave('ext')">
             <el-icon :size="16"><SetUp /></el-icon>
             <span class="ctx-label">扩展功能</span>
             <span class="ctx-arrow">▸</span>
             <Transition name="ctx-fade">
-              <div v-if="showExtSub" class="ctx-submenu">
+              <div v-if="showExtSub" class="ctx-submenu" :style="subStyle('ext')">
                 <div class="ctx-item" @click.stop="act('extNfo')">
                   <el-icon :size="14"><DocumentCopy /></el-icon>
                   <span class="ctx-label">生成 NFO</span>
@@ -91,16 +91,20 @@
           <!-- FFmpeg 工具（子菜单）：压缩 / 截图 / GIF / 媒体信息 -->
           <div
             class="ctx-item has-sub"
-            @mouseenter="showFfSub = true"
-            @mouseleave="showFfSub = false">
+            @mouseenter="onSubEnter('ff', $event)"
+            @mouseleave="onSubLeave('ff')">
             <el-icon :size="16"><VideoCamera /></el-icon>
             <span class="ctx-label">FFmpeg 工具</span>
             <span class="ctx-arrow">▸</span>
             <Transition name="ctx-fade">
-              <div v-if="showFfSub" class="ctx-submenu">
+              <div v-if="showFfSub" class="ctx-submenu" :style="subStyle('ff')">
                 <div class="ctx-item" @click.stop="act('ffCompress')">
                   <el-icon :size="14"><Coin /></el-icon>
                   <span class="ctx-label">无损压缩…</span>
+                </div>
+                <div class="ctx-item" @click.stop="act('ffTrim')">
+                  <el-icon :size="14"><Scissor /></el-icon>
+                  <span class="ctx-label">截断片头（去广告）…</span>
                 </div>
                 <div class="ctx-item" @click.stop="act('ffScreenshot')">
                   <el-icon :size="14"><Camera /></el-icon>
@@ -138,14 +142,14 @@
           <!-- 打开位置（子菜单） -->
           <div
             class="ctx-item has-sub"
-            @mouseenter="showOpenLocSub = true"
-            @mouseleave="showOpenLocSub = false">
+            @mouseenter="onSubEnter('openLoc', $event)"
+            @mouseleave="onSubLeave('openLoc')">
             <el-icon :size="16"><FolderOpened /></el-icon>
             <span class="ctx-label">打开位置</span>
             <span class="ctx-arrow">▸</span>
             <!-- 子菜单 -->
             <Transition name="ctx-fade">
-              <div v-if="showOpenLocSub" class="ctx-submenu">
+              <div v-if="showOpenLocSub" class="ctx-submenu" :style="subStyle('openLoc')">
                 <div class="ctx-item" @click.stop="act('openLocation', 'video')">
                   <el-icon :size="14"><Folder /></el-icon>
                   <span class="ctx-label">视频目录</span>
@@ -215,7 +219,7 @@ import {
   Delete, WarningFilled, DeleteFilled,
   Document, DocumentCopy,
   CircleClose,
-  VideoCamera, Camera, Film, InfoFilled, Coin,
+  VideoCamera, Camera, Film, InfoFilled, Coin, Scissor,
 } from '@element-plus/icons-vue';
 
 const visible = ref(false);
@@ -225,6 +229,58 @@ const showOpenLocSub = ref(false);
 const showAdvSyncSub = ref(false);
 const showExtSub = ref(false);
 const showFfSub = ref(false);
+
+/* ---------- 二级子菜单：智能定位，避免窗口边缘溢出 ---------- */
+type SubKey = 'advSync' | 'ext' | 'ff' | 'openLoc';
+const subShowMap = {
+  advSync: showAdvSyncSub,
+  ext: showExtSub,
+  ff: showFfSub,
+  openLoc: showOpenLocSub,
+};
+/** 每个子菜单的最终坐标（position: fixed，相对视口） */
+const subPos = ref<Partial<Record<SubKey, { x: number; y: number }>>>({});
+
+function subStyle(key: SubKey): Record<string, string> {
+  const p = subPos.value[key];
+  return p ? { left: p.x + 'px', top: p.y + 'px' } : {};
+}
+
+/**
+ * 根据视口边界重新计算子菜单坐标：
+ *  - 水平：默认贴父项右侧；右侧空间不足则翻到左侧；仍不足则夹在视口内
+ *  - 垂直：默认与父项顶部对齐；底部空间不足则上移，并夹在视口内
+ */
+function placeSub(key: SubKey, trigger: HTMLElement, sub: HTMLElement): void {
+  const r = trigger.getBoundingClientRect();
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const sw = sub.offsetWidth || 200;
+  const sh = sub.offsetHeight || 120;
+  let x = r.right + 2;
+  if (x + sw > vw - 8) x = r.left - sw - 2;
+  if (x < 8) x = Math.max(8, vw - sw - 8);
+  let y = r.top - 6;
+  if (y + sh > vh - 8) y = vh - sh - 8;
+  if (y < 8) y = 8;
+  subPos.value[key] = { x, y };
+}
+
+/** 悬浮展开子菜单：先给首帧占位坐标，渲染后按实际尺寸精确定位 */
+async function onSubEnter(key: SubKey, e: MouseEvent): Promise<void> {
+  const trigger = e.currentTarget as HTMLElement | null;
+  if (!trigger) return;
+  const r = trigger.getBoundingClientRect();
+  subPos.value[key] = { x: r.right + 2, y: r.top - 6 };
+  subShowMap[key].value = true;
+  await nextTick();
+  const sub = trigger.querySelector('.ctx-submenu') as HTMLElement | null;
+  if (sub) placeSub(key, trigger, sub);
+}
+
+function onSubLeave(key: SubKey): void {
+  subShowMap[key].value = false;
+}
 
 /** 当前影片是否已标记为「不需要同步」（决定菜单项文案） */
 const props = withDefaults(defineProps<{ hideSync?: boolean }>(), { hideSync: false });
@@ -247,6 +303,7 @@ const emit = defineEmits<{
   extOpenLocation: [];
   extCompress: [];
   ffCompress: [];
+  ffTrim: [];
   ffScreenshot: [];
   ffGif: [];
   ffMediaInfo: [];
@@ -375,10 +432,11 @@ defineExpose({ open, close });
   background: var(--divider-color, #ebeef5);
 }
 .ctx-submenu {
-  position: absolute;
-  left: 100%;
-  top: -6px;
+  /* 定位由 JS 计算并写入 left/top（见 placeSub）：
+     窗口右/下边缘时自动翻转到左侧或上移，避免二级菜单被裁掉 */
+  position: fixed;
   min-width: 160px;
+  max-width: 260px;
   background: var(--card-bg, #fff);
   border: 1px solid var(--divider-color, #ebeef5);
   border-radius: 8px;

@@ -29,13 +29,51 @@ export type CompressTaskPayload = {
   speed?: 'fast' | 'balanced' | 'quality';
 };
 
+/** 单个截断任务的参数（去掉片头 N 秒，同目录另存新文件） */
+export type TrimTaskPayload = {
+  input: string;
+  dataId?: number;
+  /** 从开头截掉的秒数 */
+  startSec: number;
+  /** copy = 流拷贝（快、无损、起点吸附关键帧）；encode = 重新编码（精确但慢） */
+  mode?: 'copy' | 'encode';
+  /** encode 模式的画质 crf */
+  crf?: number;
+  /** encode 模式的速度档 */
+  preset?: string;
+  threads?: number;
+  /** 输出文件名后缀 */
+  outputSuffix?: string;
+  /** 输出目录（留空 = 与源文件同目录）；指到另一块磁盘可加快机械硬盘的处理 */
+  outputDir?: string;
+  /** 是否把 moov 移到文件头；开启会让大文件耗时翻倍，默认 false */
+  faststart?: boolean;
+};
+
+/** 截断配置（设置保存用） */
+export type TrimConfig = {
+  /** 预设秒数列表（快捷选项） */
+  Presets: number[];
+  DefaultSeconds: number;
+  Mode: 'copy' | 'encode';
+  Suffix: string;
+  Crf: number;
+  Concurrency: number;
+  /** encode 模式编码速度档 */
+  Preset: string;
+  /** 是否把 moov 移到文件头（便于网络边下边播）；开启会让大文件耗时翻倍 */
+  Faststart: boolean;
+  /** 输出目录（null = 与源文件同目录） */
+  OutputDir: string | null;
+};
+
 /** 任务统计（task:stats 返回） */
 export type TaskStatBucket = {
   total: number; pending: number; running: number;
   completed: number; failed: number; canceled: number;
 };
 export type TaskStats = TaskStatBucket & {
-  byKind: Record<'scan' | 'scrape' | 'download' | 'screenshot' | 'compress', TaskStatBucket>;
+  byKind: Record<'scan' | 'scrape' | 'download' | 'screenshot' | 'compress' | 'trim', TaskStatBucket>;
 };
 
 /** 演员信息数据源配置项（设置页「演员信息数据源」增删改查模型） */
@@ -288,7 +326,7 @@ interface ApiWindow {
       hw?: 'nvenc' | 'qsv' | 'amf'; group?: 'lossless' | 'cpu' | 'gpu';
     }>>>;
     /** 生成截图（后台任务） */
-    screenshotTask: (o?: { dataId?: number; videoPath?: string; count?: number; force?: boolean }) =>
+    screenshotTask: (o?: { dataId?: number; videoPath?: string; count?: number; force?: boolean; random?: boolean }) =>
       Promise<IpcResult<{ taskId: string; outputDir: string }>>;
     /** 生成 GIF（后台任务） */
     gifTask: (o?: { dataId?: number; videoPath?: string; duration?: number; width?: number; height?: number }) =>
@@ -303,6 +341,16 @@ interface ApiWindow {
     /** 批量压缩的候选影片：直接查库返回带路径的条目 */
     compressCandidates: (o?: { dbId?: number; minSizeMB?: number; limit?: number }) =>
       Promise<IpcResult<Array<{ DataID: number; VID: string; Title: string; Path: string; Size: number }>>>;
+
+    /** 单部截断：去掉片头 N 秒，同目录另存新文件（后台任务，返回 taskId） */
+    trim: (o: TrimTaskPayload) => Promise<IpcResult<{ taskId: string }>>;
+    /** 批量截断 */
+    trimBatch: (list: TrimTaskPayload[], concurrency?: number) =>
+      Promise<IpcResult<{ taskIds: string[]; count: number }>>;
+    /** 读截断配置 */
+    trimConfig: () => Promise<IpcResult<TrimConfig>>;
+    /** 写截断配置 */
+    setTrimConfig: (cfg: Partial<TrimConfig>) => Promise<IpcResult<TrimConfig>>;
   };
   config: {
     get: (k: string) => Promise<any>;

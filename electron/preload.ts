@@ -310,6 +310,21 @@ contextBridge.exposeInMainWorld('api', {
     /** 批量压缩的候选影片（直接查库，含 Path/Size/VID） */
     compressCandidates: (o?: { dbId?: number; minSizeMB?: number; limit?: number }) =>
       invokeSafe('ffmpeg:compressCandidates', o),
+
+    /** 单部截断：去掉片头 N 秒，另存新文件（后台任务，立即返回 taskId） */
+    trim: (opts: { input: string; dataId?: number; startSec: number; mode?: 'copy' | 'encode'; crf?: number; preset?: string; threads?: number; outputSuffix?: string; outputDir?: string; faststart?: boolean }) =>
+      invokeSafe('ffmpeg:trim', opts),
+    /** 批量截断 */
+    trimBatch: (list: Array<{ input: string; dataId?: number; startSec: number; mode?: 'copy' | 'encode'; crf?: number; preset?: string; threads?: number; outputSuffix?: string; outputDir?: string; faststart?: boolean }>, concurrency?: number) =>
+      invokeSafe('ffmpeg:trimBatch', list, concurrency),
+    /** 读截断配置（预设秒数 / 默认秒数 / 后缀 / 模式…） */
+    trimConfig: () => invokeSafe('ffmpeg:trimConfig'),
+    /** 写截断配置 */
+    setTrimConfig: (cfg: {
+      Presets?: number[]; DefaultSeconds?: number; Mode?: 'copy' | 'encode';
+      Suffix?: string; Crf?: number; Concurrency?: number;
+      Preset?: string; Faststart?: boolean; OutputDir?: string | null;
+    }) => invokeSafe('ffmpeg:setTrimConfig', cfg),
   },
   config: {
     get: (key: string) => invokeSafe('config:get', key),

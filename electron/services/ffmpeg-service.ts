@@ -41,6 +41,8 @@ export interface ScreenshotOptions {
   width?: number
   prefix?: string
   threadNum?: number
+  /** true = 在可用区间内随机取时间点；false = 等分 */
+  random?: boolean
 }
 
 export interface GifOptions {
@@ -446,6 +448,103 @@ export interface CompressResult {
   note?: string
 }
 
+/* ============================================================
+   截断开头（去片头广告）
+   ------------------------------------------------------------
+   - copy 模式：流拷贝，秒级完成、画质音质零损失，起点会吸附到最近关键帧
+   - encode 模式：重新编码，精确到指定秒，但耗时长、体积会变化
+   ============================================================ */
+export type TrimMode = 'copy' | 'encode'
+
+export interface TrimOptions {
+  input: string
+  output: string
+  /** 从开头截掉的秒数 */
+  startSec: number
+  /** 截断方式，默认 copy */
+  mode?: TrimMode
+  /** encode 模式的画质（crf，越小越清晰，默认 20） */
+  crf?: number
+  /** encode 模式的速度档（默认 veryfast） */
+  preset?: string
+  /** 限制编码线程数（0/未传 = ffmpeg 自动） */
+  threads?: number
+  /**
+   * 已探测到的源时长（秒）。
+   * 传入后跳过一次 ffprobe —— 数 GB 的大文件探测也要数百毫秒到数秒，批量时省下可观时间。
+   */
+  durationSec?: number
+  /**
+   * 是否把 mp4 的 moov box 移到文件头（便于网络边下边播）。
+   * 【性能】开启后 ffmpeg 会在封装结束后把**整个文件再重写一遍**，
+   * 大文件耗时几乎翻倍；本地播放完全不需要，默认关闭。
+   */
+  faststart?: boolean
+}
+
+export interface TrimResult {
+  output: string
+  inputSize: number
+  outputSize: number
+  /** 源视频总时长（秒） */
+  durationSec: number
+  /** 实际截掉的秒数 */
+  startSec: number
+  mode: TrimMode
+  /** 本次截断耗时（毫秒），用于计算吞吐、定位性能瓶颈 */
+  elapsedMs: number
+  /** 自动降级说明（如字幕流无法拷贝已自动丢弃） */
+  note?: string
+}
+
+/**
+ * 构造截断命令参数。
+ * `-ss` 放在 `-i` 之前（输入定位）：先 seek 到最近关键帧再处理，速度远快于输出定位；
+ * 在 encode 模式下 ffmpeg 会解码到精确位置再开始输出，因此精度不受影响。
+ */
+export function buildTrimArgs(o: {
+  input: string
+  output: string
+  startSec: number
+  mode: TrimMode
+  crf?: number
+  preset?: string
+  threads?: number
+  /** 是否保留字幕流（mp4 装不下部分字幕格式，失败时会自动去掉重试） */
+  includeSubtitles?: boolean
+  /**
+   * 是否加 `-movflags +faststart`（把 moov 移到文件头）。
+   * 默认 false：faststart 需要把整个输出文件**再重写一遍**，数 GB 的文件耗时几乎翻倍，
+   * 而本地播放并不需要它——只有放到网上做「边下边播」才有意义。
+   */
+  faststart?: boolean
+}): string[] {
+  const args: string[] = ['-y', '-hide_banner', '-nostdin']
+  args.push('-ss', String(o.startSec))
+  args.push('-i', o.input)
+  if (o.threads && o.threads > 0) args.push('-threads', String(o.threads))
+
+  args.push('-map', '0:v:0', '-map', '0:a?')
+  if (o.includeSubtitles) args.push('-map', '0:s?')
+
+  if (o.mode === 'copy') {
+    args.push('-c', 'copy')
+    // 时间戳归零：否则部分播放器开头会黑屏或音画不同步
+    args.push('-avoid_negative_ts', 'make_zero')
+  } else {
+    args.push('-c:v', 'libx264', '-crf', String(o.crf ?? 20), '-preset', o.preset || 'veryfast')
+    args.push('-c:a', 'copy')
+    if (o.includeSubtitles) args.push('-c:s', 'copy')
+  }
+
+  args.push('-map_metadata', '0')
+  args.push('-max_muxing_queue_size', '1024')
+  // 仅在明确要求时才做 faststart（代价是对大文件多一遍全量读写）
+  if (o.faststart && /\.mp4$/i.test(o.output)) args.push('-movflags', '+faststart')
+  args.push(o.output)
+  return args
+}
+
 export class FFmpegService {
   private static instance: FFmpegService | null = null
   private ffmpegPath: string
@@ -678,6 +777,28 @@ export class FFmpegService {
     return Array.from({ length: count }, (_, i) => head + step * (i + 1))
   }
 
+  /** 随机时间点（排除头尾，排序后返回），用于「随机截 10 张图」 */
+  getRandomTimePoints(duration: number, count = 10, ignoreStart = 1, ignoreEnd = 1): number[] {
+    if (duration <= 0 || count <= 0) return []
+    const head = Math.max(0, Math.min(duration / 3, ignoreStart))
+    const tail = Math.max(0, Math.min(duration / 3, ignoreEnd))
+    const usable = Math.max(0, duration - head - tail)
+    if (usable <= 0) {
+      return Array.from({ length: count }, (_, i) => (duration * (i + 1)) / (count + 1))
+    }
+    const set = new Set<number>()
+    // 避免随机冲突导致数量不足：最多重试 count*5 次
+    for (let i = 0; i < count * 5 && set.size < count; i++) {
+      set.add(head + Math.random() * usable)
+    }
+    // 若仍有缺口（极短视频），用等分补齐
+    while (set.size < count) {
+      const idx = set.size
+      set.add(head + (usable * (idx + 1)) / (count + 1))
+    }
+    return Array.from(set).sort((a, b) => a - b)
+  }
+
   randomCutoff(duration: number, ignoreStart = 1, ignoreEnd = 1): number {
     const head = Math.max(0, Math.min(duration / 3, ignoreStart))
     const tail = Math.max(0, Math.min(duration / 3, ignoreEnd))
@@ -707,18 +828,21 @@ export class FFmpegService {
 
   // ========== 多张截图 ==========
   async takeScreenshots(opts: ScreenshotOptions): Promise<string[]> {
-    const count = opts.count ?? 5
+    const count = opts.count ?? 10
     const ignoreStart = opts.ignoreStart ?? 1
     const ignoreEnd = opts.ignoreEnd ?? 1
     const threadNum = opts.threadNum ?? 1
     const prefix = opts.prefix || 'ScreenShot'
+    const random = opts.random ?? false
 
     let times: number[]
     if (opts.timePoints && opts.timePoints.length > 0) {
       times = opts.timePoints
     } else {
       const info = await this.getVideoInfo(opts.videoPath)
-      times = this.getEqualTimePoints(info.duration, count, ignoreStart, ignoreEnd)
+      times = random
+        ? this.getRandomTimePoints(info.duration, count, ignoreStart, ignoreEnd)
+        : this.getEqualTimePoints(info.duration, count, ignoreStart, ignoreEnd)
     }
 
     const outputs: string[] = []
@@ -917,6 +1041,152 @@ export class FFmpegService {
     const inputSize = fs.statSync(opts.input).size
     const outputSize = fs.statSync(opts.output).size
     return { output: opts.output, inputSize, outputSize, durationSec, skippedEncode, preset, note }
+  }
+
+  /**
+   * 通用：带进度回调与取消支持的 ffmpeg 执行。
+   * 进度走 `-progress pipe:1`，取消靠外部轮询 + kill（ffmpeg 不响应 stdin）。
+   */
+  private runWithProgress(
+    args: string[],
+    totalSec: number,
+    onProgress?: (p: FfmpegProgress, percent: number) => void,
+    shouldStop?: () => boolean,
+    /**
+     * 进度回调节流间隔（毫秒）。
+     * 流拷贝模式下 ffmpeg 的 `-progress` 刷新极快，若每次都回调，
+     * 上层会高频 setProgress → 推 IPC → 渲染层重绘，白白抢走 IO 与主线程时间。
+     * 这里默认 400ms 合并一次；结束时会补发最后一次，保证进度能到 100%。
+     */
+    throttleMs = 400
+  ): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      const full = ['-progress', 'pipe:1', '-nostats', ...args]
+      let stderrTail = ''
+      const parser = createProgressParser()
+      let killed = false
+
+      let lastEmit = 0
+      let pending: { p: FfmpegProgress; pct: number } | null = null
+      const emit = (p: FfmpegProgress, pct: number, force = false): void => {
+        if (!onProgress) return
+        const now = Date.now()
+        if (!force && now - lastEmit < throttleMs) { pending = { p, pct }; return }
+        lastEmit = now
+        pending = null
+        onProgress(p, pct)
+      }
+
+      const proc = childProcess.spawn(this.ffmpegPath, full, {
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      })
+
+      const stopTimer = setInterval(() => {
+        if (!shouldStop || !shouldStop()) return
+        killed = true
+        try { proc.kill('SIGKILL') } catch { /* ignore */ }
+      }, 400)
+
+      const finish = (err?: Error) => {
+        clearInterval(stopTimer)
+        // 收尾：把被节流掉的最后一个进度补发出去
+        if (!err && pending) emit(pending.p, pending.pct, true)
+        err ? reject(err) : resolve()
+      }
+
+      proc.stdout?.on('data', (d: Buffer) => {
+        let snapshots: FfmpegProgress[] = []
+        try { snapshots = parser(String(d)) } catch { /* 解析失败忽略 */ }
+        if (!snapshots.length || !onProgress) return
+        const last = snapshots[snapshots.length - 1]
+        const pct = totalSec > 0
+          ? Math.max(0, Math.min(99.9, (last.outTimeSec / totalSec) * 100))
+          : 0
+        emit(last, pct)
+      })
+      proc.stderr?.on('data', (d: Buffer) => {
+        stderrTail += String(d)
+        if (stderrTail.length > 8000) stderrTail = stderrTail.slice(-8000)
+      })
+      proc.on('error', (e) => finish(new Error(`无法启动 ffmpeg(${this.ffmpegPath})：${e.message}`)))
+      proc.on('close', (code) => {
+        if (killed) {
+          const err = new Error('CANCELED')
+          err.name = 'TaskCanceledError'
+          finish(err)
+          return
+        }
+        if (code === 0) { finish(); return }
+        const tail = stderrTail.split('\n').filter(Boolean).slice(-4).join(' | ')
+        finish(new Error(`ffmpeg 退出码 ${code}：${tail || '未知错误'}`))
+      })
+    })
+  }
+
+  /**
+   * 截断视频开头 N 秒，生成新文件（原文件不动）。
+   * - copy 模式：流拷贝，秒级完成、无损，起点吸附到最近关键帧
+   * - encode 模式：重新编码，精确到指定秒，但耗时较长
+   */
+  async trim(
+    opts: TrimOptions,
+    onProgress?: (p: FfmpegProgress, percent: number) => void,
+    shouldStop?: () => boolean
+  ): Promise<TrimResult> {
+    await this.resolveExecutables()
+    if (!fs.existsSync(opts.input)) throw new Error(`File not found: ${opts.input}`)
+
+    const mode: TrimMode = opts.mode === 'encode' ? 'encode' : 'copy'
+    const startSec = Number(opts.startSec) || 0
+    if (startSec <= 0) throw new Error('截断秒数必须大于 0')
+
+    const startedAt = Date.now()
+
+    // 上层（trim-manager）已经探测过时长就直接复用，省掉一次 ffprobe
+    let durationSec = Number(opts.durationSec) || 0
+    if (durationSec <= 0) {
+      try { durationSec = Number((await this.getVideoInfo(opts.input))?.duration || 0) } catch { durationSec = 0 }
+    }
+    if (durationSec > 0 && startSec >= durationSec) {
+      throw new Error(`截断秒数 ${startSec}s 超过视频总时长 ${durationSec.toFixed(1)}s`)
+    }
+
+    const outDir = path.dirname(opts.output)
+    if (!fs.existsSync(outDir)) fs.mkdirSync(outDir, { recursive: true })
+
+    const totalSec = durationSec > 0 ? Math.max(1, durationSec - startSec) : 0
+    const build = (withSubs: boolean) => buildTrimArgs({
+      input: opts.input, output: opts.output, startSec, mode,
+      crf: opts.crf, preset: opts.preset, threads: opts.threads,
+      includeSubtitles: withSubs,
+      faststart: !!opts.faststart,
+    })
+
+    let note: string | undefined
+    let usedSubs = true
+    try {
+      await this.runWithProgress(build(true), totalSec, onProgress, shouldStop)
+    } catch (e: any) {
+      // mp4 装不下部分字幕格式（dvd_subtitle 等）→ 去掉字幕流重试，不让整批失败
+      if (e?.name !== 'TaskCanceledError') {
+        note = '原字幕流无法直接拷贝，已自动丢弃字幕'
+        usedSubs = false
+        await this.runWithProgress(build(false), totalSec, onProgress, shouldStop)
+      } else {
+        throw e
+      }
+    }
+
+    if (!fs.existsSync(opts.output)) throw new Error('截断完成但未生成输出文件')
+    const inputSize = fs.statSync(opts.input).size
+    const outputSize = fs.statSync(opts.output).size
+    if (usedSubs) note = undefined
+    return {
+      output: opts.output, inputSize, outputSize, durationSec, startSec, mode,
+      elapsedMs: Date.now() - startedAt,
+      note,
+    }
   }
 }
 

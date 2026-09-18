@@ -12,7 +12,9 @@
   窗口过窄时最多折成两行，不再出现四行堆叠。
 -->
 <template>
-  <div class="toolbar">
+  <div class="toolbar-wrap">
+    <div class="toolbar">
+    <!-- 常规工具栏（始终显示；进入选择模式时，批量操作在其下方新增一行） -->
     <!-- ===== ① 搜索：字段下拉 + 关键词 ===== -->
     <div class="search-group">
       <el-select v-model="localField" size="small" class="field-sel" @change="doSearch">
@@ -199,52 +201,21 @@
     <div class="spacer" />
 
     <!-- ===== ⑤ 右侧操作 ===== -->
-    <el-dropdown
-      v-if="isEdit"
-      trigger="click"
-      placement="bottom-end"
-      :disabled="!selectedCount && !unsyncedCount"
-      @command="onSyncCommand">
-      <el-button size="small" type="success" plain :disabled="!selectedCount && !unsyncedCount">
-        <el-icon style="margin-right:4px"><Download /></el-icon>
-        批量同步
-        <el-icon style="margin-left:2px"><ArrowDown /></el-icon>
-      </el-button>
-      <template #dropdown>
-        <el-dropdown-menu>
-          <el-dropdown-item command="selected" :disabled="!selectedCount">
-            同步选中的 {{ selectedCount }} 条
-          </el-dropdown-item>
-          <el-dropdown-item command="pageUnsynced" :disabled="!unsyncedCount">
-            同步本页未同步（{{ unsyncedCount }}）
-          </el-dropdown-item>
-          <el-dropdown-item command="allUnsynced" divided>
-            同步全库未同步影片…
-          </el-dropdown-item>
-          <el-dropdown-item command="taskPanel">打开任务面板</el-dropdown-item>
-        </el-dropdown-menu>
-      </template>
-    </el-dropdown>
-
-    <template v-if="isEdit">
-      <el-button size="small" type="primary" plain :disabled="!selectedCount" @click="$emit('batch-fav')">
-        <el-icon style="margin-right:4px"><Star /></el-icon>批量收藏
-      </el-button>
-      <el-button size="small" type="warning" plain :disabled="!selectedCount" @click="$emit('batch-tag')">
-        <el-icon style="margin-right:4px"><PriceTag /></el-icon>打标
-      </el-button>
-      <el-button size="small" type="danger"  plain :disabled="!selectedCount" @click="$emit('batch-delete')">
-        <el-icon style="margin-right:4px"><Delete /></el-icon>删除
-      </el-button>
-    </template>
-
-    <el-badge v-if="isEdit && selectedCount" :value="selectedCount" :max="999" type="primary" class="sel-badge">
-      <span />
-    </el-badge>
+    <!--
+      【修复】批量操作（同步/收藏/打标/删除）统一下沉到 VideoGrid 的 edit-banner，
+      工具栏只保留「批量选择」入口，避免进入选择模式后出现上下两排重复按钮。
+    -->
     <el-tooltip :content="isEdit ? '退出批量选择模式' : '进入批量选择（Ctrl+E；Ctrl/Shift+点击卡片可快捷多选）'">
-      <el-button :type="isEdit ? 'primary' : 'default'" :plain="isEdit" size="small" @click="$emit('toggle-edit')">
-        <el-icon style="margin-right:4px"><EditPen /></el-icon>{{ isEdit ? '选择中' : '批量选择' }}
-      </el-button>
+      <el-badge
+        :value="selectedCount"
+        :max="999"
+        :hidden="!isEdit || !selectedCount"
+        type="primary"
+        class="sel-badge">
+        <el-button :type="isEdit ? 'primary' : 'default'" :plain="isEdit" size="small" @click="$emit('toggle-edit')">
+          <el-icon style="margin-right:4px"><EditPen /></el-icon>{{ isEdit ? '选择中' : '批量选择' }}
+        </el-button>
+      </el-badge>
     </el-tooltip>
 
     <el-tooltip content="刷新列表">
@@ -256,14 +227,56 @@
     <el-button size="small" type="primary" plain @click="$emit('scan-new')">
       <el-icon style="margin-right:4px"><Upload /></el-icon>扫描新增
     </el-button>
+    </div>
+
+    <!-- 编辑态：搜索栏下方新增一行的批量选择操作条（常规工具栏保留，避免上下两排重复） -->
+    <div v-if="isEdit" class="sel-bar">
+        <el-button size="small" type="primary" @click="$emit('toggle-edit')">
+          <el-icon style="margin-right:4px"><EditPen /></el-icon>退出选择
+        </el-button>
+        <span class="sel-count">已选 <b>{{ selectedCount }}</b> 项</span>
+        <!-- 选择类操作：用「描边按钮 + 分组容器」替代 text 按钮，避免看不出是可点的 -->
+        <div class="sel-group">
+          <el-button size="small" plain @click="$emit('selection-cmd','select-all')">
+            <el-icon style="margin-right:3px"><Grid /></el-icon>全选
+          </el-button>
+          <el-button size="small" plain @click="$emit('selection-cmd','invert')">
+            <el-icon style="margin-right:3px"><Refresh /></el-icon>反选
+          </el-button>
+          <el-button size="small" plain @click="$emit('selection-cmd','select-unsynced')">
+            <el-icon style="margin-right:3px"><Top /></el-icon>选未同步
+          </el-button>
+          <el-button size="small" plain @click="$emit('selection-cmd','clear')">
+            <el-icon style="margin-right:3px"><Close /></el-icon>清空
+          </el-button>
+        </div>
+        <span class="sel-spacer" />
+        <el-button size="small" type="success" plain :disabled="!selectedCount" @click="$emit('edit-action','sync')">
+          <el-icon style="margin-right:3px"><Refresh /></el-icon>同步
+        </el-button>
+        <el-button size="small" type="primary" plain :disabled="!selectedCount" @click="$emit('edit-action','screenshot')">
+          <el-icon style="margin-right:3px"><Camera /></el-icon>截图
+        </el-button>
+        <el-button size="small" type="warning" plain :disabled="!selectedCount" @click="$emit('edit-action','tag')">
+          <el-icon style="margin-right:3px"><PriceTag /></el-icon>打标
+        </el-button>
+        <el-button size="small" plain :disabled="!selectedCount" @click="$emit('edit-action','fav')">
+          <el-icon style="margin-right:3px"><Star /></el-icon>收藏
+        </el-button>
+        <el-button size="small" type="warning" plain :disabled="!selectedCount" @click="$emit('edit-action','move')">移动</el-button>
+        <el-button size="small" type="danger" plain :disabled="!selectedCount" @click="$emit('edit-action','delete')">
+          <el-icon style="margin-right:3px"><Delete /></el-icon>删除
+        </el-button>
+      </div>
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
 import {
-  Grid, Menu, Tickets, Clock, EditPen, Top, Bottom, Filter, Star,
-  RefreshRight, PriceTag, Delete, Upload, Search, Promotion, Download, ArrowDown,
+  Grid, Menu, Tickets, Clock, EditPen, Top, Bottom, Filter,
+  RefreshRight, Upload, Search, Promotion,
+  Refresh, Camera, PriceTag, Star, Delete, Close,
 } from '@element-plus/icons-vue';
 import type { SortField, VideoViewMode, SearchField } from '@/types';
 
@@ -360,13 +373,10 @@ const emit = defineEmits<{
   'actor-change': [id: number | null];
   'refresh': [];
   'scan-new': [];
-  'batch-sync': [scope?: 'selected' | 'pageUnsynced' | 'allUnsynced'];
-  'batch-fav': [];
-  'batch-tag': [];
-  'batch-delete': [];
+  'edit-action': [action: string];
+  'selection-cmd': [cmd: 'select-all' | 'invert' | 'select-unsynced' | 'clear'];
   'search': [field: string, kw: string];
   'advanced': [];
-  'open-task': [kind: string];
 }>();
 
 /* ---------- 本地状态（回写 props） ---------- */
@@ -421,13 +431,6 @@ function toggleAsc(): void {
 function onSortChange(v: string): void {
   emit('update:sort', v);
   emit('sort-change', v, localAsc.value);
-}
-
-/* ---------- 批量同步下拉 ---------- */
-function onSyncCommand(cmd: string | number | object): void {
-  const c = String(cmd);
-  if (c === 'taskPanel') { emit('open-task', 'scrape'); return; }
-  emit('batch-sync', c as 'selected' | 'pageUnsynced' | 'allUnsynced');
 }
 
 /* ---------- 筛选 ---------- */
@@ -525,9 +528,63 @@ function fetchSug(q: string, cb: (items: any[]) => void): void {
 
 .spacer { flex: 1 1 auto; min-width: 0; }
 
-/* 批量选择徽标：紧贴「批量选择」按钮左侧 */
-.sel-badge { display: inline-flex; align-items: center; margin-right: -4px; }
+/* 工具栏外层：第一行常规工具栏，第二行（选择模式）批量操作条 */
+.toolbar-wrap {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  min-width: 0;
+}
+
+/* 批量选择徽标：作为「选择中」按钮右上角的标准角标（不再用空 span 占位） */
+.sel-badge { display: inline-flex; align-items: center; }
 .sel-badge :deep(.el-badge__content) { height: 16px; line-height: 16px; padding: 0 5px; border: none; }
+
+/* 编辑态批量选择操作条：工具栏下方独立一行，风格与工具栏统一 */
+.sel-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  min-width: 0;
+  margin-top: 6px;
+  padding: 6px 8px;
+  border: 1px solid var(--divider-color, #ebeef5);
+  border-radius: 8px;
+  background: var(--tabbar-bg, rgba(127, 127, 127, 0.06));
+}
+.sel-count {
+  display: inline-flex;
+  align-items: center;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--window-fg);
+  white-space: nowrap;
+  flex-shrink: 0;
+  padding: 3px 10px;
+  border-radius: 6px;
+  background: var(--el-color-primary-light-9, rgba(64, 158, 255, 0.1));
+  border: 1px solid var(--el-color-primary-light-7, rgba(64, 158, 255, 0.25));
+}
+.sel-count b { color: var(--el-color-primary); margin: 0 3px; font-size: 16px; }
+
+/* 选择类操作（全选/反选/…）分组：描边容器让这组按钮明显可点 */
+.sel-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  padding: 3px 5px;
+  border: 1px solid var(--divider-color, #ebeef5);
+  border-radius: 8px;
+  background: var(--window-bg, transparent);
+}
+.sel-group :deep(.el-button) {
+  --el-button-bg-color: var(--window-bg, transparent);
+  font-weight: 500;
+}
+.sel-spacer { flex: 1 1 auto; min-width: 8px; }
 
 .fld-opt { display: flex; align-items: center; width: 100%; }
 .sug-row { display: flex; align-items: center; font-size: 13px; padding: 2px 0; }

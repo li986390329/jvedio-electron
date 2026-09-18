@@ -18,6 +18,8 @@ export interface ScreenshotTaskOptions {
   prefix?: string
   width?: number
   threadNum?: number
+  /** true = 在可用区间内随机取时间点；false = 等分 */
+  random?: boolean
 }
 
 export interface GifTaskOptions {
@@ -44,16 +46,19 @@ export class ScreenshotTask extends AbstractTask {
     this.checkStatus()
     this.setProgress(5, '获取视频时长...')
 
-    const count = this.opts.count ?? 5
+    const count = this.opts.count ?? 10
     const ignoreStart = this.opts.ignoreStart ?? 1
     const ignoreEnd = this.opts.ignoreEnd ?? 1
+    const random = this.opts.random ?? true
 
     try {
       const info = await ffmpegService.getVideoInfo(this.opts.videoPath)
       this.checkStatus()
-      this.setProgress(10, `时长 ${info.duration.toFixed(0)}s，开始截取 ${count} 张...`)
+      this.setProgress(10, `时长 ${info.duration.toFixed(0)}s，开始截取 ${count} 张${random ? '（随机）' : '（等分）'}...`)
 
-      const times = ffmpegService.getEqualTimePoints(info.duration, count, ignoreStart, ignoreEnd)
+      const times = random
+        ? ffmpegService.getRandomTimePoints(info.duration, count, ignoreStart, ignoreEnd)
+        : ffmpegService.getEqualTimePoints(info.duration, count, ignoreStart, ignoreEnd)
       const prefix = this.opts.prefix || 'ScreenShot'
       for (let i = 0; i < times.length; i++) {
         this.checkStatus()

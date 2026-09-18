@@ -13,8 +13,8 @@
         <el-tab-pane name="download"   label="下载" />
         <el-tab-pane name="scrape"     label="补全" />
         <el-tab-pane name="actor"      label="演员" />
-        <el-tab-pane name="import"     label="导入" />
-        <el-tab-pane name="export"     label="导出" />
+        <el-tab-pane name="compress"   label="压缩" />
+        <el-tab-pane name="trim"       label="截断" />
       </el-tabs>
       <div class="tp-actions">
         <el-button size="small" text type="success" :icon="RefreshRight" :disabled="!failedSelected.length" @click="onRecoverSelected">
@@ -30,8 +30,15 @@
     </div>
 
     <div class="body flex-1 min-h-0 overflow-auto p-10">
-      <el-table ref="tableRef" :data="filtered" stripe height="100%" @selection-change="onSelectionChange">
-        <el-table-column type="selection" width="44" />
+      <!-- 首屏只渲染前 N 行：el-table 无虚拟滚动，任务多时一次性建上千个组件会卡 1~2s -->
+      <template v-if="pagedRows.length">
+        <el-table
+          ref="tableRef"
+          :data="pagedRows"
+          row-key="key"
+          stripe
+          @selection-change="onSelectionChange">
+          <el-table-column type="selection" width="44" reserve-selection />
         <el-table-column label="状态" width="96" align="center">
           <template #default="{row}">
             <el-tag size="small" :type="tagType(row.status)" effect="light" round>{{ stateText(row.status) }}</el-tag>
@@ -46,9 +53,15 @@
             <span v-if="row.vid" class="vid-chip">{{ row.vid }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="进度" min-width="180">
+        <el-table-column label="进度" min-width="150">
           <template #default="{row}">
-            <el-progress :percentage="row.progress" :status="progStatus(row.status)" :stroke-width="6" />
+            <!-- 用纯 CSS 进度条替代 el-progress：每行少挂一个组件，行数多时首屏快得多 -->
+            <div class="mini-prog" :class="progClass(row.status)">
+              <div class="mini-prog-track">
+                <div class="mini-prog-bar" :style="{ width: clampPct(row.progress) + '%' }" />
+              </div>
+              <span class="mini-prog-num">{{ clampPct(row.progress) }}%</span>
+            </div>
           </template>
         </el-table-column>
         <el-table-column label="说明" min-width="180" show-overflow-tooltip>
@@ -78,7 +91,13 @@
           </template>
         </el-table-column>
       </el-table>
-      <el-empty v-if="!filtered.length" :description="taskStore.loaded ? '暂无任务' : '加载中...'" />
+        <div v-if="filtered.length > pagedRows.length" class="more-row">
+          <span class="more-tip">仅显示最近 {{ pagedRows.length }} / {{ filtered.length }} 条</span>
+          <el-button size="small" text type="primary" @click="limit += PAGE_SIZE">显示更多</el-button>
+        </div>
+      </template>
+      <el-skeleton v-else-if="!taskStore.loaded" :rows="5" animated />
+      <el-empty v-else description="暂无任务" />
     </div>
 
     <el-dialog v-model="logVisible" title="任务日志" width="620px" append-to-body>
@@ -88,7 +107,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { ElMessage } from 'element-plus';
 import { Refresh, Close, Delete, RefreshRight } from '@element-plus/icons-vue';
 import { useTaskStore } from '@/stores/task.store';
@@ -99,6 +118,13 @@ const props = withDefaults(defineProps<{
   filterKind?: string;
 }>(), { filterKind: '' });
 
+/** store 必须在使用它的 watch/computed 之前声明：
+ *  watch 的 getter 会在 setup 阶段立即执行一次以收集依赖，
+ *  若此时 taskStore 尚未声明会触发 TDZ 报错（Cannot access 'taskStore' before initialization），
+ *  进而中断整个渲染更新队列（表现为切换 Tab 后整页空白、TabBar 也不更新）。 */
+const taskStore = useTaskStore();
+let stop: (() => void) | null = null;
+
 const tableRef = ref<any>(null)
 const selectedRows = ref<TaskItem[]>([])
 const failedSelected = computed(() => selectedRows.value.filter(r => r.status === 3))
@@ -106,6 +132,50 @@ const failedSelected = computed(() => selectedRows.value.filter(r => r.status ==
 function onSelectionChange(rows: TaskItem[]): void {
   selectedRows.value = rows || []
 }
+
+const VALID_KINDS = ['all', 'screenshot', 'scan', 'download', 'scrape', 'actor', 'compress', 'trim'];
+const kind = ref(VALID_KINDS.includes(props.filterKind) ? props.filterKind : 'all');
+const filtered = computed(() =>
+  kind.value === 'all'
+    ? taskStore.visibleTasks
+    : taskStore.visibleTasks.filter(t => t.kind === kind.value)
+);
+
+/** 首屏渲染上限：el-table 无虚拟滚动，行数过多时一次性建组件会明显卡顿，
+ *  先只渲染最近 PAGE_SIZE 条，用户点「显示更多」再增量放开。 */
+const PAGE_SIZE = 200;
+const limit = ref(PAGE_SIZE);
+const pagedRows = computed(() => filtered.value.slice(0, limit.value));
+watch(kind, () => { limit.value = PAGE_SIZE; });
+/** 列表缩短到不足一页时把上限收回，避免 limit 一直膨胀 */
+watch(() => filtered.value.length, (n) => {
+  if (n <= PAGE_SIZE) limit.value = PAGE_SIZE;
+});
+
+/**
+ * 【修复】任务列表自动轮询刷新时会替换整个数组，导致 el-table 的选中状态丢失。
+ * 这里在数据变化前保存选中行的 key，刷新后根据 key 恢复勾选，保证批量操作不被打断。
+ */
+const restoreKeys = ref<Set<string>>(new Set())
+watch(
+  () => taskStore.visibleTasks.map(t => t.key).join(','),
+  async (_newVal, _oldVal) => {
+    try {
+      if (!selectedRows.value.length) return
+      restoreKeys.value = new Set(selectedRows.value.map(r => r.key))
+      await nextTick()
+      if (!tableRef.value || !restoreKeys.value.size) return
+      for (const row of filtered.value) {
+        if (restoreKeys.value.has(row.key)) {
+          tableRef.value.toggleRowSelection(row, true)
+        }
+      }
+      restoreKeys.value.clear()
+    } catch {
+      restoreKeys.value.clear()
+    }
+  }
+)
 
 /** 批量删除选中的任务（含失败任务） */
 async function onDeleteSelected(): Promise<void> {
@@ -127,17 +197,10 @@ function clearSelection(): void {
   selectedRows.value = []
 }
 
-const VALID_KINDS = ['all', 'screenshot', 'scan', 'download', 'scrape', 'actor', 'import', 'export'];
-const kind = ref(VALID_KINDS.includes(props.filterKind) ? props.filterKind : 'all');
-
-const taskStore = useTaskStore();
-let stop: (() => void) | null = null;
-
 /* ---------- 文案/样式映射 ---------- */
 const LABELS: Record<string, string> = {
   screenshot: '截图', scan: '扫描', download: '下载',
-  import: '导入', scrape: '补全', export: '导出', actor: '演员',
-  compress: '压缩',
+  scrape: '补全', actor: '演员', compress: '压缩', trim: '截断',
 };
 function kindLabel(k: string): string { return LABELS[k] || k; }
 const STATE_TEXT = ['等待中', '进行中', '已完成', '失败', '已取消'] as const;
@@ -146,10 +209,17 @@ const TAG_TYPES = ['info', 'primary', 'success', 'danger', 'warning'] as const;
 function tagType(s: number): 'info' | 'primary' | 'success' | 'danger' | 'warning' {
   return TAG_TYPES[s] ?? 'info';
 }
-function progStatus(s: number): '' | 'success' | 'warning' | 'exception' {
-  if (s === 2) return 'success';
-  if (s === 3) return 'exception';
-  if (s === 4) return 'warning';
+/** 进度百分比夹到 0~100，避免脏数据撑破进度条 */
+function clampPct(v: number): number {
+  const n = Number(v);
+  if (!Number.isFinite(n) || n < 0) return 0;
+  return Math.min(100, Math.round(n));
+}
+/** 轻量 CSS 进度条的状态配色（对应原 el-progress 的 status） */
+function progClass(s: number): string {
+  if (s === 2) return 'is-success';
+  if (s === 3) return 'is-exception';
+  if (s === 4) return 'is-warning';
   return '';
 }
 function fmtElapsed(ms?: number): string {
@@ -159,15 +229,9 @@ function fmtElapsed(ms?: number): string {
   return `${Math.floor(s / 60)}m${s % 60}s`;
 }
 
-const filtered = computed(() =>
-  kind.value === 'all'
-    ? taskStore.visibleTasks
-    : taskStore.visibleTasks.filter(t => t.kind === kind.value)
-);
-
 /** 支持「继续」的任务类型：仅这 4 类接入了 task:resume（有持久化载荷可重建）
  *  actor 同步 / import / export 未纳入任务持久化，点继续会失败，故不显示该按钮 */
-const RESUMABLE_KINDS = ['download', 'screenshot', 'scrape', 'scan', 'compress'];
+const RESUMABLE_KINDS = ['download', 'screenshot', 'scrape', 'scan', 'compress', 'trim'];
 /** 继续：失败/取消的任务可继续（下载走断点续传，其它类型重新执行） */
 function canResume(row: TaskItem): boolean {
   if (!RESUMABLE_KINDS.includes(row.kind)) return false;
@@ -244,6 +308,50 @@ onBeforeUnmount(() => { if (stop) { stop(); stop = null; } });
   color: var(--chip-primary-fg); background: var(--chip-primary-bg);
 }
 .msg-cell { font-size: 12px; color: var(--window-muted-fg); }
+
+/* 轻量进度条：替代 el-progress，减少每行挂载的组件数 */
+.mini-prog {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+}
+.mini-prog-track {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--el-fill-color-lighter, #ebeef5);
+  overflow: hidden;
+}
+.mini-prog-bar {
+  height: 100%;
+  width: 0;
+  border-radius: 3px;
+  background: var(--el-color-primary);
+  transition: width .2s ease;
+}
+.mini-prog.is-success .mini-prog-bar { background: var(--el-color-success); }
+.mini-prog.is-exception .mini-prog-bar { background: var(--el-color-danger); }
+.mini-prog.is-warning .mini-prog-bar { background: var(--el-color-warning); }
+.mini-prog-num {
+  flex-shrink: 0;
+  width: 36px;
+  text-align: right;
+  font-size: 11px;
+  color: var(--window-muted-fg);
+}
+
+/* 「显示更多」行 */
+.more-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 8px 0 2px;
+}
+.more-tip { font-size: 12px; color: var(--window-muted-fg); }
 .log-pre {
   max-height: 50vh; overflow: auto; margin: 0;
   font-family: ui-monospace, Consolas, monospace; font-size: 12px; line-height: 1.6;

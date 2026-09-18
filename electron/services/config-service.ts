@@ -260,9 +260,39 @@ export interface CompressConfigDefaults {
   FFmpegPath: string | null
 }
 
+/** 视频截断（去片头广告）配置 */
+export interface TrimConfigDefaults {
+  /** 预设秒数列表（右键菜单里以快捷选项呈现，方便反复选择） */
+  Presets: number[]
+  /** 默认选中的秒数 */
+  DefaultSeconds: number
+  /** 截断方式：copy = 流拷贝（快、无损、起点吸附关键帧）；encode = 重新编码（精确但慢） */
+  Mode: 'copy' | 'encode'
+  /** 输出文件名后缀（同目录另存，原文件保留） */
+  Suffix: string
+  /** encode 模式的画质 crf（越小越清晰） */
+  Crf: number
+  /** 同时执行的截断任务数（1~4） */
+  Concurrency: number
+  /** encode 模式的编码速度档：ultrafast / superfast / veryfast / faster / fast / medium… */
+  Preset: string
+  /**
+   * 是否把 mp4 的 moov box 移到文件头（`-movflags +faststart`）。
+   * 只有放到网上「边下边播」才需要；开启后 ffmpeg 会把整个文件再重写一遍，
+   * 数 GB 的文件耗时几乎翻倍，因此默认关闭。
+   */
+  Faststart: boolean
+  /**
+   * 输出目录（留空 = 与源文件同目录）。
+   * 机械硬盘上把输出指到**另一块物理磁盘**可显著加快——读写不再争抢同一磁头。
+   */
+  OutputDir: string | null
+}
+
 export interface AllConfigKeys {
   ScanConfig: ScanConfigDefaults
   CompressConfig: CompressConfigDefaults
+  TrimConfig: TrimConfigDefaults
   FFmpegConfig: FFmpegConfigDefaults
   ProxyConfig: ProxyConfigDefaults
   DownloadConfig: DownloadConfigDefaults
@@ -296,7 +326,7 @@ export const CONFIG_DEFAULTS: AllConfigKeys = {
     AutoScanIntervalHours: 6, AutoScanAutoSync: false,
   },
   FFmpegConfig: {
-    Path: null, ThreadNum: 2, TimeOut: 0, ScreenShotNum: 5,
+    Path: null, ThreadNum: 2, TimeOut: 0, ScreenShotNum: 10,
     ScreenShotIgnoreStart: 1, ScreenShotIgnoreEnd: 1,
     SkipExistScreenShot: true, ScreenShotAfterImport: true, SkipExistGif: true,
     GifAutoHeight: true, GifWidth: 300, GifHeight: 168, GifDuration: 3
@@ -313,6 +343,13 @@ export const CONFIG_DEFAULTS: AllConfigKeys = {
     // 'auto'：有可用硬件编码器时自动选显卡档，否则回落 CPU 档
     PresetId: 'auto', Mode: 'replace', KeepBackup: false,
     Concurrency: 1, Threads: 0, FFmpegPath: null
+  },
+  TrimConfig: {
+    // 片头广告常见时长：90 / 100 / 120 / 150 秒
+    Presets: [90, 100, 120, 150], DefaultSeconds: 90,
+    Mode: 'copy', Suffix: '_cut', Crf: 20, Concurrency: 1,
+    // 默认不做 faststart：它会让 ffmpeg 把大文件再重写一遍，耗时几乎翻倍
+    Preset: 'veryfast', Faststart: false, OutputDir: null
   },
   RenameConfig: {
     RemoveTitleSpace: false, AddRenameTag: false,
