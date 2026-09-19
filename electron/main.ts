@@ -41,11 +41,19 @@ try {
 log.info('[Main] Logger initialized; process.versions.electron=', process.versions.electron, 'pid=', process.pid);
 logService.info('Main', 'Logger initialized');
 
-process.env.DIST_ELECTRON = path.join(__dirname, '..');
-process.env.DIST = path.join(process.env.DIST_ELECTRON, '../dist');
-process.env.PUBLIC = process.env.VITE_DEV_SERVER_URL
-  ? path.join(process.env.DIST_ELECTRON, '../public')
-  : process.env.DIST;
+const isDev = !!process.env.VITE_DEV_SERVER_URL;
+
+if (isDev) {
+  process.env.DIST_ELECTRON = path.join(__dirname, '..');
+  process.env.DIST = path.join(process.env.DIST_ELECTRON, '../dist');
+  process.env.PUBLIC = path.join(process.env.DIST_ELECTRON, '../public');
+} else {
+  // 生产环境：所有静态资源都在 app.asar 内，不能依赖构建机器上的源码目录 dist/
+  const appPath = app.getAppPath();
+  process.env.DIST_ELECTRON = path.join(appPath, 'dist-electron');
+  process.env.DIST = path.join(appPath, 'dist');
+  process.env.PUBLIC = path.join(appPath, 'dist');
+}
 
 let win: BrowserWindow | null = null;
 let tray: Tray | null = null;
@@ -54,7 +62,6 @@ let detailWin: BrowserWindow | null = null;
 // 是否正在退出：为 true 时窗口 close 事件不再拦截（否则点击关闭只会收起到托盘）
 let isQuiting = false;
 const VITE_DEV_SERVER_URL = process.env.VITE_DEV_SERVER_URL;
-const indexHtml = path.join(process.env.DIST!, 'index.html');
 
 function getMainWindow(): BrowserWindow | null {
   return win && !win.isDestroyed() ? win : null;
@@ -66,6 +73,7 @@ function navigateDetailWindow(w: BrowserWindow, route: string): void {
     const u = url.parse(VITE_DEV_SERVER_URL);
     w.loadURL(url.format({ ...u, hash: `#${route}` }));
   } else {
+    const indexHtml = path.join(process.env.DIST!, 'index.html');
     w.loadFile(indexHtml, { hash: route });
   }
 }
@@ -79,18 +87,30 @@ function showMainWindow(): void {
   w.focus();
 }
 
+/** 在 dev（PUBLIC/DIST 由 vite-plugin-electron 注入）与打包后（public/ 的
+ *  静态资源会被 vite 复制进 dist/）都能定位到 public 下的静态资源文件。 */
+function resolveAsset(...names: string[]): string {
+  const dirs = [
+    process.env.PUBLIC,
+    process.env.DIST,
+    path.join(app.getAppPath(), 'dist'),
+    path.join(app.getAppPath(), 'public'),
+  ].filter(Boolean) as string[];
+  for (const d of dirs) {
+    for (const n of names) {
+      try {
+        const p = path.join(d, n);
+        if (fs.existsSync(p)) return p;
+      } catch { /* ignore */ }
+    }
+  }
+  return '';
+}
+
 /** 在多个候选路径里寻找托盘图标；vite 构建后 process.env.PUBLIC 不一定可用，
  *  故同时回退到 process.env.DIST、应用根目录 public/dist，避免图标找不到导致托盘静默失败。 */
 function resolveTrayIcon(): string {
-  const candidates: string[] = [];
-  if (process.env.PUBLIC) candidates.push(path.join(process.env.PUBLIC, 'tray-icon.png'));
-  if (process.env.DIST) candidates.push(path.join(process.env.DIST, 'tray-icon.png'));
-  candidates.push(path.join(app.getAppPath(), 'public', 'tray-icon.png'));
-  candidates.push(path.join(app.getAppPath(), 'dist', 'tray-icon.png'));
-  for (const c of candidates) {
-    try { if (c && fs.existsSync(c)) return c; } catch { /* ignore */ }
-  }
-  return '';
+  return resolveAsset('tray-icon.png');
 }
 
 /** 创建右下角系统托盘（仅在有图标时创建；图标缺失则忽略，不影响主流程） */
@@ -137,7 +157,9 @@ function createWindow(): void {
     height: 700,
     minWidth: 800,
     minHeight: 500,
-    icon: path.join(process.env.PUBLIC!, 'favicon.ico'),
+    // 【修复】打包后 process.env.PUBLIC 不存在，直接 path.join(undefined) 会抛错；
+    // 改用 resolveAsset 在 dev / 打包两种形态下都能找到 public/favicon.ico
+    icon: resolveAsset('favicon.ico') || undefined,
     backgroundColor: '#1f1f23',
     show: false,
     webPreferences: {
@@ -243,7 +265,7 @@ function createWindow(): void {
         minWidth: 760,
         minHeight: 520,
         // 独立窗口：不设 parent，主窗口缩小/最小化不影响详情窗口
-        icon: path.join(process.env.PUBLIC || app.getAppPath(), 'favicon.ico'),
+        icon: resolveAsset('favicon.ico') || undefined,
         backgroundColor: '#1f1f23',
         show: false,
         webPreferences: {
@@ -366,6 +388,7 @@ function createWindow(): void {
     // win.webContents.openDevTools({ mode: 'detach' });
   }
 
+  const indexHtml = path.join(process.env.DIST!, 'index.html');
   if (VITE_DEV_SERVER_URL) {
     win.loadURL(VITE_DEV_SERVER_URL);
   } else {

@@ -1,7 +1,8 @@
 appId: com.jvedio.app
 productName: Jvedio
 directories:
-  output: release/${version}
+  # 输出到 %LOCALAPPDATA%，避开 WorkBuddy/IDE 对项目目录的文件监控锁定 app.asar/exe
+  output: ${env.LOCALAPPDATA}/jvedio-electron-release/${version}
 files:
   - dist/**/*
   - dist-electron/**/*
@@ -31,7 +32,7 @@ linux:
   target:
     - AppImage
     - deb
-  icon: resources/
+  icon: resources/icon.png
   category: Video
 publish:
   provider: generic

@@ -21,6 +21,9 @@
    - 右侧顶部原本放的是 Title，原版放的是 VID 大字 + 日期/时长 + 评分星级，
      信息层级混乱，现对齐原版。
    - 同步信息 / 评分 / 上一部 / 下一部 此前只弹 toast，现接真实 IPC。
+  - 【FFmpeg 集成】详情页自带「媒体工具」：生成截图 / 生成 GIF / 视频压缩 / 截断片头 / 读取媒体信息。
+    没有截图时直接在缩略图带里给出「生成截图」按钮（后台任务 + 就地轮询进度 + 完成后自动切换展示），
+    不再需要回到主界面右键批量生成。
 -->
 <template>
   <div class="details-root">
@@ -95,8 +98,18 @@
               <el-radio-button :value="0">封面</el-radio-button>
               <el-radio-button :value="1">预览图</el-radio-button>
               <el-radio-button :value="2">截图</el-radio-button>
+              <el-radio-button :value="3">动图</el-radio-button>
             </el-radio-group>
             <span class="strip-count">{{ thumbList.length }} 张</span>
+            <!-- 已有截图/动图时给一个「重新生成」，不必回主界面（空状态里另有「生成」按钮） -->
+            <el-button
+              v-if="(imageMode === 2 || imageMode === 3) && thumbList.length > 0"
+              class="strip-regen"
+              size="small" text :icon="RefreshRight"
+              :loading="ffBusy !== ''"
+              @click="imageMode === 2 ? onGenerateScreenshots() : onGenerateGif()">
+              重新生成
+            </el-button>
           </div>
 
           <el-scrollbar ref="stripRef" class="strip-scroll" v-if="thumbList.length">
@@ -114,7 +127,37 @@
           <div v-else class="strip-empty">
             <template v-if="imageMode === 0">该影片暂无封面，可在主界面右键「同步信息」获取</template>
             <template v-else-if="imageMode === 1">尚无预览图（刮削时需开启「下载预览图」）</template>
-            <template v-else>尚无截图，可在主界面用 ffmpeg 批量生成</template>
+            <!-- 无截图时直接就地生成，不再需要回主界面用 ffmpeg 批量生成 -->
+            <template v-else-if="imageMode === 2">
+              <div class="strip-gen">
+                <div class="gen-tip">该影片还没有截图</div>
+                <el-button
+                  type="primary" size="small" :icon="Camera"
+                  :loading="ffBusy === 'screenshot'"
+                  :disabled="!canRunFf && ffBusy === ''"
+                  @click="onGenerateScreenshots">
+                  生成截图
+                </el-button>
+              </div>
+            </template>
+            <template v-else>
+              <div class="strip-gen">
+                <div class="gen-tip">该影片还没有 GIF 动图</div>
+                <el-button
+                  type="primary" size="small" :icon="Film"
+                  :loading="ffBusy === 'gif'"
+                  :disabled="!canRunFf && ffBusy === ''"
+                  @click="onGenerateGif">
+                  生成动图
+                </el-button>
+              </div>
+            </template>
+          </div>
+
+          <!-- 生成进度（截图 / 动图 共用） -->
+          <div v-if="ffBusy" class="gen-prog">
+            <el-progress :percentage="ffProgress" :stroke-width="6" style="flex:1;max-width:320px" />
+            <span class="gen-msg">{{ ffMessage }}</span>
           </div>
         </div>
       </section>
@@ -294,6 +337,44 @@
                 <el-input v-model="plotText" type="textarea" :rows="4" resize="none" placeholder="暂无简介" @blur="onSavePlot" />
               </div>
 
+              <!-- FFmpeg 工具：截图 / 动图 / 压缩 / 截断 / 媒体信息，全部就地完成，无需回主界面 -->
+              <div class="section">
+                <div class="sec-title">
+                  媒体工具
+                  <el-tag v-if="ffmpegOk === false" size="small" type="danger" effect="plain">未检测到 ffmpeg</el-tag>
+                </div>
+                <div class="ff-tools">
+                  <el-button
+                    size="small" :icon="Camera"
+                    :loading="ffBusy === 'screenshot'" :disabled="!canRunFf"
+                    @click="onGenerateScreenshots">
+                    {{ hasScreenshot ? '重新生成截图' : '生成截图' }}
+                  </el-button>
+                  <el-button
+                    size="small" :icon="Film"
+                    :loading="ffBusy === 'gif'" :disabled="!canRunFf"
+                    @click="onGenerateGif">
+                    {{ images.gif ? '重新生成动图' : '生成动图' }}
+                  </el-button>
+                  <el-button size="small" :icon="Coin" :disabled="!canRunFf" @click="onCompress">视频压缩</el-button>
+                  <el-button size="small" :icon="Scissor" :disabled="!canRunFf" @click="onTrim">截断片头</el-button>
+                  <el-button
+                    size="small" :icon="InfoFilled"
+                    :loading="loadingVideoInfo" :disabled="!canRunFf"
+                    @click="onReadMediaInfo">
+                    读取媒体信息
+                  </el-button>
+                </div>
+                <div v-if="ffBusy" class="ff-prog">
+                  <el-progress :percentage="ffProgress" :stroke-width="6" />
+                  <span class="ff-msg">{{ ffMessage }}</span>
+                </div>
+                <div v-else-if="!currentVideo?.Path" class="empty-inline">该影片没有本地文件路径，媒体工具不可用</div>
+                <div v-else-if="ffmpegOk === false" class="empty-inline">
+                  未检测到 ffmpeg，请在「设置 → 通用」中配置 ffmpeg 路径
+                </div>
+              </div>
+
               <!-- 媒体信息：依赖 ffmpeg，没有就不占版面；默认收起，点「读取」才解析 -->
               <div class="section">
                 <div class="sec-title">
@@ -344,11 +425,13 @@ import { ElMessage, ElMessageBox } from 'element-plus';
 import {
   ArrowLeftBold, ArrowRightBold, VideoCamera, VideoPlay, StarFilled, User, Plus,
   RefreshRight, EditPen, Close, FolderOpened, Loading, Back as BackToMain,
-  DocumentCopy, Calendar, Timer,
+  DocumentCopy, Calendar, Timer, Camera, Film, Coin, Scissor, InfoFilled,
 } from '@element-plus/icons-vue';
 import TitleBar from '@/components/layout/TitleBar.vue';
 import InfoRow from '@/components/common/InfoRow.vue';
 import { useApi } from '@/composables/use-api';
+import { useCompressDialog } from '@/composables/use-compress-dialog';
+import { useTrimDialog } from '@/composables/use-trim-dialog';
 import type { VideoItemDetail } from '@/types';
 import { VideoUtils } from '@/utils/video.utils';
 
@@ -377,8 +460,8 @@ const syncing = ref(false);
 const currentVideo = ref<VideoItemDetail | null>(null);
 
 /* ---------- 图片 ---------- */
-/** 0=封面 1=预览图 2=截图（原版是 ExtraImage / ScreenShot 两个 Radio） */
-const imageMode = ref<0 | 1 | 2>(0);
+/** 0=封面 1=预览图 2=截图 3=GIF 动图（原版是 ExtraImage / ScreenShot 两个 Radio） */
+const imageMode = ref<0 | 1 | 2 | 3>(0);
 const images = ref<{ big: string; small: string; extra: string[]; screenshot: string[]; gif: string }>({
   big: '', small: '', extra: [], screenshot: [], gif: '',
 });
@@ -390,7 +473,8 @@ const stageUrl = ref('');
 const thumbList = computed(() => {
   const src = imageMode.value === 1 ? images.value.extra
     : imageMode.value === 2 ? images.value.screenshot
-      : [];
+      : imageMode.value === 3 ? (images.value.gif ? [images.value.gif] : [])
+        : [];
   return src.filter(s => !brokenThumbs.value.has(s));
 });
 
@@ -399,6 +483,9 @@ const computedStage = computed(() => {
   if (imageMode.value === 0) return images.value.big || images.value.small || currentVideo.value?.BigPicUrl || '';
   return thumbList.value[curThumbIdx.value] || images.value.big || '';
 });
+
+/** 是否已有截图（决定按钮文案是「生成」还是「重新生成」） */
+const hasScreenshot = computed(() => (images.value.screenshot || []).length > 0);
 
 const rating = ref(0);
 const plotText = ref('');
@@ -459,6 +546,11 @@ async function loadDetail(): Promise<void> {
   loading.value = true;
   curThumbIdx.value = 0;
   brokenThumbs.value = new Set();
+  // 换影片：上一部影片还在跑的截图/GIF 轮询必须停掉，否则进度会串到新影片上
+  stopFfPoll();
+  ffBusy.value = '';
+  ffProgress.value = 0;
+  ffMessage.value = '';
   videoInfo.value = {};   // 换影片后旧的 ffmpeg 结果不能留，避免串片
   try {
     if (hasApi) {
@@ -559,6 +651,177 @@ async function loadVideoInfo(): Promise<void> {
   } finally {
     loadingVideoInfo.value = false;
   }
+}
+
+/* ============================================================
+   FFmpeg 媒体工具
+   ------------------------------------------------------------
+   原先「没有截图」只能回主界面右键批量生成；压缩 / 截断 / GIF 也只在主界面入口。
+   这里把 ffmpeg 的全部能力搬进详情页，就地提交后台任务 + 就地轮询进度 + 就地刷新展示。
+   ============================================================ */
+const compressDlg = useCompressDialog();
+const trimDlg = useTrimDialog();
+
+/** null = 还没检测过；true = 可用；false = 不可用 */
+const ffmpegOk = ref<boolean | null>(null);
+/** 当前本页发起的后台任务类型；'' = 空闲 */
+const ffBusy = ref<'' | 'screenshot' | 'gif'>('');
+const ffProgress = ref(0);
+const ffMessage = ref('');
+/** 轮询句柄：换影片 / 卸载时必须清掉，否则会一直打 IPC */
+let ffTimer: ReturnType<typeof setInterval> | null = null;
+
+const canRunFf = computed(() =>
+  !!currentVideo.value?.Path && ffmpegOk.value !== false && ffBusy.value === '');
+
+/** 当前影片作为任务候选（压缩/截断对话框需要 DataID + Path + 展示信息） */
+function ffCandidate(): { DataID: number; VID: string; Title: string; Path: string; Size: number }[] {
+  const v = currentVideo.value;
+  return [{
+    DataID: Number(v?.DataID ?? v?.Id) || 0,
+    VID: String(v?.Code || ''),
+    Title: String(v?.Title || ''),
+    Path: String(v?.Path || ''),
+    Size: Number(v?.Size) || 0,
+  }];
+}
+
+/** 首次用到时做一次环境自检；不可用直接给出可操作的提示，而不是让 ffmpeg 静默失败 */
+async function ensureFfmpeg(): Promise<boolean> {
+  if (ffmpegOk.value === false) {
+    ElMessage.error('未检测到 ffmpeg，请在「设置 → 通用」中配置 ffmpeg 路径');
+    return false;
+  }
+  if (ffmpegOk.value === true) return true;
+  if (!hasApi || !api?.ffmpeg?.check) return true;
+  try {
+    const r: any = await api.ffmpeg.check();
+    ffmpegOk.value = !!r?.ok && !!r?.data?.ok;
+    if (!ffmpegOk.value) {
+      ElMessage.error('ffmpeg 不可用：' + (r?.data?.error || r?.error || '未检测到'));
+      return false;
+    }
+  } catch { return true; }   // 自检接口异常不阻断用户操作
+  return true;
+}
+
+function stopFfPoll(): void {
+  if (ffTimer) { clearInterval(ffTimer); ffTimer = null; }
+}
+
+/**
+ * 轮询后台任务直到结束。
+ * 任务从列表消失也视为结束 —— 只有已完成/失败/取消的任务才会被「清空已完成」清掉。
+ */
+function trackTask(taskId: string, label: string): Promise<{ ok: boolean; msg: string }> {
+  return new Promise((resolve) => {
+    let miss = 0;
+    const MAX_MISS = 8;                       // 连续 8 次查不到（约 6s）判定为已结束
+    const deadline = Date.now() + 15 * 60 * 1000;
+    ffProgress.value = 0;
+    ffMessage.value = `${label}中…`;
+    stopFfPoll();
+    ffTimer = setInterval(async () => {
+      try {
+        if (Date.now() > deadline) { stopFfPoll(); resolve({ ok: false, msg: '任务超时' }); return; }
+        const r: any = await api.task.list();
+        const t = (r?.data || []).find((x: any) => String(x?.id) === String(taskId));
+        if (!t) {
+          miss += 1;
+          if (miss >= MAX_MISS) { stopFfPoll(); resolve({ ok: true, msg: '' }); }
+          return;
+        }
+        miss = 0;
+        ffProgress.value = Math.max(0, Math.min(100, Number(t.progress) || 0));
+        ffMessage.value = String(t.message || `${label}中…`);
+        const st = Number(t.status);
+        if (st >= 2) {
+          stopFfPoll();
+          // 状态 2=完成 3=失败 4=取消；部分任务不带 success 字段，只要不是 3/4 就算成功
+          resolve({ ok: st === 2 && t.success !== false, msg: String(t.message || '') });
+        }
+      } catch { /* 单次查询失败忽略，等下一次 */ }
+    }, 800);
+  });
+}
+
+/** 生成截图：提交后台任务 → 轮询进度 → 完成后刷新并自动切到「截图」 */
+async function onGenerateScreenshots(): Promise<void> {
+  if (ffBusy.value) return;
+  if (!currentVideo.value?.Path) { ElMessage.warning('该影片没有本地文件路径，无法生成截图'); return; }
+  if (!hasApi) { ElMessage.info('当前环境不支持'); return; }
+  if (!(await ensureFfmpeg())) return;
+  ffBusy.value = 'screenshot';
+  try {
+    const r: any = await api.ffmpeg.screenshotTask({
+      dataId: dataId.value,
+      videoPath: String(currentVideo.value.Path),
+    });
+    if (!r?.ok) { ElMessage.error('截图任务提交失败：' + (r?.error || '未知错误')); return; }
+    const res = await trackTask(r.data?.taskId, '生成截图');
+    await loadImages();
+    if (res.ok) {
+      imageMode.value = 2;
+      curThumbIdx.value = 0;
+      ElMessage.success(`截图已生成（${(images.value.screenshot || []).length} 张）`);
+    } else {
+      ElMessage.error('生成截图失败：' + (res.msg || '未知错误'));
+    }
+  } catch (e: any) {
+    ElMessage.error('生成截图异常：' + (e?.message || e));
+  } finally {
+    ffBusy.value = '';
+    ffProgress.value = 0;
+    ffMessage.value = '';
+  }
+}
+
+/** 生成 GIF 动图：同上，完成后自动切到「动图」 */
+async function onGenerateGif(): Promise<void> {
+  if (ffBusy.value) return;
+  if (!currentVideo.value?.Path) { ElMessage.warning('该影片没有本地文件路径，无法生成动图'); return; }
+  if (!hasApi) { ElMessage.info('当前环境不支持'); return; }
+  if (!(await ensureFfmpeg())) return;
+  ffBusy.value = 'gif';
+  try {
+    const r: any = await api.ffmpeg.gifTask({
+      dataId: dataId.value,
+      videoPath: String(currentVideo.value.Path),
+    });
+    if (!r?.ok) { ElMessage.error('GIF 任务提交失败：' + (r?.error || '未知错误')); return; }
+    const res = await trackTask(r.data?.taskId, '生成动图');
+    await loadImages();
+    if (res.ok) {
+      imageMode.value = 3;
+      curThumbIdx.value = 0;
+      ElMessage.success('GIF 动图已生成');
+    } else {
+      ElMessage.error('生成动图失败：' + (res.msg || '未知错误'));
+    }
+  } catch (e: any) {
+    ElMessage.error('生成动图异常：' + (e?.message || e));
+  } finally {
+    ffBusy.value = '';
+    ffProgress.value = 0;
+    ffMessage.value = '';
+  }
+}
+
+function onCompress(): void {
+  if (!currentVideo.value?.Path) { ElMessage.warning('该影片没有本地文件路径，无法压缩'); return; }
+  compressDlg.open(ffCandidate());
+}
+
+function onTrim(): void {
+  if (!currentVideo.value?.Path) { ElMessage.warning('该影片没有本地文件路径，无法截断'); return; }
+  trimDlg.open(ffCandidate());
+}
+
+/** 读取媒体信息（ffprobe） */
+async function onReadMediaInfo(): Promise<void> {
+  mediaInfoOpen.value = true;
+  await loadVideoInfo();
+  if (!hasMediaInfo.value) ElMessage.warning('未读取到媒体信息（需要 ffmpeg，或文件已被移动 / 删除）');
 }
 
 /* ---------- 交互 ---------- */
@@ -813,8 +1076,12 @@ onMounted(async () => {
 });
 onBeforeUnmount(() => {
   try { offDetailsNav?.() } catch {}
+  stopFfPoll();
   window.removeEventListener('keydown', onGlobalKey);
 });
+// 压缩 / 截断对话框关闭后重载详情：两者都可能替换了源文件（体积、时长、路径会变）
+watch(() => compressDlg.visible.value, (v) => { if (!v) void loadDetail(); });
+watch(() => trimDlg.visible.value, (v) => { if (!v) void loadDetail(); });
 // 路由参数变化（上一部/下一部在本窗口内 replace 路由）→ 更新当前影片
 watch(() => route.params.id, (v) => {
   const n = parseId(v);
@@ -865,6 +1132,8 @@ watch([computedStage, imageMode], ([v]) => { stageUrl.value = v || ''; }, { imme
 }
 .strip-title { font-size:12px; color:#bbb; font-weight:600; letter-spacing:.5px; }
 .strip-count { margin-left:auto; font-size:11px; color:#888; }
+.strip-regen { margin-left:10px; padding:0 6px; height:24px; color:#ccc; }
+.strip-regen:hover { color: var(--el-color-primary); }
 .strip-scroll { flex:1; min-height:0; }
 .thumbs { display:flex; gap:8px; padding:0 12px 10px; }
 .thumb {
@@ -879,6 +1148,14 @@ watch([computedStage, imageMode], ([v]) => { stageUrl.value = v || ''; }, { imme
   flex:1; display:flex; align-items:center; justify-content:center;
   padding:12px; color:#777; font-size:12px; text-align:center;
 }
+/* 空状态里的就地生成入口：不再要求用户回主界面批量生成 */
+.strip-gen { display:flex; flex-direction:column; align-items:center; gap:10px; }
+.gen-tip { font-size:12px; color:#888; }
+.gen-prog {
+  display:flex; align-items:center; gap:10px;
+  padding:0 12px 8px; flex-shrink:0;
+}
+.gen-msg { font-size:11px; color:#999; max-width:320px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 
 /* ========== 右侧（对齐原版 InfoGrid） ========== */
 .right-pane {
@@ -978,6 +1255,12 @@ watch([computedStage, imageMode], ([v]) => { stageUrl.value = v || ''; }, { imme
 }
 .pager-jump { width:64px; flex-shrink:0; }
 .pager-jump :deep(.el-input__inner) { text-align:center; padding:0 4px; }
+
+/* ===== 媒体工具（FFmpeg 功能按钮） ===== */
+.ff-tools { display:flex; flex-wrap:wrap; gap:8px; }
+.ff-tools .el-button { margin-left:0; }
+.ff-prog { margin-top:10px; }
+.ff-msg { display:block; margin-top:4px; font-size:12px; color:var(--window-muted-fg); }
 
 /* ========== 标签管理对话框 ========== */
 .label-editor { display:flex; flex-direction:column; gap:16px; }

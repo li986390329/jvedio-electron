@@ -170,7 +170,6 @@
             :scrape-count="taskStore.countByKind.scrape || 0"
             :compress-count="taskStore.countByKind.compress || 0"
             :trim-count="taskStore.countByKind.trim || 0"
-            jvedio-status="运行中"
             @open-task="onOpenTask" />
 
           <!-- 扫描新增 / 扫描进度 / 批量同步 对话框 -->

@@ -66,36 +66,37 @@
       </div>
     </el-scrollbar>
 
-    <!-- Row2：Logo + 设置 -->
+    <!-- Row2：Logo + 设置（与状态栏同处窗口底部一行，需居中对齐、图标够大） -->
     <div class="sidebar-bottom">
-      <div class="logo-row flex-between w-full">
-        <span class="mini-logo">
-          <el-icon :size="16" color="var(--el-color-primary)"><VideoPlay /></el-icon>
-          <span style="margin-left:4px;font-weight:700;font-size:12px;color:var(--window-sub-fg)">Jvedio</span>
-        </span>
-        <el-dropdown trigger="click" @command="onSettingsMenu">
-          <el-button circle size="small" :icon="Setting" text />
-          <template #dropdown>
-            <el-dropdown-menu>
-              <el-dropdown-item command="settings">设置</el-dropdown-item>
-              <el-dropdown-item divided command="scan-id">扫描新增（ID）</el-dropdown-item>
-              <el-dropdown-item command="scan-multi">多目录扫描</el-dropdown-item>
-              <!-- 【问题 2】NAS 扫描暂不支持，注释掉
-              <el-dropdown-item command="scan-nas">NAS 扫描</el-dropdown-item>
-              -->
-              <el-dropdown-item divided command="manage">影片管理</el-dropdown-item>
-              <el-dropdown-item command="clear-cache">清空缓存</el-dropdown-item>
-              <!-- 【问题 3】关于/帮助/打开日志目录/检查更新 暂不支持，注释掉
-              <el-dropdown-item divided command="about">关于</el-dropdown-item>
-              <el-dropdown-item command="help">帮助文档</el-dropdown-item>
-              <el-dropdown-item command="open-log">打开日志目录</el-dropdown-item>
-              <el-dropdown-item divided command="check-update">检查更新</el-dropdown-item>
-              -->
-              <el-dropdown-item divided command="toggle-theme">{{ appStore.themeDark ? '亮色主题' : '暗色主题' }}</el-dropdown-item>
-            </el-dropdown-menu>
-          </template>
-        </el-dropdown>
-      </div>
+      <span class="mini-logo" title="Jvedio">
+        <!-- 品牌 logo（public/logo.svg，由 scripts/gen-icons.py 生成） -->
+        <img class="logo-img" src="/logo.svg" alt="Jvedio" draggable="false" />
+        <span class="logo-text">Jvedio</span>
+      </span>
+      <el-dropdown trigger="click" @command="onSettingsMenu">
+        <button class="icon-btn" title="设置与工具">
+          <el-icon :size="20"><Setting /></el-icon>
+        </button>
+        <template #dropdown>
+          <el-dropdown-menu>
+            <el-dropdown-item command="settings">设置</el-dropdown-item>
+            <el-dropdown-item divided command="scan-id">扫描新增（ID）</el-dropdown-item>
+            <el-dropdown-item command="scan-multi">多目录扫描</el-dropdown-item>
+            <!-- 【问题 2】NAS 扫描暂不支持，注释掉
+            <el-dropdown-item command="scan-nas">NAS 扫描</el-dropdown-item>
+            -->
+            <el-dropdown-item divided command="manage">影片管理</el-dropdown-item>
+            <el-dropdown-item command="clear-cache">清空缓存</el-dropdown-item>
+            <!-- 【问题 3】关于/帮助/打开日志目录/检查更新 暂不支持，注释掉
+            <el-dropdown-item divided command="about">关于</el-dropdown-item>
+            <el-dropdown-item command="help">帮助文档</el-dropdown-item>
+            <el-dropdown-item command="open-log">打开日志目录</el-dropdown-item>
+            <el-dropdown-item divided command="check-update">检查更新</el-dropdown-item>
+            -->
+            <el-dropdown-item divided command="toggle-theme">{{ appStore.themeDark ? '亮色主题' : '暗色主题' }}</el-dropdown-item>
+          </el-dropdown-menu>
+        </template>
+      </el-dropdown>
     </div>
 
     <!-- 多目录扫描对话框 -->
@@ -107,7 +108,7 @@
 import { computed, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
-import { ArrowLeft, FolderOpened, VideoPlay, Setting } from '@element-plus/icons-vue';
+import { ArrowLeft, FolderOpened, Setting } from '@element-plus/icons-vue';
 import type { SideNavItem as SNItem, TabType } from '@/types';
 import { useAppStore } from '@/stores/app.store';
 import { useDatabaseStore } from '@/stores/database.store';
@@ -393,12 +394,51 @@ function onSettingsMenu(cmd: string): void {
   text-transform: uppercase;
 }
 
+/* 底部行：与右侧状态栏同高同基线，内容水平撑满 + 垂直居中 */
 .sidebar-bottom {
-  padding: 8px 12px;
+  padding: 0 12px;
   border-top: 1px solid var(--divider-color);
-  min-height: 56px;
+  height: 44px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 .mini-logo {
-  display: flex; align-items: center;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
 }
-</style>s
+.logo-img {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;      /* 小圆角贴合 UI 质感 */
+  flex-shrink: 0;
+  user-select: none;
+}
+.logo-text {
+  font-weight: 700;
+  font-size: 14px;
+  letter-spacing: .3px;
+  color: var(--window-fg);
+}
+/* 设置按钮：更大的点击区 + 图标尺寸，与左侧 Logo 垂直居中对齐 */
+.icon-btn {
+  width: 34px; height: 34px;
+  flex-shrink: 0;
+  border: 1px solid var(--divider-color);
+  background: var(--window-bg);
+  color: var(--window-sub-fg);
+  border-radius: 8px;
+  cursor: pointer;
+  display: flex; align-items: center; justify-content: center;
+  transition: background .15s, color .15s, border-color .15s;
+}
+.icon-btn:hover {
+  background: var(--sidebar-active-bg);
+  color: var(--sidebar-active-fg);
+  border-color: var(--el-color-primary-light-5);
+}
+</style>

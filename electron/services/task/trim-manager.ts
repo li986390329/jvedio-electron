@@ -1,6 +1,8 @@
 // 截断管理器 TrimManager
 // ------------------------------------------------------------
-// 用途：调用 ffmpeg 截掉影片开头的片头广告，生成新文件（原文件不动）。
+// 用途：调用 ffmpeg 截掉影片开头的片头广告。
+// 默认「覆盖原文件」（直接替换源文件，覆盖前校验产出可播放，校验不过自动退化为另存）；
+// 也可选择保留源文件、同目录另存一份带后缀的新文件。
 // 设计要点：
 //   1. 与压缩/截图同框架：跑在主进程，渲染层只收进度事件 → 不卡主界面
 //   2. copy 模式（默认）为流拷贝：秒级完成、画质音质零损失，起点吸附到最近关键帧
@@ -12,7 +14,7 @@ import * as os from 'os'
 import * as path from 'path'
 import { AbstractTask, TaskDispatcher } from './task-dispatcher'
 import { BaseManager } from './base-manager'
-import { ffmpegService, type FfmpegProgress, type TrimMode } from '../ffmpeg-service'
+import { ffmpegService, type FfmpegProgress, type TrimMode, type TrimResult } from '../ffmpeg-service'
 import { formatBytes, isOutputWriteError, placeFile } from './compress-manager'
 
 export interface TrimTaskOptions {
@@ -42,6 +44,12 @@ export interface TrimTaskOptions {
    * 默认 false：开启后 ffmpeg 会把整个文件再重写一遍，数 GB 文件耗时几乎翻倍。
    */
   faststart?: boolean
+  /**
+   * 截断后是否覆盖原文件。
+   * true  = 直接替换源文件（默认）；会先做可播放性校验，校验不过自动退化为另存。
+   * false = 保留源文件，同目录另存一份带后缀的新文件。
+   */
+  overwrite?: boolean
 }
 
 export interface TrimTaskResult {
@@ -51,6 +59,8 @@ export interface TrimTaskResult {
   durationSec: number
   startSec: number
   mode: TrimMode
+  /** true = 已覆盖原文件（output 就是源文件路径） */
+  overwritten?: boolean
 }
 
 /** 生成输出路径：xxx.mp4 → xxx_cut.mp4（可指定独立输出目录，留空则与源文件同目录） */
@@ -93,6 +103,12 @@ function fallbackTempFor(input: string, outputDir?: string): string {
   }
   const dir = path.join(os.tmpdir(), 'jvedio-trim')
   return path.join(dir, `${base}.jvtrim${ext}`)
+}
+
+/** 目标是否被其它进程占用（播放器占着源文件时 rename 会 EPERM/EBUSY） */
+function isBusyError(e: any): boolean {
+  const c = String(e?.code || '')
+  return c === 'EPERM' || c === 'EBUSY' || c === 'EACCES'
 }
 
 export class TrimTask extends AbstractTask {
@@ -150,8 +166,10 @@ export class TrimTask extends AbstractTask {
     const startSec = Number(this.opts.startSec) || 0
     if (startSec <= 0) throw new Error('截断秒数必须大于 0')
 
-    const outputDir = this.opts.outputDir || ''
-    const output = trimOutputFor(input, this.opts.outputSuffix, outputDir)
+    const overwrite = !!this.opts.overwrite
+    // 覆盖模式：最终落点就是原文件本身（忽略输出目录/后缀）；否则同目录加后缀另存
+    const outputDir = overwrite ? '' : (this.opts.outputDir || '')
+    const output = overwrite ? input : trimOutputFor(input, this.opts.outputSuffix, outputDir)
     this.setProgress(2, `准备截断（${mode === 'copy' ? '流拷贝' : '重新编码'}，去掉开头 ${startSec}s）…`)
 
     // 预先拿时长：进度百分比与「秒数是否超长」校验都依赖它
@@ -208,6 +226,68 @@ export class TrimTask extends AbstractTask {
 
     if (res.note) this.log(res.note)
 
+    // ===== 覆盖原文件模式 =====
+    if (overwrite) {
+      // 安全闸门：正式覆盖前先用 ffprobe 校验产出是否真正可播放、时长是否真的变短，
+      // 避免把原文件替换成一个坏文件（ffmpeg 偶发产出 0 字节/无法解码的半成品）。
+      const verify = await this.verifyOutput(tmp, duration)
+      if (!verify.ok) {
+        // 校验不过：退化为「保留新文件（带后缀）」而非覆盖原文件，绝不丢片
+        const safeOut = trimOutputFor(input, this.opts.outputSuffix || '_cut', this.opts.outputDir || '')
+        this.log(`覆盖校验未通过：${verify.reason}，已改为保留新文件而非覆盖原文件`)
+        try { if (fs.existsSync(safeOut)) fs.unlinkSync(safeOut) } catch { /* ignore */ }
+        placeFile(tmp, safeOut)
+        this.tmpFile = ''
+        this.result = {
+          output: safeOut, inputSize: res.inputSize, outputSize: res.outputSize,
+          durationSec: res.durationSec, startSec: res.startSec, mode: res.mode, overwritten: false,
+        }
+        const saved = res.inputSize > 0
+          ? ` · 体积 ${formatBytes(res.inputSize)} → ${formatBytes(res.outputSize)}` : ''
+        this.setProgress(100, `已完成（未覆盖原文件）：${path.basename(safeOut)}${saved}`)
+        this.log(`输出文件：${safeOut}`)
+        this.logThroughput(res, mode)
+        return
+      }
+
+      // 覆盖：先备份原名 → 落位 → 删除备份；任一环失败都回滚，原文件始终可恢复
+      const oldPath = `${input}.jvold`
+      try { if (fs.existsSync(oldPath)) fs.unlinkSync(oldPath) } catch { /* ignore */ }
+      try {
+        fs.renameSync(input, oldPath)
+      } catch (e: any) {
+        if (isBusyError(e)) {
+          throw new Error(`无法覆盖原文件：${path.basename(input)} 正在被其它程序占用（请关闭播放器/资源管理器预览后重试）`)
+        }
+        throw new Error(`无法移动原文件到备份：${e?.message || e}`)
+      }
+      try {
+        placeFile(tmp, input)
+      } catch (e: any) {
+        // 回滚：把原文件放回去
+        try { fs.renameSync(oldPath, input) } catch { /* 尽力而为 */ }
+        if (isBusyError(e)) {
+          throw new Error(`无法写入截断结果：${path.basename(input)} 被占用或目录不可写（请关闭播放器，或检查受控文件夹访问设置）`)
+        }
+        throw e
+      }
+      this.tmpFile = ''
+      // 覆盖成功，删除备份
+      try { if (fs.existsSync(oldPath)) fs.unlinkSync(oldPath) } catch { /* ignore */ }
+      this.log(`已覆盖原文件：${input}`)
+      this.result = {
+        output: input, inputSize: res.inputSize, outputSize: res.outputSize,
+        durationSec: res.durationSec, startSec: res.startSec, mode: res.mode, overwritten: true,
+      }
+      const saved = res.inputSize > 0
+        ? ` · 体积 ${formatBytes(res.inputSize)} → ${formatBytes(res.outputSize)}` : ''
+      this.setProgress(100, `已覆盖原文件：${path.basename(input)}${saved}`)
+      this.log(`输出文件：${input}`)
+      this.logThroughput(res, mode)
+      return
+    }
+
+    // ===== 非覆盖：原逻辑（就位为带后缀的新文件）=====
     // 就位：同盘 rename（原子），跨盘复制后改名，绝不留下半截文件
     placeFile(tmp, output)
     this.tmpFile = ''
@@ -225,8 +305,32 @@ export class TrimTask extends AbstractTask {
       : ''
     this.setProgress(100, `已完成：${path.basename(output)}${saved}`)
     this.log(`输出文件：${output}`)
+    this.logThroughput(res, mode)
+  }
 
-    // 吞吐统计：用于判断慢在 ffmpeg 参数还是磁盘本身
+  /**
+   * 覆盖前的安全校验：确认 tmp 是真正可播放、且时长确实短于原片的视频。
+   * 只解析 metadata（ffprobe -show_format/-show_streams），不读取整个文件，开销很小。
+   */
+  private async verifyOutput(tmp: string, srcDuration: number): Promise<{ ok: boolean; reason?: string }> {
+    try {
+      const info = await ffmpegService.getVideoInfo(tmp)
+      if (!info || info.duration <= 0) return { ok: false, reason: '产出视频无法读取时长' }
+      if (srcDuration > 0 && info.duration >= srcDuration * 0.999) {
+        return {
+          ok: false,
+          reason: `产出时长 ${info.duration.toFixed(1)}s 未明显短于原片 ${srcDuration.toFixed(1)}s，疑似未真正截断`,
+        }
+      }
+      if (info.size <= 0) return { ok: false, reason: '产出文件体积为 0' }
+      return { ok: true }
+    } catch (e: any) {
+      return { ok: false, reason: e?.message || '校验产出失败' }
+    }
+  }
+
+  /** 吞吐统计：用于判断慢在 ffmpeg 参数还是磁盘本身 */
+  private logThroughput(res: TrimResult, mode: TrimMode): void {
     const sec = (res.elapsedMs || 0) / 1000
     if (sec > 0.5) {
       const mbPerSec = (res.outputSize / 1048576) / sec

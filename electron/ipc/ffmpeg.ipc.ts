@@ -184,6 +184,7 @@ export function registerFfmpegIpc(ipcMain: IpcMain): void {
         Faststart: typeof cfg?.Faststart === 'boolean' ? cfg.Faststart : !!cur.Faststart,
         OutputDir: typeof cfg?.OutputDir === 'string'
           ? (cfg.OutputDir.trim() || null) : (cur.OutputDir ?? null),
+        Overwrite: typeof cfg?.Overwrite === 'boolean' ? cfg.Overwrite : !!cur.Overwrite,
       }
       ConfigService.set('TrimConfig', next)
       return { ok: true, data: next }

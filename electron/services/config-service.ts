@@ -287,6 +287,13 @@ export interface TrimConfigDefaults {
    * 机械硬盘上把输出指到**另一块物理磁盘**可显著加快——读写不再争抢同一磁头。
    */
   OutputDir: string | null
+  /**
+   * 截断后是否覆盖原文件。
+   * true  = 直接替换源文件（默认：省空间、不生成多余文件，且会先做可播放性校验，
+   *         校验不过则自动退化为「另存一份」而非丢片）
+   * false = 保留源文件，同目录另存一份带后缀的新文件
+   */
+  Overwrite: boolean
 }
 
 export interface AllConfigKeys {
@@ -349,7 +356,7 @@ export const CONFIG_DEFAULTS: AllConfigKeys = {
     Presets: [90, 100, 120, 150], DefaultSeconds: 90,
     Mode: 'copy', Suffix: '_cut', Crf: 20, Concurrency: 1,
     // 默认不做 faststart：它会让 ffmpeg 把大文件再重写一遍，耗时几乎翻倍
-    Preset: 'veryfast', Faststart: false, OutputDir: null
+    Preset: 'veryfast', Faststart: false, OutputDir: null, Overwrite: true
   },
   RenameConfig: {
     RemoveTitleSpace: false, AddRenameTag: false,

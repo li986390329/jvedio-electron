@@ -1,7 +1,9 @@
 <!--
   截断片头（去广告）对话框
   ------------------------------------------------------------
-  对选中的一部 / 多部影片截掉开头 N 秒，同目录另存一份新文件，原文件不动。
+  对选中的一部 / 多部影片截掉开头 N 秒。
+  - 默认「覆盖原文件」：截断后直接替换源文件（覆盖前会校验产出可播放，校验不过自动退化为另存）
+  - 取消勾选则保留源文件、同目录另存一份带后缀的新文件
   - 秒数支持「预设快捷选择」（配置可增删，存到 TrimConfig），也支持临时自定义
   - 两种模式：
       copy   流拷贝：秒级完成、画质音质零损失，起点吸附到最近关键帧
@@ -74,31 +76,42 @@
       </div>
 
       <div class="sec">
-        <div class="sec-title">输出文件（原文件保留）</div>
+        <div class="sec-title">输出设置</div>
         <div class="sub-row">
-          <span class="lbl">后缀</span>
-          <el-input v-model="suffix" size="small" style="width:140px" placeholder="_cut" />
-          <span class="tip">{{ outputDir.trim() ? '输出到下方目录' : '新文件与源文件同目录' }}</span>
+          <span class="lbl">覆盖原文件</span>
+          <el-switch v-model="overwrite" size="small" />
+          <span class="tip">{{ overwrite ? '截断后直接替换源文件（默认）' : '保留源文件，另存一份新文件' }}</span>
         </div>
-        <div class="sub-row">
-          <span class="lbl">输出目录</span>
-          <el-input
-            v-model="outputDir"
-            size="small"
-            style="flex:1;min-width:200px"
-            placeholder="留空 = 与源文件同目录" />
-          <el-button size="small" @click="pickOutputDir">浏览…</el-button>
-          <el-button size="small" text @click="outputDir = ''">清空</el-button>
-        </div>
+        <template v-if="!overwrite">
+          <div class="sub-row">
+            <span class="lbl">后缀</span>
+            <el-input v-model="suffix" size="small" style="width:140px" placeholder="_cut" />
+            <span class="tip">{{ outputDir.trim() ? '输出到下方目录' : '新文件与源文件同目录' }}</span>
+          </div>
+          <div class="sub-row">
+            <span class="lbl">输出目录</span>
+            <el-input
+              v-model="outputDir"
+              size="small"
+              style="flex:1;min-width:200px"
+              placeholder="留空 = 与源文件同目录" />
+            <el-button size="small" @click="pickOutputDir">浏览…</el-button>
+            <el-button size="small" text @click="outputDir = ''">清空</el-button>
+          </div>
+          <div v-if="outputDir.trim()" class="hint">
+            输出到：<b>{{ outputDir }}</b>
+          </div>
+        </template>
         <div class="sub-row">
           <span class="lbl">文件头优化</span>
           <el-switch v-model="faststart" size="small" />
           <span class="tip">仅「网络边下边播」需要；开启后 ffmpeg 会把整个文件再重写一遍，大文件耗时约翻倍</span>
         </div>
-        <div v-if="outputDir.trim()" class="hint">
-          输出到：<b>{{ outputDir }}</b>
+        <div v-if="overwrite" class="hint">
+          覆盖模式会<b>直接替换</b>源文件；正式覆盖前程序会先用 ffprobe 校验新文件可正常播放，
+          校验不过则自动改为另存一份（<b>{{ suffix || '_cut' }}</b> 后缀），不会丢失原片。
         </div>
-        <div v-if="mode === 'copy'" class="hint">
+        <div v-else-if="mode === 'copy'" class="hint">
           流拷贝只搬运数据，速度取决于磁盘：机械硬盘同盘读写通常 40~80 MB/s。
           想更快可把「输出目录」指到<b>另一块磁盘</b>（读写不争抢磁头），
           或把影片目录加入 Windows Defender 排除项（避免写入被实时扫描）。
@@ -143,6 +156,7 @@ interface TrimConfigShape {
   Preset: string;
   Faststart: boolean;
   OutputDir: string | null;
+  Overwrite: boolean;
 }
 
 /** encode 模式可选的编码速度档（越靠前越快、体积越大） */
@@ -176,6 +190,8 @@ const concurrency = ref(1);
 const preset = ref('veryfast');
 const faststart = ref(false);
 const outputDir = ref('');
+/** 覆盖原文件（默认勾选）：截断后直接替换源文件 */
+const overwrite = ref(true);
 const submitting = ref(false);
 
 /** 载入配置（每次打开都重新拉一次，保证与设置里的修改一致） */
@@ -193,6 +209,7 @@ async function loadConfig(): Promise<void> {
     if (typeof c.Preset === 'string' && PRESET_OPTIONS.includes(c.Preset)) preset.value = c.Preset;
     faststart.value = !!c.Faststart;
     outputDir.value = typeof c.OutputDir === 'string' ? c.OutputDir : '';
+    overwrite.value = c.Overwrite !== false; // 默认勾选
   } catch { /* 配置读取失败就用界面默认值 */ }
 }
 
@@ -232,11 +249,13 @@ async function pickOutputDir(): Promise<void> {
   } catch { /* 用户取消或不支持，忽略 */ }
 }
 
-const previewList = computed(() => props.videos.slice(0, 5).map(it => ({
-  path: it.Path,
-  src: it.Path.split(/[\\/]/).pop() || it.Path,
-  dst: outputNameOf(it.Path).split(/[\\/]/).pop() || outputNameOf(it.Path),
-})));
+const previewList = computed(() => props.videos.slice(0, 5).map(it => {
+  const src = it.Path.split(/[\\/]/).pop() || it.Path
+  const dst = overwrite.value
+    ? `${src}（覆盖原文件）`
+    : (outputNameOf(it.Path).split(/[\\/]/).pop() || outputNameOf(it.Path))
+  return { path: it.Path, src, dst }
+}));
 
 async function persistConfig(): Promise<void> {
   if (!hasApi || !api?.ffmpeg?.setTrimConfig) return;
@@ -251,6 +270,7 @@ async function persistConfig(): Promise<void> {
       Preset: preset.value,
       Faststart: faststart.value,
       OutputDir: outputDir.value.trim() || null,
+      Overwrite: overwrite.value,
     });
   } catch { /* 配置保存失败不影响任务提交 */ }
 }
@@ -271,6 +291,7 @@ async function onSubmit(): Promise<void> {
       outputSuffix: suffix.value || '_cut',
       outputDir: outputDir.value.trim() || undefined,
       faststart: faststart.value,
+      overwrite: overwrite.value,
     }));
   if (!list.length) { ElMessage.warning('没有可处理的影片（缺少本地文件路径）'); return }
 

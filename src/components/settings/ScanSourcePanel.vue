@@ -1,269 +1,254 @@
 <!--
   设置页 · 影片扫描数据源
-  管理「某个库要从哪些目录扫影片」：目录列表的增删改查 + 扫描识别选项 + 库级影片操作。
-  【修复】此前扫描目录被写进 config 的 ScanPaths.DB.<id> 键，而扫描任务读的是
-         app_databases.ScanPath，两边不一致 → 配好的目录不生效。现改为 db.update 真落库表。
+  ------------------------------------------------------------
+  一个库（数据库）的扫描源管理，按用途分成四个区块，避免功能重复：
+    ① 扫描目录   ：唯一的目录管理入口。合并了原先「扫描目录(配置)」与「已扫描目录(历史)」
+                    两张表 —— 两者本就是同一批路径，分开维护会出现「这边删了那边还在」
+                    以及两套「开启自动 / 重扫 / 移除」按钮。现在以路径为主键合并，
+                    历史信息（上次扫描/结果/次数）作为列展示。
+    ② 库操作     ：整库级别的动作（扫描新增 / 全量重扫 / 补全 / 清理 / 校验）+ 操作日志。
+    ③ 识别选项   ：全局扫描识别开关（属 ScanConfig，需点右上角「保存设置」）。
+    ④ 自动扫描   ：定时策略，作用于 ① 中打开了「自动」开关的目录。
+  目录配置写入库表 app_databases.ScanPath，扫描任务直接读取。
 -->
 <template>
   <div class="panel">
     <div class="panel-head">
       <div>
         <h3>影片扫描数据源</h3>
-        <p class="desc">配置每个数据库从哪些目录扫描影片。目录会写入库表 <code>app_databases.ScanPath</code>，扫描任务直接读取。</p>
+        <p class="desc">
+          配置该库从哪些目录扫描影片，并可随时对目录或整库发起扫描。
+          目录会写入库表 <code>app_databases.ScanPath</code>，扫描任务直接读取。
+        </p>
       </div>
       <el-button :icon="Refresh" :loading="loading" @click="loadDatabases">刷新库列表</el-button>
     </div>
 
-    <el-form label-width="120px" class="form">
-      <el-form-item label="目标数据库">
-        <el-select v-model="dbId" placeholder="选择要管理目录的库" style="width:320px" @change="onDbChange">
-          <el-option
-            v-for="d in databases"
-            :key="d.DBId"
-            :label="`${d.Name}（${d.Count || 0} 条）`"
-            :value="d.DBId" />
-        </el-select>
-        <span v-if="!databases.length" class="muted" style="margin-left:12px">暂无数据库，请先到启动页创建</span>
-      </el-form-item>
-    </el-form>
-
-    <div class="block">
-      <div class="block-head">
-        <span class="block-title">扫描目录（{{ paths.length }}）</span>
-        <div class="spacer" />
-        <el-button size="small" :icon="Plus" @click="startAdd">手动添加</el-button>
-        <el-button size="small" :icon="FolderOpened" @click="pickOne">浏览...</el-button>
-        <el-button size="small" type="primary" :icon="FolderOpened" @click="pickMulti">选择多个目录</el-button>
-        <el-button size="small" :icon="Check" :disabled="!dbId || !pathSelected.length" @click="setPathAuto(true)">开启自动</el-button>
-        <el-button size="small" :icon="CircleClose" :disabled="!dbId || !pathSelected.length" @click="setPathAuto(false)">关闭自动</el-button>
-        <el-button size="small" type="success" :icon="Check" :disabled="!dbId || !dirty" :loading="saving" @click="save">
-          {{ dirty ? '保存目录' : '已保存' }}
-        </el-button>
+    <!-- 目标库 + 概要 -->
+    <div class="db-bar">
+      <span class="lbl">目标数据库</span>
+      <el-select v-model="dbId" placeholder="选择要管理目录的库" style="width:280px" @change="onDbChange">
+        <el-option
+          v-for="d in databases"
+          :key="d.DBId"
+          :label="`${d.Name}（${d.Count || 0} 条）`"
+          :value="d.DBId" />
+      </el-select>
+      <span v-if="!databases.length" class="muted">暂无数据库，请先到启动页创建</span>
+      <div class="spacer" />
+      <div v-if="dbId" class="stats">
+        <span class="stat">目录 <b>{{ dirRows.length }}</b></span>
+        <span class="stat">自动 <b>{{ autoCount }}</b></span>
+        <span class="stat">上次扫描 <b>{{ lastScanText }}</b></span>
       </div>
-      <div class="hint">
-        每个目录可用「自动扫描」开关单独控制是否参与定时自动扫描（无需先扫描过）；
-        勾选多行后可用「开启/关闭自动」批量设置。目录修改后记得点「保存目录」。
-      </div>
+    </div>
 
-      <el-table
-        ref="pathTableRef"
-        :data="pathRows"
-        :row-key="(r: PathRow) => r.path"
-        size="small" border stripe empty-text="暂无扫描目录，请点击上方按钮添加"
-        @selection-change="onPathSelectionChange">
-        <el-table-column type="selection" width="42" />
-        <el-table-column type="index" label="#" width="50" align="center" />
-        <el-table-column label="目录路径" min-width="360">
-          <template #default="{ row, $index }">
-            <el-input
-              v-if="editingIndex === $index"
-              v-model="editingValue"
-              size="small"
-              @keyup.enter="confirmEdit" />
-            <span v-else class="path-text" :title="row.path">{{ row.path }}</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="上次扫描" width="172" align="center">
-          <template #default="{ row }">
-            <template v-if="row.lastScan">
-              <el-tooltip
-                v-if="row.lastStatus"
-                placement="top"
-                :content="`${statusText(row.lastStatus)} · 共扫描 ${row.scanCount || 0} 次`">
+    <el-tabs v-model="tab" class="src-tabs">
+      <!-- ===== ① 扫描目录 ===== -->
+      <el-tab-pane :label="`扫描目录（${dirRows.length}）`" name="dirs">
+        <div class="toolbar">
+          <el-button size="small" :icon="Plus" @click="startAdd">手动添加</el-button>
+          <el-button size="small" :icon="FolderOpened" @click="pickOne">浏览…</el-button>
+          <el-button size="small" type="primary" :icon="FolderOpened" @click="pickMulti">选择多个目录</el-button>
+          <el-divider direction="vertical" />
+          <el-button size="small" :icon="Check" :disabled="!dbId || !selectedPaths.length" @click="setAuto(true)">
+            开启自动<template v-if="selectedPaths.length">（{{ selectedPaths.length }}）</template>
+          </el-button>
+          <el-button size="small" :icon="CircleClose" :disabled="!dbId || !selectedPaths.length" @click="setAuto(false)">
+            关闭自动
+          </el-button>
+          <el-button
+            size="small" :icon="RefreshRight" :loading="rescanning"
+            :disabled="!dbId || !selectedPaths.length" @click="rescanSelected">
+            重扫选中
+          </el-button>
+          <el-button size="small" type="danger" plain :icon="Delete" :disabled="!dbId || !selectedPaths.length" @click="removeSelected">
+            移除
+          </el-button>
+          <div class="spacer" />
+          <el-button size="small" :icon="Refresh" :loading="foldersLoading" @click="loadFolders">刷新</el-button>
+          <el-button size="small" type="success" :icon="Check" :disabled="!dbId || !dirty" :loading="saving" @click="() => savePaths(true)">
+            {{ dirty ? '保存目录' : '已保存' }}
+          </el-button>
+        </div>
+        <div class="hint">
+          「自动」开关决定该目录是否参与定时自动扫描；勾选多行后可批量开启/关闭、重扫或移除。
+          增删目录后需点「保存目录」写入库表（移除操作会自动保存）。
+        </div>
+
+        <el-table
+          ref="pathTableRef"
+          :data="dirRows"
+          :row-key="(r: DirRow) => r.path"
+          size="small" border stripe empty-text="暂无扫描目录，请点击上方按钮添加"
+          max-height="420"
+          @selection-change="onSelectionChange">
+          <el-table-column type="selection" width="42" />
+          <el-table-column type="index" label="#" width="50" align="center" />
+          <el-table-column label="目录路径" min-width="320">
+            <template #default="{ row }">
+              <el-input
+                v-if="editingPath === row.path"
+                v-model="editingValue"
+                size="small"
+                @keyup.enter="confirmEdit" />
+              <template v-else>
+                <span class="path-text" :title="row.path">{{ row.path }}</span>
+                <el-tag v-if="!row.inConfig" size="small" type="warning" effect="plain" class="row-tag">仅历史记录</el-tag>
+                <el-tag v-if="row.exists === false" size="small" type="danger" effect="plain" class="row-tag">目录不存在</el-tag>
+              </template>
+            </template>
+          </el-table-column>
+          <el-table-column label="上次扫描" width="150" align="center">
+            <template #default="{ row }">
+              <el-tag v-if="!row.lastScan" size="small" type="info" effect="plain">未扫描</el-tag>
+              <el-tooltip v-else-if="row.lastTip" placement="top" :content="row.lastTip">
                 <span>{{ row.lastScan }}</span>
               </el-tooltip>
               <span v-else>{{ row.lastScan }}</span>
             </template>
-            <el-tag v-else size="small" type="info" effect="plain">未扫描</el-tag>
-          </template>
-        </el-table-column>
-        <el-table-column label="自动扫描" width="92" align="center">
-          <template #default="{ row }">
-            <el-switch
-              :model-value="autoFolderSet.has(row.path)"
-              :disabled="!dbId"
-              @change="(v: any) => onPathAutoChange(row.path, !!v)" />
-          </template>
-        </el-table-column>
-        <el-table-column label="操作" width="150" align="center">
-          <template #default="{ $index }">
-            <template v-if="editingIndex === $index">
-              <el-button size="small" type="primary" link @click="confirmEdit">保存</el-button>
-              <el-button size="small" link @click="cancelEdit">取消</el-button>
-            </template>
-            <template v-else>
-              <el-button size="small" type="primary" link :icon="EditPen" @click="beginEdit($index)">编辑</el-button>
-              <el-button size="small" type="danger" link :icon="Delete" @click="removeAt($index)">删除</el-button>
-            </template>
-          </template>
-        </el-table-column>
-      </el-table>
-
-      <div v-if="adding" class="add-row">
-        <el-input v-model="addValue" size="small" placeholder="输入目录绝对路径，回车确认" style="flex:1"
-          @keyup.enter="confirmAdd" />
-        <el-button size="small" type="primary" @click="confirmAdd">确认</el-button>
-        <el-button size="small" @click="adding = false">取消</el-button>
-      </div>
-    </div>
-
-    <div class="block">
-      <div class="block-head"><span class="block-title">扫描识别选项</span></div>
-      <el-form label-width="180px" class="form">
-        <el-form-item label="启动时自动扫描"><el-switch v-model="scan.ScanOnStartUp" /></el-form-item>
-        <el-form-item label="识别 VID / 番号"><el-switch v-model="scan.FetchVID" /></el-form-item>
-        <el-form-item label="扫描 NFO 文件"><el-switch v-model="scan.ScanNfo" /></el-form-item>
-        <el-form-item label="扫描后加载数据"><el-switch v-model="scan.LoadDataAfterScan" /></el-form-item>
-        <el-form-item label="最小文件大小 (MB)">
-          <el-input-number v-model="scan.MinFileSize" :min="0" :max="4096" style="width:160px" />
-        </el-form-item>
-      </el-form>
-      <div class="muted" style="margin-top:-6px">以上选项属全局设置，需点击页面右上角「保存设置」才会写入。</div>
-    </div>
-
-    <div class="block">
-      <div class="block-head"><span class="block-title">对该库执行</span></div>
-      <div class="ops">
-        <el-button :icon="Upload" type="primary" :disabled="!dbId" @click="runScan('byId')">扫描新增（仅新文件）</el-button>
-        <el-button :icon="RefreshRight" :disabled="!dbId" @click="runScan('full')">重新扫描全量</el-button>
-        <el-button :icon="MagicStick" :disabled="!dbId" @click="runScrape">批量补全信息</el-button>
-        <el-button :icon="Delete" type="danger" plain :loading="cleaning" :disabled="!dbId" @click="cleanupMissing">清理失效路径</el-button>
-        <el-button :icon="Connection" :loading="verifying" :disabled="!dbId" @click="checkLocalFiles">校验本地文件</el-button>
-      </div>
-      <div v-if="verifyResult" class="verify-box">
-        本地文件校验：共 <b>{{ verifyResult.checked }}</b> 个，存在 <b class="ok">{{ verifyResult.exist }}</b>，
-        已丢失 <b class="warn">{{ verifyResult.missing }}</b>，本次恢复 <b>{{ verifyResult.recovered }}</b> 条路径状态
-      </div>
-      <div v-if="log.length" class="log-box">
-        <div v-for="(l, i) in log.slice(-30)" :key="i" class="log-line">
-          <span class="log-time">{{ l.time }}</span><span>{{ l.text }}</span>
-        </div>
-      </div>
-    </div>
-
-    <div class="block">
-      <div class="block-head">
-        <span class="block-title">已扫描目录（{{ scannedFolders.length }}）</span>
-        <div class="spacer" />
-        <el-button size="small" type="primary" :icon="RefreshRight" :disabled="!dbId || !selected.length" :loading="rescanning" @click="rescanSelected">
-          重扫选中{{ selected.length ? `（${selected.length}）` : '' }}
-        </el-button>
-        <el-button size="small" :icon="Check" :disabled="!dbId || !selected.length" @click="setAuto(true)">开启自动</el-button>
-        <el-button size="small" :icon="CircleClose" :disabled="!dbId || !selected.length" @click="setAuto(false)">关闭自动</el-button>
-        <el-button size="small" type="danger" plain :icon="Delete" :disabled="!dbId || !selected.length" @click="removeSelected">移除</el-button>
-        <el-button size="small" :loading="foldersLoading" @click="loadFolders">刷新</el-button>
-      </div>
-      <div class="hint">
-        这里记录本库曾经扫描过的所有文件夹。勾选后即可「批量重扫」；打开「自动」开关的目录会参与自动定时扫描。
-        扫描在后台执行，不阻塞界面操作，进度可在底部「任务面板」查看。
-      </div>
-      <el-table
-        ref="folderTableRef"
-        :data="scannedFolders"
-        :row-key="(r: ScannedFolder) => r.Folder"
-        size="small" border stripe
-        empty-text="暂无扫描记录"
-        max-height="320"
-        @selection-change="onSelectionChange">
-        <el-table-column type="selection" width="46" />
-        <el-table-column label="目录路径" min-width="300">
-          <template #default="{ row }">
-            <span class="path-text" :title="row.Folder">{{ row.Folder }}</span>
-            <el-tag v-if="row.Exists === false" size="small" type="danger" effect="plain" style="margin-left:6px">目录不存在</el-tag>
-          </template>
-        </el-table-column>
-        <el-table-column label="自动扫描" width="92" align="center">
-          <template #default="{ row }">
-            <el-switch
-              v-model="row.AutoScan"
-              :active-value="1" :inactive-value="0"
-              :disabled="!dbId"
-              @change="(v: number) => onAutoChange(row, v)" />
-          </template>
-        </el-table-column>
-        <el-table-column label="上次结果" width="130" align="center">
-          <template #default="{ row }">
-            <el-tooltip v-if="row.LastScanStatus" placement="top" :content="lastScanTip(row)">
-              <el-tag size="small" :type="statusTagType(row.LastScanStatus)" effect="plain">
-                {{ statusText(row.LastScanStatus) }}
+          </el-table-column>
+          <el-table-column label="结果" width="88" align="center">
+            <template #default="{ row }">
+              <el-tag v-if="row.lastStatus" size="small" :type="statusTagType(row.lastStatus)" effect="plain">
+                {{ statusText(row.lastStatus) }}
               </el-tag>
-            </el-tooltip>
-            <span v-else class="muted">—</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="最近扫描" width="150">
-          <template #default="{ row }">
-            <el-tag v-if="!row.LastScanDate" size="small" type="info" effect="plain">从未扫描</el-tag>
-            <span v-else>{{ row.LastScanDate }}</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="次数" width="70" align="center">
-          <template #default="{ row }">{{ row.ScanCount || 0 }}</template>
-        </el-table-column>
-        <el-table-column label="操作" width="120" align="center">
-          <template #default="{ row }">
-            <el-button size="small" type="primary" link :icon="RefreshRight" @click="rescanFolder(row.Folder)">重扫</el-button>
-            <el-button size="small" type="danger" link :icon="Delete" @click="removeFolder(row.Folder)">移除</el-button>
-          </template>
-        </el-table-column>
-      </el-table>
-    </div>
+              <span v-else class="muted">—</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="次数" width="64" align="center">
+            <template #default="{ row }">{{ row.scanCount }}</template>
+          </el-table-column>
+          <el-table-column label="自动扫描" width="86" align="center">
+            <template #default="{ row }">
+              <el-switch
+                :model-value="row.auto"
+                :disabled="!dbId"
+                @change="(v: any) => onPathAutoChange(row.path, !!v)" />
+            </template>
+          </el-table-column>
+          <el-table-column label="操作" width="170" align="center">
+            <template #default="{ row }">
+              <template v-if="editingPath === row.path">
+                <el-button size="small" type="primary" link @click="confirmEdit">保存</el-button>
+                <el-button size="small" link @click="cancelEdit">取消</el-button>
+              </template>
+              <template v-else>
+                <el-button
+                  v-if="row.inConfig" size="small" type="primary" link :icon="EditPen"
+                  @click="beginEdit(row.path)">编辑</el-button>
+                <el-button size="small" type="primary" link :icon="RefreshRight" @click="rescanFolder(row.path)">重扫</el-button>
+                <el-button size="small" type="danger" link :icon="Delete" @click="removeDirs([row.path])">移除</el-button>
+              </template>
+            </template>
+          </el-table-column>
+        </el-table>
 
-    <!-- 自动扫描：到点扫描所有勾选了「自动」的目录，全程后台执行 -->
-    <div class="block">
-      <div class="block-head">
-        <span class="block-title">自动扫描</span>
-        <div class="spacer" />
-        <el-tag v-if="autoStatus?.running" size="small" type="primary" effect="dark">正在扫描…</el-tag>
-        <el-tag v-else-if="autoStatus?.enabled" size="small" type="success" effect="plain">
-          下次：{{ nextRunText }}
-        </el-tag>
-        <el-tag v-else size="small" type="info" effect="plain">未启用</el-tag>
-      </div>
-      <div class="hint">
-        仅扫描「扫描目录」和「已扫描目录」里打开了「自动」开关的条目（当前 {{ autoStatus?.folderCount ?? 0 }} 个）。
-        到点后由后台任务执行，不会阻塞界面；期间可在任务面板查看进度或取消。
-      </div>
-      <el-form label-width="140px" class="form">
-        <el-form-item label="启用自动扫描">
-          <el-switch v-model="autoForm.enabled" @change="applyAutoConfig" />
-        </el-form-item>
-        <el-form-item label="触发方式">
-          <el-radio-group v-model="autoForm.mode" :disabled="!autoForm.enabled" @change="applyAutoConfig">
-            <el-radio value="daily">每天固定时间</el-radio>
-            <el-radio value="interval">每隔 N 小时</el-radio>
-          </el-radio-group>
-        </el-form-item>
-        <el-form-item v-if="autoForm.mode === 'daily'" label="扫描时间">
-          <!-- value-format 必须显式指定：否则 el-time-picker 要求 Date 对象，
-               传入字符串 '03:00' 会在渲染期抛 "reading 'hour'" 异常，
-               中断同页面 el-table 的列注册布局，表格会塌成一条空黑条 -->
-          <el-time-picker
-            v-model="autoTime" :disabled="!autoForm.enabled"
-            format="HH:mm" value-format="HH:mm" placeholder="选择时间" style="width:140px"
-            @change="applyAutoConfig" />
-        </el-form-item>
-        <el-form-item v-else label="间隔（小时）">
-          <el-input-number
-            v-model="autoForm.intervalHours" :min="1" :max="720" :disabled="!autoForm.enabled"
-            style="width:140px" @change="applyAutoConfig" />
-        </el-form-item>
-        <el-form-item label="扫描后自动同步">
-          <el-switch v-model="autoForm.autoSync" :disabled="!autoForm.enabled" @change="applyAutoConfig" />
-          <span class="muted" style="margin-left:10px">把本次新增且信息缺失的影片自动投进刮削队列</span>
-        </el-form-item>
-        <el-form-item label=" ">
-          <el-button type="primary" :icon="RefreshRight" :loading="autoRunning" :disabled="!autoForm.enabled" @click="runAutoNow">
+        <div v-if="adding" class="add-row">
+          <el-input v-model="addValue" size="small" placeholder="输入目录绝对路径，回车确认" style="flex:1"
+            @keyup.enter="confirmAdd" />
+          <el-button size="small" type="primary" @click="confirmAdd">确认</el-button>
+          <el-button size="small" @click="adding = false">取消</el-button>
+        </div>
+      </el-tab-pane>
+
+      <!-- ===== ② 库操作 ===== -->
+      <el-tab-pane label="库操作" name="ops">
+        <div class="hint">以下动作作用于「目标数据库」整个库，扫描类任务在后台执行，进度可在底部任务面板查看。</div>
+        <div class="ops">
+          <el-button :icon="Upload" type="primary" :disabled="!dbId" @click="runScan('byId')">扫描新增（仅新文件）</el-button>
+          <el-button :icon="RefreshRight" :disabled="!dbId" @click="runScan('full')">重新扫描全量</el-button>
+          <el-button :icon="MagicStick" :disabled="!dbId" @click="runScrape">批量补全信息</el-button>
+          <el-button :icon="Delete" type="danger" plain :loading="cleaning" :disabled="!dbId" @click="cleanupMissing">清理失效路径</el-button>
+          <el-button :icon="Connection" :loading="verifying" :disabled="!dbId" @click="checkLocalFiles">校验本地文件</el-button>
+        </div>
+        <div v-if="verifyResult" class="verify-box">
+          本地文件校验：共 <b>{{ verifyResult.checked }}</b> 个，存在 <b class="ok">{{ verifyResult.exist }}</b>，
+          已丢失 <b class="warn">{{ verifyResult.missing }}</b>，本次恢复 <b>{{ verifyResult.recovered }}</b> 条路径状态
+        </div>
+        <div class="log-head">
+          <span>操作日志</span>
+          <el-button v-if="log.length" size="small" text @click="clearLog">清空</el-button>
+        </div>
+        <div class="log-box">
+          <template v-if="log.length">
+            <div v-for="(l, i) in log.slice(-30)" :key="i" class="log-line">
+              <span class="log-time">{{ l.time }}</span><span>{{ l.text }}</span>
+            </div>
+          </template>
+          <span v-else class="muted">暂无操作记录</span>
+        </div>
+      </el-tab-pane>
+
+      <!-- ===== ③ 识别选项 ===== -->
+      <el-tab-pane label="识别选项" name="options">
+        <div class="hint">全局设置，作用于所有库的扫描；需点击页面右上角「保存设置」才会写入。</div>
+        <el-form label-width="180px" class="form">
+          <el-form-item label="启动时自动扫描"><el-switch v-model="scan.ScanOnStartUp" /></el-form-item>
+          <el-form-item label="识别 VID / 番号"><el-switch v-model="scan.FetchVID" /></el-form-item>
+          <el-form-item label="扫描 NFO 文件"><el-switch v-model="scan.ScanNfo" /></el-form-item>
+          <el-form-item label="扫描后加载数据"><el-switch v-model="scan.LoadDataAfterScan" /></el-form-item>
+          <el-form-item label="最小文件大小 (MB)">
+            <el-input-number v-model="scan.MinFileSize" :min="0" :max="4096" style="width:160px" />
+          </el-form-item>
+        </el-form>
+      </el-tab-pane>
+
+      <!-- ===== ④ 自动扫描 ===== -->
+      <el-tab-pane label="自动扫描" name="auto">
+        <div class="toolbar">
+          <el-tag v-if="autoStatus?.running" size="small" type="primary" effect="dark">正在扫描…</el-tag>
+          <el-tag v-else-if="autoStatus?.enabled" size="small" type="success" effect="plain">
+            下次：{{ nextRunText }}
+          </el-tag>
+          <el-tag v-else size="small" type="info" effect="plain">未启用</el-tag>
+          <div class="spacer" />
+          <el-button type="primary" size="small" :icon="RefreshRight" :loading="autoRunning" :disabled="!autoForm.enabled" @click="runAutoNow">
             立即扫描
           </el-button>
-          <span v-if="autoStatus?.lastRunAt" class="muted" style="margin-left:12px">
-            上次：{{ formatTime(autoStatus.lastRunAt) }}
-            <template v-if="autoStatus.lastResult"> · {{ autoStatus.lastResult }}</template>
-            <template v-if="autoStatus.lastError"> · <b class="err-text">{{ autoStatus.lastError }}</b></template>
-          </span>
-        </el-form-item>
-      </el-form>
-    </div>
+        </div>
+        <div class="hint">
+          仅扫描「扫描目录」中打开了「自动」开关的条目（当前 {{ autoStatus?.folderCount ?? autoCount }} 个）。
+          到点后由后台任务执行，不会阻塞界面；期间可在任务面板查看进度或取消。
+        </div>
+        <el-form label-width="140px" class="form">
+          <el-form-item label="启用自动扫描">
+            <el-switch v-model="autoForm.enabled" @change="applyAutoConfig" />
+          </el-form-item>
+          <el-form-item label="触发方式">
+            <el-radio-group v-model="autoForm.mode" :disabled="!autoForm.enabled" @change="applyAutoConfig">
+              <el-radio value="daily">每天固定时间</el-radio>
+              <el-radio value="interval">每隔 N 小时</el-radio>
+            </el-radio-group>
+          </el-form-item>
+          <el-form-item v-if="autoForm.mode === 'daily'" label="扫描时间">
+            <!-- value-format 必须显式指定：否则 el-time-picker 要求 Date 对象，
+                 传入字符串 '03:00' 会在渲染期抛 "reading 'hour'" 异常，
+                 中断同页面 el-table 的列注册布局，表格会塌成一条空黑条 -->
+            <el-time-picker
+              v-model="autoTime" :disabled="!autoForm.enabled"
+              format="HH:mm" value-format="HH:mm" placeholder="选择时间" style="width:140px"
+              @change="applyAutoConfig" />
+          </el-form-item>
+          <el-form-item v-else label="间隔（小时）">
+            <el-input-number
+              v-model="autoForm.intervalHours" :min="1" :max="720" :disabled="!autoForm.enabled"
+              style="width:140px" @change="applyAutoConfig" />
+          </el-form-item>
+          <el-form-item label="扫描后自动同步">
+            <el-switch v-model="autoForm.autoSync" :disabled="!autoForm.enabled" @change="applyAutoConfig" />
+            <span class="muted" style="margin-left:10px">把本次新增且信息缺失的影片自动投进刮削队列</span>
+          </el-form-item>
+          <el-form-item v-if="autoStatus?.lastRunAt" label="上次执行">
+            <span class="muted">
+              {{ formatTime(autoStatus.lastRunAt) }}
+              <template v-if="autoStatus.lastResult"> · {{ autoStatus.lastResult }}</template>
+              <template v-if="autoStatus.lastError"> · <b class="err-text">{{ autoStatus.lastError }}</b></template>
+            </span>
+          </el-form-item>
+        </el-form>
+      </el-tab-pane>
+    </el-tabs>
   </div>
 </template>
 
@@ -284,6 +269,23 @@ const { api, hasApi } = useApi();
 
 interface DbRow { DBId: number; Name: string; Count?: number; ScanPath?: string }
 
+/** 目录行：以路径为主键，把「配置目录」与「历史记录」合并成一份数据 */
+interface DirRow {
+  path: string;
+  /** 是否在库表 ScanPath 配置中（false = 只剩历史记录，曾经扫过但未再配置） */
+  inConfig: boolean;
+  hasHistory: boolean;
+  /** 目录在磁盘上是否还存在（仅历史记录会带回该字段） */
+  exists: boolean | null;
+  lastScan: string;
+  lastTip: string;
+  scanCount: number;
+  lastStatus: string;
+  auto: boolean;
+}
+
+const tab = ref<string>('dirs');
+
 const databases = ref<DbRow[]>([]);
 const dbId = ref<number>(0);
 const paths = ref<string[]>([]);
@@ -294,36 +296,17 @@ const log = ref<{ time: string; text: string }[]>([]);
 
 const adding = ref(false);
 const addValue = ref('');
-const editingIndex = ref<number | null>(null);
+/** 正在编辑的目录（用路径而非下标定位：合并表后下标不再稳定对应配置数组） */
+const editingPath = ref<string>('');
 const editingValue = ref('');
 
-/* 「扫描目录」的自动扫描勾选：直接对配置目录设置，不依赖是否扫描过 */
-interface PathRow {
-  path: string;
-  /** 上次扫描时间（空 = 从没扫描过） */
-  lastScan: string;
-  scanCount: number;
-  lastStatus: string;
-}
-/** el-table 必须用对象数组：字符串行在带 selection 列时会触发
-    element-plus 内部 WeakMap("Invalid value used as weak map key") 异常导致整表渲染失败 */
-const pathRows = computed<PathRow[]>(() => {
-  const rec = new Map(scannedFolders.value.map(f => [f.Folder, f] as const));
-  return paths.value.map(p => {
-    const r = rec.get(p);
-    return {
-      path: p,
-      lastScan: r?.LastScanDate || '',
-      scanCount: Number(r?.ScanCount || 0),
-      lastStatus: r?.LastScanStatus || '',
-    };
-  });
-});
 const autoFolderSet = ref<Set<string>>(new Set());
 const pathTableRef = ref<any>(null);
-const pathSelected = ref<string[]>([]);
+/** 合并表中已勾选的目录路径 */
+const selectedPaths = ref<string[]>([]);
+const rescanning = ref(false);
 
-function onPathSelectionChange(rows: PathRow[]): void { pathSelected.value = (rows || []).map(r => r.path); }
+function onSelectionChange(rows: DirRow[]): void { selectedPaths.value = (rows || []).map(r => r.path); }
 
 /** 读取本库勾选了自动扫描的目录（含未扫描过、仅勾选的配置目录） */
 async function loadAutoFolders(): Promise<void> {
@@ -343,6 +326,9 @@ async function onPathAutoChange(folder: string, auto: boolean): Promise<void> {
     const next = new Set(autoFolderSet.value);
     if (auto) next.add(folder); else next.delete(folder);
     autoFolderSet.value = next;
+    // 同步历史行字段，避免两处状态不一致
+    const row = scannedFolders.value.find(x => x.Folder === folder);
+    if (row) row.AutoScan = auto ? 1 : 0;
     void loadAutoStatus();
   } catch (e: any) {
     ElMessage.error('设置异常：' + (e?.message || e));
@@ -350,15 +336,19 @@ async function onPathAutoChange(folder: string, auto: boolean): Promise<void> {
 }
 
 /** 勾选多行后批量开启/关闭自动扫描 */
-async function setPathAuto(auto: boolean): Promise<void> {
-  if (!hasApi || !dbId.value || !pathSelected.value.length) return;
-  const folders = pathSelected.value.slice();
+async function setAuto(auto: boolean): Promise<void> {
+  if (!hasApi || !dbId.value || !selectedPaths.value.length) return;
+  const folders = selectedPaths.value.slice();
   try {
     const r: any = await api.scan.folderAuto({ dbId: dbId.value, folders, auto });
     if (!r?.ok) { ElMessage.error('设置失败：' + (r?.error || '未知错误')); return; }
     const next = new Set(autoFolderSet.value);
     for (const f of folders) { if (auto) next.add(f); else next.delete(f); }
     autoFolderSet.value = next;
+    for (const f of folders) {
+      const row = scannedFolders.value.find(x => x.Folder === f);
+      if (row) row.AutoScan = auto ? 1 : 0;
+    }
     ElMessage.success(auto ? `已开启 ${folders.length} 个目录的自动扫描` : `已关闭 ${folders.length} 个目录的自动扫描`);
     void loadAutoStatus();
   } catch (e: any) {
@@ -371,6 +361,7 @@ function pushLog(text: string): void {
   const p = (x: number) => String(x).padStart(2, '0');
   log.value.push({ time: `${p(n.getHours())}:${p(n.getMinutes())}:${p(n.getSeconds())}`, text });
 }
+function clearLog(): void { log.value = []; }
 
 /** ScanPath 在库里存的是 JSON 数组字符串，也可能是一段裸路径，两种都要兼容 */
 function parsePaths(raw: unknown): string[] {
@@ -405,8 +396,9 @@ async function loadDatabases(): Promise<void> {
 function applyDb(db?: DbRow): void {
   paths.value = parsePaths(db?.ScanPath);
   dirty.value = false;
-  editingIndex.value = null;
+  editingPath.value = '';
   adding.value = false;
+  selectedPaths.value = [];
   void loadFolders();
   void loadAutoFolders();
 }
@@ -415,12 +407,13 @@ function onDbChange(id: number): void {
   if (dirty.value) {
     ElMessageBox.confirm('当前目录有未保存的修改，切换库会丢失，是否继续？', '提示', { type: 'warning' })
       .then(() => applyDb(databases.value.find(d => d.DBId === id)))
-      .catch(() => { /* 取消：还原下拉框 */ dbId.value = dbId.value; });
+      .catch(() => { /* 取消：保持当前选择不变 */ });
     return;
   }
   applyDb(databases.value.find(d => d.DBId === id));
 }
 
+/* ---------- 目录增删改（写配置数组，点「保存目录」才落库） ---------- */
 function startAdd(): void { adding.value = true; addValue.value = ''; }
 function confirmAdd(): void {
   const v = addValue.value.trim();
@@ -429,25 +422,24 @@ function confirmAdd(): void {
   addValue.value = '';
   dirty.value = true;
 }
-function beginEdit(i: number): void {
-  editingIndex.value = i;
-  editingValue.value = paths.value[i] || '';
+function beginEdit(p: string): void {
+  editingPath.value = p;
+  editingValue.value = p;
 }
 function confirmEdit(): void {
-  const i = editingIndex.value;
-  if (i == null) return;
+  const old = editingPath.value;
+  if (!old) return;
   const v = editingValue.value.trim();
-  if (v) paths.value[i] = v;
-  editingIndex.value = null;
-  dirty.value = true;
+  if (v && v !== old) {
+    const i = paths.value.indexOf(old);
+    if (i >= 0 && !paths.value.includes(v)) paths.value[i] = v;
+    dirty.value = true;
+  }
+  editingPath.value = '';
 }
-function cancelEdit(): void { editingIndex.value = null; }
-function removeAt(i: number): void {
-  paths.value.splice(i, 1);
-  dirty.value = true;
-}
+function cancelEdit(): void { editingPath.value = ''; }
 
-/* ---------- 已扫描目录历史 + 本地文件校验 ---------- */
+/* ---------- 已扫描目录历史 ---------- */
 interface ScannedFolder {
   Id: number; DBId: number; Folder: string; FirstScanDate: string; LastScanDate: string;
   ScanCount: number; VideoCount: number; FileCount: number;
@@ -457,11 +449,6 @@ interface ScannedFolder {
 
 const scannedFolders = ref<ScannedFolder[]>([]);
 const foldersLoading = ref(false);
-const rescanning = ref(false);
-const folderTableRef = ref<any>(null);
-const selected = ref<ScannedFolder[]>([]);
-
-function onSelectionChange(rows: ScannedFolder[]): void { selected.value = rows || []; }
 
 function statusText(s?: string): string {
   if (s === 'ok') return '成功';
@@ -476,46 +463,54 @@ function statusTagType(s?: string): 'success' | 'danger' | 'warning' | 'info' {
   if (s === 'cancel') return 'warning';
   return 'info';
 }
-function lastScanTip(row: ScannedFolder): string {
+function lastScanTip(f: ScannedFolder): string {
   const parts: string[] = [];
-  if (row.LastFileCount != null) parts.push(`发现 ${row.LastFileCount} 个文件`);
-  if (row.LastNewAdded != null) parts.push(`新增 ${row.LastNewAdded}`);
-  if (row.LastDurationMs) parts.push(`耗时 ${(row.LastDurationMs / 1000).toFixed(1)}s`);
-  return parts.join('，') || `状态：${statusText(row.LastScanStatus)}`;
+  if (f.LastFileCount != null) parts.push(`发现 ${f.LastFileCount} 个文件`);
+  if (f.LastNewAdded != null) parts.push(`新增 ${f.LastNewAdded}`);
+  if (f.LastDurationMs) parts.push(`耗时 ${(f.LastDurationMs / 1000).toFixed(1)}s`);
+  return parts.join('，') || `状态：${statusText(f.LastScanStatus)}`;
 }
 
-async function setAuto(auto: boolean): Promise<void> {
-  if (!hasApi || !dbId.value || !selected.value.length) return;
-  const folders = selected.value.map(f => f.Folder);
-  try {
-    const r: any = await api.scan.folderAuto({ dbId: dbId.value, folders, auto });
-    if (!r?.ok) { ElMessage.error('设置失败：' + (r?.error || '未知错误')); return; }
-    for (const f of folders) {
-      const row = scannedFolders.value.find(x => x.Folder === f);
-      if (row) row.AutoScan = auto ? 1 : 0;
-    }
-    ElMessage.success(auto ? `已开启 ${folders.length} 个目录的自动扫描` : `已关闭 ${folders.length} 个目录的自动扫描`);
-    void loadAutoStatus();
-  } catch (e: any) {
-    ElMessage.error('设置异常：' + (e?.message || e));
+/**
+ * 合并后的唯一目录列表：配置目录 + 仅存在于历史的目录。
+ * 配置目录优先，历史信息作为附加列，避免两张表各自维护一套状态。
+ */
+const dirRows = computed<DirRow[]>(() => {
+  const hist = new Map<string, ScannedFolder>();
+  for (const f of scannedFolders.value) hist.set(f.Folder, f);
+  const out = new Map<string, DirRow>();
+
+  const build = (p: string, h: ScannedFolder | undefined, inConfig: boolean): DirRow => ({
+    path: p,
+    inConfig,
+    hasHistory: !!h,
+    exists: h?.Exists ?? null,
+    lastScan: h?.LastScanDate || '',
+    lastTip: h ? lastScanTip(h) : '',
+    scanCount: Number(h?.ScanCount || 0),
+    lastStatus: h?.LastScanStatus || '',
+    auto: autoFolderSet.value.has(p) || Number(h?.AutoScan) === 1,
+  });
+
+  for (const p of paths.value) out.set(p, build(p, hist.get(p), true));
+  for (const [p, h] of hist) if (!out.has(p)) out.set(p, build(p, h, false));
+  return [...out.values()];
+});
+
+const autoCount = computed(() => dirRows.value.filter(r => r.auto).length);
+const lastScanText = computed(() => {
+  let latest = '';
+  for (const f of scannedFolders.value) {
+    const d = f.LastScanDate || '';
+    if (d && d > latest) latest = d;
   }
-}
+  return latest || '—';
+});
 
-async function onAutoChange(row: ScannedFolder, v: number): Promise<void> {
-  if (!hasApi || !dbId.value) return;
-  const auto = Number(v) === 1;
-  try {
-    const r: any = await api.scan.folderAuto({ dbId: dbId.value, folders: [row.Folder], auto });
-    if (!r?.ok) { row.AutoScan = auto ? 0 : 1; ElMessage.error('设置失败：' + (r?.error || '未知错误')); return; }
-    void loadAutoStatus();
-  } catch {
-    row.AutoScan = auto ? 0 : 1;
-  }
-}
-
+/* ---------- 重扫 / 移除 ---------- */
 async function rescanSelected(): Promise<void> {
   if (!dbId.value) { ElMessage.warning('请先选择数据库'); return; }
-  const folders = selected.value.map(f => f.Folder).filter(Boolean);
+  const folders = selectedPaths.value.filter(Boolean);
   if (!folders.length) { ElMessage.warning('请先勾选要重扫的目录'); return; }
   rescanning.value = true;
   pushLog(`重新扫描 ${folders.length} 个目录：${folders.join(' | ')}`);
@@ -523,7 +518,7 @@ async function rescanSelected(): Promise<void> {
     const r: any = await api.scan.start({ dbId: dbId.value, scanType: 'byId', paths: folders, reScan: true });
     if (r?.ok) {
       ElMessage.success(`已启动 ${folders.length} 个目录的扫描，可在「任务面板」查看进度`);
-      folderTableRef.value?.clearSelection?.();
+      pathTableRef.value?.clearSelection?.();
     } else {
       ElMessage.error('扫描启动失败：' + (r?.error || '未知错误'));
     }
@@ -536,19 +531,37 @@ async function rescanSelected(): Promise<void> {
 }
 
 async function removeSelected(): Promise<void> {
-  if (!dbId.value || !selected.value.length) return;
+  await removeDirs(selectedPaths.value.slice());
+}
+
+/**
+ * 移除目录：从配置中删除 + 清除历史记录 + 取消自动标记，三者一次做完，
+ * 不再需要分别到两张表里各点一次「移除」。
+ */
+async function removeDirs(list: string[]): Promise<void> {
+  if (!dbId.value || !list.length) return;
   try {
     await ElMessageBox.confirm(
-      `确认移除 ${selected.value.length} 条已扫描目录记录？\n仅清除记录，不会删除磁盘上的任何文件。`,
-      '移除扫描记录', { type: 'warning', confirmButtonText: '确认移除', cancelButtonText: '取消' }
+      `确认移除 ${list.length} 个目录？\n将从扫描配置中删除并清除其扫描记录，不会删除磁盘上的任何文件。`,
+      '移除目录', { type: 'warning', confirmButtonText: '确认移除', cancelButtonText: '取消' }
     );
   } catch { return; }
-  const folders = selected.value.map(f => f.Folder);
-  for (const f of folders) {
+
+  const set = new Set(list);
+  paths.value = paths.value.filter(p => !set.has(p));
+  dirty.value = true;
+  for (const f of list) {
     try { await api.scan.folderRemove({ dbId: dbId.value, folder: f }); } catch { /* 单条失败继续 */ }
   }
-  scannedFolders.value = scannedFolders.value.filter(f => !folders.includes(f.Folder));
-  ElMessage.success(`已移除 ${folders.length} 条记录`);
+  scannedFolders.value = scannedFolders.value.filter(f => !set.has(f.Folder));
+  const next = new Set(autoFolderSet.value);
+  for (const f of list) next.delete(f);
+  autoFolderSet.value = next;
+  selectedPaths.value = selectedPaths.value.filter(p => !set.has(p));
+  ElMessage.success(`已移除 ${list.length} 个目录`);
+  pushLog(`移除目录：${list.join(' | ')}`);
+  // 自动落库，避免「面板上没了、库里还在」
+  await savePaths(false);
   void loadAutoStatus();
 }
 
@@ -651,6 +664,8 @@ async function runAutoNow(): Promise<void> {
     void loadFolders();
   }
 }
+
+/* ---------- 整库操作 ---------- */
 const verifyResult = ref<{ checked: number; exist: number; missing: number; recovered: number } | null>(null);
 const verifying = ref(false);
 const cleaning = ref(false);
@@ -665,17 +680,6 @@ async function loadFolders(): Promise<void> {
     scannedFolders.value = [];
   } finally {
     foldersLoading.value = false;
-  }
-}
-
-async function removeFolder(folder: string): Promise<void> {
-  if (!hasApi || !dbId.value) return;
-  try {
-    await api.scan.folderRemove({ dbId: dbId.value, folder });
-    scannedFolders.value = scannedFolders.value.filter(f => f.Folder !== folder);
-    ElMessage.success('已移除该目录记录');
-  } catch (e: any) {
-    ElMessage.error('移除失败：' + (e?.message || e));
   }
 }
 
@@ -734,33 +738,23 @@ async function pickMulti(): Promise<void> {
   }
 }
 
-async function save(): Promise<void> {
-  if (!dbId.value) { ElMessage.warning('请先选择数据库'); return; }
-  if (!hasApi) { ElMessage.warning('当前环境不支持保存'); return; }
+/** 目录配置落库；notify=false 时静默保存（用于移除目录后自动同步，不再弹提示） */
+async function savePaths(notify: boolean): Promise<boolean> {
+  if (!dbId.value) { if (notify) ElMessage.warning('请先选择数据库'); return false; }
+  if (!hasApi) { if (notify) ElMessage.warning('当前环境不支持保存'); return false; }
   saving.value = true;
-  const prev = paths.value.slice();
   try {
     const r: any = await api.db.update(dbId.value, { ScanPath: paths.value.slice() });
-    if (!r?.ok) { ElMessage.error('保存失败：' + (r?.error || '未知错误')); return; }
+    if (!r?.ok) { if (notify) ElMessage.error('保存失败：' + (r?.error || '未知错误')); return false; }
     const db = databases.value.find(d => d.DBId === dbId.value);
     if (db) db.ScanPath = JSON.stringify(paths.value);
     dirty.value = false;
     pushLog(`已保存扫描目录：共 ${paths.value.length} 条`);
-    ElMessage.success('扫描目录已保存到数据库');
-    // 【复盘修复】从配置里移除的目录，同步清掉 common_scan_folders 里的残留记录
-    //（否则其 AutoScan=1 标记还在，自动扫描到点仍会去扫已移除的目录）
-    const removed = prev.filter(p => !paths.value.includes(p));
-    for (const f of removed) {
-      try { await api.scan.folderRemove({ dbId: dbId.value, folder: f }); } catch { /* 单条失败继续 */ }
-    }
-    if (removed.length) {
-      ElMessage.info(`已同步移除 ${removed.length} 个目录的扫描记录`);
-      void loadFolders();
-      void loadAutoFolders();
-      void loadAutoStatus();
-    }
+    if (notify) ElMessage.success('扫描目录已保存到数据库');
+    return true;
   } catch (e: any) {
-    ElMessage.error('保存异常：' + (e?.message || e));
+    if (notify) ElMessage.error('保存异常：' + (e?.message || e));
+    return false;
   } finally {
     saving.value = false;
   }
@@ -858,26 +852,41 @@ onBeforeUnmount(() => {
 .panel-head h3 { margin: 0 0 4px; font-size: 17px; font-weight: 600; }
 .panel-head .desc { margin: 0; font-size: 12px; color: var(--window-muted-fg); line-height: 1.6; }
 .panel-head code { background: var(--el-fill-color-light); padding: 1px 5px; border-radius: 4px; }
-.form { max-width: 820px; margin-top: 10px; }
-.block { margin-top: 18px; }
-.block-head {
-  display: flex; align-items: center; gap: 8px; margin-bottom: 10px;
-  padding-bottom: 6px; border-bottom: 1px solid var(--divider-color);
+
+/* 目标库 + 概要：常驻显示，切换分区不影响 */
+.db-bar {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  margin-top: 12px; padding: 10px 12px;
+  background: var(--sidebar-bg); border-radius: 8px;
 }
+.db-bar .lbl { font-size: 13px; color: var(--window-sub-fg); flex-shrink: 0; }
 .spacer { flex: 1; }
-.block-title { font-size: 14px; font-weight: 600; }
+.stats { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.stat { font-size: 12px; color: var(--window-muted-fg); }
+.stat b { color: var(--window-fg); font-weight: 600; margin-left: 2px; }
+
+.src-tabs { margin-top: 14px; }
+.src-tabs :deep(.el-tabs__header) { margin-bottom: 12px; }
+.form { max-width: 820px; }
+
+.toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+.hint { font-size: 12px; color: var(--window-muted-fg); margin-bottom: 8px; line-height: 1.6; }
 .path-text { font-family: Consolas, Menlo, monospace; font-size: 12px; word-break: break-all; }
+.row-tag { margin-left: 6px; }
 .add-row { display: flex; gap: 8px; margin-top: 10px; max-width: 820px; }
 .ops { display: flex; flex-wrap: wrap; gap: 8px; }
 .verify-box {
-  margin-top: 10px; font-size: 12.5px; color: var(--window-fg);
-  background: var(--sidebar-bg); border-radius: 8px; padding: 8px 12px;
+  margin-top: 12px; font-size: 12.5px; color: var(--window-fg);
+  background: var(--sidebar-bg); border-radius: 8px; padding: 8px 12px; max-width: 820px;
 }
 .verify-box .ok { color: var(--el-color-success); }
 .verify-box .warn { color: var(--el-color-danger); }
-.hint { font-size: 12px; color: var(--window-muted-fg); margin-bottom: 8px; }
+.log-head {
+  display: flex; align-items: center; justify-content: space-between;
+  margin-top: 18px; font-size: 13px; font-weight: 600;
+}
 .log-box {
-  margin-top: 12px; max-height: 160px; overflow-y: auto;
+  margin-top: 6px; max-height: 180px; overflow-y: auto;
   background: var(--el-fill-color-light); border-radius: 6px; padding: 8px 12px;
   font-family: Consolas, Menlo, monospace; font-size: 12px; max-width: 820px;
 }

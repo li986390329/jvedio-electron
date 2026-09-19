@@ -2,6 +2,15 @@
   任务面板：实时展示「同步(补全)/扫描/下载/截图」等任务，并支持操作。
   数据源统一走 task.store（事件驱动实时刷新 + 轮询兜底），避免与各页面重复订阅。
   支持：取消（进行中）/ 重试（失败或取消）/ 移除（面板隐藏）/ 全部取消 / 清空已完成 / 查看日志。
+
+  【性能】这里**没有用 el-table**，而是自绘虚拟滚动列表：
+   - el-table 无虚拟滚动，切换分类时会一次性创建上千个组件（每行最多 5 个 el-button、
+     外加 el-checkbox / el-tag / 两列 show-overflow-tooltip 的 popper），任务多的分类切过去会卡 1~2s；
+   - 虚拟列表只渲染「视口内 + 上下缓冲」的约 25 行，DOM 规模与任务总数无关，
+     几千条任务也是瞬间切换；
+   - 行内元素全部用原生标签（input/span/button）+ CSS，不挂 Element Plus 组件；
+   - 选中态用「key 集合」自己维护，数据刷新后天然保留，
+     不再需要 el-table 的 reserve-selection 与 toggleRowSelection 逐行回选。
 -->
 <template>
   <div class="task-panel w-full h-full min-w-0 min-h-0 flex-col flex">
@@ -17,6 +26,7 @@
         <el-tab-pane name="trim"       label="截断" />
       </el-tabs>
       <div class="tp-actions">
+        <span class="tp-total">共 {{ filtered.length }} 条</span>
         <el-button size="small" text type="success" :icon="RefreshRight" :disabled="!failedSelected.length" @click="onRecoverSelected">
           恢复失败<el-badge v-if="failedSelected.length" :value="failedSelected.length" class="tp-badge" type="success" />
         </el-button>
@@ -29,75 +39,76 @@
       </div>
     </div>
 
-    <div class="body flex-1 min-h-0 overflow-auto p-10">
-      <!-- 首屏只渲染前 N 行：el-table 无虚拟滚动，任务多时一次性建上千个组件会卡 1~2s -->
-      <template v-if="pagedRows.length">
-        <el-table
-          ref="tableRef"
-          :data="pagedRows"
-          row-key="key"
-          stripe
-          @selection-change="onSelectionChange">
-          <el-table-column type="selection" width="44" reserve-selection />
-        <el-table-column label="状态" width="96" align="center">
-          <template #default="{row}">
-            <el-tag size="small" :type="tagType(row.status)" effect="light" round>{{ stateText(row.status) }}</el-tag>
-          </template>
-        </el-table-column>
-        <el-table-column label="类型" width="90">
-          <template #default="{row}">{{ kindLabel(row.kind) }}</template>
-        </el-table-column>
-        <el-table-column label="任务名" min-width="240" show-overflow-tooltip>
-          <template #default="{row}">
-            <span>{{ row.name }}</span>
-            <span v-if="row.vid" class="vid-chip">{{ row.vid }}</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="进度" min-width="150">
-          <template #default="{row}">
-            <!-- 用纯 CSS 进度条替代 el-progress：每行少挂一个组件，行数多时首屏快得多 -->
-            <div class="mini-prog" :class="progClass(row.status)">
-              <div class="mini-prog-track">
-                <div class="mini-prog-bar" :style="{ width: clampPct(row.progress) + '%' }" />
-              </div>
-              <span class="mini-prog-num">{{ clampPct(row.progress) }}%</span>
-            </div>
-          </template>
-        </el-table-column>
-        <el-table-column label="说明" min-width="180" show-overflow-tooltip>
-          <template #default="{row}">
-            <span class="msg-cell">{{ row.message || '—' }}</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="耗时" width="90" align="center">
-          <template #default="{row}">{{ fmtElapsed(row.elapsedMs) }}</template>
-        </el-table-column>
-        <el-table-column label="操作" width="220" align="right">
-          <template #default="{row}">
-            <el-button
-              v-if="canCancel(row)"
-              size="small" text type="warning"
-              @click="onCancel(row)">取消</el-button>
-            <el-button
-              v-if="canResume(row)"
-              size="small" text type="primary"
-              @click="onResume(row)">继续</el-button>
-            <el-button
-              v-if="canRedownload(row)"
-              size="small" text type="success"
-              @click="onRedownload(row)">重新下载</el-button>
-            <el-button size="small" text type="info" @click="onShowLog(row)">日志</el-button>
-            <el-button size="small" text type="danger" @click="taskStore.remove(row.key)">移除</el-button>
-          </template>
-        </el-table-column>
-      </el-table>
-        <div v-if="filtered.length > pagedRows.length" class="more-row">
-          <span class="more-tip">仅显示最近 {{ pagedRows.length }} / {{ filtered.length }} 条</span>
-          <el-button size="small" text type="primary" @click="limit += PAGE_SIZE">显示更多</el-button>
+    <div class="tp-body flex-1 min-h-0 flex-col flex">
+      <!-- 虚拟滚动视口：只有可见的那几十行会真正进入 DOM -->
+      <div ref="viewportRef" class="vt-viewport flex-1 min-h-0" @scroll.passive="onScroll">
+        <!-- 表头：与数据行共用同一套 grid 列宽保证对齐；sticky 吸顶，
+             且放在滚动容器内部，横向滚动时能与数据行一起移动 -->
+        <div class="vt-row vt-head">
+          <div class="vt-cell vt-chk">
+            <input
+              type="checkbox"
+              :checked="allChecked"
+              :indeterminate="someSelected && !allChecked"
+              :disabled="!filtered.length"
+              aria-label="全选"
+              @change="onToggleAll" />
+          </div>
+          <div class="vt-cell vt-center">状态</div>
+          <div class="vt-cell">类型</div>
+          <div class="vt-cell">任务名</div>
+          <div class="vt-cell">进度</div>
+          <div class="vt-cell">说明</div>
+          <div class="vt-cell vt-num">耗时</div>
+          <div class="vt-cell vt-ops">操作</div>
         </div>
-      </template>
-      <el-skeleton v-else-if="!taskStore.loaded" :rows="5" animated />
-      <el-empty v-else description="暂无任务" />
+        <template v-if="filtered.length">
+          <div class="vt-total" :style="{ height: totalHeight + 'px' }">
+            <div class="vt-window" :style="{ transform: `translateY(${offsetY}px)` }">
+              <div
+                v-for="(row, i) in visibleRows"
+                :key="row.key"
+                class="vt-row"
+                :class="{ 'is-odd': (startIndex + i) % 2 === 1 }">
+                <div class="vt-cell vt-chk">
+                  <input
+                    type="checkbox"
+                    :checked="selectedKeys.has(row.key)"
+                    :aria-label="row.name"
+                    @change="onToggleRow(row, $event)" />
+                </div>
+                <div class="vt-cell vt-center">
+                  <span class="tp-tag" :class="tagClass(row.status)">{{ stateText(row.status) }}</span>
+                </div>
+                <div class="vt-cell vt-kind">{{ kindLabel(row.kind) }}</div>
+                <div class="vt-cell vt-name" :title="row.name">
+                  <span class="nm">{{ row.name }}</span>
+                  <span v-if="row.vid" class="vid-chip">{{ row.vid }}</span>
+                </div>
+                <div class="vt-cell">
+                  <div class="mini-prog" :class="progClass(row.status)">
+                    <div class="mini-prog-track">
+                      <div class="mini-prog-bar" :style="{ width: clampPct(row.progress) + '%' }" />
+                    </div>
+                    <span class="mini-prog-num">{{ clampPct(row.progress) }}%</span>
+                  </div>
+                </div>
+                <div class="vt-cell vt-msg" :title="row.message || ''">{{ row.message || '—' }}</div>
+                <div class="vt-cell vt-num">{{ fmtElapsed(row.elapsedMs) }}</div>
+                <div class="vt-cell vt-ops">
+                  <button v-if="canCancel(row)" class="lnk is-warn" @click.stop="onCancel(row)">取消</button>
+                  <button v-if="canResume(row)" class="lnk is-pri" @click.stop="onResume(row)">继续</button>
+                  <button v-if="canRedownload(row)" class="lnk is-ok" @click.stop="onRedownload(row)">重新下载</button>
+                  <button class="lnk" @click.stop="onShowLog(row)">日志</button>
+                  <button class="lnk is-dan" @click.stop="taskStore.remove(row.key)">移除</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </template>
+        <el-skeleton v-else-if="!taskStore.loaded" :rows="5" animated />
+        <el-empty v-else description="暂无任务" />
+      </div>
     </div>
 
     <el-dialog v-model="logVisible" title="任务日志" width="620px" append-to-body>
@@ -107,7 +118,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { ElMessage } from 'element-plus';
 import { Refresh, Close, Delete, RefreshRight } from '@element-plus/icons-vue';
 import { useTaskStore } from '@/stores/task.store';
@@ -125,14 +136,6 @@ const props = withDefaults(defineProps<{
 const taskStore = useTaskStore();
 let stop: (() => void) | null = null;
 
-const tableRef = ref<any>(null)
-const selectedRows = ref<TaskItem[]>([])
-const failedSelected = computed(() => selectedRows.value.filter(r => r.status === 3))
-
-function onSelectionChange(rows: TaskItem[]): void {
-  selectedRows.value = rows || []
-}
-
 const VALID_KINDS = ['all', 'screenshot', 'scan', 'download', 'scrape', 'actor', 'compress', 'trim'];
 const kind = ref(VALID_KINDS.includes(props.filterKind) ? props.filterKind : 'all');
 const filtered = computed(() =>
@@ -141,41 +144,69 @@ const filtered = computed(() =>
     : taskStore.visibleTasks.filter(t => t.kind === kind.value)
 );
 
-/** 首屏渲染上限：el-table 无虚拟滚动，行数过多时一次性建组件会明显卡顿，
- *  先只渲染最近 PAGE_SIZE 条，用户点「显示更多」再增量放开。 */
-const PAGE_SIZE = 200;
-const limit = ref(PAGE_SIZE);
-const pagedRows = computed(() => filtered.value.slice(0, limit.value));
-watch(kind, () => { limit.value = PAGE_SIZE; });
-/** 列表缩短到不足一页时把上限收回，避免 limit 一直膨胀 */
-watch(() => filtered.value.length, (n) => {
-  if (n <= PAGE_SIZE) limit.value = PAGE_SIZE;
-});
-
 /**
- * 【修复】任务列表自动轮询刷新时会替换整个数组，导致 el-table 的选中状态丢失。
- * 这里在数据变化前保存选中行的 key，刷新后根据 key 恢复勾选，保证批量操作不被打断。
+ * 选中态：只存行 key（不存行对象）。
+ * 轮询刷新会替换整个任务数组，但 key 稳定，所以勾选能天然保留，
+ * 不再需要 el-table 的 reserve-selection + 逐行 toggleRowSelection 回选
+ * （那套逻辑每次刷新都要遍历整个分类、并为每行触发一次表格更新，是切换卡顿的元凶之一）。
+ * 注意：这些 computed 依赖 filtered，必须声明在 filtered 之后，避免 TDZ。
  */
-const restoreKeys = ref<Set<string>>(new Set())
-watch(
-  () => taskStore.visibleTasks.map(t => t.key).join(','),
-  async (_newVal, _oldVal) => {
-    try {
-      if (!selectedRows.value.length) return
-      restoreKeys.value = new Set(selectedRows.value.map(r => r.key))
-      await nextTick()
-      if (!tableRef.value || !restoreKeys.value.size) return
-      for (const row of filtered.value) {
-        if (restoreKeys.value.has(row.key)) {
-          tableRef.value.toggleRowSelection(row, true)
-        }
-      }
-      restoreKeys.value.clear()
-    } catch {
-      restoreKeys.value.clear()
-    }
+const selectedKeys = ref<Set<string>>(new Set<string>());
+const selectedRows = computed(() => filtered.value.filter(t => selectedKeys.value.has(t.key)));
+const failedSelected = computed(() => selectedRows.value.filter(r => r.status === 3));
+const selectedCount = computed(() => selectedRows.value.length);
+const allChecked = computed(() => filtered.value.length > 0 && selectedCount.value === filtered.value.length);
+const someSelected = computed(() => selectedCount.value > 0);
+
+function onToggleRow(row: TaskItem, e: Event): void {
+  const checked = (e.target as HTMLInputElement).checked;
+  const s = new Set(selectedKeys.value);
+  if (checked) s.add(row.key); else s.delete(row.key);
+  selectedKeys.value = s;
+}
+function onToggleAll(e: Event): void {
+  const checked = (e.target as HTMLInputElement).checked;
+  const s = new Set(selectedKeys.value);
+  for (const t of filtered.value) {
+    if (checked) s.add(t.key); else s.delete(t.key);
   }
-)
+  selectedKeys.value = s;
+}
+
+/* ---------- 虚拟滚动 ----------
+   只渲染「视口内 + 上下缓冲」的行：DOM 里的行数恒为几十行，
+   与当前分类有多少条任务无关，因此切换分类 / 滚动都是瞬时的。 */
+const ROW_H = 40;
+/** 上下各多渲染几行，避免快速滚动时出现空白 */
+const BUFFER = 6;
+const viewportRef = ref<HTMLElement | null>(null);
+const scrollTop = ref(0);
+const viewH = ref(400);
+
+const totalHeight = computed(() => filtered.value.length * ROW_H);
+const startIndex = computed(() => Math.max(0, Math.floor(scrollTop.value / ROW_H) - BUFFER));
+const endIndex = computed(() =>
+  Math.min(filtered.value.length, Math.ceil((scrollTop.value + viewH.value) / ROW_H) + BUFFER)
+);
+const offsetY = computed(() => startIndex.value * ROW_H);
+const visibleRows = computed(() => filtered.value.slice(startIndex.value, endIndex.value));
+
+/** 滚动事件用 rAF 合并：一帧最多更新一次，避免高频重算 */
+let rafId = 0;
+function onScroll(): void {
+  if (rafId) return;
+  rafId = requestAnimationFrame(() => {
+    rafId = 0;
+    const el = viewportRef.value;
+    if (el) scrollTop.value = el.scrollTop;
+  });
+}
+
+/** 切换分类回到顶部（否则会停在上一分类的滚动位置，看起来像"没内容"） */
+watch(kind, () => {
+  scrollTop.value = 0;
+  if (viewportRef.value) viewportRef.value.scrollTop = 0;
+});
 
 /** 批量删除选中的任务（含失败任务） */
 async function onDeleteSelected(): Promise<void> {
@@ -193,8 +224,7 @@ async function onRecoverSelected(): Promise<void> {
   clearSelection()
 }
 function clearSelection(): void {
-  try { tableRef.value?.clearSelection?.() } catch { /* ignore */ }
-  selectedRows.value = []
+  selectedKeys.value = new Set<string>()
 }
 
 /* ---------- 文案/样式映射 ---------- */
@@ -205,10 +235,9 @@ const LABELS: Record<string, string> = {
 function kindLabel(k: string): string { return LABELS[k] || k; }
 const STATE_TEXT = ['等待中', '进行中', '已完成', '失败', '已取消'] as const;
 function stateText(s: number): string { return STATE_TEXT[s] ?? '未知'; }
-const TAG_TYPES = ['info', 'primary', 'success', 'danger', 'warning'] as const;
-function tagType(s: number): 'info' | 'primary' | 'success' | 'danger' | 'warning' {
-  return TAG_TYPES[s] ?? 'info';
-}
+/** 状态标签的 CSS 类（原生 span + CSS，替代每行的 el-tag 组件） */
+const TAG_CLASSES = ['is-info', 'is-primary', 'is-success', 'is-danger', 'is-warning'] as const;
+function tagClass(s: number): string { return TAG_CLASSES[s] ?? 'is-info'; }
 /** 进度百分比夹到 0~100，避免脏数据撑破进度条 */
 function clampPct(v: number): number {
   const n = Number(v);
@@ -278,8 +307,24 @@ async function onShowLog(row: TaskItem): Promise<void> {
   logText.value = lines.length ? lines.join('\n') : '（该任务没有日志）';
 }
 
-onMounted(() => { stop = taskStore.start(); });
-onBeforeUnmount(() => { if (stop) { stop(); stop = null; } });
+/** 视口高度跟随容器变化（窗口缩放 / 面板布局变化），否则可见行数算错会出现空白 */
+let ro: ResizeObserver | null = null;
+
+onMounted(() => {
+  stop = taskStore.start();
+  const el = viewportRef.value;
+  if (!el) return;
+  viewH.value = el.clientHeight || 400;
+  if (typeof ResizeObserver !== 'undefined') {
+    ro = new ResizeObserver(() => { viewH.value = el.clientHeight || 400; });
+    ro.observe(el);
+  }
+});
+onBeforeUnmount(() => {
+  if (ro) { ro.disconnect(); ro = null; }
+  if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
+  if (stop) { stop(); stop = null; }
+});
 </script>
 
 <style scoped>
@@ -307,7 +352,75 @@ onBeforeUnmount(() => { if (stop) { stop(); stop = null; } });
   border-radius: 4px; font-size: 11px; font-weight: 700;
   color: var(--chip-primary-fg); background: var(--chip-primary-bg);
 }
-.msg-cell { font-size: 12px; color: var(--window-muted-fg); }
+.tp-body { overflow: hidden; }
+.tp-total { font-size: 12px; color: var(--window-muted-fg); margin-right: 2px; }
+
+/* ---------- 虚拟滚动列表 ----------
+   表头与数据行共用同一套 grid 列宽，保证列对齐。 */
+.vt-row {
+  display: grid;
+  grid-template-columns:
+    40px 84px 70px minmax(160px, 1.1fr) 150px minmax(140px, 1fr) 76px 220px;
+  align-items: center;
+  height: 40px;
+  min-width: 900px;
+  box-sizing: border-box;
+  padding: 0 10px;
+  font-size: 12px;
+  color: var(--window-fg);
+  border-bottom: 1px solid var(--divider-color, rgba(127, 127, 127, 0.14));
+}
+.vt-head {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  font-weight: 600;
+  color: var(--window-muted-fg);
+  background: var(--tabbar-bg, rgba(127, 127, 127, 0.06));
+}
+.vt-viewport { overflow: auto; position: relative; }
+/* 撑出全部行高的占位层，让滚动条长度与任务总数一致 */
+.vt-total { position: relative; width: 100%; }
+/* 真正装行的窗口，用 translateY 平移到当前可见区间 */
+.vt-window { position: absolute; top: 0; left: 0; right: 0; will-change: transform; }
+.vt-row.is-odd { background: rgba(127, 127, 127, 0.05); }
+.vt-row:not(.vt-head):hover { background: var(--el-fill-color-light, rgba(127, 127, 127, 0.1)); }
+
+.vt-cell { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-right: 8px; }
+.vt-center { text-align: center; }
+.vt-num { text-align: center; color: var(--window-muted-fg); }
+.vt-kind { color: var(--window-muted-fg); }
+.vt-msg { color: var(--window-muted-fg); }
+.vt-ops {
+  display: flex; align-items: center; justify-content: flex-end;
+  gap: 2px; padding-right: 0; overflow: visible;
+}
+.vt-chk { display: flex; align-items: center; justify-content: center; padding-right: 0; }
+.vt-chk input { cursor: pointer; margin: 0; }
+
+/* 状态标签：原生 span + CSS，替代每行的 el-tag 组件 */
+.tp-tag {
+  display: inline-block; padding: 1px 8px;
+  border-radius: 10px; font-size: 11px; line-height: 16px;
+}
+.tp-tag.is-info    { color: var(--el-color-info);    background: var(--el-color-info-light-9,    #f4f4f5); }
+.tp-tag.is-primary { color: var(--el-color-primary); background: var(--el-color-primary-light-9, #ecf5ff); }
+.tp-tag.is-success { color: var(--el-color-success); background: var(--el-color-success-light-9, #f0f9eb); }
+.tp-tag.is-danger  { color: var(--el-color-danger);  background: var(--el-color-danger-light-9,  #fef0f0); }
+.tp-tag.is-warning { color: var(--el-color-warning); background: var(--el-color-warning-light-9, #fdf6ec); }
+
+/* 行内操作按钮：原生 button + CSS，替代每行的 5 个 el-button 组件 */
+.lnk {
+  border: none; background: none; margin: 0; padding: 2px 4px;
+  font-size: 12px; cursor: pointer; border-radius: 3px;
+  color: var(--el-color-info);
+  font-family: inherit;
+}
+.lnk:hover { background: rgba(127, 127, 127, 0.14); }
+.lnk.is-pri  { color: var(--el-color-primary); }
+.lnk.is-warn { color: var(--el-color-warning); }
+.lnk.is-ok   { color: var(--el-color-success); }
+.lnk.is-dan  { color: var(--el-color-danger); }
 
 /* 轻量进度条：替代 el-progress，减少每行挂载的组件数 */
 .mini-prog {
@@ -343,15 +456,6 @@ onBeforeUnmount(() => { if (stop) { stop(); stop = null; } });
   color: var(--window-muted-fg);
 }
 
-/* 「显示更多」行 */
-.more-row {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  padding: 8px 0 2px;
-}
-.more-tip { font-size: 12px; color: var(--window-muted-fg); }
 .log-pre {
   max-height: 50vh; overflow: auto; margin: 0;
   font-family: ui-monospace, Consolas, monospace; font-size: 12px; line-height: 1.6;

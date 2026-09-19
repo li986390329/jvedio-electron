@@ -3,15 +3,13 @@
   【布局】与首页 MainView 保持一致：TitleBar + 左侧导航（SideBar 同款视觉）+ 右侧内容区。
   【结构】导航分两组：
     - 数据源与地址：影片扫描数据源 / 地址配置 / 演员信息数据源（三个模块均支持增删改查）
-    - 基础设置：通用 / 下载 / 网络 / 重命名
+    - 基础设置：通用 / 下载 / 网络 / 重命名 / 视频压缩
+  【返回】只在左侧导航顶部保留一个返回按钮（标题栏不再重复放一个）。
 -->
 <template>
   <div class="settings-view">
-    <TitleBar title="Jvedio · 设置">
-      <template #extra>
-        <el-button link :icon="ArrowLeft" @click="goBack">返回主界面</el-button>
-      </template>
-    </TitleBar>
+    <!-- 顶部不再放「返回主界面」：左下角侧栏已有返回按钮，两者重复 -->
+    <TitleBar title="Jvedio · 设置" />
 
     <div class="root-horiz">
       <!-- ===== 左侧导航（与首页 SideBar 同款） ===== -->

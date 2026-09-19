@@ -48,6 +48,8 @@ export type TrimTaskPayload = {
   outputDir?: string;
   /** 是否把 moov 移到文件头；开启会让大文件耗时翻倍，默认 false */
   faststart?: boolean;
+  /** 截断后是否覆盖原文件（直接替换源文件），默认 true */
+  overwrite?: boolean;
 };
 
 /** 截断配置（设置保存用） */
@@ -65,6 +67,8 @@ export type TrimConfig = {
   Faststart: boolean;
   /** 输出目录（null = 与源文件同目录） */
   OutputDir: string | null;
+  /** 截断后是否覆盖原文件（直接替换源文件），默认 true */
+  Overwrite: boolean;
 };
 
 /** 任务统计（task:stats 返回） */

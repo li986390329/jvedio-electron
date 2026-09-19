@@ -1,15 +1,14 @@
 <!--
   状态栏 StatusBar.vue（对齐 Window_Main:1010-1160）
   02-主界面重构.md §B6
-  高度30：左 - 当前库/过滤后计数；中 - 任务计数（截图/扫描/下载/导入/补全/导出/任务面板）；右 - 系统信息（CPU/内存/Jvedio/版本/主题切换）
+  高度30：左 - 过滤后计数；中 - 任务计数（截图/扫描/下载/补全/压缩/截断 + 任务面板）；右 - CPU/内存 + 主题切换
+  【精简】库名在标题栏下拉与侧栏下拉各出现一次，此处再显示即三处重复；
+          「运行中」「版本号」无信息量，一并移除，只留有用的计数与资源占用。
 -->
 <template>
   <div class="statusbar" :style="{ height: height + 'px' }">
-    <!-- 左：库计数 -->
+    <!-- 左：计数（库名在标题栏/侧栏已有，此处不再重复展示） -->
     <div class="seg seg-left">
-      <el-icon :size="14" color="var(--el-color-primary)"><Coin /></el-icon>
-      <span class="seg-txt">{{ dbName }}</span>
-      <el-divider direction="vertical" />
       <span class="seg-txt muted">共 <b>{{ totalCount }}</b> 项，当前 <b>{{ filteredCount }}</b></span>
     </div>
 
@@ -26,28 +25,18 @@
       </el-button>
     </div>
 
-    <!-- 右：系统信息 -->
+    <!-- 右：资源占用 + 主题切换 -->
     <div class="seg seg-right">
       <span v-if="cpuPct!=null" class="seg-txt muted">
-        <el-icon :size="12" :color="cpuColor"><Cpu /></el-icon>
+        <el-icon :size="13" :color="cpuColor"><Cpu /></el-icon>
         CPU {{ cpuPct }}%
       </span>
-      <span v-if="memMb!=null" class="seg-txt muted" style="margin-left:10px;">
-        <el-icon :size="12"><Monitor /></el-icon>
+      <span v-if="memMb!=null" class="seg-txt muted">
+        <el-icon :size="13"><Monitor /></el-icon>
         {{ memMb }}MB
       </span>
-      <el-divider direction="vertical" />
-      <el-tooltip content="Jvedio 本体">
-        <span class="seg-txt muted" style="cursor:help">
-          <el-icon :size="12" color="var(--jvedio-star-color)"><VideoPlay /></el-icon>
-          {{ jvedioStatus }}
-        </span>
-      </el-tooltip>
-      <el-divider direction="vertical" />
-      <span class="seg-txt muted">v{{ appVersion }}</span>
       <el-tooltip content="切换主题">
         <el-button
-          style="margin-left:6px"
           circle size="small"
           :icon="appStore.themeDark ? Sunny : Moon"
           text
@@ -59,10 +48,8 @@
 
 <script setup lang="ts">
 import { computed } from 'vue';
-import * as ICONS from '@element-plus/icons-vue';
-import { Coin, List, Cpu, Monitor, VideoPlay, Sunny, Moon } from '@element-plus/icons-vue';
+import { List, Cpu, Monitor, Sunny, Moon } from '@element-plus/icons-vue';
 import { useAppStore } from '@/stores/app.store';
-import { useDatabaseStore } from '@/stores/database.store';
 import StatusChip from './StatusChip.vue';
 
 const props = withDefaults(defineProps<{
@@ -77,7 +64,6 @@ const props = withDefaults(defineProps<{
   trimCount?: number;
   cpuPct?: number | null;
   memMb?: number | null;
-  jvedioStatus?: string;
 }>(), {
   height: 30,
   totalCount: 0,
@@ -90,15 +76,11 @@ const props = withDefaults(defineProps<{
   trimCount: 0,
   cpuPct: null,
   memMb: null,
-  jvedioStatus: '未运行',
 });
 
 defineEmits<{ 'open-task': [kind: string] }>();
 
 const appStore = useAppStore();
-const dbStore = useDatabaseStore();
-const dbName = computed(() => dbStore.currentDatabase?.Name || '（未选择数据库）');
-const appVersion = computed(() => appStore.appVersion);
 
 const cpuColor = computed(() => {
   const v = Number(props.cpuPct) || 0;
@@ -119,10 +101,11 @@ const cpuColor = computed(() => {
   font-size: 12px;
   overflow: hidden;
 }
-.seg { display: flex; align-items: center; gap: 8px; }
+.seg { display: flex; align-items: center; gap: 10px; }
 .seg-center { justify-content: center; gap: 4px; }
 .seg-right  { justify-content: flex-end; }
-.seg-txt { font-size: 12px; }
+/* 图标与文字同一基线，避免 el-icon 与文字错位 */
+.seg-txt { font-size: 12px; display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
 .seg-txt b { color: var(--window-fg); font-weight: 600; margin: 0 2px; }
 .seg-txt.muted { color: var(--window-muted-fg); }
 </style>

@@ -315,7 +315,7 @@ contextBridge.exposeInMainWorld('api', {
     trim: (opts: { input: string; dataId?: number; startSec: number; mode?: 'copy' | 'encode'; crf?: number; preset?: string; threads?: number; outputSuffix?: string; outputDir?: string; faststart?: boolean }) =>
       invokeSafe('ffmpeg:trim', opts),
     /** 批量截断 */
-    trimBatch: (list: Array<{ input: string; dataId?: number; startSec: number; mode?: 'copy' | 'encode'; crf?: number; preset?: string; threads?: number; outputSuffix?: string; outputDir?: string; faststart?: boolean }>, concurrency?: number) =>
+    trimBatch: (list: Array<{ input: string; dataId?: number; startSec: number; mode?: 'copy' | 'encode'; crf?: number; preset?: string; threads?: number; outputSuffix?: string; outputDir?: string; faststart?: boolean; overwrite?: boolean }>, concurrency?: number) =>
       invokeSafe('ffmpeg:trimBatch', list, concurrency),
     /** 读截断配置（预设秒数 / 默认秒数 / 后缀 / 模式…） */
     trimConfig: () => invokeSafe('ffmpeg:trimConfig'),
