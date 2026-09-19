@@ -19,6 +19,10 @@ export abstract class AbstractTask {
   message: string = ''
   success: boolean = false
   elapsedMs: number = 0
+  /** 任务创建时间戳（ms）。持久化后跨进程重启仍可据此还原顺序 */
+  createdAt: number = 0
+  /** 任务结束时间戳（ms）；未结束为 0 */
+  finishedAt: number = 0
 
   private token: { canceled: boolean } = { canceled: false }
   private startedAt: number = 0
@@ -30,6 +34,7 @@ export abstract class AbstractTask {
 
   constructor(id?: string) {
     this.id = id ?? `task_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
+    this.createdAt = Date.now()
   }
 
   protected abstract doWork(): Promise<void>
@@ -95,6 +100,7 @@ export abstract class AbstractTask {
       }
     } finally {
       this.elapsedMs = Date.now() - this.startedAt
+      this.finishedAt = Date.now()
       this.running = false
     }
   }

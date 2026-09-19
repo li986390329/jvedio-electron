@@ -405,6 +405,11 @@ interface ApiWindow {
     deleteFile: (filePath: string, dataId?: string | number) => Promise<{
       ok: boolean; error?: string; code?: string; trashed?: boolean; alreadyGone?: boolean;
     }>;
+    /** 另存图片：src 支持 file:// URL / 本地路径 / http(s) 远程地址 */
+    saveImage: (src: string, targetPath: string) => Promise<IpcResult<string>>;
+    /** 批量移动视频文件到目标目录并同步更新库内 Path；data.failed 为失败明细 */
+    moveFiles: (items: { dataId: number | string; from: string }[], targetDir: string) =>
+      Promise<IpcResult<{ moved: string[]; failed: { dataId: number | string; from: string; error: string }[] }>>;
   };
   // ========== 发现栏目（JavLibrary 在线榜单）==========
   discovery: {

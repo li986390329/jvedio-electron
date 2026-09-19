@@ -4,4 +4,5 @@ export * from './video.store';
 export * from './ui.store';
 export * from './task.store';
 export * from './selection.store';
-export * from './settings.store';
+// settings.store 已删除：其 load/save 为 TODO 占位且全项目无引用，
+// 设置实际由 SettingsView.vue 直接走 config IPC 读写。

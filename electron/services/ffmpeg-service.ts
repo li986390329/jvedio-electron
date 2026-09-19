@@ -729,7 +729,9 @@ export class FFmpegService {
       '-v', 'quiet', '-print_format', 'json',
       '-show_format', '-show_streams', videoPath
     ]
-    const { stdout } = await execFile(this.ffprobePath, args)
+    // 关键：ffprobe 必须带超时。某些大文件（moov 在文件尾）或异常封装会让 ffprobe
+    // 长时间甚至永久挂起，若无超时则上层截断任务会卡死在「准备截断」阶段 → 表现为主程序无响应。
+    const { stdout } = await execFile(this.ffprobePath, args, 30000)
     const data = JSON.parse(stdout)
     const fmt = data.format || {}
     const vStream = (data.streams || []).find((s: any) => s.codec_type === 'video') || {}
@@ -1058,11 +1060,15 @@ export class FFmpegService {
      * 上层会高频 setProgress → 推 IPC → 渲染层重绘，白白抢走 IO 与主线程时间。
      * 这里默认 400ms 合并一次；结束时会补发最后一次，保证进度能到 100%。
      */
-    throttleMs = 400
+    throttleMs = 400,
+    /** 总执行看门狗（毫秒）。0 = 不限制；防止 ffmpeg 因源异常/磁盘卡死而永久不退出 */
+    timeoutMs = 0
   ): Promise<void> {
     return new Promise<void>((resolve, reject) => {
       const full = ['-progress', 'pipe:1', '-nostats', ...args]
       let stderrTail = ''
+      let done = false
+      let watchdog: NodeJS.Timeout | null = null
       const parser = createProgressParser()
       let killed = false
 
@@ -1089,10 +1095,22 @@ export class FFmpegService {
       }, 400)
 
       const finish = (err?: Error) => {
+        if (done) return
+        done = true
+        if (watchdog) clearTimeout(watchdog)
         clearInterval(stopTimer)
         // 收尾：把被节流掉的最后一个进度补发出去
         if (!err && pending) emit(pending.p, pending.pct, true)
         err ? reject(err) : resolve()
+      }
+
+      // 总执行看门狗：ffmpeg 长时间不退出（源异常/磁盘卡死）→ 强制终止并上报，避免任务永久挂起
+      if (timeoutMs > 0) {
+        watchdog = setTimeout(() => {
+          killed = true
+          try { proc.kill('SIGKILL') } catch { /* ignore */ }
+          finish(new Error(`ffmpeg 执行超时（约 ${Math.round(timeoutMs / 1000)}s），已强制终止`))
+        }, timeoutMs)
       }
 
       proc.stdout?.on('data', (d: Buffer) => {
@@ -1156,6 +1174,17 @@ export class FFmpegService {
     if (!fs.existsSync(outDir)) fs.mkdirSync(outDir, { recursive: true })
 
     const totalSec = durationSec > 0 ? Math.max(1, durationSec - startSec) : 0
+
+    // 看门狗：按文件大小给 ffmpeg 一个宽松的执行上限，超时即强制终止。
+    // 杜绝「源异常 / 磁盘被 Defender 重度扫描」导致 ffmpeg 长时间不退出、任务永久挂起、UI 假死。
+    let inputSize = 0
+    try { inputSize = fs.statSync(opts.input).size } catch { /* ignore */ }
+    const floorMs = mode === 'copy' ? 10 * 60_000 : 60 * 60_000
+    const bySizeMs = mode === 'copy'
+      ? (inputSize / (3 * 1024 * 1024)) * 1000   // copy 仅搬运，机械盘+Defender 最慢约 3MB/s
+      : (inputSize / (0.5 * 1024 * 1024)) * 1000 // encode 重编码更慢，约 0.5MB/s 等效
+    const watchdogMs = Math.max(floorMs, bySizeMs)
+
     const build = (withSubs: boolean) => buildTrimArgs({
       input: opts.input, output: opts.output, startSec, mode,
       crf: opts.crf, preset: opts.preset, threads: opts.threads,
@@ -1166,20 +1195,19 @@ export class FFmpegService {
     let note: string | undefined
     let usedSubs = true
     try {
-      await this.runWithProgress(build(true), totalSec, onProgress, shouldStop)
+      await this.runWithProgress(build(true), totalSec, onProgress, shouldStop, 400, watchdogMs)
     } catch (e: any) {
       // mp4 装不下部分字幕格式（dvd_subtitle 等）→ 去掉字幕流重试，不让整批失败
       if (e?.name !== 'TaskCanceledError') {
         note = '原字幕流无法直接拷贝，已自动丢弃字幕'
         usedSubs = false
-        await this.runWithProgress(build(false), totalSec, onProgress, shouldStop)
+        await this.runWithProgress(build(false), totalSec, onProgress, shouldStop, 400, watchdogMs)
       } else {
         throw e
       }
     }
 
     if (!fs.existsSync(opts.output)) throw new Error('截断完成但未生成输出文件')
-    const inputSize = fs.statSync(opts.input).size
     const outputSize = fs.statSync(opts.output).size
     if (usedSubs) note = undefined
     return {

@@ -383,7 +383,12 @@ contextBridge.exposeInMainWorld('api', {
       invokeSafe('videoOps:deleteFile', filePath, dataId),
     copyFile: (videoPath: string) => invokeSafe('videoOps:copyFile', videoPath),
     copyPath: (filePath: string) => invokeSafe('videoOps:copyPath', filePath),
-    openImageFolder: (dataID: string | number) => invokeSafe('videoOps:openImageFolder', dataID)
+    openImageFolder: (dataID: string | number) => invokeSafe('videoOps:openImageFolder', dataID),
+    /** 另存图片：src 支持 file:// URL / 本地路径 / http(s) 远程地址 */
+    saveImage: (src: string, targetPath: string) => invokeSafe('videoOps:saveImage', src, targetPath),
+    /** 批量移动视频文件到目标目录，并同步更新库内 Path */
+    moveFiles: (items: { dataId: number | string; from: string }[], targetDir: string) =>
+      invokeSafe('videoOps:moveFiles', items, targetDir)
   },
   // ========== NFO 导入/导出 ==========
   nfo: {

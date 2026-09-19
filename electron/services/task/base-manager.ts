@@ -12,6 +12,10 @@ export interface TaskSnapshot {
   success: boolean
   elapsedMs: number
   type: string
+  /** 创建时间戳（ms）：重启后据此还原「按时间倒序」 */
+  createdAt: number
+  /** 结束时间戳（ms）；未结束为 0 */
+  finishedAt: number
 }
 
 /** 可持久化的任务描述（跨进程重启保留，用于「继续 / 重新下载」） */
@@ -24,6 +28,10 @@ export interface PersistedTask {
   message: string
   elapsedMs: number
   payload: any
+  /** 创建时间戳（ms），老数据缺省时由 id 反推 */
+  createdAt?: number
+  /** 结束时间戳（ms），未结束为 0 */
+  finishedAt?: number
 }
 
 /** 任务变更钩子：任意任务 addTask / 进入历史 / 取消 / 重启用后触发，用于触发状态落盘 */
@@ -36,6 +44,12 @@ function notifyTaskChange(): void {
 }
 /** 供非 BaseManager 派生的管理器（如 ScanManager）复用同一套「变更→落盘」钩子 */
 export function triggerTaskPersist(): void { notifyTaskChange() }
+
+/** 从任务 id 反推创建时间：id 形如 `task_<毫秒时间戳>_<随机串>` */
+export function idToTime(id: string): number {
+  const m = /^task_(\d+)_/.exec(String(id || ''))
+  return m ? Number(m[1]) || 0 : 0
+}
 
 export abstract class BaseManager<T extends AbstractTask> {
   protected dispatcher: TaskDispatcher<T>
@@ -123,6 +137,8 @@ export abstract class BaseManager<T extends AbstractTask> {
       message: t.message,
       elapsedMs: t.elapsedMs,
       payload: (t as any).payload ?? {},
+      createdAt: t.createdAt,
+      finishedAt: t.finishedAt,
     }
   }
 
@@ -140,6 +156,10 @@ export abstract class BaseManager<T extends AbstractTask> {
       task.progress = p.progress
       task.message = p.message
       task.elapsedMs = p.elapsedMs
+      // 还原真实时间戳：老持久化数据没有这两个字段时，从 id 内嵌的创建时间反推
+      task.createdAt = Number(p.createdAt) || idToTime(p.id) || task.createdAt || Date.now()
+      task.finishedAt = Number(p.finishedAt)
+        || (p.status >= 2 ? task.createdAt + (Number(p.elapsedMs) || 0) : 0)
       if (p.status <= 1) {
         task.status = TaskStatus.Pending
         this.addTask(task)
@@ -227,7 +247,9 @@ export abstract class BaseManager<T extends AbstractTask> {
       message: t.message,
       success: t.success,
       elapsedMs: t.elapsedMs,
-      type: this.taskType
+      type: this.taskType,
+      createdAt: t.createdAt,
+      finishedAt: t.finishedAt,
     }))
   }
 }

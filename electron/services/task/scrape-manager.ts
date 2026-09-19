@@ -69,6 +69,8 @@ export class ScrapeManager extends BaseManager<ScrapeTask> {
       success: task.success,
       elapsedMs: task.elapsedMs,
       type: this.taskType,
+      createdAt: task.createdAt,
+      finishedAt: task.finishedAt,
       dataId: task.dataId,
       vid: task.vid,
       result: task.result,

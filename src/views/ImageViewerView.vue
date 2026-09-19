@@ -66,9 +66,11 @@ import {
   ZoomIn, ZoomOut, RefreshLeft, RefreshRight, Download, Close, CaretLeft, CaretRight
 } from '@element-plus/icons-vue';
 import TitleBar from '@/components/layout/TitleBar.vue';
+import { useApi } from '@/composables/use-api';
 
 const route = useRoute();
 const router = useRouter();
+const { api, hasApi } = useApi();
 const stageRef = ref<HTMLElement | null>(null);
 
 const src = ref<string>('');
@@ -106,7 +108,37 @@ function onPanStart(e: MouseEvent) {
   window.addEventListener('mouseup', up);
 }
 function onImgErr() { ElMessage.warning('图片加载失败'); }
-function onDownload() { ElMessage.info('下载：开发中'); }
+/** 下载/另存当前图片：先选保存位置，再由主进程落盘 */
+async function onDownload(): Promise<void> {
+  const cur = src.value;
+  if (!cur) { ElMessage.warning('没有可保存的图片'); return; }
+  if (!hasApi || !api?.dialog?.saveFile || !api?.videoOps?.saveImage) {
+    ElMessage.info('当前环境不支持保存文件');
+    return;
+  }
+  try {
+    // 取一个合理的默认文件名：本地路径/URL 的末段，去掉查询串
+    let base = '';
+    try {
+      const noQuery = cur.split(/[?#]/)[0];
+      base = decodeURIComponent(noQuery.split(/[\\/]/).pop() || '');
+    } catch { base = ''; }
+    if (!/\.(jpe?g|png|gif|webp|bmp)$/i.test(base)) base = base ? `${base}.jpg` : 'image.jpg';
+
+    const ext = (base.split('.').pop() || 'jpg').toLowerCase();
+    const r: any = await api.dialog.saveFile({
+      title: '保存图片',
+      defaultName: base,
+      filters: [{ name: '图片', extensions: [ext] }],
+    });
+    if (!r?.ok || !r.data) return; // 用户取消
+    const res: any = await api.videoOps.saveImage(cur, String(r.data));
+    if (res?.ok) ElMessage.success('已保存：' + String(r.data));
+    else ElMessage.error('保存失败：' + (res?.error || '未知错误'));
+  } catch (e: any) {
+    ElMessage.error(String(e?.message || e));
+  }
+}
 function onClose() { router.back(); }
 
 function onKey(e: KeyboardEvent) {

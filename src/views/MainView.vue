@@ -176,6 +176,11 @@
           <ScanDialog ref="scanDialogRef" @start="onScanNewStart" />
           <ScanProgressDialog ref="scanProgressRef" @open-task="onOpenTask('scrape')" @close="cleanupScanSubs" />
           <BatchSyncDialog ref="batchSyncRef" @confirm="onBatchSyncConfirm" />
+          <!-- 高级搜索：组合条件后一次性应用 -->
+          <AdvancedSearchDialog
+            v-model="advSearchVisible"
+            :initial="videoStore.filters as any"
+            @apply="onAdvancedSearchApply" />
           <!-- 注：视频压缩对话框挂在 App.vue（设置页唤起时 MainView 已卸载，不能挂这里） -->
         </template>
       </div>
@@ -211,6 +216,8 @@ import TaskPanelPlaceholder from '@/components/hints/TaskPanelPlaceholder.vue';
 import ScanDialog from '@/components/dialog/ScanDialog.vue';
 import ScanProgressDialog from '@/components/dialog/ScanProgressDialog.vue';
 import BatchSyncDialog from '@/components/dialog/BatchSyncDialog.vue';
+// 高级搜索窗口
+import AdvancedSearchDialog from '@/components/video/AdvancedSearchDialog.vue';
 
 import { useTaskStore } from '@/stores/task.store';
 import { useSelectionStore } from '@/stores/selection.store';
@@ -246,6 +253,8 @@ const videoGridRef = ref<InstanceType<typeof VideoGrid> | null>(null);
 const scanDialogRef = ref<InstanceType<typeof ScanDialog> | null>(null);
 const scanProgressRef = ref<InstanceType<typeof ScanProgressDialog> | null>(null);
 const batchSyncRef = ref<InstanceType<typeof BatchSyncDialog> | null>(null);
+// 高级搜索窗口（组合条件后一次性应用）
+const advSearchVisible = ref(false);
 // 全局任务中心（状态栏计数 + 任务面板数据源，事件驱动实时刷新）
 const taskStore = useTaskStore();
 // 全局批量选择中心（跨页/跨 Tab 保持选中集）
@@ -412,8 +421,16 @@ function onSearch(field: string, kw: string): void {
   }
   void videoStore.loadList();
 }
+/** 打开高级搜索窗口：组合多个条件后一次性应用 */
 function onAdvancedSearch(): void {
-  ElMessage.info('高级搜索窗口：开发中');
+  advSearchVisible.value = true;
+}
+/** 应用高级搜索条件：写入 filters 并重新加载 */
+function onAdvancedSearchApply(patch: Record<string, any>): void {
+  Object.assign(videoStore.filters, patch);
+  videoStore.filters.page = 1;
+  advSearchVisible.value = false;
+  void videoStore.loadList();
 }
 function onSortChange(key: string, asc: boolean): void {
   videoStore.filters.sort = key as any;
@@ -776,6 +793,50 @@ async function onBatchDelete(): Promise<void> {
   await videoStore.loadList();
 }
 
+/**
+ * 批量移动：把所选影片的**文件**移动到目标目录，并同步更新库内 Path。
+ * 同盘走 rename（瞬间完成），跨盘由主进程复制后删除源文件；单条失败不影响其余。
+ */
+async function onBatchMove(): Promise<void> {
+  const ids = getSelectedIds();
+  if (!ids.length) { ElMessage.warning('请先勾选要移动的影片'); return; }
+  if (!hasApi || !api?.dialog?.openDirectory || !api?.videoOps?.moveFiles) {
+    ElMessage.info('当前环境不支持该操作');
+    return;
+  }
+  // 只处理有本地文件路径的条目
+  const items: { dataId: number; from: string }[] = [];
+  let noPath = 0;
+  for (const id of ids) {
+    const item: any = videoStore.list.find((v: any) => Number(v.DataID ?? v.Id) === Number(id));
+    const p = String(item?.Path || '');
+    if (!p) { noPath++; continue; }
+    items.push({ dataId: id, from: p });
+  }
+  if (!items.length) { ElMessage.warning('所选影片都没有本地文件路径，无法移动'); return; }
+
+  const d: any = await api.dialog.openDirectory({ title: `选择目标目录（将移动 ${items.length} 个文件）` });
+  if (!d?.ok || !d.data) return;
+
+  try {
+    await ElMessageBox.confirm(
+      `确认将 ${items.length} 个影片文件移动到：\n${String(d.data)}\n\n移动后库内路径会自动更新。`,
+      '批量移动', { type: 'warning' });
+  } catch { return; }
+
+  const r: any = await api.videoOps.moveFiles(items, String(d.data));
+  const data = r?.data || {};
+  const moved = (data.moved || []).length;
+  const failed = data.failed || [];
+  if (failed.length) {
+    ElMessage.warning(`已移动 ${moved} 个，失败 ${failed.length} 个${failed[0]?.error ? `：${failed[0].error}` : ''}`);
+  } else {
+    ElMessage.success(`已移动 ${moved} 个文件${noPath ? `（${noPath} 条无本地路径已跳过）` : ''}`);
+  }
+  videoGridRef.value?.clearSelection?.();
+  await videoStore.loadList();
+}
+
 /** 选中汇总条（工具栏选择操作条）的按钮分发 */
 function onEditAction(action: string): void {
   switch (action) {
@@ -784,7 +845,7 @@ function onEditAction(action: string): void {
     case 'delete': void onBatchDelete(); break;
     case 'fav':    void onBatchFav(); break;
     case 'screenshot': videoGridRef.value?.batchScreenshot?.(); break;
-    case 'move':   ElMessage.info('移动到：开发中'); break;
+    case 'move':   void onBatchMove(); break;
   }
 }
 
@@ -859,12 +920,14 @@ function onOpenTask(kind: string): void {
     screenshot: '截图任务', scan: '扫描任务', download: '下载任务',
     scrape: '补全任务', compress: '压缩任务', trim: '截断任务',
   };
+  // 「进行中」只统计等待/运行中的任务（countByKind 含已结束的，会让提示失真）
   const counts: Record<string, number> = {
-    screenshot: taskStore.countByKind.screenshot || 0,
-    scan:       taskStore.countByKind.scan || 0,
-    download:   taskStore.countByKind.download || 0,
-    scrape:     taskStore.countByKind.scrape || 0,
-    compress:   taskStore.countByKind.compress || 0,
+    screenshot: taskStore.activeCountByKind.screenshot || 0,
+    scan:       taskStore.activeCountByKind.scan || 0,
+    download:   taskStore.activeCountByKind.download || 0,
+    scrape:     taskStore.activeCountByKind.scrape || 0,
+    compress:   taskStore.activeCountByKind.compress || 0,
+    trim:       taskStore.activeCountByKind.trim || 0,
   };
 
   switch (kind) {

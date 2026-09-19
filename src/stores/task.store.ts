@@ -36,8 +36,12 @@ export interface TaskItem {
   elapsedMs: number;
   vid?: string;
   dataId?: number;
-  /** 本地字段：加入面板的时间戳（用于排序） */
+  /** 本地字段：加入面板的时间戳（仅在后端无时间字段时兜底） */
   seenAt: number;
+  /** 真实创建时间（ms），来自主进程快照；重启后仍稳定 */
+  createdAt: number;
+  /** 真实结束时间（ms）；未结束为 0 */
+  finishedAt: number;
 }
 
 /** 单类任务的状态计数桶 */
@@ -60,6 +64,12 @@ function emptyStats(): TaskStats {
 function toKind(raw: unknown, fallback: TaskKind): TaskKind {
   const k = String(raw || '').toLowerCase();
   return (KIND_ORDER.includes(k as TaskKind) ? k : fallback) as TaskKind;
+}
+
+/** 从任务 id 反推创建时间：id 形如 `task_<毫秒时间戳>_<随机串>` */
+function idToTime(id: string): number {
+  const m = /^task_(\d+)_/.exec(String(id || ''));
+  return m ? Number(m[1]) || 0 : 0;
 }
 
 export const useTaskStore = defineStore('task', () => {
@@ -123,6 +133,9 @@ export const useTaskStore = defineStore('task', () => {
       vid: s?.vid ? String(s.vid) : undefined,
       dataId: s?.dataId ? Number(s.dataId) : undefined,
       seenAt: seenAtMap.get(key) as number,
+      // 真实时间戳：主进程快照优先，缺失时从 id 内嵌的毫秒时间戳反推
+      createdAt: Number(s?.createdAt) || idToTime(id) || (seenAtMap.get(key) as number),
+      finishedAt: Number(s?.finishedAt) || 0,
     };
   }
 
@@ -155,10 +168,16 @@ export const useTaskStore = defineStore('task', () => {
     }
   }
 
-  /** 排序：进行中 → 等待 → 已结束（结束的按最近完成在前） */
+  /**
+   * 排序：进行中 → 等待 → 已结束；**组内一律按真实时间倒序**（新的在前）。
+   * 注意：不能用客户端「加入面板的时间」当排序键 —— 重启后整批任务的该值几乎相同，
+   * 会退化成接口返回顺序，看起来就是「顺序不对」。
+   */
   function sortTasks(list: TaskItem[]): void {
     const rank = (t: TaskItem) => (t.status === 1 ? 0 : t.status === 0 ? 1 : 2);
-    list.sort((a, b) => rank(a) - rank(b) || b.seenAt - a.seenAt);
+    // 已结束的按完成时间倒序，未结束的按创建时间倒序
+    const time = (t: TaskItem) => t.finishedAt || t.createdAt || t.seenAt || 0;
+    list.sort((a, b) => rank(a) - rank(b) || time(b) - time(a));
   }
 
   /** 事件驱动：把单条快照就地合并进列表（避免整表重排导致进度条闪跳） */

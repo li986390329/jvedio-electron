@@ -15,7 +15,6 @@
         :class="{ active: active === k.key }"
         @click="select(k.key)">
         {{ k.label }}
-        <span v-if="!k.ready" class="soon">待完善</span>
       </button>
     </div>
 
@@ -30,19 +29,12 @@
         @search-vid="vid => emit('searchVid', vid)" />
 
       <JavDbPanel v-else-if="active === 'javdb'" />
-
-      <div v-else class="coming">
-        <el-icon :size="34"><Compass /></el-icon>
-        <p class="t">{{ currentLabel }}：即将上线</p>
-        <p class="s">将抓取 JavLibrary 对应榜单页（{{ currentPath }}），解析后在此展示</p>
-      </div>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
-import { Compass } from '@element-plus/icons-vue';
+import { ref, watch } from 'vue';
 import ActorRankingPanel from '@/components/discover/ActorRankingPanel.vue';
 import BestRatedPanel from '@/components/discover/BestRatedPanel.vue';
 import JavDbPanel from '@/components/discover/JavDbPanel.vue';
@@ -55,18 +47,15 @@ const emit = defineEmits<{
   change: [kind: DiscoverKind];
 }>();
 
-const KINDS: { key: DiscoverKind; label: string; ready: boolean; path: string }[] = [
-  { key: 'actorRanking', label: '演员排行榜', ready: true,  path: '/cn/star_mostfav.php' },
-  { key: 'bestRated',    label: '高评价',     ready: true,  path: '/cn/vl_bestrated.php' },
-  { key: 'newRelease',   label: '新发行',     ready: true,  path: '/cn/vl_newrelease.php' },
-  { key: 'javdb',        label: 'JavDB',      ready: true,  path: '站点首页（系统配置域名）' },
+const KINDS: { key: DiscoverKind; label: string }[] = [
+  { key: 'actorRanking', label: '演员排行榜' },
+  { key: 'bestRated',    label: '高评价' },
+  { key: 'newRelease',   label: '新发行' },
+  { key: 'javdb',        label: 'JavDB' },
 ];
 
 const active = ref<DiscoverKind>(props.kind || 'actorRanking');
 watch(() => props.kind, v => { if (v && v !== active.value) active.value = v; });
-
-const currentLabel = computed(() => KINDS.find(k => k.key === active.value)?.label || '');
-const currentPath = computed(() => KINDS.find(k => k.key === active.value)?.path || '');
 
 function select(k: DiscoverKind): void {
   if (active.value === k) return;
@@ -120,14 +109,6 @@ function select(k: DiscoverKind): void {
   border-color: var(--sidebar-active-fg);
   font-weight: 600;
 }
-.soon {
-  font-size: 10px;
-  padding: 0 5px;
-  border-radius: 999px;
-  background: var(--chip-info-bg);
-  color: var(--chip-info-fg);
-  border: 1px solid var(--chip-info-border);
-}
 
 .discover-body {
   flex: 1 1 auto;
@@ -136,16 +117,4 @@ function select(k: DiscoverKind): void {
   overflow: hidden;
   display: flex;
 }
-
-.coming {
-  flex: 1 1 auto;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  color: var(--window-muted-fg);
-}
-.coming .t { margin: 0; font-size: 14px; font-weight: 600; color: var(--window-sub-fg); }
-.coming .s { margin: 0; font-size: 12px; }
 </style>

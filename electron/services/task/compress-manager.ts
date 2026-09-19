@@ -113,6 +113,85 @@ export function placeFile(src: string, dst: string): void {
   try { fs.unlinkSync(src) } catch { /* ignore */ }
 }
 
+/**
+ * placeFile 的异步版本：同盘仍是瞬间 rename；跨盘时改为**分块流式拷贝 + 进度回调**，
+ * 绝不调用会阻塞主进程的 copyFileSync —— 否则数 GB 文件搬移时整个 Electron 主进程被卡死
+ * （界面假死、进度条停在 98%）。
+ *
+ * @param onProgress 跨盘拷贝进度回调，frac ∈ [0,1]
+ * @param shouldStop 返回 true 时中断拷贝（取消场景），抛 CancelError
+ * @param throttleMs 进度回调最小间隔
+ */
+export async function placeFileAsync(
+  src: string, dst: string,
+  onProgress?: (frac: number) => void,
+  shouldStop?: () => boolean,
+  throttleMs = 200,
+): Promise<void> {
+  // 同盘：原子改名，瞬间完成
+  try {
+    fs.renameSync(src, dst)
+    return
+  } catch (e: any) {
+    if (e?.code !== 'EXDEV') throw e
+  }
+  // 跨盘：异步流式拷贝，拷贝期间主线程可继续响应（进度 / 取消）
+  const part = `${dst}.jvpart`
+  try { if (fs.existsSync(part)) fs.unlinkSync(part) } catch { /* ignore */ }
+  const total = safeSize(src)
+  let copied = 0
+  let lastReport = 0
+  let stopped = false
+  await new Promise<void>((resolve, reject) => {
+    const rs = fs.createReadStream(src)
+    const ws = fs.createWriteStream(part)
+    let errored: Error | null = null
+    const fail = (err: Error) => {
+      if (errored) return
+      errored = err
+      try { rs.destroy() } catch { /* ignore */ }
+      try { ws.destroy() } catch { /* ignore */ }
+      reject(err)
+    }
+    rs.on('error', fail)
+    ws.on('error', fail)
+    rs.on('data', (chunk: string | Buffer) => {
+      copied += typeof chunk === 'string' ? Buffer.byteLength(chunk) : chunk.length
+      // 取消：立即中断，留 .jvpart 由调用方清理
+      if (shouldStop && shouldStop()) {
+        stopped = true
+        try { rs.destroy() } catch { /* ignore */ }
+        try { ws.destroy() } catch { /* ignore */ }
+        reject(new Error('CANCELED'))
+        return
+      }
+      const now = Date.now()
+      if (onProgress && total > 0 && now - lastReport >= throttleMs) {
+        lastReport = now
+        onProgress(Math.min(1, copied / total))
+      }
+    })
+    rs.pipe(ws)
+    ws.on('finish', () => {
+      if (errored || stopped) return
+      if (onProgress) onProgress(1)
+      resolve()
+    })
+  })
+  // 拷贝完成 → 改名就位 → 删除源；任一环失败都尽力回滚 .jvpart
+  try {
+    fs.renameSync(part, dst)
+  } catch (e: any) {
+    try { if (fs.existsSync(part)) fs.unlinkSync(part) } catch { /* ignore */ }
+    throw e
+  }
+  try { if (fs.existsSync(src)) fs.unlinkSync(src) } catch { /* ignore */ }
+}
+
+function safeSize(p: string): number {
+  try { return fs.statSync(p).size } catch { return 0 }
+}
+
 /** 目标是否被其它进程占用（播放器占着源文件时 rename 会 EPERM/EBUSY） */
 function isBusyError(e: any): boolean {
   const c = String(e?.code || '')
@@ -265,7 +344,8 @@ export class CompressTask extends AbstractTask {
     let finalPath = tmp
     if (this.opts.mode === 'new-file') {
       const target = sideOutputFor(input, this.opts.outputSuffix)
-      placeFile(tmp, target)
+      this.setProgress(99.5, '压缩完成，正在落盘…')
+      await placeFileAsync(tmp, target, (f) => this.setProgress(99.5 + f * 0.5, `落盘中 ${Math.round(99.5 + f * 0.5)}%`))
       finalPath = target
       this.tmpFile = ''
     } else {
@@ -280,7 +360,8 @@ export class CompressTask extends AbstractTask {
         throw new Error(`无法移动原文件到 ${oldPath}：${e?.message || e}`)
       }
       try {
-        placeFile(tmp, input)
+        this.setProgress(99.5, '压缩完成，正在落盘…')
+        await placeFileAsync(tmp, input, (f) => this.setProgress(99.5 + f * 0.5, `落盘中 ${Math.round(99.5 + f * 0.5)}%`))
       } catch (e: any) {
         // 回滚：把原文件放回去
         try { fs.renameSync(oldPath, input) } catch { /* 尽力而为 */ }

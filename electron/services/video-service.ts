@@ -4,6 +4,7 @@
    ============================================================ */
 import * as path from 'path';
 import * as fs from 'fs';
+import { spawn } from 'child_process';
 import { shell, clipboard } from 'electron';
 import { logService } from './log-service';
 
@@ -19,18 +20,41 @@ function logDelete(level: 'warn' | 'error', msg: string): void {
 }
 
 /**
+ * 用外部播放器进程打开视频（detached + unref：不阻塞主进程，也不随本应用退出被杀）。
+ * 仅支持可执行文件；.lnk 快捷方式需由 shell 解析，交给调用方回退。
+ */
+function launchPlayer(playerPath: string, videoPath: string): boolean {
+  try {
+    const child = spawn(playerPath, [videoPath], {
+      detached: true,
+      stdio: 'ignore',
+    });
+    child.on('error', (e: any) => {
+      logDelete('warn', `[playVideo] 启动播放器失败（${playerPath}）：${e?.message || e}`);
+    });
+    child.unref();
+    return true;
+  } catch (e: any) {
+    logDelete('warn', `[playVideo] spawn 异常：${e?.message || e}`);
+    return false;
+  }
+}
+
+/**
  * 打开外部播放器播放指定视频
  * 对应 C#: Video.PlayVideoWithPlayer()
- * 优先使用系统默认关联程序打开；如需指定播放器，走 config:Settings.VideoPlayerPath
+ * 指定播放器（config:Settings.VideoPlayerPath）时用 child_process 启动它并带上视频路径；
+ * 未配置 / 配置无效 / 启动失败 → 回退系统默认关联程序（shell.openPath）。
  */
 export async function playVideo(videoPath: string, playerPath?: string): Promise<boolean> {
   try {
     if (!videoPath) return false;
     if (!fs.existsSync(videoPath)) return false;
-    if (playerPath && fs.existsSync(playerPath)) {
-      // TODO: 通过 child_process 调外部播放器，临时回退到默认打开
-      const err = await shell.openPath(videoPath);
-      return !err;
+    const player = (playerPath || '').trim();
+    // .lnk 快捷方式 shell 才能解析，spawn 不支持，直接走默认打开
+    if (player && fs.existsSync(player) && !/\.lnk$/i.test(player)) {
+      if (launchPlayer(player, videoPath)) return true;
+      logDelete('warn', `[playVideo] 指定播放器启动失败，回退系统默认：${player}`);
     }
     // 用系统默认打开
     const err = await shell.openPath(videoPath);

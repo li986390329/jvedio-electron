@@ -4,6 +4,7 @@
    ============================================================ */
 import type { IpcMain } from 'electron';
 import * as fs from 'fs';
+import * as path from 'path';
 import { clipboard } from 'electron';
 import * as VideoService from '../services/video-service';
 import { DBConnection } from '../db/connection';
@@ -16,8 +17,9 @@ import { AppDatabasesRepo } from '../db/repositories/app-databases.repo';
 export function registerVideoOpsIpc(ipcMain: IpcMain): void {
   ipcMain.handle('videoOps:play', async (_e, videoPath: string) => {
     try {
-      // TODO: 读取 config:Settings.VideoPlayerPath
-      const ok = await VideoService.playVideo(videoPath);
+      // 读取设置里指定的播放器（留空则用系统默认关联程序）
+      const playerPath = String(ConfigService.get('WindowConfig.Settings.VideoPlayerPath', '') || '').trim();
+      const ok = await VideoService.playVideo(videoPath, playerPath || undefined);
       return ok;
     } catch (e: any) {
       return false;
@@ -161,5 +163,97 @@ export function registerVideoOpsIpc(ipcMain: IpcMain): void {
       } catch { /* PathExist 列缺失等兼容问题：不影响删除结果 */ }
     }
     return res;
+  });
+
+  /**
+   * 另存图片到指定路径（图片查看器「下载」按钮）。
+   * src 支持三种形态：file:// URL / 本地绝对路径 / http(s) 远程地址。
+   */
+  ipcMain.handle('videoOps:saveImage', async (_e, src: string, targetPath: string) => {
+    try {
+      if (!src || !targetPath) return { ok: false, error: '参数不完整' };
+      const dir = path.dirname(targetPath);
+      if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+
+      // ---- 远程图片：Node 内置 fetch 下载（15s 超时）----
+      if (/^https?:\/\//i.test(src)) {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 15000);
+        try {
+          const resp = await fetch(src, { signal: ctrl.signal } as any);
+          if (!resp.ok) return { ok: false, error: `HTTP ${resp.status}` };
+          const buf = Buffer.from(await resp.arrayBuffer());
+          fs.writeFileSync(targetPath, buf);
+        } finally { clearTimeout(timer); }
+        return { ok: true, data: targetPath };
+      }
+
+      // ---- 本地图片：file:// URL → 真实路径 ----
+      let from = src;
+      if (/^file:\/\//i.test(from)) {
+        from = decodeURIComponent(from.replace(/^file:\/\/\/?/i, ''));
+        from = from.replace(/^\/([A-Za-z]:)/, '$1'); // /C:/xxx → C:/xxx
+      }
+      if (!fs.existsSync(from)) return { ok: false, error: '源图片不存在：' + from };
+      fs.copyFileSync(from, targetPath);
+      return { ok: true, data: targetPath };
+    } catch (e: any) {
+      return { ok: false, error: e?.message || String(e) };
+    }
+  });
+
+  /**
+   * 批量移动视频文件到目标目录，并同步更新数据库 Path。
+   * 同盘用 rename（瞬间），跨盘退化为「复制 + 删除源文件」；单条失败不影响其余。
+   */
+  ipcMain.handle('videoOps:moveFiles', async (
+    _e, items: { dataId: number | string; from: string }[], targetDir: string
+  ) => {
+    const list = Array.isArray(items) ? items : [];
+    if (!targetDir) return { ok: false, error: '未选择目标目录' };
+    try {
+      if (!fs.existsSync(targetDir)) fs.mkdirSync(targetDir, { recursive: true });
+      const db = DBConnection.getDatasDB();
+      const upd = db.prepare(
+        `UPDATE metadata SET Path=?, UpdateDate=STRFTIME('%Y-%m-%d %H:%M:%S','NOW','localtime') WHERE DataID=?`
+      );
+      const moved: string[] = [];
+      const failed: { dataId: number | string; from: string; error: string }[] = [];
+
+      for (const it of list) {
+        const from = String(it?.from || '');
+        try {
+          if (!from || !fs.existsSync(from)) throw new Error('源文件不存在');
+          const base = path.basename(from);
+          let to = path.join(targetDir, base);
+          // 目标已存在则自动改名，避免覆盖同名影片
+          if (fs.existsSync(to)) {
+            const ext = path.extname(base);
+            const stem = base.slice(0, base.length - ext.length);
+            let i = 1;
+            while (fs.existsSync(to) && i < 1000) {
+              to = path.join(targetDir, `${stem}_${i}${ext}`);
+              i++;
+            }
+          }
+          try {
+            fs.renameSync(from, to);
+          } catch (re: any) {
+            if (re?.code !== 'EXDEV') throw re;
+            // 跨盘：复制后删除源文件
+            fs.copyFileSync(from, to);
+            fs.unlinkSync(from);
+          }
+          const id = typeof it.dataId === 'string' ? parseInt(it.dataId, 10) : it.dataId;
+          if (id && !isNaN(id)) upd.run(to, id);
+          moved.push(to);
+        } catch (e: any) {
+          failed.push({ dataId: it?.dataId ?? 0, from, error: e?.message || String(e) });
+        }
+      }
+      return { ok: failed.length === 0, data: { moved, failed } };
+    } catch (e: any) {
+      return { ok: false, error: e?.message || String(e) };
+    }
   });
 }

@@ -223,7 +223,28 @@ function formatSize(bytes: any) {
   const gb = bytes / 1024 / 1024 / 1024;
   return gb >= 1 ? `${gb.toFixed(2)} GB` : `${(bytes/1024/1024).toFixed(1)} MB`;
 }
-function onPickFile() { ElMessage.info('选择文件：开发中（需引入 file dialog IPC）'); }
+/** 选择本地视频文件：回填「文件路径」（dialog:openFile 已由主进程提供） */
+async function onPickFile(): Promise<void> {
+  if (!hasApi || !api?.dialog?.openFile) { ElMessage.info('当前环境不支持选择文件'); return; }
+  try {
+    const r: any = await api.dialog.openFile({
+      title: '选择视频文件',
+      filters: [
+        {
+          name: '视频文件',
+          extensions: ['mp4', 'mkv', 'avi', 'mov', 'wmv', 'flv', 'rmvb', 'ts', 'm2ts', 'webm', 'mpg', 'mpeg', 'iso'],
+        },
+        { name: '所有文件', extensions: ['*'] },
+      ],
+    });
+    if (r?.ok && r.data) {
+      form.Path = String(r.data);
+      ElMessage.success('已更新文件路径');
+    }
+  } catch (e: any) {
+    ElMessage.error(String(e?.message || e));
+  }
+}
 
 async function loadById(id: number) {
   loading.value = true;
