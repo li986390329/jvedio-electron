@@ -193,6 +193,8 @@ const windowSettings = reactive<WindowSettingsConfig>({
   Debug: false, ImageCache: true, DelInfoAfterDelFile: true,
   SaveInfoToNFO: false, OverwriteNFO: false, NFOSavePath: '',
   ListenEnabled: false, ListenPort: '', VideoPlayerPath: '',
+  // true = 用内置（自研）播放器；false = 系统默认 / 指定外部播放器
+  UseInternalPlayer: true,
   DefaultDBID: 0, CrawlerSelectedIndex: 0, TabControlSelectedIndex: 0,
   OpenDataBaseDefault: false, SkipExistImage: false, AutoHandleHeader: false
 });

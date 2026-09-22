@@ -13,6 +13,32 @@ export const APP_CONFIG_TABLES: Record<string, string> = {
       UpdateDate VARCHAR(30) DEFAULT(STRFTIME('%Y-%m-%d %H:%M:%S','NOW','localtime')),
       UNIQUE(ConfigName)
     )`,
+
+  // ---- 内置播放器：播放进度（按文件路径唯一，跨库共享；用于「续播上次进度」）----
+  common_playback_progress: `
+    CREATE TABLE IF NOT EXISTS common_playback_progress (
+      Path TEXT PRIMARY KEY,
+      DataID INTEGER DEFAULT 0,
+      DBId INTEGER DEFAULT 0,
+      PositionSec REAL DEFAULT 0,
+      DurationSec REAL DEFAULT 0,
+      Finished INT DEFAULT 0,
+      CreateDate VARCHAR(30) DEFAULT(STRFTIME('%Y-%m-%d %H:%M:%S','NOW','localtime')),
+      UpdateDate VARCHAR(30) DEFAULT(STRFTIME('%Y-%m-%d %H:%M:%S','NOW','localtime'))
+    )`,
+
+  // ---- 内置播放器：播放记录（每次播放追加一条，供「最近播放」展示）----
+  common_playback_history: `
+    CREATE TABLE IF NOT EXISTS common_playback_history (
+      Id INTEGER PRIMARY KEY AUTOINCREMENT,
+      Path TEXT,
+      DataID INTEGER DEFAULT 0,
+      DBId INTEGER DEFAULT 0,
+      Title TEXT,
+      VID TEXT,
+      DurationSec REAL DEFAULT 0,
+      PlayDate VARCHAR(30) DEFAULT(STRFTIME('%Y-%m-%d %H:%M:%S','NOW','localtime'))
+    )`,
 }
 
 // ==================== app_datas.sqlite：21 张业务表 ====================
@@ -277,6 +303,10 @@ export const APP_DATAS_TABLES: Record<string, string> = {
 export const INDEXES: string[] = [
   // app_configs
   "CREATE INDEX IF NOT EXISTS app_configs_idx_ConfigName ON app_configs (ConfigName)",
+  // 内置播放器：播放进度 / 播放记录
+  "CREATE INDEX IF NOT EXISTS common_playback_progress_idx_DataID ON common_playback_progress (DataID)",
+  "CREATE INDEX IF NOT EXISTS common_playback_history_idx_PlayDate ON common_playback_history (PlayDate)",
+  "CREATE INDEX IF NOT EXISTS common_playback_history_idx_Path ON common_playback_history (Path)",
   // app_databases
   "CREATE INDEX IF NOT EXISTS name_idx ON app_databases (Name)",
   "CREATE INDEX IF NOT EXISTS type_idx ON app_databases (DataType)",

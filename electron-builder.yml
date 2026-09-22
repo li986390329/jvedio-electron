@@ -10,6 +10,9 @@ files:
 extraResources:
   - from: resources
     to: resources
+  # 【mpv 播放内核】mpv.exe 随包分发（resolveMpvExe 在 resources/mpv 下查找）
+  - from: tools/mpv/mpv.exe
+    to: mpv/mpv.exe
 asar: true
 win:
   target:

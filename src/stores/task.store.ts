@@ -375,7 +375,9 @@ export const useTaskStore = defineStore('task', () => {
     refCount++;
     if (refCount === 1) {
       void refresh();
-      pollTimer = setInterval(() => { if (hasActive.value) void refresh(); }, 1500);
+      // 轮询兜底：无论是否有已知活跃任务都定时刷新，
+      // 否则「从播放器提交截断任务」这类跨窗口事件无法同步到主窗口。
+      pollTimer = setInterval(() => { void refresh(); }, 1500);
       if (hasApi) {
         try {
           // 刮削（同步）任务：进度事件先就地合并，再抖动刷新补齐统计

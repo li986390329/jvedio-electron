@@ -76,6 +76,14 @@
         <span v-else class="stamp unwatched">未看</span>
         <span v-if="hasSubtitle" class="stamp subtitle">中字</span>
       </div>
+
+      <!-- 续播进度条：内置播放器记录过进度时显示（看完 / 几乎没看的不显示） -->
+      <div
+        v-if="resumeRatio !== null"
+        class="card-resume"
+        :title="resumeTip">
+        <div class="resume-fill" :style="{ width: resumePct + '%' }" />
+      </div>
     </div>
 
     <!-- ====== 信息区（星级 / VID+评分 / 日期+时长 / 名称 / 自定义标签） ====== -->
@@ -119,9 +127,12 @@
       </div>
     </div>
 
-    <!-- 播放进度条（如果有） -->
-    <div v-if="video.Progress && video.Progress > 0" class="progress-bar">
-      <div class="progress-fill" :style="{ width: Math.min(100, video.Progress) + '%' }" />
+    <!-- 播放进度条：以内置播放器记录的续播进度为数据源，显示在信息卡片底部 -->
+    <div v-if="resumeRatio !== null" class="progress-bar" :title="resumeTip">
+      <div class="progress-track">
+        <div class="progress-fill" :style="{ width: resumePct + '%' }" />
+      </div>
+      <span class="progress-text">{{ resumePct }}%</span>
     </div>
 
     <!-- 右键菜单 -->
@@ -148,6 +159,8 @@
       @ff-screenshot="ctxFfScreenshot"
       @ff-gif="ctxFfGif"
       @ff-media-info="ctxFfMediaInfo"
+      @play="ctxPlay"
+      @play-external="ctxPlayExternal"
       :hide-sync="!!video.HideSync" />
   </div>
 </template>
@@ -162,6 +175,8 @@ import {
 import type { VideoItemDetail } from '@/types';
 import { VideoUtils } from '@/utils/video.utils';
 import { useApi } from '@/composables/use-api';
+import { usePlayer } from '@/composables/use-player';
+import { useVideoStore } from '@/stores/video.store';
 import { useSelectionStore } from '@/stores/selection.store';
 import { coverUrl as coverFromJson, parseImageUrls } from '@/utils/image.utils';
 import VideoContextMenu from './VideoContextMenu.vue';
@@ -202,6 +217,34 @@ const emit = defineEmits<{
 
 const router = useRouter();
 const { api, hasApi } = useApi();
+// 统一播放入口（内置/外部自动选择 + 随时可降级到外部）
+const player = usePlayer();
+const videoStore = useVideoStore();
+
+/**
+ * 续播进度（来自内置播放器写入的播放进度）。
+ * 返回 0~1 的比例；没有记录 / 已看完 / 时长未知时返回 null（不显示进度条）。
+ */
+const resumeRatio = computed<number | null>(() => {
+  const p = String(props.video?.Path || '');
+  if (!p) return null;
+  const rec = videoStore.playbackProgress?.[p];
+  if (!rec || rec.Finished || rec.PositionSec < 5 || rec.DurationSec <= 0) return null;
+  const r = rec.PositionSec / rec.DurationSec;
+  return r > 0 && r < 0.98 ? r : null;
+});
+const resumePct = computed(() => Math.round((resumeRatio.value ?? 0) * 100));
+const resumeTip = computed(() => {
+  const p = String(props.video?.Path || '');
+  const rec = videoStore.playbackProgress?.[p];
+  if (!rec) return '';
+  const fmt = (s: number) => {
+    const t = Math.max(0, Math.floor(s));
+    const m = Math.floor(t / 60), ss = t % 60;
+    return `${String(m).padStart(2, '0')}:${String(ss).padStart(2, '0')}`;
+  };
+  return `上次播到 ${fmt(rec.PositionSec)} / ${fmt(rec.DurationSec)}，点击播放可续播`;
+});
 const selection = useSelectionStore();
 const ctxMenuRef = ref<InstanceType<typeof VideoContextMenu> | null>(null);
 
@@ -341,6 +384,25 @@ function onCheckedChange(e: any): void {
 }
 
 /* ---------- 右键菜单操作 ---------- */
+
+/**
+ * 右键「播放」：交给父级（MainView）统一处理，
+ * 由 usePlayer 决定走内置播放器还是外部播放器（内置失败自动降级）。
+ */
+function ctxPlay(): void {
+  if (!props.video?.Path) { ElMessage.warning('该条目没有本地播放路径'); return; }
+  emit('play', props.video);
+}
+
+/**
+ * 右键「用外部播放器打开」：绕过「使用内置播放器」设置，直接走外部通路。
+ * 这条通路始终可用 —— 内置播放器尚未完善或格式不支持时，仍可随时外播。
+ */
+async function ctxPlayExternal(): Promise<void> {
+  if (!props.video?.Path) { ElMessage.warning('该条目没有本地播放路径'); return; }
+  await player.playExternal(props.video.Path, dataId.value || undefined);
+}
+
 /** 番号（VID/Code），用于刮削识别 */
 const dataIdStr = computed(() => String(props.video.VID || props.video.Code || '').trim());
 /** 数据库主键 DataID，所有写库/打开类 IPC 都必须用这个，不能用 VID */
@@ -772,6 +834,22 @@ async function ctxDeleteFile(): Promise<void> {
 }
 
 /* 标签戳：改为一行横向排布（原先竖向堆叠会让「未看 / 中字」各占一行、挤压封面且显乱） */
+/* 续播进度条：贴在封面底部，提示「上次播到哪儿」 */
+.card-resume {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 3px;
+  background: rgba(0, 0, 0, .45);
+  pointer-events: none;
+}
+.card-resume .resume-fill {
+  height: 100%;
+  background: var(--el-color-primary, #409eff);
+  transition: width .2s;
+}
+
 .card-stamps {
   position: absolute;
   left: 10px;
@@ -912,14 +990,33 @@ async function ctxDeleteFile(): Promise<void> {
 
 /* ========== 播放进度条 ========== */
 .progress-bar {
-  height: 3px;
-  background: var(--divider-color, #ebeef5);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-top: 1px solid var(--divider-color, #eaecef);
+  background: var(--card-bg, #ffffff);
   flex-shrink: 0;
+}
+.progress-track {
+  flex: 1 1 auto;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--divider-color, #eaecef);
+  overflow: hidden;
 }
 .progress-fill {
   height: 100%;
   background: linear-gradient(90deg, var(--el-color-primary, #409eff), var(--el-color-success, #67c23a));
   transition: width .3s ease;
+}
+.progress-text {
+  flex: 0 0 auto;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--window-muted-fg, #909399);
+  min-width: 28px;
+  text-align: right;
 }
 
 /* ========== 暗色主题适配（默认暗色） ========== */

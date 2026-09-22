@@ -53,6 +53,13 @@ const routes: RouteRecordRaw[] = [
     meta: { title: '图片查看器' },
   },
   {
+    // 内置播放器窗口：#/player?path=...&dataId=...
+    path: '/player',
+    name: 'Player',
+    component: () => import('@/views/PlayerView.vue'),
+    meta: { title: '播放器' },
+  },
+  {
     path: '/settings',
     name: 'Settings',
     component: () => import('@/views/SettingsView.vue'),

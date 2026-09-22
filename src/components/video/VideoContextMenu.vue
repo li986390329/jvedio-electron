@@ -20,6 +20,21 @@
           :style="{ left: pos.x + 'px', top: pos.y + 'px' }"
           @click.stop>
 
+          <!-- 播放：按设置走内置播放器或外部播放器 -->
+          <div class="ctx-item" @click="act('play')">
+            <el-icon :size="16"><VideoPlay /></el-icon>
+            <span class="ctx-label">播放(P)</span>
+            <span class="ctx-shortcut">P</span>
+          </div>
+
+          <!-- 用外部播放器打开：绕过设置，始终可用（内置播放器降级通路） -->
+          <div class="ctx-item" @click="act('playExternal')">
+            <el-icon :size="16"><Monitor /></el-icon>
+            <span class="ctx-label">用外部播放器打开</span>
+          </div>
+
+          <div class="ctx-divider" />
+
           <!-- 立即同步 -->
           <div class="ctx-item" @click="act('sync')">
             <el-icon :size="16"><Refresh /></el-icon>
@@ -220,6 +235,7 @@ import {
   Document, DocumentCopy,
   CircleClose,
   VideoCamera, Camera, Film, InfoFilled, Coin, Scissor,
+  VideoPlay, Monitor,
 } from '@element-plus/icons-vue';
 
 const visible = ref(false);
@@ -286,6 +302,10 @@ function onSubLeave(key: SubKey): void {
 const props = withDefaults(defineProps<{ hideSync?: boolean }>(), { hideSync: false });
 
 const emit = defineEmits<{
+  /** 播放（按设置走内置/外部） */
+  play: [];
+  /** 强制用外部播放器打开（内置播放器的降级通路） */
+  playExternal: [];
   sync: [];
   advSync: [opts: { downloadPreview: boolean; force?: boolean }];
   edit: [];
@@ -350,6 +370,7 @@ function onKeydown(e: KeyboardEvent): void {
   const key = e.key.toLowerCase();
   switch (key) {
     case 'escape': close(); break;
+    case 'p': emit('play'); close(); break;
     case 's': emit('sync'); close(); break;
     case 'u': emit('edit'); close(); break;
     case 'w': emit('openWeb'); close(); break;

@@ -24,6 +24,10 @@ export const useVideoStore = defineStore('video', () => {
   /* ---------- state (对齐 VieModel_VideoList) ---------- */
   const videoList = ref<Video[]>([]);
   const totalCount = ref(0);
+  /** 当前页影片的播放进度（path → 续播位置），由内置播放器写入、列表加载后批量拉取 */
+  const playbackProgress = ref<Record<string, {
+    PositionSec: number; DurationSec: number; Finished: boolean;
+  }>>({});
 
   // 当前选中条目 ID（卡片选中/播放）
   const currentId = ref<number>(0);
@@ -285,6 +289,50 @@ export const useVideoStore = defineStore('video', () => {
     };
   }
 
+  /**
+   * 拉取当前页影片的播放进度（内置播放器写入的续播位置），供卡片显示进度条。
+   * 批量查询、失败静默 —— 进度只是锦上添花，不能影响列表本身。
+   */
+  async function loadPlaybackProgress(): Promise<void> {
+    playbackProgress.value = {};
+    if (!hasApi || !api?.player?.progressMap) return;
+    const paths = (videoList.value || [])
+      .map((v: any) => String(v.Path || ''))
+      .filter(Boolean);
+    if (!paths.length) return;
+    try {
+      const r: any = await api.player.progressMap(paths);
+      if (r?.ok && r.data) playbackProgress.value = r.data;
+    } catch { /* 忽略：列表照常显示 */ }
+  }
+
+  /**
+   * 单条进度更新（播放器窗口实时推过来）。
+   * 之前只有「重新加载列表」才会刷新 playbackProgress，导致必须关掉播放器再刷新页面
+   * 才能看到最新进度；现在播放器每写一次进度 / 关闭时就推一次，卡片即时更新。
+   */
+  function applyProgressUpdate(p: {
+    Path: string; PositionSec: number; DurationSec: number; Finished?: boolean | number;
+  }): void {
+    const path = String(p?.Path || '');
+    if (!path) return;
+    const pos = Number(p?.PositionSec) || 0;
+    const dur = Number(p?.DurationSec) || 0;
+    const finished = !!p?.Finished;
+    // 与 getProgressMap 一致：看完 / 几乎没看（<5s）就不显示进度条
+    if (finished || pos < 5 || dur <= 0) {
+      if (!playbackProgress.value[path]) return;
+      const next = { ...playbackProgress.value };
+      delete next[path];
+      playbackProgress.value = next;
+      return;
+    }
+    playbackProgress.value = {
+      ...playbackProgress.value,
+      [path]: { PositionSec: pos, DurationSec: dur, Finished: false },
+    };
+  }
+
   /** 加载列表（真实IPC调用，失败则回退demo数据） */
   async function loadList(): Promise<void> {
     loading.value = true;
@@ -301,6 +349,7 @@ export const useVideoStore = defineStore('video', () => {
       if (resp?.ok) {
         videoList.value = resp.data?.list || [];
         totalCount.value = resp.data?.total || 0;
+        void loadPlaybackProgress();
       } else {
         error.value = resp?.error || '加载失败';
         videoList.value = [];
@@ -386,12 +435,12 @@ export const useVideoStore = defineStore('video', () => {
     showFilter, showActorGrid, favoriteOnly,
     searchText, searchField, searchHistory,
     loading, error, currentId,
-    filters,
+    filters, playbackProgress,
     // computed
     list,
     // actions
     loadList, setPage, setPageSize, setSort,
     setViewMode, setImageWidth, doSearch, clearSearch, toggleFavoriteOnly,
-    resetFilters, applyTabFilters,
+    resetFilters, applyTabFilters, loadPlaybackProgress, applyProgressUpdate,
   };
 });

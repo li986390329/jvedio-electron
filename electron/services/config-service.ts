@@ -195,6 +195,14 @@ export interface WindowSettingsConfig {
   ListenEnabled: boolean
   ListenPort: string
   VideoPlayerPath: string
+  /**
+   * 是否使用内置播放器。
+   * true  = 用自研播放器窗口播放（带播放记录 / 续播进度）
+   * false = 用系统默认或 VideoPlayerPath 指定的外部播放器播放
+   * 注意：即便为 true，也随时可通过「用外部播放器打开」或外部通路降级，
+   *       VideoPlayerPath 同时作为内置模式下的备用外播程序。
+   */
+  UseInternalPlayer: boolean
   DefaultDBID: number
   CrawlerSelectedIndex: number
   TabControlSelectedIndex: number
@@ -402,6 +410,7 @@ export const CONFIG_DEFAULTS: AllConfigKeys = {
     Debug: false, ImageCache: true, DelInfoAfterDelFile: true,
     SaveInfoToNFO: false, OverwriteNFO: false, NFOSavePath: '',
     ListenEnabled: false, ListenPort: '', VideoPlayerPath: '',
+    UseInternalPlayer: true,
     DefaultDBID: 0, CrawlerSelectedIndex: 0, TabControlSelectedIndex: 0,
     OpenDataBaseDefault: false, SkipExistImage: false, AutoHandleHeader: false
   },

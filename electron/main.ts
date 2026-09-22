@@ -1,4 +1,4 @@
-import { app, BrowserWindow, shell, ipcMain, Tray, Menu, nativeImage } from 'electron';
+import { app, BrowserWindow, shell, ipcMain, Tray, Menu, nativeImage, screen } from 'electron';
 import path from 'path';
 import url from 'url';
 import fs from 'fs';
@@ -6,6 +6,9 @@ import fs from 'fs';
 // GPU 兼容开关：JVEDIO_NO_GPU=1 时禁用硬件加速（排查 WebContentsView 黑屏等合成问题）
 if (process.env.JVEDIO_NO_GPU === '1') {
   app.disableHardwareAcceleration();
+  // 软件渲染下视频只能走 CPU 软解 + CPU 合成，必然卡顿 / 重影。
+  // 打这条日志是为了出现播放问题时能一眼确认 GPU 到底有没有被关掉。
+  log.warn('[Main] JVEDIO_NO_GPU=1 → 已禁用硬件加速，视频将走 CPU 软解（会卡顿/重影）');
 }
 import { registerIpcHandlers } from './ipc';
 import { DBConnection } from './db/connection';
@@ -15,6 +18,11 @@ import { configService } from './services/config-service';
 import { logService } from './services/log-service';
 import { initTaskPersistence, restoreTaskState, saveNow } from './services/task/task-persistence';
 import { autoScanScheduler } from './services/auto-scan-scheduler';
+// 内置播放器：自定义协议（需在 app ready 之前注册 scheme）
+import { registerMediaScheme, handleMediaProtocol } from './services/player-service';
+// 【播放内核】mpv 子进程：画面 --wid 嵌入播放器窗口，控制走 JSON IPC
+import { startMpv, quitMpv, onProgressSaved } from './services/mpv-service';
+import { registerMpvIpc } from './ipc/mpv.ipc';
 import log from 'electron-log';
 
 /* ====== 全局日志初始化：确保 electron-log 主进程控制台 + 文件都输出 ======
@@ -41,6 +49,9 @@ try {
 log.info('[Main] Logger initialized; process.versions.electron=', process.versions.electron, 'pid=', process.pid);
 logService.info('Main', 'Logger initialized');
 
+// 【内置播放器】注册 jvedio:// 自定义协议（必须早于 app ready，否则协议不生效）
+registerMediaScheme();
+
 const isDev = !!process.env.VITE_DEV_SERVER_URL;
 
 if (isDev) {
@@ -59,8 +70,60 @@ let win: BrowserWindow | null = null;
 let tray: Tray | null = null;
 /** 详情窗口全局唯一实例：保证每次点击视频只会复用这一个窗口，不重复开新窗口 */
 let detailWin: BrowserWindow | null = null;
+/** 内置播放器窗口全局唯一实例：复用窗口切换片源，避免开一堆播放窗口 */
+let playerWin: BrowserWindow | null = null;
 // 是否正在退出：为 true 时窗口 close 事件不再拦截（否则点击关闭只会收起到托盘）
 let isQuiting = false;
+/**
+ * mpv 控制层（透明 overlay 子窗口）：
+ * 播放器窗口的客户区被 mpv 的渲染子窗口整体接管（--wid 嵌入，HTML 会被盖住），
+ * 因此全部播放器 UI（标题栏/控制栏/播放记录/右键菜单）画在这个透明窗口里，
+ * 它 parent 到播放器窗口、始终浮于其上，move/resize/全屏时同步 bounds。
+ */
+let playerOverlayWin: BrowserWindow | null = null;
+/**
+ * 播放器「手动全屏」记住的窗口还原位置（非 null 即表示当前处于全屏）。
+ * ------------------------------------------------------------------
+ * 为什么不用 Electron 原生 setFullScreen：
+ * playerWin 为了让 --wid 嵌入的 mpv 子窗口能透出来必须是 transparent 窗口，
+ * 而**透明窗口的 setFullScreen 在 Windows 上不可靠**——表现是窗口被"放大"
+ * 而非真全屏（任务栏还露着），且 isFullScreen() 依旧返回 false，
+ * 于是再点一次又变成 setFullScreen(true) → 永远退不出去。
+ * 因此自己维护全屏态：记住原 bounds → 铺满所在显示器 → 置顶盖住任务栏。
+ */
+let playerFsSaved: Electron.Rectangle | null = null;
+
+/** 进入/退出播放器全屏，并把状态变化通知给控制层（控制栏据此切换悬浮/贴底） */
+function setPlayerFullscreen(on: boolean): boolean {
+  const w = playerWin && !playerWin.isDestroyed() ? playerWin : null;
+  if (!w) return false;
+  const notify = (fullscreen: boolean): void => {
+    try {
+      if (playerOverlayWin && !playerOverlayWin.isDestroyed()) {
+        playerOverlayWin.webContents.send('window:stateChange', { fullscreen });
+      }
+    } catch { /* ignore */ }
+  };
+
+  if (on) {
+    if (!playerFsSaved) playerFsSaved = w.getBounds();
+    try {
+      const disp = screen.getDisplayMatching(playerFsSaved);
+      w.setBounds(disp.bounds);
+      // 置顶才能盖住任务栏，视觉上才是真全屏
+      w.setAlwaysOnTop(true, 'screen-saver');
+    } catch { /* ignore */ }
+    notify(true);
+    return true;
+  }
+
+  try { w.setAlwaysOnTop(false); } catch { /* ignore */ }
+  try { if (w.isFullScreen()) w.setFullScreen(false); } catch { /* ignore */ }
+  if (playerFsSaved) { try { w.setBounds(playerFsSaved); } catch { /* ignore */ } }
+  playerFsSaved = null;
+  notify(false);
+  return false;
+}
 const VITE_DEV_SERVER_URL = process.env.VITE_DEV_SERVER_URL;
 
 function getMainWindow(): BrowserWindow | null {
@@ -148,6 +211,70 @@ function createTray(): void {
   }
 }
 
+/** 取窗口原生句柄（Windows HWND），供 mpv --wid 嵌入 */
+function nativeWindowHandle(w: BrowserWindow): number {
+  const buf = w.getNativeWindowHandle();
+  try {
+    return Number(buf.readBigUInt64LE(0));
+  } catch {
+    return buf.readUInt32LE(0);
+  }
+}
+
+/**
+ * 创建 mpv 控制层（透明 overlay 子窗口）：
+ * - parent 到播放器窗口 → 永远浮在 mpv 画面之上，随其最小化/关闭
+ * - 加载与播放器相同的 /player 路由，播放器全部 UI 都在这里绘制
+ * - 主窗口 move/resize/全屏变化时同步 bounds，视觉上就是同一个窗口
+ */
+async function createPlayerOverlay(route: string): Promise<void> {
+  if (!playerWin || playerWin.isDestroyed()) return;
+  if (playerOverlayWin && !playerOverlayWin.isDestroyed()) return;
+  const b = playerWin.getContentBounds();
+  playerOverlayWin = new BrowserWindow({
+    x: b.x,
+    y: b.y,
+    width: b.width,
+    height: b.height,
+    frame: false,
+    transparent: true,
+    resizable: false,
+    movable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    focusable: true,
+    hasShadow: false,
+    parent: playerWin,
+    show: false,
+    backgroundColor: '#00000000',
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      nodeIntegration: false,
+      contextIsolation: true,
+      webSecurity: false,
+      backgroundThrottling: false,
+    },
+  });
+  try { playerOverlayWin.setMenu(null); } catch { /* ignore */ }
+  playerOverlayWin.once('ready-to-show', () => playerOverlayWin?.show());
+
+  const sync = (): void => {
+    try {
+      if (!playerWin || playerWin.isDestroyed()) return;
+      if (!playerOverlayWin || playerOverlayWin.isDestroyed()) return;
+      playerOverlayWin.setBounds(playerWin.getContentBounds());
+    } catch { /* ignore */ }
+  };
+  playerWin.on('move', sync);
+  playerWin.on('resize', sync);
+  playerWin.on('enter-full-screen', sync);
+  playerWin.on('leave-full-screen', sync);
+
+  navigateDetailWindow(playerOverlayWin, route);
+}
+
 function createWindow(): void {
   const isWin = process.platform === 'win32';
   const isMac = process.platform === 'darwin';
@@ -193,27 +320,56 @@ function createWindow(): void {
 
   // 窗口控制 IPC（必须在创建窗口后注册前准备）
   // —— 全部作用于"消息来源窗口"（senderWin）：详情窗口点击最小化/最大化/开始拖拽只影响自己，不影响主窗口
+  // 【mpv 架构】控制层（透明 overlay 子窗口）发来的窗口操作要落到播放器主窗口：
+  // overlay 只是浮在播放器画面上的 UI 层，被拖动/最小化/关闭的应该是 playerWin 本体。
+  const windowForSender = (sender: Electron.WebContents): BrowserWindow | null => {
+    const w = BrowserWindow.fromWebContents(sender);
+    if (w && playerOverlayWin && !playerOverlayWin.isDestroyed() && w.id === playerOverlayWin.id) {
+      return playerWin && !playerWin.isDestroyed() ? playerWin : null;
+    }
+    return w;
+  };
   ipcMain.handle('window:minimize', (_e) => {
-    const w = BrowserWindow.fromWebContents(_e.sender) || getMainWindow();
+    const w = windowForSender(_e.sender) || getMainWindow();
     if (w && !w.isMinimized()) w.minimize();
     return true;
   });
   ipcMain.handle('window:toggleMaximize', (_e) => {
-    const w = BrowserWindow.fromWebContents(_e.sender) || getMainWindow();
+    const w = windowForSender(_e.sender) || getMainWindow();
     if (!w) return false;
+    // 播放器处于手动全屏时先退出全屏，避免"全屏里再最大化"的错位
+    if (playerWin && !playerWin.isDestroyed() && w.id === playerWin.id && playerFsSaved) {
+      setPlayerFullscreen(false);
+      return false;
+    }
     if (w.isMaximized()) { w.unmaximize(); return false; }
     w.maximize(); return true;
   });
   ipcMain.handle('window:isMaximized', (_e) => {
-    const w = BrowserWindow.fromWebContents(_e.sender) || getMainWindow();
+    const w = windowForSender(_e.sender) || getMainWindow();
     return !!w && w.isMaximized();
   });
   ipcMain.handle('window:close', (_e) => {
     // 对"任意窗口"关闭：优先关掉 IPC 消息来源窗口（详情窗口等），否则关主窗口
-    const senderWin = BrowserWindow.fromWebContents(_e.sender);
+    const senderWin = windowForSender(_e.sender);
     const target = (senderWin && !senderWin.isDestroyed()) ? senderWin : getMainWindow();
     if (target && !target.isDestroyed()) target.close();
     return true;
+  });
+  ipcMain.handle('window:toggleFullScreen', (_e) => {
+    const w = windowForSender(_e.sender);
+    if (!w || w.isDestroyed()) return false;
+    // 播放器窗口走手动全屏（透明窗口原生 setFullScreen 不可靠，见 playerFsSaved 注释）；
+    // 主窗口 / 详情窗口等非透明窗口仍用原生能力。
+    if (playerWin && !playerWin.isDestroyed() && w.id === playerWin.id) {
+      return setPlayerFullscreen(!playerFsSaved);
+    }
+    try { w.setFullScreen(!w.isFullScreen()); return true; } catch { return false; }
+  });
+  ipcMain.handle('window:isFullScreen', (_e) => {
+    const w = windowForSender(_e.sender);
+    if (playerWin && !playerWin.isDestroyed() && w && w.id === playerWin.id) return !!playerFsSaved;
+    return !!w && w.isFullScreen();
   });
 
   /**
@@ -313,11 +469,129 @@ function createWindow(): void {
       return { ok: false, error: String(err?.message || err) };
     }
   });
-  ipcMain.handle('window:startDrag', (_e) => {
-    const w = (BrowserWindow.fromWebContents(_e.sender) || getMainWindow()) as any;
-    if (w && !w.isMaximized() && !w.isFullScreen() && typeof w.startDragging === 'function') {
-      w.startDragging();
+  /**
+   * 打开内置播放器独立窗口（自研播放器）
+   * 约定 hash 路由：#/player?path=<编码后的视频路径>&dataId=<库内ID>
+   * 与详情窗口同样「全局单实例」：已在播放则复用窗口并切换片源，不重复开窗口。
+   */
+  ipcMain.handle('window:openPlayer', (_e, payload: { path: string; dataId?: number | string }) => {
+    const filePath = String(payload?.path || '');
+    if (!filePath) return { ok: false, error: 'path 为空' };
+    try {
+      const isWin = process.platform === 'win32';
+      const isMac = process.platform === 'darwin';
+      const route = `/player?path=${encodeURIComponent(filePath)}`
+        + (payload?.dataId ? `&dataId=${encodeURIComponent(String(payload.dataId))}` : '');
+
+      if (playerWin && !playerWin.isDestroyed()) {
+        // 复用窗口：画面由常驻 mpv 继续渲染，切源交给控制层（画布窗口是
+        // about:blank，没有页面监听此事件）
+        try { playerOverlayWin?.webContents.send('player:open', payload); } catch { /* ignore */ }
+        if (!playerWin.isVisible()) playerWin.show();
+        playerWin.focus();
+        return { ok: true, id: playerWin.id, reused: true };
+      }
+
+      playerWin = new BrowserWindow({
+        width: 1120,
+        height: 700,
+        minWidth: 640,
+        minHeight: 420,
+        icon: resolveAsset('favicon.ico') || undefined,
+        // 【关键】透明底 + transparent：Electron 的**非透明**窗口由 Chromium 直接
+        // 绘制整个客户区，会把 --wid 嵌入的 mpv 渲染子窗口整体盖住（表现为
+        // 有声音有进度但画面全黑）。transparent 让 Chromium 走 layered 合成，
+        // mpv 子窗口才能透出来 —— 与 Node-MPV issue #106 的结论一致。
+        backgroundColor: '#00000000',
+        show: false,
+        webPreferences: {
+          preload: path.join(__dirname, 'preload.js'),
+          nodeIntegration: false,
+          contextIsolation: true,
+          webSecurity: false,
+          // 【流畅度】播放器窗口失焦/被其它窗口遮挡时，Chromium 默认会把渲染帧率
+          // 压到 1fps 省电，视频会出现明显卡顿与画面拖影。播放窗口必须关掉节流。
+          backgroundThrottling: false,
+        },
+        frame: false,
+        // 画面由 mpv 接管，标题栏三钮由控制层 overlay 自绘（避免与系统钮重复）
+        titleBarStyle: isMac ? 'hiddenInset' : (isWin ? 'hidden' : 'default'),
+        resizable: true,
+        maximizable: true,
+        minimizable: true,
+        fullscreenable: true,
+        // 【关键】非透明窗口的 Chromium 输出会盖住 mpv 子窗口，必须透明
+        transparent: true,
+      });
+
+      playerWin.once('ready-to-show', () => playerWin?.show());
+      playerWin.on('closed', () => {
+        // 先退 mpv（释放文件句柄），再关控制层，最后清引用
+        void quitMpv();
+        try { playerOverlayWin?.destroy(); } catch { /* ignore */ }
+        playerOverlayWin = null;
+        playerFsSaved = null;
+        playerWin = null;
+      });
+
+      // 【mpv 架构】playerWin 只是"画布"：不加载应用页面。
+      // 否则播放器页面会被实例化两份（画布窗口 + 控制层各一份），loadfile 被调用
+      // 两遍，第二次会直接打断第一次正在打开的播放。
+      playerWin.loadURL('about:blank');
+
+      // 画布就绪后：把 mpv 画面嵌进窗口，再浮出透明控制层
+      playerWin.webContents.once('did-finish-load', () => {
+        void (async () => {
+          try {
+            if (!playerWin || playerWin.isDestroyed()) return;
+            const hwnd = nativeWindowHandle(playerWin);
+            const ok = await startMpv(hwnd);
+            if (!ok) log.error('[Main] mpv 启动失败，画面黑屏（控制层 UI 仍可用）');
+            // 无论 mpv 是否起来都建控制层：至少用户能看到 UI 和错误提示
+            await createPlayerOverlay(route);
+          } catch (err: any) {
+            log.error('[Main] mpv embed failed', err);
+          }
+        })();
+      });
+
+      return { ok: true, id: playerWin.id };
+    } catch (err: any) {
+      log.error('[Main] window:openPlayer failed', err);
+      return { ok: false, error: String(err?.message || err) };
     }
+  });
+
+  /**
+   * 【mpv 播放器拖动】按屏幕坐标增量移动窗口。
+   * 为什么不用 startDragging()：控制层是 transparent + movable:false 的子窗口，
+   * 原生区域拖拽/startDragging 在这种窗口上行为不确定（实测拖不动）。
+   * 这里改为主进程按增量 setPosition —— 行为完全确定，父窗口移动后
+   * createPlayerOverlay 里的 move 监听会把控制层同步过去。
+   */
+  ipcMain.handle('window:dragBy', (_e, p: { dx: number; dy: number }) => {
+    const w = windowForSender(_e.sender) || getMainWindow();
+    if (!w || w.isDestroyed()) return false;
+    const inPlayerFs = !!playerWin && !playerWin.isDestroyed() && w.id === playerWin.id && !!playerFsSaved;
+    if (inPlayerFs || w.isMaximized() || w.isFullScreen()) return false;
+    try {
+      const [x, y] = w.getPosition();
+      w.setPosition(x + Math.round(Number(p?.dx) || 0), y + Math.round(Number(p?.dy) || 0));
+      return true;
+    } catch {
+      return false;
+    }
+  });
+
+  ipcMain.handle('window:startDrag', (_e) => {
+    // 【mpv 架构】控制层（overlay）拖标题栏时，实际拖的是播放器主窗口
+    // —— overlay 自身 movable:false，不转发的话窗口永远拖不动
+    const w = (windowForSender(_e.sender) || getMainWindow()) as any;
+    if (!w) return;
+    // 全屏（含手动全屏）状态下不拖
+    const inPlayerFs = !!playerWin && !playerWin.isDestroyed() && w.id === playerWin.id && !!playerFsSaved;
+    if (inPlayerFs || w.isMaximized() || w.isFullScreen()) return;
+    if (typeof w.startDragging === 'function') w.startDragging();
   });
   /**
    * 切到启动页：窗口收缩到启动页尺寸
@@ -426,6 +700,13 @@ app.whenReady().then(async () => {
   // 2. 创建主窗口
   createWindow();
 
+  // 2.2 【内置播放器】挂上 jvedio:// 协议处理函数（支持 Range，供 <video> 拖动进度）
+  try {
+    handleMediaProtocol();
+  } catch (e: any) {
+    logService.error('Main', `Media protocol init failed: ${e?.message || e}`);
+  }
+
   // 2.5 创建系统托盘（关闭收起、托盘内退出）；需在窗口就绪后再建，避免图标路径未解析
   try {
     createTray();
@@ -440,6 +721,33 @@ app.whenReady().then(async () => {
   } catch (e: any) {
     logService.error('Main', 'IPC init failed', e);
   }
+
+  // 3.2 【mpv 内核】播放器控制桥：属性/事件推送给控制层（overlay）窗口
+  try {
+    registerMpvIpc(
+      ipcMain,
+      () => (playerOverlayWin && !playerOverlayWin.isDestroyed() ? playerOverlayWin : null)
+    );
+    logService.info('Main', 'MPV IPC handlers registered');
+  } catch (e: any) {
+    logService.error('Main', 'MPV IPC init failed', e);
+  }
+
+  // 3.3 【进度实时回传】播放器每写一次续播进度（每 5s / 关闭窗口时）就推给主窗口，
+  //     主页卡片即时更新进度条 —— 不用等关掉播放器再刷新页面。
+  onProgressSaved((p) => {
+    try {
+      const w = getMainWindow();
+      if (w && !w.isDestroyed()) {
+        w.webContents.send('player:progress', {
+          Path: p.path,
+          PositionSec: p.positionSec,
+          DurationSec: p.durationSec,
+          Finished: p.finished ? 1 : 0,
+        });
+      }
+    } catch { /* ignore */ }
+  });
 
   // 3.5 任务持久化：注册变更钩子（任一任务变动自动防抖落盘），并恢复上次未完成的任务
   try {

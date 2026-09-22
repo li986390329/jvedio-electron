@@ -434,10 +434,13 @@ import { useCompressDialog } from '@/composables/use-compress-dialog';
 import { useTrimDialog } from '@/composables/use-trim-dialog';
 import type { VideoItemDetail } from '@/types';
 import { VideoUtils } from '@/utils/video.utils';
+// 统一播放入口（内置/外部自动选择 + 降级）
+import { usePlayer } from '@/composables/use-player';
 
 const route = useRoute();
 const router = useRouter();
 const { api, hasApi } = useApi();
+const player = usePlayer();
 
 const props = defineProps<{ id?: string | number }>();
 function parseId(v: any): number {
@@ -839,10 +842,8 @@ function onOpenThumb(src: string): void {
 
 function onPlay(): void {
   if (!currentVideo.value?.Path) { ElMessage.warning('无播放路径'); return; }
-  if (hasApi) {
-    api.videoOps.play(currentVideo.value.Path);
-    void api.video?.markWatched?.(String(dataId.value)).catch(() => {});
-  } else ElMessage.info(`[demo] 播放 ${currentVideo.value.Path}`);
+  // 统一入口：按设置走内置/外部播放器，内部已处理失败降级与「标记已观看」
+  void player.play(currentVideo.value.Path, dataId.value);
 }
 
 /**
@@ -856,10 +857,7 @@ const sectionPaths = computed<string[]>(() => {
 });
 function onPlaySection(p: string): void {
   if (!p) return;
-  if (hasApi) {
-    api.videoOps.play(p);
-    void api.video?.markWatched?.(String(dataId.value)).catch(() => {});
-  } else ElMessage.info(`[demo] 播放 ${p}`);
+  void player.play(p, dataId.value);
 }
 
 /* 预览图条：横排展示，把滚轮/触控板的滚动量转成横向滚动 */

@@ -18,6 +18,7 @@ import { registerActorIpc } from './actor.ipc';
 import { registerR18Ipc } from './r18.ipc';
 import { registerDiscoveryIpc } from './discovery.ipc';
 import { registerJavDbIpc } from './javdb.ipc';
+import { registerPlayerIpc } from './player.ipc';
 
 export function registerIpcHandlers(ipcMain: IpcMain, getMainWindow: () => BrowserWindow | null = () => null): void {
   registerDatabaseIpc(ipcMain);
@@ -39,4 +40,6 @@ export function registerIpcHandlers(ipcMain: IpcMain, getMainWindow: () => Brows
   registerR18Ipc(ipcMain);
   registerDiscoveryIpc(ipcMain, getMainWindow);
   registerJavDbIpc(ipcMain, getMainWindow);
+  // 内置播放器（媒体协议 / 播放进度 / 播放记录）
+  registerPlayerIpc(ipcMain);
 }

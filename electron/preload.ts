@@ -35,12 +35,36 @@ contextBridge.exposeInMainWorld('api', {
     isMaximized: () => ipcRenderer.invoke('window:isMaximized'),
     close: () => ipcRenderer.invoke('window:close'),
     startDrag: () => ipcRenderer.invoke('window:startDrag'),
+    /** 按屏幕坐标增量移动窗口（mpv 播放器控制层用：transparent 子窗口拖不动，
+     *  startDragging 行为不确定，改由主进程按增量 setPosition） */
+    dragBy: (d: { dx: number; dy: number }) => ipcRenderer.invoke('window:dragBy', d),
+    /** 当前是否处于播放器全屏（手动全屏，供控制层初始化显示） */
+    isFullScreen: () => ipcRenderer.invoke('window:isFullScreen'),
+    /** 全屏切换（mpv 架构下由控制层调用，作用于播放器主窗口） */
+    toggleFullScreen: () => ipcRenderer.invoke('window:toggleFullScreen'),
     /** 动态切换标题栏叠加层颜色（暗色/亮色），让右上角控制钮底色跟随主题 */
     setTitleBarOverlay: (dark: boolean) => ipcRenderer.invoke('window:setTitleBarOverlay', dark),
     resizeStartUp: () => ipcRenderer.invoke('window:resizeStartUp'),
     resizeMain: () => ipcRenderer.invoke('window:resizeMain'),
     /** 打开视频详情独立 BrowserWindow，入参 videoId，返回 {ok,id,error} */
     openDetails: (videoId: string | number) => invokeSafe('window:openDetails', videoId),
+    /** 打开内置播放器独立窗口，返回 {ok,id,error} */
+    openPlayer: (payload: { path: string; dataId?: number | string }) =>
+      invokeSafe('window:openPlayer', payload),
+    /** 播放器窗口订阅：复用已存在窗口时切换片源（不整页重载） */
+    onPlayerOpen: (callback: (payload: { path: string; dataId?: number | string }) => void) => {
+      const handler = (_e: any, data: any) => callback(data);
+      ipcRenderer.on('player:open', handler);
+      return () => ipcRenderer.removeListener('player:open', handler);
+    },
+    /** 播放器窗口的续播进度实时推送（主页卡片即时更新进度条） */
+    onPlayerProgress: (callback: (p: {
+      Path: string; PositionSec: number; DurationSec: number; Finished: number;
+    }) => void) => {
+      const handler = (_e: any, data: any) => callback(data);
+      ipcRenderer.on('player:progress', handler);
+      return () => ipcRenderer.removeListener('player:progress', handler);
+    },
     onStateChange: (callback: (state: { maximized?: boolean; fullscreen?: boolean }) => void) => {
       const handler = (_e: any, data: any) => callback(data);
       ipcRenderer.on('window:stateChange', handler);
@@ -417,6 +441,76 @@ contextBridge.exposeInMainWorld('api', {
   // ========== 旧库导入 ==========
   importLegacy: {
     start: (opts: any) => invokeSafe('db:importLegacy', opts)
+  },
+  // ========== 内置播放器（自研播放器）==========
+  player: {
+    /** 本地视频路径 → 可播放 URL（自定义协议，支持 Range 拖动） */
+    mediaUrl: (filePath: string) => invokeSafe('player:mediaUrl', filePath),
+    /** 读取上次播放进度（无则 data 为 null） */
+    getProgress: (filePath: string) => invokeSafe('player:getProgress', filePath),
+    /** 上报播放进度 */
+    saveProgress: (p: {
+      path: string; dataId?: number; dbId?: number;
+      positionSec: number; durationSec: number; finished?: boolean;
+    }) => invokeSafe('player:saveProgress', p),
+    /** 追加一条播放记录 */
+    addHistory: (p: {
+      path: string; dataId?: number; dbId?: number;
+      title?: string; vid?: string; durationSec?: number;
+    }) => invokeSafe('player:addHistory', p),
+    /** 最近播放（同文件去重，按时间倒序） */
+    history: (limit?: number) => invokeSafe('player:history', limit),
+    clearHistory: () => invokeSafe('player:clearHistory'),
+    removeHistory: (id: number) => invokeSafe('player:removeHistory', id),
+    /** 批量查询播放进度（列表页用） */
+    progressMap: (paths: string[]) => invokeSafe('player:progressMap', paths),
+    /** 读本地字幕文本文件（srt/vtt/ass，限 2MB） */
+    readTextFile: (filePath: string) => invokeSafe('player:readTextFile', filePath),
+    /** 清除续播进度 */
+    clearProgress: (filePath: string) => invokeSafe('player:clearProgress', filePath),
+    /** 强制用外部播放器打开（内置播放器的降级通路，始终可用） */
+    playExternal: (filePath: string) => invokeSafe('player:playExternal', filePath)
+  },
+  // ========== mpv 播放内核（内置播放器的画面引擎，UI 走透明控制层）==========
+  mpv: {
+    /** mpv 是否可用（找到 mpv.exe）/ 是否已在运行 */
+    ready: () => invokeSafe('mpv:ready'),
+    /** 加载并播放本地文件（主进程负责 loadfile / 续播 seek / 写播放记录） */
+    load: (p: {
+      path: string; dataId?: number; dbId?: number;
+      startSec?: number; durationSec?: number;
+    }) => invokeSafe('mpv:load', p),
+    play: () => invokeSafe('mpv:play'),
+    pause: () => invokeSafe('mpv:pause'),
+    toggle: () => invokeSafe('mpv:toggle'),
+    /** 跳转：mode=absolute 绝对秒 / relative 相对秒 */
+    seek: (sec: number, mode?: 'absolute' | 'relative') => invokeSafe('mpv:seek', { sec, mode }),
+    volume: (v: number) => invokeSafe('mpv:volume', v),
+    mute: (m: boolean) => invokeSafe('mpv:mute', m),
+    speed: (r: number) => invokeSafe('mpv:speed', r),
+    /** 停止并释放文件句柄（截断 / 移动文件前必须调用） */
+    stop: () => invokeSafe('mpv:stop'),
+    /** 加载外挂字幕（mpv 原生渲染，支持 srt/vtt/ass/ssa） */
+    subtitle: (file: string) => invokeSafe('mpv:subtitle', file),
+    /** 主动拉取当前播放状态（pause/volume/mute/speed/time-pos/duration）。
+     *  observe 只在变化时推送，UI 挂载后必须拉一次才不会一直显示"暂停中"的大播放键 */
+    state: () => invokeSafe('mpv:state'),
+    /** 设置字幕属性（白名单 sub-*：visibility/delay/pos/scale/font/color） */
+    setProp: (p: { name: string; value: any }) => invokeSafe('mpv:setProp', p),
+    /** 当前位置/时长快照（读主进程缓存的最近观察值，不打扰 mpv） */
+    snapshot: () => invokeSafe('mpv:snapshot'),
+    /** 订阅属性变化（time-pos / duration / pause / eof-reached / volume / mute / speed） */
+    onProp: (callback: (p: { name: string; value: any }) => void) => {
+      const handler = (_e: any, data: any) => callback(data);
+      ipcRenderer.on('mpv:prop', handler);
+      return () => ipcRenderer.removeListener('mpv:prop', handler);
+    },
+    /** 订阅 mpv 原始事件（文件加载完成、结束等） */
+    onEvent: (callback: (ev: any) => void) => {
+      const handler = (_e: any, data: any) => callback(data);
+      ipcRenderer.on('mpv:event', handler);
+      return () => ipcRenderer.removeListener('mpv:event', handler);
+    }
   },
   migrateLegacy: {
     start: (opts: { datasPath: string; targetDbId?: number }) => invokeSafe('db:migrateLegacy', opts)

@@ -221,6 +221,8 @@ import AdvancedSearchDialog from '@/components/video/AdvancedSearchDialog.vue';
 
 import { useTaskStore } from '@/stores/task.store';
 import { useSelectionStore } from '@/stores/selection.store';
+// 统一播放入口（内置/外部自动选择 + 降级）
+import { usePlayer } from '@/composables/use-player';
 import type { VideoViewMode, VideoItemDetail, ShowImageMode, DiscoverKind } from '@/types';
 import type { BatchSyncScope } from '@/components/dialog/BatchSyncDialog.vue';
 const router = useRouter();
@@ -228,6 +230,7 @@ const appStore = useAppStore();
 const dbStore = useDatabaseStore();
 const videoStore = useVideoStore();
 const { api, hasApi } = useApi();
+const player = usePlayer();
 
 /**
  * 问题 C：showImageMode (1/2/3/4) ↔ viewMode ('grid'/'compact-grid'/'list'/'timeline') 双向映射
@@ -265,6 +268,11 @@ const unsyncedCount = ref(0);
 const scanUnsubs = ref<{ p?: () => void; c?: () => void }>({});
 // 任务中心订阅的停止函数（onMounted 时启动，onBeforeUnmount 时停止）
 let stopTaskStore: (() => void) | null = null;
+
+// Tab 切换状态保留：仅当 Tab 列表（id 集合/顺序）变化时才重新应用 payload，
+// 单纯切换已存在 Tab 的选中态时保持用户当前的筛选/排序/分页不变。
+const prevTabIds = ref('');
+const prevSelected = ref('');
 
 // 退出编辑模式时清空选中集，避免下次进入残留旧勾选
 watch(isEdit, v => { selection.setActive(v); });
@@ -377,10 +385,20 @@ watch(() => appStore.tabItems.map(t => t.id + '_' + t.selected).join('|'),
       appStore.addTab('GeoVideo', '全部视频', { scope: 'AllVideos' }, { select: true, pin: true });
       return;
     }
-    // 【问题 F】Tab 切换时：从 payload 反写筛选条件到 videoStore.filters + favoriteOnly
-    //          （这样点击侧栏「我的收藏/最近/演员作品/分类」才会真实生效）
-    //          applyTabFilters 内部会先把旧筛选全部清空，避免上一个栏目的条件串味
-    if (isVideoListTab.value) {
+
+    // 区分「Tab 列表结构变化」（新增/删除/排序）与「仅选中态变化」：
+    // 只有前者才重新应用 payload，后者保留用户当前的筛选/排序/分页状态。
+    const ids = appStore.tabItems.map(t => t.id).join(',');
+    const selected = appStore.tabItems.map(t => (t.selected ? '1' : '0')).join('');
+    const idsChanged = ids !== prevTabIds.value;
+    const selectedTabId = currentTab.value?.id || '';
+    const isNewTab = idsChanged && selectedTabId && !prevTabIds.value.split(',').includes(selectedTabId);
+    prevTabIds.value = ids;
+    prevSelected.value = selected;
+
+    if (isVideoListTab.value && isNewTab) {
+      // 仅当当前选中的 Tab 是本次新增/重建的，才按 payload 应用默认筛选；
+      // 普通 Tab 切换 / 关闭其它 Tab 时不应清空用户已设的筛选。
       videoStore.applyTabFilters(currentTab.value?.payload || {});
     }
     if (isVideoListTab.value && !videoStore.loading) {
@@ -496,21 +514,9 @@ async function onOpenDetail(v: VideoItemDetail): Promise<void> {
 }
 async function onPlayVideo(v: VideoItemDetail): Promise<void> {
   if (!v.Path) { ElMessage.warning('该条目没有本地播放路径'); return; }
-  // 通过 IPC 调主进程：shell.openPath / child_process 启动外部播放器
-  if (hasApi) {
-    try {
-      const ok = await api.videoOps.play(v.Path);
-      if (ok) {
-        // 标记「最近观看」（写入 ViewDate，侧栏「最近观看」依赖该字段）
-        void api.video?.markWatched?.(String(v.Id)).catch(() => {});
-        return;
-      }
-    } catch (e) {
-      ElMessage.error('启动播放器失败：' + (e as any)?.message);
-      return;
-    }
-  }
-  ElMessage.info(`调用播放器：${v.Path}`);
+  // 统一入口：按设置决定内置播放器 / 外部播放器，内置不可用会自动回退外部
+  const ok = await player.play(v.Path, v.Id as any);
+  if (!ok && hasApi) ElMessage.error('播放失败，请检查文件是否可访问');
 }
 /**
  * 【问题 E】收藏/取消收藏：不再只是 ElMessage 提示，而是
@@ -890,6 +896,8 @@ function onNavActor(payload: { actorId: number | null; name: string }): void {
 }
 // nav:actor 订阅的卸载函数（避免重复订阅 / 内存泄漏）
 let navActorUnsub: (() => void) | null = null;
+/** 播放器续播进度订阅的卸载函数 */
+let progressUnsub: (() => void) | null = null;
 function onSelectClassify(classify: string, value: string): void {
   // 清空会与之冲突的其它筛选，只保留 classify 精确筛选
   // （同步设置，保证下方立即 loadList 时筛选已生效，不再依赖 tab watch 的时序）
@@ -1011,6 +1019,15 @@ onMounted(async () => {
           reloadTimer = setTimeout(() => { void videoStore.loadList(); }, 800);
         });
       }
+      // 【播放进度实时回传】播放器窗口每写一次续播进度就推过来，
+      // 直接更新卡片上的进度条 —— 不用关掉播放器再刷新页面才看得到。
+      if (api.window?.onPlayerProgress && typeof api.window.onPlayerProgress === 'function') {
+        progressUnsub = api.window.onPlayerProgress((p: {
+          Path: string; PositionSec: number; DurationSec: number; Finished: number;
+        }) => {
+          try { videoStore.applyProgressUpdate(p); } catch { /* ignore */ }
+        });
+      }
     } catch (_) { /* 绑定失败静默忽略 */ }
   }
 });
@@ -1019,6 +1036,11 @@ onBeforeUnmount(() => {
   if (typeof stopTaskStore === 'function') { try { stopTaskStore(); } catch {} stopTaskStore = null; }
   // 清理扫描进度订阅
   cleanupScanSubs();
+  // 清理播放器进度订阅
+  if (typeof progressUnsub === 'function') {
+    try { progressUnsub(); } catch {}
+    progressUnsub = null;
+  }
   // 清理 nav:actor 订阅（详情窗口跳转）
   if (typeof navActorUnsub === 'function') {
     try { navActorUnsub(); } catch {}

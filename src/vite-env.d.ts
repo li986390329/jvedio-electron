@@ -107,11 +107,19 @@ interface ApiWindow {
     minimize: () => Promise<boolean>;
     toggleMaximize: () => Promise<boolean>;
     isMaximized: () => Promise<boolean>;
+    /** 当前是否已进入播放器全屏（手动全屏：透明窗口的 setFullScreen 不可靠，见 main.ts） */
+    isFullScreen: () => Promise<boolean>;
     close: () => Promise<boolean>;
     startDrag: () => Promise<void>;
+    /** 按屏幕增量移动窗口（播放器控制层：transparent 子窗口的可靠拖动方式） */
+    dragBy: (d: { dx: number; dy: number }) => Promise<boolean>;
     resizeStartUp: () => Promise<boolean>;
     resizeMain: () => Promise<boolean>;
     onStateChange: (callback: (state: WindowStateChange) => void) => () => void;
+    /** 播放器续播进度实时推送（主页卡片即时更新，无需刷新页面） */
+    onPlayerProgress: (callback: (p: {
+      Path: string; PositionSec: number; DurationSec: number; Finished: number;
+    }) => void) => () => void;
     /** 详情窗口点击演员 → 通知主窗口聚焦并筛选该演员作品（send） */
     showActorFromDetail: (name: string) => void;
     /** 主窗口订阅：详情窗口转发的「按演员筛选」指令 */
@@ -120,6 +128,13 @@ interface ApiWindow {
     onDetailsNavigate: (callback: (id: string | number) => void) => () => void;
     /** 动态切换标题栏叠加层配色（暗色/亮色），让右上角控制钮底色跟随主题 */
     setTitleBarOverlay: (dark: boolean) => Promise<boolean>;
+    /** 打开视频详情独立窗口（全局单实例，已存在则复用并切换影片） */
+    openDetails: (videoId: string | number) => Promise<IpcResult<{ id?: number; reused?: boolean }>>;
+    /** 打开内置播放器窗口（全局单实例）；payload 为 { path, dataId } */
+    openPlayer: (payload: { path: string; dataId?: number | string }) =>
+      Promise<IpcResult<{ id?: number; reused?: boolean }>>;
+    /** 播放器窗口订阅：复用窗口时切换片源（send 通道） */
+    onPlayerOpen?: (callback: (payload: { path: string; dataId?: number | string }) => void) => () => void;
   };
 
   db: {
@@ -394,6 +409,67 @@ interface ApiWindow {
     clearFinished: () => Promise<IpcResult<{ cleared: number }>>;
     /** 任务日志 */
     logs: (i: string) => Promise<IpcResult<string[]>>;
+  };
+  // ========== 内置播放器（自研播放器）==========
+  player: {
+    /** 本地视频路径 → 可播放 URL（自定义协议，支持 Range 拖动） */
+    mediaUrl: (filePath: string) => Promise<IpcResult<string>>;
+    getProgress: (filePath: string) => Promise<IpcResult<{
+      Path: string; DataID: number; DBId: number;
+      PositionSec: number; DurationSec: number; Finished: number; UpdateDate: string;
+    } | null>>;
+    saveProgress: (p: {
+      path: string; dataId?: number; dbId?: number;
+      positionSec: number; durationSec: number; finished?: boolean;
+    }) => Promise<IpcResult<boolean>>;
+    addHistory: (p: {
+      path: string; dataId?: number; dbId?: number;
+      title?: string; vid?: string; durationSec?: number;
+    }) => Promise<IpcResult<boolean>>;
+    history: (limit?: number) => Promise<IpcResult<{
+      Id: number; Path: string; DataID: number; DBId: number;
+      Title: string; VID: string; DurationSec: number; PlayDate: string;
+    }[]>>;
+    clearHistory: () => Promise<IpcResult<boolean>>;
+    removeHistory: (id: number) => Promise<IpcResult<boolean>>;
+    /** 批量查询播放进度（列表页一次性取本页续播位置） */
+    progressMap: (paths: string[]) => Promise<IpcResult<Record<string, {
+      PositionSec: number; DurationSec: number; Finished: boolean;
+    }>>>;
+    /** 读本地字幕文本文件（srt/vtt/ass，限 2MB） */
+    readTextFile: (filePath: string) => Promise<IpcResult<string>>;
+    clearProgress: (filePath: string) => Promise<IpcResult<boolean>>;
+    /** 强制用外部播放器打开（降级通路，始终可用） */
+    playExternal: (filePath: string) => Promise<IpcResult<boolean>>;
+  };
+  // ========== mpv 播放内核（内置播放器的画面引擎）==========
+  mpv: {
+    ready: () => Promise<IpcResult<boolean> & { running?: boolean }>;
+    load: (p: {
+      path: string; dataId?: number; dbId?: number;
+      startSec?: number; durationSec?: number;
+    }) => Promise<IpcResult<boolean>>;
+    play: () => Promise<IpcResult<boolean>>;
+    pause: () => Promise<IpcResult<boolean>>;
+    toggle: () => Promise<IpcResult<boolean>>;
+    seek: (sec: number, mode?: 'absolute' | 'relative') => Promise<IpcResult<boolean>>;
+    volume: (v: number) => Promise<IpcResult<boolean>>;
+    mute: (m: boolean) => Promise<IpcResult<boolean>>;
+    speed: (r: number) => Promise<IpcResult<boolean>>;
+    /** 停止并释放文件句柄（截断 / 移动文件前必须调用） */
+    stop: () => Promise<IpcResult<boolean>>;
+    /** 加载外挂字幕（mpv 原生渲染） */
+    subtitle: (file: string) => Promise<IpcResult<boolean>>;
+    /** 主动拉取当前播放状态（UI 挂载后拉一次，避免初始播放态不同步） */
+    state: () => Promise<IpcResult<{
+      paused: boolean; volume?: number; mute: boolean;
+      speed?: number; timePos?: number; duration?: number;
+    }>>;
+    /** 设置字幕属性（白名单 sub-*：visibility/delay/pos/scale/font/color） */
+    setProp: (p: { name: string; value: any }) => Promise<IpcResult<boolean>>;
+    snapshot: () => Promise<IpcResult<{ pos: number; duration: number; ended: boolean }>>;
+    onProp: (callback: (p: { name: string; value: any }) => void) => () => void;
+    onEvent: (callback: (ev: any) => void) => () => void;
   };
   // ========== 视频操作 ==========
   videoOps: {

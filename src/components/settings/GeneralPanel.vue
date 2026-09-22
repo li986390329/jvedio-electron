@@ -61,6 +61,23 @@
           </template>
         </el-input>
       </el-form-item>
+      <el-form-item label="播放器">
+        <el-switch
+          v-model="win.UseInternalPlayer"
+          active-text="内置播放器"
+          inactive-text="系统/外部播放器" />
+        <span class="hint">
+          {{ win.UseInternalPlayer
+            ? '使用自研播放器窗口播放（支持播放记录与续播进度）'
+            : '使用系统默认或上方指定的外部播放器' }}
+        </span>
+      </el-form-item>
+      <el-form-item v-if="win.UseInternalPlayer">
+        <span class="hint">
+          提示：内置播放器不支持的格式会自动提示，可随时点播放器窗口顶部的
+          「用外部播放器打开」退回这里配置的播放器（留空则为系统默认）。
+        </span>
+      </el-form-item>
     </el-form>
   </div>
 </template>
@@ -113,6 +130,14 @@ async function onPickPlayer(): Promise<void> {
 .panel-head h3 { margin: 0 0 4px; font-size: 17px; font-weight: 600; }
 .panel-head .desc { margin: 0; font-size: 12px; color: var(--window-muted-fg); }
 .form { max-width: 760px; }
+
+/* 设置项右侧的补充说明 */
+.hint {
+  margin-left: 10px;
+  font-size: 12px;
+  color: var(--window-muted-fg);
+  line-height: 1.5;
+}
 
 /* 主题色色板 */
 .accent-picker { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }

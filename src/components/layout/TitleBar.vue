@@ -24,8 +24,12 @@
       <span style="flex:1" />
     </div>
 
-    <!-- 自绘窗口控制钮（Mac/Linux 用；Windows 系统 titleBarOverlay 已在右侧绘出原生钮，这里隐藏避免重复） -->
-    <div class="tb-controls" v-if="!isWin">
+    <!--
+      自绘窗口控制钮。Windows 默认走系统 titleBarOverlay 的原生钮（故隐藏自绘钮避免重复），
+      但 mpv 播放器的控制层是 transparent 窗口——不支持 titleBarOverlay，
+      必须由这里自绘，否则右上角三钮全空。
+    -->
+    <div class="tb-controls" v-if="!isWin || customControls">
       <button class="tb-btn" title="最小化" @click.stop="onMin">
         <svg viewBox="0 0 12 12"><rect x="2" y="5.5" width="8" height="1" rx=".5" fill="currentColor"/></svg>
       </button>
@@ -61,10 +65,24 @@ const props = withDefaults(defineProps<{
    * - false/省略：默认行为 = 关闭整个 Electron 窗口
    */
   preventClose?: boolean;
+  /**
+   * 强制自绘最小化/最大化/关闭钮。
+   * Windows 默认隐藏自绘钮（由系统 titleBarOverlay 画原生钮），
+   * 但透明窗口（如 mpv 播放器的控制层）不支持 titleBarOverlay，必须自绘。
+   */
+  customControls?: boolean;
+  /**
+   * 强制用 startDragging() 拖动窗口（而非 Windows 的 -webkit-app-region 原生区域拖拽）。
+   * mpv 播放器的控制层是 movable:false 的透明子窗口，原生区域拖拽只会去拖它自己
+   * （拖不动），必须显式调 startDrag，由主进程转发到播放器主窗口。
+   */
+  customDrag?: boolean;
 }>(), {
   title: 'Jvedio',
   toggleMaxOnDblClick: true,
   preventClose: false,
+  customControls: false,
+  customDrag: false,
 });
 
 const emit = defineEmits<{
@@ -117,18 +135,44 @@ async function onDblClick() {
  * 通过 window.startDrag() 调 BrowserWindow.startDragging()
  */
 function onMouseDown(e: MouseEvent) {
-  // 左键按下且非 Windows（Windows 已靠 -webkit-app-region: drag 原生拖）
+  // 左键按下；Windows 默认靠 -webkit-app-region: drag 原生拖，
+  // 但 customDrag 场景（播放器控制层子窗口 movable:false）必须走手动拖动：
+  // 按屏幕坐标增量交给主进程 setPosition（startDragging 在透明子窗口上不可靠）。
   if (e.button !== 0) return;
-  if (isWin.value) return;
+  if (isWin.value && !props.customDrag) return;
   // 防误触：点击到按钮/输入框时不拖
   const target = e.target as HTMLElement;
   if (target.closest('button, input, select, textarea, a, [role="button"]')) return;
 
   lastDownAt = Date.now();
+  if (props.customDrag) { beginManualDrag(e); return; }
   if (hasApi) {
-    // 立即触发 startDragging
     try { api.window.startDrag(); } catch {}
   }
+}
+
+/**
+ * 手动拖动：用两次 mousemove 之间的**屏幕坐标差**驱动窗口移动。
+ * 用 screenX/screenY 差值（而不是 movementX）可以避免浮点取整累积漂移。
+ */
+function beginManualDrag(e: MouseEvent): void {
+  if (!hasApi) return;
+  let lastX = e.screenX;
+  let lastY = e.screenY;
+  const onMove = (ev: MouseEvent): void => {
+    const dx = ev.screenX - lastX;
+    const dy = ev.screenY - lastY;
+    if (!dx && !dy) return;
+    lastX = ev.screenX;
+    lastY = ev.screenY;
+    try { void api.window.dragBy({ dx, dy }); } catch { /* ignore */ }
+  };
+  const onUp = (): void => {
+    window.removeEventListener('mousemove', onMove);
+    window.removeEventListener('mouseup', onUp);
+  };
+  window.addEventListener('mousemove', onMove);
+  window.addEventListener('mouseup', onUp);
 }
 
 onMounted(() => {
