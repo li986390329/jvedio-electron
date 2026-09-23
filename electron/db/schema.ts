@@ -389,6 +389,11 @@ export const EXTRA_COLUMNS: Record<string, Record<string, string>> = {
     HideSync: 'INTEGER DEFAULT 0',
     // 刮削连续失败次数：达到阈值后才置 HideSync=1；成功刮削会清零
     SyncFailCount: 'INTEGER DEFAULT 0',
+    // 【外接磁盘】所在盘符/挂载点当前不可用（U 盘拔出、移动硬盘断电）。
+    // 由 drive-watcher 在检测到盘符消失时批量置 1，重新插入时置 0。
+    // 与 PathExist 的区别：PathExist 是「文件是否存在」（扫描时回填，老库可能全为 0，
+    // 不能直接拿它做显示过滤），DriveOffline 只表示「整块盘当前不在」。
+    DriveOffline: 'INTEGER DEFAULT 0',
   },
   // 已扫描目录：自动扫描相关列（老库升级补列）
   common_scan_folders: {

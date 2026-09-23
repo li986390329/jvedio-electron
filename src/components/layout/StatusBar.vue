@@ -10,6 +10,16 @@
     <!-- 左：计数（库名在标题栏/侧栏已有，此处不再重复展示） -->
     <div class="seg seg-left">
       <span class="seg-txt muted">共 <b>{{ totalCount }}</b> 项，当前 <b>{{ filteredCount }}</b></span>
+      <!-- 外接磁盘离线提示：点击立即重测（刚插回盘时不想等轮询） -->
+      <span
+        v-if="offlineDisks.length"
+        class="drive-chip"
+        :class="{ off: !driveAutoHide }"
+        :title="driveTitle"
+        @click="$emit('refresh-drive')">
+        <el-icon :size="13"><Connection /></el-icon>
+        <span class="drive-chip-txt">{{ driveChipText }}</span>
+      </span>
     </div>
 
     <!-- 中：任务计数 -->
@@ -20,18 +30,18 @@
       <StatusChip icon="MagicStick"   :count="scrapeCount"     label="补全" :color="'info'"    @click="$emit('open-task', 'scrape')" />
       <StatusChip icon="Histogram"    :count="compressCount"   label="压缩" :color="'warning'" @click="$emit('open-task', 'compress')" />
       <StatusChip icon="Scissor"      :count="trimCount"       label="截断" :color="'danger'"  @click="$emit('open-task', 'trim')" />
-      <el-button size="small" text @click="$emit('open-task', 'all')">
-        <el-icon style="margin-right:4px"><List /></el-icon>任务面板
+      <el-button class="task-panel-btn" size="small" text @click="$emit('open-task', 'all')">
+        <el-icon style="margin-right:4px"><List /></el-icon><span class="tpb-label">任务面板</span>
       </el-button>
     </div>
 
     <!-- 右：资源占用 + 主题切换 -->
     <div class="seg seg-right">
-      <span v-if="cpuPct!=null" class="seg-txt muted">
+      <span v-if="cpuPct!=null" class="seg-txt muted cpu-mem">
         <el-icon :size="13" :color="cpuColor"><Cpu /></el-icon>
         CPU {{ cpuPct }}%
       </span>
-      <span v-if="memMb!=null" class="seg-txt muted">
+      <span v-if="memMb!=null" class="seg-txt muted cpu-mem">
         <el-icon :size="13"><Monitor /></el-icon>
         {{ memMb }}MB
       </span>
@@ -48,9 +58,11 @@
 
 <script setup lang="ts">
 import { computed } from 'vue';
-import { List, Cpu, Monitor, Sunny, Moon } from '@element-plus/icons-vue';
+import { List, Cpu, Monitor, Sunny, Moon, Connection } from '@element-plus/icons-vue';
 import { useAppStore } from '@/stores/app.store';
 import StatusChip from './StatusChip.vue';
+
+interface OfflineDisk { root: string; online: boolean; count: number; allRestored?: boolean }
 
 const props = withDefaults(defineProps<{
   height?: number;
@@ -64,6 +76,10 @@ const props = withDefaults(defineProps<{
   trimCount?: number;
   cpuPct?: number | null;
   memMb?: number | null;
+  /** 离线（不可达）的磁盘清单 */
+  offlineDisks?: OfflineDisk[];
+  /** 是否启用了自动隐藏（false 时离线影片不会被隐藏，仅作提示） */
+  driveAutoHide?: boolean;
 }>(), {
   height: 30,
   totalCount: 0,
@@ -76,15 +92,36 @@ const props = withDefaults(defineProps<{
   trimCount: 0,
   cpuPct: null,
   memMb: null,
+  offlineDisks: () => [],
+  driveAutoHide: true,
 });
 
-defineEmits<{ 'open-task': [kind: string] }>();
+defineEmits<{ 'open-task': [kind: string]; 'refresh-drive': [] }>();
 
 const appStore = useAppStore();
 
 const cpuColor = computed(() => {
   const v = Number(props.cpuPct) || 0;
   return v > 85 ? 'var(--el-color-danger)' : v > 60 ? 'var(--el-color-warning)' : 'var(--el-color-success)';
+});
+
+/** 离线影片总数（跨所有离线盘累加） */
+const offlineTotal = computed(() =>
+  (props.offlineDisks || []).reduce((s, d) => s + (Number(d.count) || 0), 0));
+
+const driveChipText = computed(() => {
+  const n = props.offlineDisks?.length || 0;
+  if (!props.driveAutoHide) return `${n} 个磁盘离线（未自动隐藏）`;
+  return `${n} 个磁盘离线 · 共 ${offlineTotal.value} 部已隐藏`;
+});
+
+/** 悬浮提示：列出具体盘符与各自影片数 */
+const driveTitle = computed(() => {
+  const parts = (props.offlineDisks || []).map(d => {
+    const label = d.root.replace(/\\$/g, '');
+    return `${label}（${d.count} 部）`;
+  });
+  return `离线磁盘：${parts.join('、')}　点击立即重测`;
 });
 </script>
 
@@ -94,18 +131,45 @@ const cpuColor = computed(() => {
   background: var(--statusbar-bg);
   border-top: 1px solid var(--divider-color);
   display: grid;
-  grid-template-columns: 1fr auto 1fr;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   align-items: center;
   padding: 0 12px;
   color: var(--window-sub-fg);
   font-size: 12px;
   overflow: hidden;
 }
-.seg { display: flex; align-items: center; gap: 10px; }
-.seg-center { justify-content: center; gap: 4px; }
+.seg { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.seg-center { justify-content: center; gap: 4px; overflow: hidden; }
 .seg-right  { justify-content: flex-end; }
 /* 图标与文字同一基线，避免 el-icon 与文字错位 */
 .seg-txt { font-size: 12px; display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
 .seg-txt b { color: var(--window-fg); font-weight: 600; margin: 0 2px; }
 .seg-txt.muted { color: var(--window-muted-fg); }
+
+/* 外接磁盘离线提示：可点击重测，文字超长时省略号截断（窄窗口不破版） */
+.drive-chip {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 1px 8px; border-radius: 10px;
+  background: rgba(230, 162, 60, .16);
+  color: var(--el-color-warning);
+  cursor: pointer; white-space: nowrap; max-width: 100%;
+  border: 1px solid rgba(230, 162, 60, .35);
+  transition: background .12s;
+}
+.drive-chip:hover { background: rgba(230, 162, 60, .28); }
+.drive-chip.off { background: rgba(144, 147, 153, .16); color: var(--window-muted-fg); border-color: rgba(144, 147, 153, .3); }
+.drive-chip-txt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ========== 窗口放大/缩小的响应式适配 ========== */
+/* 中栏任务计数较多，窗口偏窄时收紧间距，避免溢出被裁切 */
+@media (max-width: 1180px) {
+  .seg { gap: 6px; }
+  .seg-center { gap: 2px; }
+}
+/* 更小窗口：隐藏 CPU/内存 占用与「任务面板」文字，把空间让给磁盘提示与计数 */
+@media (max-width: 920px) {
+  .cpu-mem { display: none; }
+  .tpb-label { display: none; }
+  .seg { gap: 4px; }
+}
 </style>

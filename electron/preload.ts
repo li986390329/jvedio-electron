@@ -28,6 +28,46 @@ function invokeSafe(channel: string, ...args: any[]): Promise<any> {
 }
 
 contextBridge.exposeInMainWorld('api', {
+  // ========== 应用级：版本 / 自动更新 / 日志 ==========
+  app: {
+    /** 版本与环境信息（关于对话框用） */
+    version: () => invokeSafe('app:version'),
+    /** 检查更新（未打包时返回 ok:false 并说明原因） */
+    checkUpdate: () => invokeSafe('app:checkUpdate'),
+    /** 下载已发现的更新 */
+    downloadUpdate: () => invokeSafe('app:downloadUpdate'),
+    /** 安装并重启 */
+    installUpdate: () => invokeSafe('app:installUpdate'),
+    /** 打开日志所在目录 */
+    openLogDir: () => invokeSafe('app:openLogDir'),
+    /** 清理压缩/截断残留的临时文件（.jvtmp/.jvpart/.jvold/.ready.json） */
+    clearTemp: () => invokeSafe('app:clearTemp'),
+    /** 用系统浏览器打开外部链接 */
+    openExternal: (url: string) => invokeSafe('app:openExternal', url),
+    /** 订阅更新事件：checking / available / not-available / progress / downloaded / error */
+    onUpdateEvent: (callback: (e: {
+      type: string; version?: string; releaseNotes?: string; percent?: number; message?: string;
+    }) => void) => {
+      const handler = (_e: any, data: any) => callback(data);
+      ipcRenderer.on('app:updateEvent', handler);
+      return () => ipcRenderer.removeListener('app:updateEvent', handler);
+    },
+  },
+  // ========== 外接磁盘（拔盘自动隐藏 / 插回自动恢复）==========
+  drive: {
+    /** 各盘在线状态与影片条数 */
+    status: () => invokeSafe('drive:status'),
+    /** 立即重算一次 */
+    refresh: () => invokeSafe('drive:refresh'),
+    /** 运行时开关：开启/关闭「外接磁盘自动隐藏」 */
+    setAutoHide: (val: boolean) => invokeSafe('drive:setAutoHide', val),
+    /** 订阅盘符上下线事件（渲染层据此刷新列表并提示） */
+    onDriveChanged: (callback: (e: { root: string; online: boolean; count: number }) => void) => {
+      const handler = (_e: any, data: any) => callback(data);
+      ipcRenderer.on('drive:changed', handler);
+      return () => ipcRenderer.removeListener('drive:changed', handler);
+    },
+  },
   // ========== 窗口控制 ==========
   window: {
     minimize: () => ipcRenderer.invoke('window:minimize'),
@@ -107,6 +147,9 @@ contextBridge.exposeInMainWorld('api', {
     atIndex: (id: string, index: number) => invokeSafe('video:atIndex', id, index),
     update: (id: string, data: any) => invokeSafe('video:update', id, data),
     delete: (id: string) => invokeSafe('video:delete', id),
+    /** 查重：按番号/Hash 找出重复条目（只查不改，删除复用 videoOps.deleteInfo/deleteFile） */
+    findDuplicates: (p?: { dbId?: number; mode?: 'vid' | 'hash' | 'both' }) =>
+      invokeSafe('video:findDuplicates', p || {}),
     insert: (data: any) => invokeSafe('video:insert', data),
     setLabels: (id: string, labels: string[]) => invokeSafe('video:setLabels', id, labels),
     addToList: (id: string, listName: string) => invokeSafe('video:addToList', id, listName),

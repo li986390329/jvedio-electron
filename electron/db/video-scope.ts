@@ -16,8 +16,19 @@ export const HAS_PATH_SQL = (alias = 'm'): string => {
   return `(${p} IS NOT NULL AND ${p} <> '')`
 }
 
-/** 完整「有效视频」作用域：DataType=0（影片）且存在本地路径 */
-export const VALID_VIDEO_SQL = (alias = 'm'): string => `${col(alias, 'DataType')}=0 AND ${HAS_PATH_SQL(alias)}`
+/**
+ * 「外接磁盘在线」判定 —— 盘符/挂载点当前可用（U 盘没拔、移动硬盘通着电）。
+ * DriveOffline 由 drive-watcher 维护：盘符消失置 1，重新出现置 0。
+ * 默认值为 0（在线），老库补列后也不会误隐藏影片。
+ */
+export const NOT_OFFLINE_SQL = (alias = 'm'): string => {
+  const c = col(alias, 'DriveOffline')
+  return `(${c} IS NULL OR ${c} = 0)`
+}
+
+/** 完整「有效视频」作用域：影片类型 + 有本地路径 + 所在磁盘当前在线 */
+export const VALID_VIDEO_SQL = (alias = 'm'): string =>
+  `${col(alias, 'DataType')}=0 AND ${HAS_PATH_SQL(alias)} AND ${NOT_OFFLINE_SQL(alias)}`
 
 /** metadata_video 别名下「已识别出番号（VID 非空）」 */
 export const HAS_VID_SQL = (alias = 'v'): string => {

@@ -268,6 +268,16 @@ export interface CompressConfigDefaults {
   FFmpegPath: string | null
 }
 
+/** 外接磁盘自动隐藏配置 */
+export interface DriveConfigDefaults {
+  /**
+   * 是否启用「外接磁盘自动隐藏」：
+   * true  = 移动硬盘/U盘拔出后自动隐藏其影片，插回自动恢复（默认）
+   * false = 不做任何隐藏（此前已隐藏的影片立即恢复可见）
+   */
+  AutoHide: boolean
+}
+
 /** 视频截断（去片头广告）配置 */
 export interface TrimConfigDefaults {
   /** 预设秒数列表（右键菜单里以快捷选项呈现，方便反复选择） */
@@ -317,6 +327,7 @@ export interface AllConfigKeys {
   Servers: ServersDefaults
   ActorSources: ActorSourcesDefaults
   R18Config: R18Config
+  DriveConfig: DriveConfigDefaults
   VideoConfig: VideoConfigDefaults
   FilterConfig: FilterConfigDefaults
   'WindowConfig.Settings': WindowSettingsConfig
@@ -326,6 +337,11 @@ export interface AllConfigKeys {
   'WindowConfig.Edit': WindowEditConfig
   'WindowConfig.Detail': WindowDetailConfig
   'WindowConfig.Filter': WindowFilterConfig
+  /**
+   * 自动更新源（自建静态目录 / 内网发布）；留空则用打包时 electron-builder.yml
+   * 的 publish 配置。也可用环境变量 JVEDIO_UPDATE_URL 覆盖。
+   */
+  UpdateFeedUrl: string
 }
 
 // ========== 默认值表
@@ -377,6 +393,7 @@ export const CONFIG_DEFAULTS: AllConfigKeys = {
   },
   ThemeConfig: { ThemeID: '', ThemeIndex: 0 },
   R18Config: { ...R18_CONFIG_DEFAULT },
+  DriveConfig: { AutoHide: true },
   Servers: [],
   ActorSources: [
     { name: 'minnano',   baseUrl: 'https://www.minnano-av.com', enabled: true,  capabilities: ['profile'], note: '日本女优档案（生日/三围/血型）' },
@@ -430,7 +447,8 @@ export const CONFIG_DEFAULTS: AllConfigKeys = {
   },
   'WindowConfig.Edit': { MoreExpanded: false },
   'WindowConfig.Detail': { ShowScreenShot: false, InfoSelectedIndex: 0 },
-  'WindowConfig.Filter': { X: 0, Y: 0, Width: 400, Height: 600 }
+  'WindowConfig.Filter': { X: 0, Y: 0, Width: 400, Height: 600 },
+  UpdateFeedUrl: ''
 }
 
 export type ConfigKeyName = keyof AllConfigKeys
@@ -488,7 +506,14 @@ export class ConfigService {
           this.cache[configName] = arr
           return arr
         }
-        const merged = { ...def, ...val } as AllConfigKeys[K]
+        const isPlainObject = (x: any): boolean => !!x && typeof x === 'object' && !Array.isArray(x)
+        // 标量配置（如 UpdateFeedUrl 字符串）不能展开：直接取存储值
+        if (!isPlainObject(def) || !isPlainObject(val)) {
+          const scalar = val as AllConfigKeys[K]
+          this.cache[configName] = scalar
+          return scalar
+        }
+        const merged = { ...(def as any), ...(val as any) } as AllConfigKeys[K]
         this.cache[configName] = merged
         return merged
       }

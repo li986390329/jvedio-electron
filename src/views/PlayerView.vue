@@ -32,6 +32,7 @@
           @prev="navHistory(-1)"
           @next="navHistory(1)"
           @controls-change="onControlsChange"
+          @ended="onEnded"
           @trim="onTrim" />
         <div v-else class="pv-empty">
           <p>{{ loading ? '正在打开视频…' : '未能加载视频' }}</p>
@@ -373,6 +374,34 @@ async function onTrim(): Promise<void> {
   try { await api?.window?.close?.(); } catch { window.close(); }
 }
 
+/* ---------- 分段视频连续播放 ----------
+ * 扫描时同番号的分段（cd1/cd2、-1/-2…）会合并成一条记录，Path 只指向第一段，
+ * 全部分段路径存在 SubSection 字段里（'|' 分隔）。这里在播完一段后自动接下一段。 */
+const sections = ref<string[]>([]);
+const sectionIndex = computed(() => sections.value.findIndex(p => p === path.value));
+
+async function loadSections(): Promise<void> {
+  sections.value = [];
+  if (!dataId.value || !hasApi || !api?.video?.get) return;
+  try {
+    const r: any = await api.video.get(String(dataId.value));
+    const v = r?.data || r;
+    const raw = String(v?.SubSection || '').trim();
+    if (!raw) return;
+    sections.value = raw.split(/[|;,\u0007]/).map((s: string) => s.trim()).filter(Boolean);
+  } catch { /* 取不到就当作单段 */ }
+}
+
+/** 播完一段 → 自动接下一段（已是最后一段则不做处理） */
+async function onEnded(): Promise<void> {
+  const i = sectionIndex.value;
+  if (!sections.value.length || i < 0 || i + 1 >= sections.value.length) return;
+  const next = sections.value[i + 1];
+  ElMessage.info(`自动播放下一段（${i + 2}/${sections.value.length}）`);
+  path.value = next;
+  await loadSrc();
+}
+
 async function playHistory(h: HistoryItem): Promise<void> {
   if (!h?.Path) return;
   path.value = h.Path;
@@ -402,6 +431,8 @@ async function onClearHistory(): Promise<void> {
 /* ---------- 播放 ---------- */
 /** 取可播放地址（jvedio://media/...，主进程协议支持 Range） */
 async function loadSrc(): Promise<void> {
+  // 分段信息随片源刷新（切换分段 / 切换影片都要重取）
+  void loadSections();
   if (!path.value) { loading.value = false; return; }
   loading.value = true;
   try {

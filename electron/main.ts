@@ -1,5 +1,7 @@
 import { app, BrowserWindow, shell, ipcMain, Tray, Menu, nativeImage, screen } from 'electron';
+import { autoUpdater } from 'electron-updater';
 import path from 'path';
+import os from 'os';
 import url from 'url';
 import fs from 'fs';
 
@@ -22,6 +24,7 @@ import { autoScanScheduler } from './services/auto-scan-scheduler';
 import { registerMediaScheme, handleMediaProtocol } from './services/player-service';
 // 【播放内核】mpv 子进程：画面 --wid 嵌入播放器窗口，控制走 JSON IPC
 import { startMpv, quitMpv, onProgressSaved } from './services/mpv-service';
+import { startDriveWatcher, stopDriveWatcher, refreshDriveState, getDriveStatus } from './services/drive-watcher';
 import { registerMpvIpc } from './ipc/mpv.ipc';
 import log from 'electron-log';
 
@@ -148,6 +151,61 @@ function showMainWindow(): void {
   if (w.isMinimized()) w.restore();
   w.show();
   w.focus();
+}
+
+/* ============================================================
+   自动更新（electron-updater）
+   ------------------------------------------------------------
+   更新源优先级：配置 UpdateFeedUrl > 环境变量 JVEDIO_UPDATE_URL >
+   打包时 electron-builder.yml 的 publish（写入 app-update.yml）。
+   开发模式（未打包）不检查更新 —— electron-updater 在无 app-update.yml 时必然报错。
+   ============================================================ */
+
+/** 把更新相关事件推给主窗口（进度/可用/完成/失败） */
+function pushUpdate(channel: string, payload: any): void {
+  try {
+    const w = getMainWindow();
+    if (w && !w.isDestroyed()) w.webContents.send(channel, payload);
+  } catch { /* 忽略 */ }
+}
+
+function setupAutoUpdater(): void {
+  try {
+    autoUpdater.logger = {
+      info: (m: any) => logService.info('Updater', String(m)),
+      warn: (m: any) => logService.warn('Updater', String(m)),
+      error: (m: any) => logService.error('Updater', String(m)),
+      debug: () => { /* 太吵，丢弃 */ },
+    } as any;
+    // 发现更新后不自动下载：由用户在「检查更新」对话框里确认
+    autoUpdater.autoDownload = false;
+    autoUpdater.autoInstallOnAppQuit = true;
+
+    autoUpdater.on('checking-for-update', () => pushUpdate('app:updateEvent', { type: 'checking' }));
+    autoUpdater.on('update-available', (info) => {
+      logService.info('Updater', `发现新版本 ${info?.version}`);
+      pushUpdate('app:updateEvent', { type: 'available', version: info?.version, releaseNotes: info?.releaseNotes ?? '' });
+    });
+    autoUpdater.on('update-not-available', () => pushUpdate('app:updateEvent', { type: 'not-available' }));
+    autoUpdater.on('download-progress', (p: any) => pushUpdate('app:updateEvent', { type: 'progress', percent: p?.percent || 0 }));
+    autoUpdater.on('update-downloaded', (info) => pushUpdate('app:updateEvent', { type: 'downloaded', version: info?.version }));
+    autoUpdater.on('error', (err: any) => {
+      logService.warn('Updater', `更新出错：${err?.message || err}`);
+      pushUpdate('app:updateEvent', { type: 'error', message: String(err?.message || err) });
+    });
+
+    // 自定义更新源（自建静态目录 / 内网发布）：{ provider: 'generic', url }
+    let feed = '';
+    try { feed = String(configService.read('UpdateFeedUrl') || '').trim(); } catch { /* ignore */ }
+    if (!feed) feed = String(process.env.JVEDIO_UPDATE_URL || '').trim();
+    if (feed) {
+      autoUpdater.setFeedURL({ provider: 'generic', url: feed });
+      logService.info('Updater', `使用自定义更新源：${feed}`);
+    }
+    logService.info('Main', `AutoUpdater ready (packaged=${app.isPackaged}, version=${app.getVersion()})`);
+  } catch (e: any) {
+    logService.warn('Main', `AutoUpdater 初始化失败：${e?.message || e}`);
+  }
 }
 
 /** 在 dev（PUBLIC/DIST 由 vite-plugin-electron 注入）与打包后（public/ 的
@@ -366,6 +424,152 @@ function createWindow(): void {
     }
     try { w.setFullScreen(!w.isFullScreen()); return true; } catch { return false; }
   });
+  /* ====== 应用级：版本信息 / 自动更新 / 打开日志目录 ====== */
+  ipcMain.handle('app:version', () => ({
+    ok: true,
+    data: {
+      version: app.getVersion(),
+      packaged: app.isPackaged,
+      platform: process.platform,
+      electron: process.versions.electron || '',
+      chrome: process.versions.chrome || '',
+      node: process.versions.node || '',
+    },
+  }));
+
+  /** 检查更新：未打包（开发模式）时直接说明不支持，避免 electron-updater 报无意义的错 */
+  ipcMain.handle('app:checkUpdate', async () => {
+    if (!app.isPackaged) return { ok: false, error: '开发模式不支持更新检查（请使用打包后的安装包）' };
+    try {
+      const r = await autoUpdater.checkForUpdates();
+      return { ok: true, data: { version: r?.updateInfo?.version || '' } };
+    } catch (e: any) {
+      return { ok: false, error: String(e?.message || e) };
+    }
+  });
+
+  ipcMain.handle('app:downloadUpdate', async () => {
+    try {
+      await autoUpdater.downloadUpdate();
+      return { ok: true };
+    } catch (e: any) {
+      return { ok: false, error: String(e?.message || e) };
+    }
+  });
+
+  /** 安装并重启（isSilent=false 时用户会看到安装进度） */
+  ipcMain.handle('app:installUpdate', () => {
+    try {
+      autoUpdater.quitAndInstall(false, true);
+      return { ok: true };
+    } catch (e: any) {
+      return { ok: false, error: String(e?.message || e) };
+    }
+  });
+
+  /**
+   * 清理临时文件：压缩/截断失败或取消时残留的半成品。
+   * 扫描范围 = 各库配置的扫描目录 + 系统临时目录下的 jvedio-compress。
+   * 只删明确属于本程序的后缀，绝不碰影片与 .jvbackup 备份。
+   */
+  ipcMain.handle('app:clearTemp', async () => {
+    // 只认本程序独有的标记。注意压缩/截断产物的命名是「带原扩展名」的，
+    // 例如 xxx.jvtmp.mp4 / xxx.mp4.jvpart / xxx.jvtmp.mp4.ready.json，
+    // 所以不能用 endsWith 判断，必须看整名是否含标记。
+    const isJunk = (name: string): boolean => {
+      const n = name.toLowerCase();
+      if (n.endsWith('.jvbackup')) return false;   // 用户主动保留的备份，绝不删
+      return n.includes('.jvtmp') || n.includes('.jvpart')
+        || n.endsWith('.jvold') || n.endsWith('.ready.json');
+    };
+    let removed = 0;
+    let failed = 0;
+    const roots: string[] = [];
+
+    // 1) 各库扫描目录
+    try {
+      // app_databases 在 datas 库（不是 config 库）
+      const db = DBConnection.getDatasDB();
+      const rows = db.prepare('SELECT ScanPath FROM app_databases').all() as { ScanPath: string }[];
+      for (const r of rows || []) {
+        let list: string[] = [];
+        try {
+          const v = JSON.parse(String(r?.ScanPath || '[]'));
+          list = Array.isArray(v) ? v : [String(r?.ScanPath || '')];
+        } catch { list = [String(r?.ScanPath || '')]; }
+        for (const p of list) if (p && typeof p === 'string') roots.push(p);
+      }
+    } catch { /* 读不到库配置就只清系统临时目录 */ }
+
+    // 2) 系统临时目录（跨盘回退出片的地方）
+    roots.push(path.join(os.tmpdir(), 'jvedio-compress'));
+
+    const walk = (dir: string, depth: number): void => {
+      if (depth > 3) return;
+      let entries: fs.Dirent[] = [];
+      try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+      for (const e of entries) {
+        const full = path.join(dir, e.name);
+        try {
+          if (e.isDirectory()) { walk(full, depth + 1); continue; }
+          // 临时目录里的整目录都是本程序产物，直接删
+          if (dir.includes('jvedio-compress')) {
+            fs.unlinkSync(full); removed++; continue;
+          }
+          if (!isJunk(e.name)) continue;
+          fs.unlinkSync(full);
+          removed++;
+        } catch { failed++; }
+      }
+    };
+
+    for (const r of roots) {
+      try { if (r && fs.existsSync(r)) walk(r, 0); } catch { /* ignore */ }
+    }
+    return { ok: true, data: { removed, failed } };
+  });
+
+  /** 打开日志目录（与 logService.getLogDir 一致） */
+  ipcMain.handle('app:openLogDir', async () => {
+    try {
+      const dir = (logService as any).getLogDir?.() || '';
+      if (!dir) return { ok: false, error: '未知日志目录' };
+      const r = await shell.openPath(dir);
+      return { ok: !r, error: r || undefined };
+    } catch (e: any) {
+      return { ok: false, error: String(e?.message || e) };
+    }
+  });
+
+  /* ====== 外接磁盘状态 ====== */
+  /** 各盘在线状态 + 影片条数（供设置/状态展示） */
+  ipcMain.handle('drive:status', async () => {
+    try { return { ok: true, data: getDriveStatus() }; }
+    catch (e: any) { return { ok: false, error: String(e?.message || e) }; }
+  });
+  /** 立即重算一次（用户插拔盘后想马上生效时用） */
+  ipcMain.handle('drive:refresh', async () => {
+    try { return { ok: true, data: refreshDriveState(false) }; }
+    catch (e: any) { return { ok: false, error: String(e?.message || e) }; }
+  });
+  /** 运行时开关：开启/关闭「外接磁盘自动隐藏」（设置页保存后由渲染层调用） */
+  ipcMain.handle('drive:setAutoHide', async (_e, val: boolean) => {
+    try {
+      configService.set('DriveConfig.AutoHide', !!val);
+      // 立即重算：关闭则清空离线标记并下发「全部恢复」；开启则重新开始隐藏离线盘
+      refreshDriveState(true);
+      return { ok: true };
+    } catch (e: any) { return { ok: false, error: String(e?.message || e) }; }
+  });
+
+  /** 用系统浏览器打开外部链接（帮助文档等） */
+  ipcMain.handle('app:openExternal', async (_e, url: string) => {
+    const u = String(url || '');
+    if (!/^https?:\/\//i.test(u)) return { ok: false, error: '非法链接' };
+    try { await shell.openExternal(u); return { ok: true }; }
+    catch (e: any) { return { ok: false, error: String(e?.message || e) }; }
+  });
+
   ipcMain.handle('window:isFullScreen', (_e) => {
     const w = windowForSender(_e.sender);
     if (playerWin && !playerWin.isDestroyed() && w && w.id === playerWin.id) return !!playerFsSaved;
@@ -700,6 +904,32 @@ app.whenReady().then(async () => {
   // 2. 创建主窗口
   createWindow();
 
+  // 2.1.6 【外接磁盘监视】盘符消失→自动隐藏其影片，插回→自动恢复
+  try {
+    startDriveWatcher((e) => {
+      try {
+        const w = getMainWindow();
+        if (w && !w.isDestroyed()) {
+          w.webContents.send('drive:changed', {
+            root: e.root, online: e.online, count: e.count,
+          });
+        }
+      } catch { /* ignore */ }
+    }, 5000);
+  } catch (e: any) {
+    logService.warn('Main', `磁盘监视启动失败：${e?.message || e}`);
+  }
+
+  // 2.1.5 【自动更新】打包版启动 8s 后静默检查一次（只提示，不自动下载）
+  setupAutoUpdater();
+  if (app.isPackaged) {
+    setTimeout(() => {
+      void autoUpdater.checkForUpdates().catch((e: any) => {
+        logService.warn('Updater', `启动检查更新失败：${e?.message || e}`);
+      });
+    }, 8000);
+  }
+
   // 2.2 【内置播放器】挂上 jvedio:// 协议处理函数（支持 Range，供 <video> 拖动进度）
   try {
     handleMediaProtocol();
@@ -771,6 +1001,8 @@ app.whenReady().then(async () => {
 });
 
 app.on('before-quit', () => {
+  // 停止外接磁盘监视轮询
+  try { stopDriveWatcher(); } catch { /* ignore */ }
   // 标记正在退出：使主窗口 close 事件不再拦截（否则会从托盘再次弹回）
   isQuiting = true;
   try {

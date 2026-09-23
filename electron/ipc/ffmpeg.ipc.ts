@@ -105,6 +105,8 @@ export function registerFfmpegIpc(ipcMain: IpcMain): void {
   ipcMain.handle('ffmpeg:compress', async (_e, opts: CompressTaskOptions) => {
     try {
       if (!opts?.input) return { ok: false, error: 'input required' }
+      // 首次压缩前按硬件/CPU 自适应一次并发（探测结果有缓存，之后零开销）
+      await compressManager.ensureTuned()
       const id = compressManager.addCompressTask(opts)
       return { ok: true, data: { taskId: id } }
     } catch (e: any) {
@@ -118,6 +120,7 @@ export function registerFfmpegIpc(ipcMain: IpcMain): void {
       const items = Array.isArray(list) ? list.filter(x => x && x.input) : []
       if (!items.length) return { ok: false, error: 'empty list' }
       if (concurrency && concurrency > 0) compressManager.setConcurrency(concurrency)
+      else await compressManager.ensureTuned()
       const ids = compressManager.addBatch(items)
       return { ok: true, data: { taskIds: ids, count: ids.length } }
     } catch (e: any) {

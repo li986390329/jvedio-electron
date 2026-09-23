@@ -100,9 +100,13 @@
 
       <div class="cd-line">
         <span class="cd-lbl">同时压缩</span>
-        <el-input-number v-model="form.concurrency" :min="1" :max="4" size="small" />
+        <el-input-number v-model="form.concurrency" :min="0" :max="4" size="small" />
         <span class="cd-hint">
-          {{ isGpuPreset ? '显卡编码可提到 2，多数显卡能撑住' : '编码很吃 CPU，建议保持 1，避免影响界面响应' }}
+          {{
+            form.concurrency > 0
+              ? (isGpuPreset ? '显卡编码可提到 2，多数显卡能撑住' : '编码很吃 CPU，建议保持 1，避免影响界面响应')
+              : '0 = 自动：检测到可用显卡就跑 2 路，纯 CPU 且核心 ≥12 才跑 2 路，否则 1 路'
+          }}
         </span>
       </div>
 
@@ -182,7 +186,8 @@ const form = reactive({
   hwaccel: true,
   mode: 'replace' as 'replace' | 'new-file',
   keepBackup: false,
-  concurrency: 1,
+  // 0 = 自动（由主进程按显卡/CPU 决定），避免默认写死 1 而放弃硬件并发
+  concurrency: 0,
   threads: 0,
 });
 

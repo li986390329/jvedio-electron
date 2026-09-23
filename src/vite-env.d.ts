@@ -100,8 +100,46 @@ export type ActorSourceSetting = {
   isDefault?: boolean;
 };
 
+/** 外接磁盘在线状态 */
+interface DriveStatus { root: string; online: boolean; count: number; allRestored?: boolean }
+
+/** 重复影片分组（查重结果） */
+interface DuplicateItem {
+  DataID: number; DBId: number; Title: string; Path: string;
+  Size: number; Hash: string; VID: string; Scraped: boolean;
+}
+interface DuplicateGroup {
+  key: string; reason: 'vid' | 'hash'; items: DuplicateItem[]; totalSize: number;
+}
+
 /** 自动扫描状态（后台定时扫描），类型见 declare global */
 interface ApiWindow {
+  // ========== 应用级：版本 / 自动更新 / 日志 ==========
+  app: {
+    version: () => Promise<IpcResult<{
+      version: string; packaged: boolean; platform: string;
+      electron: string; chrome: string; node: string;
+    }>>;
+    checkUpdate: () => Promise<IpcResult<{ version: string }>>;
+    downloadUpdate: () => Promise<IpcResult<boolean>>;
+    installUpdate: () => Promise<IpcResult<boolean>>;
+    openLogDir: () => Promise<IpcResult<boolean>>;
+    /** 清理压缩/截断残留的临时文件，返回清理数量 */
+    clearTemp: () => Promise<IpcResult<{ removed: number; failed: number }>>;
+    openExternal: (url: string) => Promise<IpcResult<boolean>>;
+    onUpdateEvent: (callback: (e: {
+      type: 'checking' | 'available' | 'not-available' | 'progress' | 'downloaded' | 'error';
+      version?: string; releaseNotes?: string; percent?: number; message?: string;
+    }) => void) => () => void;
+  };
+  // ========== 外接磁盘（拔盘自动隐藏 / 插回自动恢复）==========
+  drive: {
+    status: () => Promise<IpcResult<DriveStatus[]>>;
+    refresh: () => Promise<IpcResult<DriveStatus[]>>;
+    /** 运行时开关：开启/关闭「外接磁盘自动隐藏」 */
+    setAutoHide: (val: boolean) => Promise<IpcResult<boolean>>;
+    onDriveChanged: (callback: (e: { root: string; online: boolean; count: number; allRestored?: boolean }) => void) => () => void;
+  };
   // ========== 窗口控制 ==========
   window: {
     minimize: () => Promise<boolean>;
@@ -163,6 +201,9 @@ interface ApiWindow {
     atIndex: (i: string, index: number) => Promise<IpcResult<{ DataID: number; index: number }>>;
     update: (i: string, d: any) => Promise<IpcResult<any>>;
     delete: (i: string) => Promise<IpcResult>;
+    /** 查重：按番号/Hash 分组返回重复条目（只查不改） */
+    findDuplicates: (p?: { dbId?: number; mode?: 'vid' | 'hash' | 'both' }) =>
+      Promise<IpcResult<DuplicateGroup[]>>;
     insert: (d: any) => Promise<IpcResult<any>>;
     /** 设置影片的标签（全量覆盖 metadata_to_label） */
     setLabels: (i: string, labels: string[]) => Promise<IpcResult<any>>;

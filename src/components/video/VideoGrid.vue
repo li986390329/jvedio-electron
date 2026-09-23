@@ -7,6 +7,7 @@
   <div class="video-grid-container" :class="['view-' + viewMode]">
     <!-- 主体：网格/紧凑/列表 -->
     <div v-if="list.length"
+      ref="gridInnerRef"
       class="grid-inner"
       :class="{
         'view-grid': viewMode==='grid',
@@ -15,29 +16,35 @@
         'view-timeline': viewMode==='timeline'
       }">
 
-      <!-- 网格 / 紧凑网格 -->
-      <VideoCard
-        v-if="viewMode === 'grid' || viewMode === 'compact-grid'"
-        v-for="(it, idx) in list"
-        :key="it.Id"
-        :video="it"
-        :radius="cardRadius"
-        :aspect="aspect"
-        :blur-nude="blurNude"
-        :is-edit="isEdit"
-        :checked="selection.isSelected(it.Id)"
-        :index="idx"
-        @click="onCardClick(it)"
-        @open-detail="$emit('open-detail', $event)"
-        @play="$emit('play', $event)"
-        @favorite="(vid:number, isFav:boolean) => $emit('favorite', vid, isFav)"
-        @toggle-edit="onToggleEdit"
-        @ctx-compress="onCtxCompress"
-        @ctx-trim="onCtxTrim"
-        @ctx-ff-screenshot="onCtxFfScreenshot"
-        @ctx-ff-gif="onCtxFfGif"
-        @ctx-ff-media-info="onCtxFfMediaInfo"
-        @scraped="(id:number) => $emit('scraped', id)" />
+      <!-- 网格 / 紧凑网格
+           【性能】大库（数千条）一次性挂载全部卡片会拖垮渲染与图片解码，
+           这里改为「增量挂载」：先渲染 CHUNK 条，滚到底部哨兵时再追加一批。
+           卡片本身结构不变，因此选中 / 右键菜单 / 编辑态勾选都不受影响。 -->
+      <template v-if="viewMode === 'grid' || viewMode === 'compact-grid'">
+        <VideoCard
+          v-for="(it, idx) in renderedList"
+          :key="it.Id"
+          :video="it"
+          :radius="cardRadius"
+          :aspect="aspect"
+          :blur-nude="blurNude"
+          :is-edit="isEdit"
+          :checked="selection.isSelected(it.Id)"
+          :index="idx"
+          @click="onCardClick(it)"
+          @open-detail="$emit('open-detail', $event)"
+          @play="$emit('play', $event)"
+          @favorite="(vid:number, isFav:boolean) => $emit('favorite', vid, isFav)"
+          @toggle-edit="onToggleEdit"
+          @ctx-compress="onCtxCompress"
+          @ctx-trim="onCtxTrim"
+          @ctx-ff-screenshot="onCtxFfScreenshot"
+          @ctx-ff-gif="onCtxFfGif"
+          @ctx-ff-media-info="onCtxFfMediaInfo"
+          @scraped="(id:number) => $emit('scraped', id)" />
+        <!-- 哨兵：滚动到它时再挂载下一批 -->
+        <div v-if="hasMore" ref="sentinelRef" class="vg-sentinel" />
+      </template>
 
       <!-- 列表视图 -->
       <div v-if="viewMode==='list'" class="list-table">
@@ -55,7 +62,7 @@
           <span class="col-watched">已看</span>
         </div>
         <el-scrollbar class="list-body">
-          <div v-for="(it, idx) in list" :key="it.Id"
+          <div v-for="(it, idx) in renderedList" :key="it.Id"
             class="list-row"
             :class="{ checked: selection.isSelected(it.Id) }"
             @click="onCardClick(it)"
@@ -95,7 +102,7 @@
       <div v-if="viewMode==='timeline'" class="timeline">
         <el-timeline>
           <el-timeline-item
-            v-for="it in list"
+            v-for="it in renderedList"
             :key="it.Id"
             :timestamp="formatDate(it.ReleaseDate)"
             placement="top"
@@ -124,7 +131,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { useApi } from '@/composables/use-api';
 import { EditPen, VideoCamera, Star, Select, MagicStick, Refresh, PriceTag, Delete, Camera } from '@element-plus/icons-vue';
@@ -169,6 +176,74 @@ const emit = defineEmits<{
   /** 未同步条数变化（供工具栏徽标） */
   'unsynced-count': [n: number];
 }>();
+
+/* ---------- 增量挂载（大库性能） ----------
+ * 一次挂载上千张卡片会让首屏卡死、图片并发解码把内存吃满。
+ * 改为先挂载 CHUNK 条，滚动到末尾哨兵时再追加一批（CHUNK）。
+ * 不做高度估算/占位，卡片结构保持原样，因此不会出现行高抖动或布局错位。
+ */
+const CHUNK = 80;
+const renderLimit = ref(CHUNK);
+const sentinelRef = ref<HTMLElement | null>(null);
+const gridInnerRef = ref<HTMLElement | null>(null);
+let io: IntersectionObserver | null = null;
+
+const renderedList = computed(() =>
+  props.list.length > renderLimit.value ? props.list.slice(0, renderLimit.value) : props.list
+);
+const hasMore = computed(() => props.list.length > renderLimit.value);
+
+function grow(): void {
+  if (!hasMore.value) return;
+  renderLimit.value = Math.min(props.list.length, renderLimit.value + CHUNK);
+}
+
+/** 哨兵出现在视野附近就再追加一批（root 用滚动容器） */
+function setupObserver(): void {
+  try { io?.disconnect(); } catch { /* ignore */ }
+  io = null;
+  if (typeof IntersectionObserver === 'undefined') return;
+  const el = sentinelRef.value;
+  if (!el) return;
+  const root = (el.closest('.grid-inner') as HTMLElement) || null;
+  io = new IntersectionObserver((entries) => {
+    for (const e of entries) if (e.isIntersecting) grow();
+  }, { root, rootMargin: '400px 0px' });
+  io.observe(el);
+}
+
+// 列表变化（换页/筛选/换 Tab）→ 回到首批并重建观察
+watch(() => props.list, () => {
+  renderLimit.value = CHUNK;
+  // 等哨兵渲染出来再观察
+  void Promise.resolve().then(setupObserver);
+}, { immediate: true });
+
+// 哨兵因 v-if 切换而重新出现时，也要挂上观察
+watch(hasMore, () => { void Promise.resolve().then(setupObserver); });
+watch(() => props.viewMode, () => { void Promise.resolve().then(setupObserver); });
+
+/** 通用兜底：任意模式滚到底部附近都追加一批。
+ *  列表模式的滚动发生在 el-scrollbar 内部元素上，scroll 不冒泡，
+ *  因此在容器上用捕获监听仍能收到（捕获阶段是自顶向下传递的）。 */
+function onScrollCapture(e: Event): void {
+  const t = e.target as HTMLElement | null;
+  if (!t) return;
+  const remain = t.scrollHeight - t.scrollTop - t.clientHeight;
+  if (remain < 600) grow();
+}
+
+onMounted(() => {
+  const el = gridInnerRef.value;
+  if (el) el.addEventListener('scroll', onScrollCapture, true);
+});
+
+onBeforeUnmount(() => {
+  const el = gridInnerRef.value;
+  if (el) el.removeEventListener('scroll', onScrollCapture, true);
+  try { io?.disconnect(); } catch { /* ignore */ }
+  io = null;
+});
 
 /* ---------- 多选（全局 SelectionStore，跨页/跨 Tab 保持） ---------- */
 const selection = useSelectionStore();
@@ -458,6 +533,13 @@ function formatDate(d?: number | string): string {
 }
 
 /* 列表视图 */
+/* 增量挂载哨兵：滚动到它附近时再挂载下一批卡片 */
+.vg-sentinel {
+  width: 100%;
+  height: 1px;
+  grid-column: 1 / -1;
+}
+
 .list-table {
   height: 100%;
   display: flex; flex-direction: column;

@@ -170,7 +170,10 @@
             :scrape-count="taskStore.countByKind.scrape || 0"
             :compress-count="taskStore.countByKind.compress || 0"
             :trim-count="taskStore.countByKind.trim || 0"
-            @open-task="onOpenTask" />
+            :offline-disks="offlineDisks"
+            :drive-auto-hide="driveAutoHide"
+            @open-task="onOpenTask"
+            @refresh-drive="onRefreshDrive" />
 
           <!-- 扫描新增 / 扫描进度 / 批量同步 对话框 -->
           <ScanDialog ref="scanDialogRef" @start="onScanNewStart" />
@@ -264,6 +267,11 @@ const taskStore = useTaskStore();
 const selection = useSelectionStore();
 // 当前页「未同步」条数（供工具栏批量同步下拉显示）
 const unsyncedCount = ref(0);
+// 外接磁盘在线状态（供状态栏「离线磁盘」提示）
+const driveStatuses = ref<{ root: string; online: boolean; count: number }[]>([]);
+const driveAutoHide = ref(true);
+/** 离线（不可达）的磁盘清单 */
+const offlineDisks = computed(() => driveStatuses.value.filter(d => !d.online));
 // 扫描进度订阅的卸载函数（避免内存泄漏）
 const scanUnsubs = ref<{ p?: () => void; c?: () => void }>({});
 // 任务中心订阅的停止函数（onMounted 时启动，onBeforeUnmount 时停止）
@@ -480,13 +488,13 @@ function onActorChange(v: number | null): void {
   void videoStore.loadList();
 }
 function onFilterCmd(cmd: string): void {
+  // 目前工具栏只发 'clear'；其余命令不再弹「开发中」——未实现的命令静默忽略，
+  // 避免给用户无意义的提示（新增命令时在此显式处理）。
   if (cmd === 'clear') {
     // 清空全部筛选（排序/每页条数作为浏览偏好保留）
     videoStore.resetFilters();
     void videoStore.loadList();
-    return;
   }
-  ElMessage.info(`筛选 ${cmd}：开发中`);
 }
 
 /* ---------- 卡片交互 ---------- */
@@ -898,6 +906,8 @@ function onNavActor(payload: { actorId: number | null; name: string }): void {
 let navActorUnsub: (() => void) | null = null;
 /** 播放器续播进度订阅的卸载函数 */
 let progressUnsub: (() => void) | null = null;
+/** 外接磁盘上下线订阅的卸载函数 */
+let driveUnsub: (() => void) | null = null;
 function onSelectClassify(classify: string, value: string): void {
   // 清空会与之冲突的其它筛选，只保留 classify 精确筛选
   // （同步设置，保证下方立即 loadList 时筛选已生效，不再依赖 tab watch 的时序）
@@ -1028,9 +1038,78 @@ onMounted(async () => {
           try { videoStore.applyProgressUpdate(p); } catch { /* ignore */ }
         });
       }
+      // 【外接磁盘】U 盘/移动硬盘拔出 → 自动隐藏其影片；插回 → 自动恢复
+      if (api.drive?.onDriveChanged && typeof api.drive.onDriveChanged === 'function') {
+        driveUnsub = api.drive.onDriveChanged((e: { root: string; online: boolean; count: number; allRestored?: boolean }) => {
+          void onDriveChanged(e);
+        });
+      }
+      // 初始拉取一次磁盘在线状态 + 自动隐藏开关，喂给状态栏指示器
+      try {
+        const st = await api.drive.status();
+        if (st?.ok && Array.isArray(st.data)) driveStatuses.value = st.data as any;
+      } catch { /* ignore */ }
+      try {
+        const ah = await api.config.get('DriveConfig.AutoHide');
+        if (typeof ah === 'boolean') driveAutoHide.value = ah;
+      } catch { /* ignore */ }
     } catch (_) { /* 绑定失败静默忽略 */ }
   }
 });
+
+/** 盘符上下线：刷新列表（后端已改 DriveOffline，VALID_VIDEO_SQL 会自动过滤）+ 提示 */
+async function onDriveChanged(e: { root: string; online: boolean; count: number; allRestored?: boolean }): Promise<void> {
+  // 关闭自动隐藏时一次性下发：此前被隐藏的影片已全部恢复可见
+  if (e.allRestored) {
+    driveAutoHide.value = false;
+    ElMessage.info(`已关闭「外接磁盘自动隐藏」，恢复 ${e.count} 部此前被隐藏的影片`);
+    videoStore.filters.page = 1;
+    await videoStore.loadList();
+    await refreshDriveStatus();
+    return;
+  }
+  const label = driveLabel(e.root);
+  if (e.online) {
+    ElMessage.success(`检测到磁盘 ${label} 已连接，恢复 ${e.count} 部影片`);
+  } else {
+    ElMessage.warning(`磁盘 ${label} 已断开，已暂时隐藏其 ${e.count} 部影片（插回后自动恢复）`);
+  }
+  videoStore.filters.page = 1;
+  await videoStore.loadList();
+  // 侧栏计数（全部/收藏/最近）也要跟着变
+  try { await videoStore.loadPlaybackProgress(); } catch { /* ignore */ }
+  await refreshDriveStatus();
+}
+
+/** 重新拉取磁盘在线状态，更新状态栏指示器（不弹提示） */
+async function refreshDriveStatus(): Promise<void> {
+  if (!hasApi || !api?.drive?.status) return;
+  try {
+    const st = await api.drive.status();
+    if (st?.ok && Array.isArray(st.data)) driveStatuses.value = st.data as any;
+  } catch { /* ignore */ }
+}
+
+/** 状态栏点击离线磁盘提示：立即重测一次（刚插回盘时不想等轮询间隔） */
+async function onRefreshDrive(): Promise<void> {
+  if (!hasApi || !api?.drive?.refresh) return;
+  try {
+    const st = await api.drive.refresh();
+    if (st?.ok && Array.isArray(st.data)) driveStatuses.value = st.data as any;
+  } catch { /* ignore */ }
+}
+
+/** 盘符显示名：E:\ → E:；\\NAS\share → \\share；/Volumes/USB → USB */
+function driveLabel(root: string): string {
+  const r = String(root || '');
+  if (/^[a-zA-Z]:\\$/.test(r)) return r.slice(0, 2);
+  if (r.startsWith('\\\\')) {
+    const parts = r.split('\\').filter(Boolean);
+    return `\\\\${parts[parts.length - 1] || ''}`;
+  }
+  const seg = r.split('/').filter(Boolean);
+  return seg[seg.length - 1] || r;
+}
 onBeforeUnmount(() => {
   // 停止任务中心轮询 + 事件订阅
   if (typeof stopTaskStore === 'function') { try { stopTaskStore(); } catch {} stopTaskStore = null; }
@@ -1040,6 +1119,11 @@ onBeforeUnmount(() => {
   if (typeof progressUnsub === 'function') {
     try { progressUnsub(); } catch {}
     progressUnsub = null;
+  }
+  // 清理外接磁盘订阅
+  if (typeof driveUnsub === 'function') {
+    try { driveUnsub(); } catch {}
+    driveUnsub = null;
   }
   // 清理 nav:actor 订阅（详情窗口跳转）
   if (typeof navActorUnsub === 'function') {

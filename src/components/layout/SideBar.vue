@@ -82,17 +82,15 @@
             <el-dropdown-item command="settings">设置</el-dropdown-item>
             <el-dropdown-item divided command="scan-id">扫描新增（ID）</el-dropdown-item>
             <el-dropdown-item command="scan-multi">多目录扫描</el-dropdown-item>
-            <!-- 【问题 2】NAS 扫描暂不支持，注释掉
-            <el-dropdown-item command="scan-nas">NAS 扫描</el-dropdown-item>
-            -->
+            <!-- NAS 扫描：填入 UNC 网络路径（\\NAS\share），与普通目录扫描走同一条链路 -->
+            <el-dropdown-item command="scan-nas">NAS 扫描（网络路径）</el-dropdown-item>
             <el-dropdown-item divided command="manage">影片管理</el-dropdown-item>
-            <el-dropdown-item command="clear-cache">清空缓存</el-dropdown-item>
-            <!-- 【问题 3】关于/帮助/打开日志目录/检查更新 暂不支持，注释掉
+            <el-dropdown-item command="find-duplicates">查找重复影片</el-dropdown-item>
+            <el-dropdown-item command="clear-temp">清理临时文件</el-dropdown-item>
             <el-dropdown-item divided command="about">关于</el-dropdown-item>
             <el-dropdown-item command="help">帮助文档</el-dropdown-item>
             <el-dropdown-item command="open-log">打开日志目录</el-dropdown-item>
-            <el-dropdown-item divided command="check-update">检查更新</el-dropdown-item>
-            -->
+            <el-dropdown-item command="check-update">检查更新</el-dropdown-item>
             <el-dropdown-item divided command="toggle-theme">{{ appStore.themeDark ? '亮色主题' : '暗色主题' }}</el-dropdown-item>
           </el-dropdown-menu>
         </template>
@@ -101,6 +99,10 @@
 
     <!-- 多目录扫描对话框 -->
     <MultiScanDialog ref="multiScanRef" @start="onMultiScanStart" />
+    <!-- 关于 / 检查更新 -->
+    <AboutDialog ref="aboutRef" v-model="aboutVisible" />
+    <!-- 重复影片 -->
+    <DuplicatesDialog v-model="dupVisible" />
   </aside>
 </template>
 
@@ -116,6 +118,8 @@ import { useVideoStore } from '@/stores/video.store';
 import { useApi } from '@/composables/use-api';
 import SideNavItem from './SideNavItem.vue';
 import MultiScanDialog from '@/components/dialog/MultiScanDialog.vue';
+import AboutDialog from '@/components/dialog/AboutDialog.vue';
+import DuplicatesDialog from '@/components/dialog/DuplicatesDialog.vue';
 
 const router = useRouter();
 const appStore = useAppStore();
@@ -141,6 +145,11 @@ const localDbId = ref(appStore.currentDbId);
 const activeTag = ref<SNItem['tag'] | ''>('');
 /** 多目录扫描对话框 */
 const multiScanRef = ref<InstanceType<typeof MultiScanDialog> | null>(null);
+/** 「关于 / 检查更新」对话框 */
+const aboutVisible = ref(false);
+const aboutRef = ref<InstanceType<typeof AboutDialog> | null>(null);
+/** 重复影片对话框 */
+const dupVisible = ref(false);
 
 // 同步 appStore 的 currentDbId
 watch(() => appStore.currentDbId, v => localDbId.value = v, { immediate: true });
@@ -297,7 +306,7 @@ async function startScan(
   }
 }
 
-function onSettingsMenu(cmd: string): void {
+async function onSettingsMenu(cmd: string): Promise<void> {
   const dbId = appStore.currentDbId || dbStore.currentDbId;
   switch (cmd) {
     case 'settings':
@@ -317,27 +326,100 @@ function onSettingsMenu(cmd: string): void {
       break;
     }
 
-    // 问题 4：影片管理 - 打开影片管理窗口（这里先用路由到一个 management 视图，或者弹消息）
+    // NAS 扫描：让用户输入 UNC 网络路径（\\NAS\share 或已映射的网络盘符），
+    // 校验可达后走与普通扫描相同的 multiPath 链路
+    case 'scan-nas': {
+      if (!dbId) { ElMessage.warning('请先选择一个数据库'); return; }
+      let value = '';
+      try {
+        ({ value } = await ElMessageBox.prompt(
+          '输入 NAS / 网络共享路径，例如：\\\\NAS\\video 或 Z:\\Movies',
+          'NAS 扫描',
+          {
+            inputPlaceholder: '\\\\NAS\\video',
+            confirmButtonText: '开始扫描',
+            cancelButtonText: '取消',
+          },
+        ));
+      } catch { return; }
+      const p = String(value || '').trim();
+      if (!p) return;
+      if (!hasApi || !(api as any)?.path?.exists) {
+        // 无校验能力时直接提交，由扫描任务自己报错
+        await startScan('multiPath', [p]);
+        return;
+      }
+      try {
+        const r: any = await (api as any).path.exists(p);
+        if (r && r.ok === true && r.data === false) {
+          ElMessage.error(`路径不可访问：${p}（请确认已连接该网络共享）`);
+          return;
+        }
+      } catch { /* 校验失败也继续尝试扫描 */ }
+      await startScan('multiPath', [p]);
+      break;
+    }
+
+    // 影片管理：跳到数据库/库管理视图（/database）
     case 'manage': {
       if (!dbId) { ElMessage.warning('请先选择一个数据库'); return; }
-      // 若未实现独立窗口，先给用户明确的提示（后续可跳 /management 路由）
-      ElMessage.info(`影片管理：准备管理库「${dbStore.currentDatabase?.Name || ''}」的影片条目（开发中，将先刷新当前列表）`);
-      void videoStore.loadList();
+      router.push('/database');
       break;
     }
 
-    case 'clear-cache': {
-      ElMessageBox
-        .confirm('确认清空图片缓存与临时索引？（不会删除源文件）', '清空缓存', { type: 'warning' })
-        .then(async () => {
-          ElMessage.success('已请求清空缓存');
-        })
-        .catch(() => {});
+    // 查找重复影片：按番号 / Hash 分组，可保留一条移除其余
+    case 'find-duplicates': {
+      if (!dbId) { ElMessage.warning('请先选择一个数据库'); return; }
+      dupVisible.value = true;
       break;
     }
+
+    // 清理临时文件：压缩/截断失败残留的 .jvtmp/.jvpart/.jvold/.ready.json
+    case 'clear-temp': {
+      try {
+        await ElMessageBox.confirm(
+          '清理压缩/截断过程中残留的临时文件（.jvtmp/.jvpart/.jvold/.ready.json），不会删除影片与备份。',
+          '清理临时文件', { type: 'warning' },
+        );
+      } catch { return; }
+      if (!hasApi || !(api as any)?.app?.clearTemp) { ElMessage.info('当前环境不支持'); return; }
+      try {
+        const r: any = await (api as any).app.clearTemp();
+        if (r?.ok) {
+          const d = r.data || {};
+          ElMessage.success(`已清理 ${d.removed || 0} 个临时文件${d.failed ? `（${d.failed} 个删除失败）` : ''}`);
+        } else ElMessage.error(r?.error || '清理失败');
+      } catch (e: any) {
+        ElMessage.error(String(e?.message || e));
+      }
+      break;
+    }
+
+    case 'about':
+      aboutVisible.value = true;
+      break;
+
+    case 'help': {
+      if (!hasApi || !api?.app?.openExternal) { ElMessage.info('当前环境不支持'); return; }
+      await api.app.openExternal('https://github.com/hitchao/Jvedio/wiki/02_Beginning').catch(() => {});
+      break;
+    }
+
+    case 'open-log': {
+      if (!hasApi || !api?.app?.openLogDir) { ElMessage.info('当前环境不支持'); return; }
+      const r: any = await api.app.openLogDir().catch(() => null);
+      if (r && r.ok === false) ElMessage.error(r.error || '打开日志目录失败');
+      break;
+    }
+
+    case 'check-update':
+      // 打开「关于」对话框并自动发起一次更新检查
+      aboutVisible.value = true;
+      setTimeout(() => aboutRef.value?.checkUpdate?.(), 120);
+      break;
 
     default:
-      ElMessage.info(`${cmd}：功能开发中`);
+      break;
   }
 }
 </script>

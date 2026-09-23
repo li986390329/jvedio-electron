@@ -4,6 +4,7 @@ import * as fs from 'fs'
 import * as path from 'path'
 import { DBConnection } from '../db/connection'
 import { VALID_VIDEO_SQL } from '../db/video-scope'
+import { findDuplicates } from '../services/duplicate-service'
 import { MetadataRepo as _MetadataRepoCls } from '../db/repositories/metadata.repo'
 import { MetadataVideoRepo as _MetadataVideoRepoCls } from '../db/repositories/metadata-video.repo'
 import type { MetadataRepo } from '../db/repositories/metadata.repo'
@@ -220,22 +221,26 @@ export function registerVideoIpc(ipcMain: IpcMain): void {
       const db = DBConnection.getDatasDB()
       const row = db.prepare(`SELECT DBId FROM metadata WHERE DataID=?`).get(dataId) as { DBId: number } | undefined
       if (!row) return { ok: true, data: { prev: null, next: null } }
+      // 翻页作用域必须与主列表一致：只遍历「有效视频」（有本地路径 + 所在磁盘在线）。
+      // 否则会把不可播放的脏数据（无 Path / 移动硬盘已拔除）也算进总数与相邻的「上一部/下一部」，
+      // 表现为「共 2621 部」而实际能播放只有 1192 部。
+      const scope = VALID_VIDEO_SQL('m')
       const prev = db.prepare(`
         SELECT m.DataID, v.VID, m.Title FROM metadata m
         LEFT JOIN metadata_video v ON v.DataID=m.DataID
-        WHERE m.DBId=? AND m.DataType=0 AND m.DataID<? ORDER BY m.DataID DESC LIMIT 1
+        WHERE m.DBId=? AND ${scope} AND m.DataID<? ORDER BY m.DataID DESC LIMIT 1
       `).get(row.DBId, dataId) as any
       const next = db.prepare(`
         SELECT m.DataID, v.VID, m.Title FROM metadata m
         LEFT JOIN metadata_video v ON v.DataID=m.DataID
-        WHERE m.DBId=? AND m.DataType=0 AND m.DataID>? ORDER BY m.DataID ASC LIMIT 1
+        WHERE m.DBId=? AND ${scope} AND m.DataID>? ORDER BY m.DataID ASC LIMIT 1
       `).get(row.DBId, dataId) as any
-      // 当前是第几部 / 共多少部（用于详情页顶部翻页器显示进度）
+      // 当前是第几部 / 共多少部（用于详情页顶部翻页器显示进度），口径与主列表统一
       const totalRow = db.prepare(
-        `SELECT COUNT(*) AS c FROM metadata WHERE DBId=? AND DataType=0`
+        `SELECT COUNT(*) AS c FROM metadata m WHERE m.DBId=? AND ${scope}`
       ).get(row.DBId) as { c: number } | undefined
       const beforeRow = db.prepare(
-        `SELECT COUNT(*) AS c FROM metadata WHERE DBId=? AND DataType=0 AND DataID<=?`
+        `SELECT COUNT(*) AS c FROM metadata m WHERE m.DBId=? AND ${scope} AND m.DataID<=?`
       ).get(row.DBId, dataId) as { c: number } | undefined
       const total = Number(totalRow?.c || 0)
       const index = Math.min(total, Math.max(1, Number(beforeRow?.c || 1)))
@@ -367,6 +372,19 @@ export function registerVideoIpc(ipcMain: IpcMain): void {
       const { metadataRepo } = getRepos()
       metadataRepo.deleteByIds(dataIds)
       return { ok: true }
+    } catch (e: any) {
+      return { ok: false, error: e?.message || String(e) }
+    }
+  })
+
+  /** 查重：按番号（VID）/ 文件 Hash 找出库内重复条目（只查不改） */
+  ipcMain.handle('video:findDuplicates', async (_e, params?: { dbId?: number; mode?: 'vid' | 'hash' | 'both' }) => {
+    try {
+      const dbId = Number(params?.dbId) || 0
+      if (!dbId) return { ok: false, error: 'dbId required' }
+      const mode = params?.mode === 'vid' || params?.mode === 'hash' ? params.mode : 'both'
+      const groups = findDuplicates(dbId, mode)
+      return { ok: true, data: groups }
     } catch (e: any) {
       return { ok: false, error: e?.message || String(e) }
     }

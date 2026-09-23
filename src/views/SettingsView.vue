@@ -67,7 +67,7 @@
             <ServersPanel v-else-if="activeNav === 'servers'" />
             <ActorSourcePanel v-else-if="activeNav === 'actor-source'" />
             <R18Panel v-else-if="activeNav === 'r18'" />
-            <GeneralPanel v-else-if="activeNav === 'general'" :general="uiState.general" :win="windowSettings" />
+            <GeneralPanel v-else-if="activeNav === 'general'" :general="uiState.general" :win="windowSettings" :drive="driveCfg" />
             <DownloadPanel v-else-if="activeNav === 'download'" :dl="dlCfg" :ff="ffCfg" />
             <NetworkPanel v-else-if="activeNav === 'network'" :px="pxCfg" :win="windowSettings" />
             <RenamePanel v-else-if="activeNav === 'rename'" :rn="rnCfg" />
@@ -100,7 +100,7 @@ import { useApi } from '@/composables/use-api';
 import type {
   ScanConfigDefaults, DownloadConfigDefaults, FFmpegConfigDefaults,
   ProxyConfigDefaults, WindowSettingsConfig, RenameConfigDefaults,
-  CompressConfigDefaults
+  CompressConfigDefaults, DriveConfigDefaults
 } from '../../electron/services/config-service';
 
 interface NavItem {
@@ -185,6 +185,9 @@ const rnCfg = reactive<RenameConfigDefaults>({
   RemoveTitleSpace: false, AddRenameTag: false,
   OutSplit: null, InSplit: null, FormatString: '', DEFAULT_NULL_STRING: 'NULL'
 });
+const driveCfg = reactive<DriveConfigDefaults>({
+  AutoHide: true
+});
 const windowSettings = reactive<WindowSettingsConfig>({
   PicPathMode: 1, AutoGenScreenShot: true, CloseToTaskBar: true, TeenMode: true,
   AutoAddPrefix: true, Prefix: '', AutoBackupPeriodIndex: 1, AutoBackup: true,
@@ -210,6 +213,7 @@ async function loadAll(): Promise<void> {
     if (all?.ProxyConfig) Object.assign(pxCfg, all.ProxyConfig);
     if (all?.RenameConfig) Object.assign(rnCfg, all.RenameConfig);
     if (all?.CompressConfig) Object.assign(cpCfg, all.CompressConfig);
+    if (all?.DriveConfig) Object.assign(driveCfg, all.DriveConfig);
     if (all?.['WindowConfig.Settings']) {
       Object.assign(windowSettings, all['WindowConfig.Settings']);
       uiState.general.CurrentLanguage = windowSettings.CurrentLanguage || 'zh-CN';
@@ -246,11 +250,14 @@ async function onSave(): Promise<void> {
       ['ProxyConfig', plain(pxCfg)],
       ['RenameConfig', plain(rnCfg)],
       ['CompressConfig', plain(cpCfg)],
+      ['DriveConfig', plain(driveCfg)],
       ['WindowConfig.Settings', plain(windowSettings)]
     ];
     for (const [k, v] of batch) {
       await api.config.set(k, v);
     }
+    // 让「外接磁盘自动隐藏」开关立即生效（关闭时清空离线标记并恢复影片）
+    try { await api.drive.setAutoHide(driveCfg.AutoHide); } catch { /* ignore */ }
     dirty.value = false;
     ElMessage.success('设置已保存');
   } catch (e: any) {

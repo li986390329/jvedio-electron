@@ -79,6 +79,20 @@
         </span>
       </el-form-item>
     </el-form>
+
+    <el-divider content-position="left">外接磁盘</el-divider>
+    <el-form :model="drive" label-width="140px" class="form">
+      <el-form-item label="拔盘自动隐藏">
+        <el-switch
+          v-model="drive.AutoHide"
+          active-text="自动隐藏"
+          inactive-text="不隐藏" />
+        <span class="hint">
+          开启后，已扫描过但当前拔出的移动硬盘 / U 盘上的影片会被自动隐藏，避免库中混入「有路径却打不开」的条目；
+          磁盘插回后自动恢复。关闭则立即恢复此前被隐藏的影片。
+        </span>
+      </el-form-item>
+    </el-form>
   </div>
 </template>
 
@@ -89,14 +103,16 @@ import { useApi } from '@/composables/use-api';
 import { useAppStore } from '@/stores/app.store';
 import { THEME_ACCENTS } from '@/utils/theme';
 import type { ThemeAccent } from '@/utils/theme';
-import type { WindowSettingsConfig } from '../../../electron/services/config-service';
+import type { WindowSettingsConfig, DriveConfigDefaults } from '../../../electron/services/config-service';
 
 const props = defineProps<{
   general: { CurrentLanguage: string; dark: boolean; cardWidth: number };
   win: WindowSettingsConfig;
+  drive: DriveConfigDefaults;
 }>();
 const general = props.general;
 const win = props.win;
+const drive = props.drive;
 
 const { api, hasApi } = useApi();
 const appStore = useAppStore();
