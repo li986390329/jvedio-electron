@@ -169,15 +169,28 @@ export const useTaskStore = defineStore('task', () => {
   }
 
   /**
-   * 排序：进行中 → 等待 → 已结束；**组内一律按真实时间倒序**（新的在前）。
-   * 注意：不能用客户端「加入面板的时间」当排序键 —— 重启后整批任务的该值几乎相同，
-   * 会退化成接口返回顺序，看起来就是「顺序不对」。
+   * 排序：进行中 → 等待 → 已结束。
+   *
+   * 【修复】组内此前一律「时间倒序（新的在前）」，导致等待队列的显示顺序
+   *       与调度器 FIFO 出队顺序**正好相反**：先入队（优先级高、马上要执行）的
+   *       被排到列表最下面，后入队的（例如反复失败被降权、理应最后重试的）
+   *       反而显示在最上面 —— 看起来就成了「低优先级的反而在前面、被优先执行」。
+   *
+   * 现改为：未结束的按创建时间**正序**，列表从上到下就是真实执行顺序；
+   * 已结束的仍按完成时间倒序（最新完成的在最前）。
+   * 同一毫秒批量入队的靠 Array.sort 的稳定性保持入队顺序（即优先级顺序）。
    */
   function sortTasks(list: TaskItem[]): void {
     const rank = (t: TaskItem) => (t.status === 1 ? 0 : t.status === 0 ? 1 : 2);
-    // 已结束的按完成时间倒序，未结束的按创建时间倒序
     const time = (t: TaskItem) => t.finishedAt || t.createdAt || t.seenAt || 0;
-    list.sort((a, b) => rank(a) - rank(b) || time(b) - time(a));
+    list.sort((a, b) => {
+      const r = rank(a) - rank(b);
+      if (r !== 0) return r;
+      // 已结束：倒序（新的在前）
+      if (rank(a) === 2) return time(b) - time(a);
+      // 运行中 / 等待中：正序，与调度器出队顺序一致（上面的是下一个要执行的）
+      return (a.createdAt || a.seenAt || 0) - (b.createdAt || b.seenAt || 0);
+    });
   }
 
   /** 事件驱动：把单条快照就地合并进列表（避免整表重排导致进度条闪跳） */
@@ -186,7 +199,9 @@ export const useTaskStore = defineStore('task', () => {
     const item = snapToItem(s, fallbackKind);
     const idx = tasks.value.findIndex(t => t.key === item.key);
     if (idx >= 0) tasks.value[idx] = item;
-    else tasks.value.unshift(item);
+    // 新出现的任务追加到末尾：它入队最晚、最后才执行，
+    // 与 sortTasks「未结束按创建时间正序 = 从上到下即执行顺序」保持一致
+    else tasks.value.push(item);
   }
 
   async function refreshStats(): Promise<void> {

@@ -10,6 +10,7 @@ import { registerFfmpegIpc } from './ffmpeg.ipc';
 import { registerTaskIpc } from './task.ipc';
 import { registerNfoIpc } from './nfo.ipc';
 import { registerRenameIpc } from './rename.ipc';
+import { registerFilenameFixIpc } from './filename-fix.ipc';
 import { registerMagnetIpc } from './magnet.ipc';
 import { registerDownloadIpc } from './download.ipc';
 import { registerDialogIpc } from './dialog.ipc';
@@ -32,6 +33,7 @@ export function registerIpcHandlers(ipcMain: IpcMain, getMainWindow: () => Brows
   registerTaskIpc(ipcMain, getMainWindow);
   registerNfoIpc(ipcMain);
   registerRenameIpc(ipcMain);
+  registerFilenameFixIpc(ipcMain);
   registerMagnetIpc(ipcMain);
   registerDownloadIpc(ipcMain, getMainWindow);
   registerDialogIpc(ipcMain, getMainWindow);

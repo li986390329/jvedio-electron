@@ -269,12 +269,18 @@ export function registerScanIpc(ipcMain: IpcMain, getMainWindow: () => BrowserWi
           revived = scanService.resetAbandonedSync(dbId)
           if (revived > 0) emit({ phase: 'find', progress: 20, msg: `已重新纳入 ${revived} 部曾放弃同步的影片` })
         }
-        let ids = scanService.filterUnsyncedDataIds(dbId)
+        let rows = scanService.filterUnsynced(dbId)
         const limit = typeof params.limit === 'number' && params.limit > 0 ? Math.floor(params.limit) : 0
-        if (limit > 0 && ids.length > limit) ids = ids.slice(0, limit)
-        emit({ phase: 'find', progress: 50, msg: `找到 ${ids.length} 部未同步影片`, totalFound: ids.length, revived })
+        if (limit > 0 && rows.length > limit) rows = rows.slice(0, limit)
+        // 曾失败的排在队列最后（按 SyncFailCount 升序），提示用户这部分最后才重试
+        const retryLater = rows.filter(r => (r.fails || 0) > 0).length
+        emit({
+          phase: 'find', progress: 50,
+          msg: `找到 ${rows.length} 部未同步影片` + (retryLater ? `（其中 ${retryLater} 部曾失败，已排在最后重试）` : ''),
+          totalFound: rows.length, revived,
+        })
 
-        if (!ids.length) {
+        if (!rows.length) {
           emit({ phase: 'done', progress: 100, msg: '没有需要同步的影片（库中影片均已同步）', syncedQueued: 0, totalFound: 0 })
           if (win && !win.isDestroyed()) {
             win.webContents.send('scan:complete', { ok: true, result: { newAdded: 0, skipped: 0, syncedQueued: 0 } })
@@ -285,15 +291,17 @@ export function registerScanIpc(ipcMain: IpcMain, getMainWindow: () => BrowserWi
         // 阶段2: 自动同步（投进刮削队列，进度在任务面板实时可见）
         emit({ phase: 'sync', progress: 70, msg: '正在自动同步未同步影片...' })
         const webType = normalizeSite(params.site)
-        const taskIds = scrapeManager.startBatch(ids.map(dataId => ({
-          dataId,
+        // vid 一并传入：任务名直接是「刮削: ABC-123」，等待中也能看出是哪部片
+        const taskIds = scrapeManager.startBatch(rows.map(r => ({
+          dataId: r.dataId,
+          vid: r.vid,
           dbId,
           webType,
           overrideInfo: !!params.overrideInfo,
           downloadPreview: !!params.downloadPreview,
         })))
         emit({ phase: 'sync', progress: 90, msg: `已将 ${taskIds.length} 部影片加入同步队列`, syncedQueued: taskIds.length })
-        emit({ phase: 'done', progress: 100, msg: `扫描新增完成：已加入 ${taskIds.length} 条同步任务`, syncedQueued: taskIds.length, totalFound: ids.length })
+        emit({ phase: 'done', progress: 100, msg: `扫描新增完成：已加入 ${taskIds.length} 条同步任务`, syncedQueued: taskIds.length, totalFound: rows.length })
         if (win && !win.isDestroyed()) {
           win.webContents.send('scan:complete', { ok: true, result: { newAdded: 0, skipped: 0, syncedQueued: taskIds.length } })
         }

@@ -920,15 +920,24 @@ export class ScanService {
   }
 
   /**
-   * 筛选出「信息未同步 / 信息残缺」的 DataID
+   * 筛选出「信息未同步 / 信息残缺」的影片（DataID + VID + 失败次数）
    *
    * 口径统一使用 INCOMPLETE_INFO_SQL：
    * 有番号（VID 非空）且 —— 标题为空、标题仍是番号、没有发行日期、缺 WebUrl 或缺预览图地址。
    * （旧口径只判 Title/WebUrl/ImageUrls 是否为空，会漏掉「标题被填成番号」和「没有日期」的影片）
    *
+   * 【优先级】失败次数越多，优先级越低：按 SyncFailCount 升序排，失败的排在队尾。
+   * 于是按 limit 截断时反复失败的条目不占名额 —— 100 部里 10 部曾失败，取前 50
+   * 就全是没失败过的；只有等其余都补完后才轮到它们重试。
+   *
+   * 【修复】此前只 `SELECT m.DataID`，把 VID 丢掉了：入队时没有番号可用，
+   * ScrapeTask 只能把任务名写成「刮削: #1977」这种看不出是哪部片的名字，
+   * 必须等任务真正跑起来从库里再查一次 VID 才改得过来 —— 于是等待中的任务
+   * 清一色是 `#数字`，只有运行中的才看得出在刮哪部。这里把 VID 一并选出。
+   *
    * @param dataIds 限定范围；不传则扫全库（仍受 dbId 约束）
    */
-  filterUnsyncedDataIds(dbId: number, dataIds?: number[]): number[] {
+  filterUnsynced(dbId: number, dataIds?: number[]): { dataId: number; vid: string; fails: number }[] {
     const db = DBConnection.getDatasDB()
     const where = [
       'm.DBId=@dbId',
@@ -944,15 +953,29 @@ export class ScanService {
     if (Array.isArray(dataIds) && dataIds.length) {
       where.push(`m.DataID IN (${dataIds.map(n => Number(n)).filter(n => n > 0).join(',')})`)
     }
-    const sql = `SELECT m.DataID FROM metadata m
+    // 【优先级】失败次数越多，优先级越低：按 SyncFailCount 升序排。
+    // 这样按 limit 截断时，反复失败的条目不会占用名额 ——
+    // 例如 100 部待补全里 10 部曾失败，取前 50 就全是没失败过的；
+    // 只有等其余都补完后（排在队列最后）才轮到它们重试。
+    const sql = `SELECT m.DataID, v.VID, COALESCE(m.SyncFailCount,0) AS Fails FROM metadata m
       INNER JOIN metadata_video v ON v.DataID=m.DataID
       WHERE ${where.join(' AND ')}
-      ORDER BY m.DataID DESC`
+      ORDER BY COALESCE(m.SyncFailCount,0) ASC, m.DataID DESC`
     try {
-      return (db.prepare(sql).all({ dbId }) as { DataID: number }[]).map(r => Number(r.DataID))
+      return (db.prepare(sql).all({ dbId }) as { DataID: number; VID: string; Fails: number }[])
+        .map(r => ({
+          dataId: Number(r.DataID),
+          vid: String(r.VID || '').trim(),
+          fails: Number(r.Fails || 0),
+        }))
     } catch {
       return []
     }
+  }
+
+  /** 仅取 DataID（兼容旧调用方，语义与 filterUnsynced 一致） */
+  filterUnsyncedDataIds(dbId: number, dataIds?: number[]): number[] {
+    return this.filterUnsynced(dbId, dataIds).map(r => r.dataId)
   }
 
   /**

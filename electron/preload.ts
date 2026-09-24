@@ -474,6 +474,12 @@ contextBridge.exposeInMainWorld('api', {
     previewBatch: (dataIDs: (string | number)[], cfg: any) => invokeSafe('rename:previewBatch', dataIDs, cfg),
     executeBatch: (items: any[]) => invokeSafe('rename:executeBatch', items)
   },
+  // ========== 文件名规范化（文件名与番号不一致的批量修正） ==========
+  filenameFix: {
+    scan: (params?: { dbId?: number }) => invokeSafe('filenameFix:scan', params),
+    apply: (items: { dataId: number; oldPath: string; newPath: string }[]) =>
+      invokeSafe('filenameFix:apply', items)
+  },
   // ========== 系统对话框 ==========
   dialog: {
     openDirectory: (opts?: any) => invokeSafe('dialog:openDirectory', opts),

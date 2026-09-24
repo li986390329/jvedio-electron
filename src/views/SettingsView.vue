@@ -72,6 +72,8 @@
             <NetworkPanel v-else-if="activeNav === 'network'" :px="pxCfg" :win="windowSettings" />
             <RenamePanel v-else-if="activeNav === 'rename'" :rn="rnCfg" />
             <VideoCompressPanel v-else-if="activeNav === 'video-compress'" :compress="cpCfg" />
+            <SyncPanel v-else-if="activeNav === 'sync'" :scrape="scrapeCfg" />
+            <FilenameFixPanel v-else-if="activeNav === 'filename-fix'" />
           </div>
         </el-scrollbar>
       </div>
@@ -84,7 +86,7 @@ import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import {
-  ArrowLeft, VideoPlay, FolderOpened, Link, User, Setting, Picture, Connection, EditPen, Coin,
+  ArrowLeft, VideoPlay, FolderOpened, Link, User, Setting, Picture, Connection, EditPen, Coin, Refresh, Files,
 } from '@element-plus/icons-vue';
 import TitleBar from '@/components/layout/TitleBar.vue';
 import ScanSourcePanel from '@/components/settings/ScanSourcePanel.vue';
@@ -96,11 +98,13 @@ import NetworkPanel from '@/components/settings/NetworkPanel.vue';
 import RenamePanel from '@/components/settings/RenamePanel.vue';
 import R18Panel from '@/components/settings/R18Panel.vue';
 import VideoCompressPanel from '@/components/settings/VideoCompressPanel.vue';
+import SyncPanel from '@/components/settings/SyncPanel.vue';
+import FilenameFixPanel from '@/components/settings/FilenameFixPanel.vue';
 import { useApi } from '@/composables/use-api';
 import type {
   ScanConfigDefaults, DownloadConfigDefaults, FFmpegConfigDefaults,
   ProxyConfigDefaults, WindowSettingsConfig, RenameConfigDefaults,
-  CompressConfigDefaults, DriveConfigDefaults
+  CompressConfigDefaults, DriveConfigDefaults, ScrapeConfigDefaults
 } from '../../electron/services/config-service';
 
 interface NavItem {
@@ -130,6 +134,8 @@ const navGroups: { title: string; items: NavItem[] }[] = [
       { key: 'network',  label: '网络',   desc: '代理与 HTTP 超时设置',              icon: Connection },
       { key: 'rename',   label: '重命名', desc: '批量重命名的默认规则',              icon: EditPen },
       { key: 'video-compress', label: '视频压缩', desc: 'FFmpeg 无损压缩：档位、输出方式与批量任务', icon: Coin },
+      { key: 'sync', label: '同步设置', desc: '补全任务的并发数（运行中可实时调整）', icon: Refresh },
+      { key: 'filename-fix', label: '文件名规范', desc: '批量修正文件名与番号不一致，并同步库内地址', icon: Files },
     ],
   },
 ];
@@ -181,6 +187,9 @@ const cpCfg = reactive<CompressConfigDefaults>({
   PresetId: 'visual-lossless-h265', Mode: 'replace', KeepBackup: false,
   Concurrency: 1, Threads: 0, FFmpegPath: null,
 });
+const scrapeCfg = reactive<ScrapeConfigDefaults>({
+  Concurrency: 2,
+});
 const rnCfg = reactive<RenameConfigDefaults>({
   RemoveTitleSpace: false, AddRenameTag: false,
   OutSplit: null, InSplit: null, FormatString: '', DEFAULT_NULL_STRING: 'NULL'
@@ -213,6 +222,7 @@ async function loadAll(): Promise<void> {
     if (all?.ProxyConfig) Object.assign(pxCfg, all.ProxyConfig);
     if (all?.RenameConfig) Object.assign(rnCfg, all.RenameConfig);
     if (all?.CompressConfig) Object.assign(cpCfg, all.CompressConfig);
+    if (all?.ScrapeConfig) Object.assign(scrapeCfg, all.ScrapeConfig);
     if (all?.DriveConfig) Object.assign(driveCfg, all.DriveConfig);
     if (all?.['WindowConfig.Settings']) {
       Object.assign(windowSettings, all['WindowConfig.Settings']);
@@ -228,7 +238,7 @@ async function loadAll(): Promise<void> {
 }
 
 function hookDirties(): void {
-  for (const t of [scanCfg, dlCfg, ffCfg, pxCfg, rnCfg, cpCfg, windowSettings]) {
+  for (const t of [scanCfg, dlCfg, ffCfg, pxCfg, rnCfg, cpCfg, scrapeCfg, windowSettings]) {
     watch(t, () => { if (loaded.value) dirty.value = true; }, { deep: true });
   }
   watch(uiState.general, () => { if (loaded.value) dirty.value = true; }, { deep: true });
@@ -250,6 +260,7 @@ async function onSave(): Promise<void> {
       ['ProxyConfig', plain(pxCfg)],
       ['RenameConfig', plain(rnCfg)],
       ['CompressConfig', plain(cpCfg)],
+      ['ScrapeConfig', plain(scrapeCfg)],
       ['DriveConfig', plain(driveCfg)],
       ['WindowConfig.Settings', plain(windowSettings)]
     ];

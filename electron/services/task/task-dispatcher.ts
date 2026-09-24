@@ -185,10 +185,23 @@ export class TaskDispatcher<T extends AbstractTask> {
       if (t.id === id) { t.cancel(); return false }
       return true
     })
-    // 取消运行中的
+    // 取消运行中的：标记取消并立即移出 active，
+    // 让并发槽位立刻释放（否则要等其 doWork 抛 TaskCanceledError 后才在 finally 里移除）
     for (const t of this.active) {
-      if (t.id === id) t.cancel()
+      if (t.id === id) { t.cancel(); this.active.delete(t) }
     }
+  }
+
+  /**
+   * 运行时调整并发数（1~N）。
+   * 调大：若队列仍有任务且当前 active < 新上限，立即补调度。
+   * 调小：已启动的任务自然跑完，循环条件会停止补新任务直至降到新上限。
+   */
+  setConcurrency(n: number): void {
+    const v = Math.max(1, Math.min(16, Math.floor(Number(n) || 1)))
+    this.opts.taskCount = v
+    // 调大时需要主动再调度一轮，否则 schedule() 只在某任务结束的 finally 里被触发
+    if (this.queue.length > 0) this.schedule().catch(() => {})
   }
 
   cancelAll(): void {

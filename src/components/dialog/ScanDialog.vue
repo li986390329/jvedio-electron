@@ -93,9 +93,9 @@ const downloadPreview = ref(false);
 const retryAbandoned = ref(false);
 const limit = ref(50);
 
-// 设置页「地址配置」中标记为默认且可用的站点名（用于提示）
+// 设置页「地址配置」中标记为默认的站点名（用于提示）
 const defaultSiteName = computed(() => {
-  const d = sites.value.find(s => s.isDefault && s.enabled && s.available !== -1);
+  const d = sites.value.find(s => s.isDefault && s.enabled);
   return d ? d.name : '';
 });
 
@@ -108,7 +108,11 @@ async function loadSites(): Promise<void> {
     // 叠加设置页「地址配置」：按 pluginID==site 匹配，取连通性/默认/启用状态
     let serverMap: Record<string, any> = {};
     try {
-      const servers: any = await api.config.get('Servers');
+      const raw: any = await api.config.get('Servers');
+      // 【修复】config:get 返回 { ok, data } 信封（见 settings.ipc.ts），需取 .data；
+      // 之前直接把信封当数组判断 → Array.isArray 恒为 false → serverMap 永远为空 →
+      // 默认源（isDefault）永远匹配不到 → 扫描新增弹窗的数据源下拉不预选默认项。
+      const servers: any = Array.isArray(raw) ? raw : (Array.isArray(raw?.data) ? raw.data : []);
       if (Array.isArray(servers)) {
         for (const s of servers) if (s?.pluginID) serverMap[String(s.pluginID)] = s;
       }
@@ -128,7 +132,7 @@ async function loadSites(): Promise<void> {
       });
     sites.value = built;
     // 预选默认源（尊重设置页「设为默认」）；没有则回退「自动选站」
-    const def = built.find(s => s.isDefault && s.enabled && s.available !== -1);
+    const def = built.find(s => s.isDefault && s.enabled);
     site.value = def ? def.site : '';
   } catch {
     /* 加载失败则用空列表 + 「自动选站」兜底 */

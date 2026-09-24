@@ -216,9 +216,15 @@ export abstract class BaseManager<T extends AbstractTask> {
   /** 按 id 删除任务（从当前队列与历史中均移除），用于「单独/批量删除失败任务」 */
   removeTask(id: string): boolean {
     let removed = false
-    if (this.currentTasks.has(id)) {
+    const task = this.currentTasks.get(id)
+    if (task) {
       this.currentTasks.delete(id)
       try { this.dispatcher.cancel(id) } catch { /* 任务可能未在调度器内 */ }
+      // 任务可能仍在 doWork（如图片下载）。等其结束 run() 会触发 onCanceled→moveToHistory，
+      // 把已删除的任务「复活」回历史列表。这里置空生命周期回调，使其结束后不再入历史。
+      task.onCompleted = undefined
+      task.onError = undefined
+      task.onCanceled = undefined
       removed = true
     }
     const idx = this.historyTasks.findIndex(t => t.id === id)

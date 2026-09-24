@@ -6,6 +6,7 @@ import type { ScrapeSnapshot } from '../services/task/scrape-manager'
 import type { WebType } from '../services/crawler-service'
 import { DBConnection } from '../db/connection'
 import { logService } from '../services/log-service'
+import { configService } from '../services/config-service'
 import { HAS_VID_SQL, INCOMPLETE_INFO_SQL } from '../db/video-scope'
 
 // 前端可能传站点显示名（如 'JavBus'），归一化为 webType
@@ -110,22 +111,29 @@ export function registerScrapeIpc(ipcMain: IpcMain, getMainWindow: () => Browser
       const dbId = Number(params?.dbId) || 0
       let dataIds = (params?.dataIds || []).map(Number).filter(n => !isNaN(n) && n > 0)
 
+      // 入队目标（DataID + VID）：VID 让任务名从入队起就是番号而非 #DataID
+      let targets: { dataId: number; vid: string }[] = []
       if (!dataIds.length) {
         if (!dbId) return { ok: false, error: 'dbId or dataIds required' }
-        dataIds = pickDataIds(dbId, params?.onlyMissing !== false, params?.limit)
+        targets = pickScrapeTargets(dbId, params?.onlyMissing !== false, params?.limit)
+      } else {
+        targets = resolveTargets(dbId, dataIds)
       }
-      if (!dataIds.length) {
+      if (!targets.length) {
         return { ok: true, taskIds: [], count: 0, message: '没有需要刮削的影片' }
       }
 
       const webType = normalizeWebType(params?.site, params?.webType)
-      const taskIds = scrapeManager.startBatch(dataIds.map(dataId => ({
-        dataId, dbId, webType,
+      const taskIds = scrapeManager.startBatch(targets.map(t => ({
+        dataId: t.dataId,
+        vid: t.vid,
+        dbId,
+        webType,
         overrideInfo: params?.overrideInfo,
         downloadPreview: params?.downloadPreview ?? false,
       })))
-      logService.info('ScrapeIPC', `[scrape:batch] DB=${dbId} 共 ${dataIds.length} 条 webType=${webType || 'auto'}`)
-      return { ok: true, taskIds, count: dataIds.length, elapsedMs: Date.now() - t0 }
+      logService.info('ScrapeIPC', `[scrape:batch] DB=${dbId} 候选 ${targets.length} 条，实际入队 ${taskIds.length} 条（重复已跳过）webType=${webType || 'auto'}`)
+      return { ok: true, taskIds, count: taskIds.length, elapsedMs: Date.now() - t0 }
     } catch (e: any) {
       logService.error('ScrapeIPC', `[scrape:batch] 异常：${e?.message || e}`)
       return { ok: false, error: e?.message || String(e) }
@@ -144,6 +152,14 @@ export function registerScrapeIpc(ipcMain: IpcMain, getMainWindow: () => Browser
     }
     if (!params?.taskId) return { ok: false, error: 'taskId required' }
     return { ok: scrapeManager.cancelTask(params.taskId) }
+  })
+
+  // 运行中实时调整同步（补全）并发数：立即生效，调度器按新上限补/收任务
+  ipcMain.handle('scrape:setConcurrency', async (_e, n?: number) => {
+    const v = Math.max(1, Math.min(16, Math.floor(Number(n) || 2)))
+    scrapeManager.setConcurrency(v)
+    try { configService.set('ScrapeConfig.Concurrency', v) } catch { /* 持久化失败不影响本次生效 */ }
+    return { ok: true, concurrency: v }
   })
 }
 
@@ -165,11 +181,14 @@ function resolveDataIdByVid(vid: string, dbId: number): number {
 }
 
 /**
- * 挑选待刮削的 DataID
+ * 挑选待刮削的影片（DataID + VID）
  * onlyMissing=true 时只挑「信息残缺」的，口径统一走 INCOMPLETE_INFO_SQL：
  * 标题为空 / 标题仍是番号 / 没有发行日期 / 缺 WebUrl / 缺预览图地址
+ *
+ * 【修复】此前只 SELECT m.DataID，入队时没有番号 → 任务名退化成「刮削: #1977」。
+ * 现在把 v.VID 一并选出，任务名从入队那一刻起就是「刮削: ABC-123」。
  */
-function pickDataIds(dbId: number, onlyMissing: boolean, limit?: number): number[] {
+function pickScrapeTargets(dbId: number, onlyMissing: boolean, limit?: number): { dataId: number; vid: string; fails: number }[] {
   const db = DBConnection.getDatasDB()
   const where = [
     'm.DBId=@dbId',
@@ -182,9 +201,39 @@ function pickDataIds(dbId: number, onlyMissing: boolean, limit?: number): number
     where.push(INCOMPLETE_INFO_SQL('m', 'v'))
   }
   const lim = limit && limit > 0 ? `LIMIT ${Math.floor(limit)}` : ''
-  const sql = `SELECT m.DataID FROM metadata m
+  // 【优先级】失败次数越多越靠后（SyncFailCount 升序）：限量入队时不占用名额，
+  // 反复失败的只在其余都补完后才轮到（与 scan-service.filterUnsynced 同一口径）
+  const sql = `SELECT m.DataID, v.VID, COALESCE(m.SyncFailCount,0) AS Fails FROM metadata m
     INNER JOIN metadata_video v ON v.DataID=m.DataID
     WHERE ${where.join(' AND ')}
-    ORDER BY m.DataID DESC ${lim}`
-  return (db.prepare(sql).all({ dbId }) as { DataID: number }[]).map(r => Number(r.DataID))
+    ORDER BY COALESCE(m.SyncFailCount,0) ASC, m.DataID DESC ${lim}`
+  return (db.prepare(sql).all({ dbId }) as { DataID: number; VID: string; Fails: number }[])
+    .map(r => ({
+      dataId: Number(r.DataID),
+      vid: String(r.VID || '').trim(),
+      fails: Number(r.Fails || 0),
+    }))
+}
+
+/** 调用方显式给了 dataIds 时，补查 VID 以便任务名可读（查不到则留空，任务名回退 #DataID） */
+function resolveTargets(dbId: number, dataIds: number[]): { dataId: number; vid: string; fails: number }[] {
+  const ids = (dataIds || []).map(Number).filter(n => !isNaN(n) && n > 0)
+  if (!ids.length) return []
+  try {
+    const db = DBConnection.getDatasDB()
+    const ph = ids.map(() => '?').join(',')
+    const sql = `SELECT m.DataID, v.VID, COALESCE(m.SyncFailCount,0) AS Fails FROM metadata m
+      INNER JOIN metadata_video v ON v.DataID=m.DataID
+      WHERE m.DataID IN (${ph}) ${dbId ? 'AND m.DBId=?' : ''}
+      ORDER BY COALESCE(m.SyncFailCount,0) ASC, m.DataID DESC`
+    const args: any[] = dbId ? [...ids, dbId] : ids
+    return (db.prepare(sql).all(...args) as { DataID: number; VID: string; Fails: number }[])
+      .map(r => ({
+        dataId: Number(r.DataID),
+        vid: String(r.VID || '').trim(),
+        fails: Number(r.Fails || 0),
+      }))
+  } catch {
+    return ids.map(n => ({ dataId: n, vid: '', fails: 0 }))
+  }
 }

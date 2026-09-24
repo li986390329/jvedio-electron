@@ -69,7 +69,8 @@
       <el-table-column label="默认" width="70" align="center">
         <template #default="{ row, $index }">
           <el-radio
-            :model-value="row.isDefault === true"
+            :value="1"
+            :model-value="row.isDefault ? 1 : undefined"
             :disabled="!row.enabled"
             @click.prevent="setDefault($index)" />
         </template>

@@ -58,6 +58,36 @@ const DEFAULT_CONFIG: DownloadConfig = {
   OverrideInfo: false
 }
 
+// ========== 图片下载熔断（circuit breaker）==========
+// 批量补全时，某些图床（如 pics.dmm.co.jp）在受限网络下会持续 SSL 握手失败。
+// 此前每张图默认重试 3 次（retries:2），失败把 Chromium net 栈的握手错误刷满控制台。
+// 这里按 host 统计连续失败：到达阈值后进入冷却期，期间该 host 的图片直接跳过，
+// 既避免刷屏，也把失败的图床对补全进度的影响降到最低。成功一次即清零。
+interface HostFailState { fails: number; until: number }
+const hostFailMap = new Map<string, HostFailState>()
+const HOST_FAIL_THRESHOLD = 5
+const HOST_FAIL_COOLDOWN_MS = 5 * 60 * 1000
+
+function hostOf(u: string): string {
+  try { return new URL(u).host } catch { return '' }
+}
+function isHostBanned(host: string): boolean {
+  if (!host) return false
+  const h = hostFailMap.get(host)
+  if (!h) return false
+  if (h.until > Date.now()) return true
+  hostFailMap.delete(host) // 冷却结束，重置重新评估
+  return false
+}
+function recordHostResult(host: string, ok: boolean): void {
+  if (!host) return
+  if (ok) { hostFailMap.delete(host); return }
+  const h = hostFailMap.get(host) || { fails: 0, until: 0 }
+  h.fails++
+  if (h.fails >= HOST_FAIL_THRESHOLD) h.until = Date.now() + HOST_FAIL_COOLDOWN_MS
+  hostFailMap.set(host, h)
+}
+
 // RelativeToApp 模式下的图片目录
 function picDir(): string {
   return path.join(app.getPath('userData'), 'data', 'pic')
@@ -147,15 +177,26 @@ export class DownloadService {
       if (found) return { ok: true, path: found, skipped: true }
     }
 
+    // ② 该 host 已被熔断（连续失败进入冷却）→ 直接跳过，避免刷屏与无谓等待
+    const host = hostOf(opts.url)
+    if (isHostBanned(host)) {
+      const msg = `图片源 ${host} 临时熔断（连续失败），已跳过`
+      opts.onError?.(msg)
+      return { ok: false, path: '', skipped: false, error: msg }
+    }
+
     try {
+      // retries 降为 1：图床失败多为持续性（GFW/证书），多试也救不回，反而刷屏 + 拖慢进度
       const ok = await HttpClient.downloadImage(opts.url, savePath, {
         timeout: opts.timeout ?? 30,
         headers: opts.headers,
         proxy: opts.proxy,
-        retries: 2
+        retries: 1
       })
+      recordHostResult(host, ok)
       return { ok, path: ok ? savePath : '', skipped: false, error: ok ? undefined : 'download failed' }
     } catch (e: any) {
+      recordHostResult(host, false)
       const msg = e?.message || String(e)
       opts.onError?.(msg)
       return { ok: false, path: '', skipped: false, error: msg }

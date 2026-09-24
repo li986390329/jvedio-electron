@@ -99,6 +99,8 @@
 
     <!-- 多目录扫描对话框 -->
     <MultiScanDialog ref="multiScanRef" @start="onMultiScanStart" />
+    <!-- 扫描新增（同步）对话框 -->
+    <ScanDialog ref="scanDialogRef" @start="onScanNewStart" />
     <!-- 关于 / 检查更新 -->
     <AboutDialog ref="aboutRef" v-model="aboutVisible" />
     <!-- 重复影片 -->
@@ -118,6 +120,7 @@ import { useVideoStore } from '@/stores/video.store';
 import { useApi } from '@/composables/use-api';
 import SideNavItem from './SideNavItem.vue';
 import MultiScanDialog from '@/components/dialog/MultiScanDialog.vue';
+import ScanDialog from '@/components/dialog/ScanDialog.vue';
 import AboutDialog from '@/components/dialog/AboutDialog.vue';
 import DuplicatesDialog from '@/components/dialog/DuplicatesDialog.vue';
 
@@ -145,6 +148,8 @@ const localDbId = ref(appStore.currentDbId);
 const activeTag = ref<SNItem['tag'] | ''>('');
 /** 多目录扫描对话框 */
 const multiScanRef = ref<InstanceType<typeof MultiScanDialog> | null>(null);
+/** 扫描新增（同步）对话框 */
+const scanDialogRef = ref<InstanceType<typeof ScanDialog> | null>(null);
 /** 「关于 / 检查更新」对话框 */
 const aboutVisible = ref(false);
 const aboutRef = ref<InstanceType<typeof AboutDialog> | null>(null);
@@ -256,31 +261,56 @@ function goStartUp(): void {
 }
 
 /* ---------- 多目录扫描（左下角设置菜单「多目录扫描」） ---------- */
-/** 读取库已配置的扫描路径（app_databases.ScanPath 存的是 JSON 数组字符串） */
-function readDbScanPaths(): string[] {
-  const sp = dbStore.currentDatabase?.ScanPath;
-  if (typeof sp === 'string' && sp) {
-    try {
-      const v = JSON.parse(sp);
-      return Array.isArray(v) ? v.filter((x: any) => typeof x === 'string' && x.trim()) : [sp];
-    } catch { return [sp]; }
+/**
+   * 打开多目录扫描对话框。
+   * 【修复】此前会把库的 ScanPath 作为默认目录预填进去，导致每次打开都带出
+   * 历史目录、需要手动清空（见 Issue 2）。改为每次都打开空列表，由用户现选。
+   * 仅保留数据库名用于提示。
+   */
+  function openMultiScan(): void {
+    multiScanRef.value?.open({
+      dbName: dbStore.currentDatabase?.Name || '',
+    });
   }
-  return [];
-}
-
-/** 打开多目录扫描对话框（预填库已配置路径，可继续添加/删除） */
-function openMultiScan(): void {
-  multiScanRef.value?.open({
-    dbName: dbStore.currentDatabase?.Name || '',
-    paths: readDbScanPaths(),
-  });
-}
 
 /** 对话框确认后：发起多目录扫描 */
 async function onMultiScanStart(cfg: {
   paths: string[]; autoSync: boolean; autoSyncOptions: any;
 }): Promise<void> {
   await startScan('multiPath', cfg.paths, cfg.autoSync, cfg.autoSyncOptions);
+}
+
+/** 扫描新增（同步）对话框确认后：调 scan:new（仅查库内未同步影片 → 自动同步） */
+async function onScanNewStart(cfg: {
+  site: string; overrideInfo: boolean; downloadPreview: boolean; retryAbandoned: boolean; limit: number;
+}): Promise<void> {
+  const dbId = appStore.currentDbId || dbStore.currentDbId;
+  if (!dbId) { ElMessage.warning('请先选择一个数据库'); return; }
+  if (!hasApi || !api?.scan?.new) { ElMessage.warning('当前环境不支持扫描'); return; }
+  try {
+    const resp: any = await api.scan.new({
+      dbId,
+      site: cfg.site,
+      overrideInfo: cfg.overrideInfo,
+      downloadPreview: cfg.downloadPreview,
+      retryAbandoned: cfg.retryAbandoned,
+      limit: cfg.limit,
+    });
+    if (resp?.ok) {
+      const q = Number(resp?.result?.syncedQueued ?? 0);
+      if (q > 0) {
+        ElMessage.success(`扫描新增完成，已自动加入 ${q} 条同步任务，进度见任务面板`);
+        // 自动跳转到任务面板的「补全」标签，让自动同步结果立刻可见
+        appStore.addTab('GeoTask', '补全任务', { filterKind: 'scrape' });
+      } else {
+        ElMessage.info('没有需要同步的影片（库内影片均已同步）');
+      }
+    } else {
+      ElMessage.error('扫描新增启动失败：' + (resp?.error || '未知错误'));
+    }
+  } catch (e: any) {
+    ElMessage.error('扫描新增异常：' + (e?.message || String(e)));
+  }
 }
 
 /** 统一发起扫描任务 */
@@ -317,12 +347,19 @@ async function onSettingsMenu(cmd: string): Promise<void> {
       break;
 
     // 问题 1：扫描新增（ID）/ 多目录扫描 真实打通 scan IPC
-    case 'scan-id':
+    case 'scan-id': {
+      if (!dbId) { ElMessage.warning('请先选择一个数据库'); return; }
+      if (!hasApi || !api?.scan) { ElMessage.warning('当前环境不支持扫描'); return; }
+      // 【修复】此前直接 startScan('byId', []) 发起任务并弹 toast，导致「扫描新增(ID)」
+      // 永远只提示「任务已启动」而不弹窗。现改为打开扫描新增对话框（与工具栏「扫描新增」一致），
+      // 由用户选数据源/选项后确认再发起，默认数据源也会按设置预选。
+      scanDialogRef.value?.open({ dbName: dbStore.currentDatabase?.Name || '' });
+      break;
+    }
     case 'scan-multi': {
       if (!dbId) { ElMessage.warning('请先选择一个数据库'); return; }
       if (!hasApi || !api?.scan) { ElMessage.warning('当前环境不支持扫描'); return; }
-      if (cmd === 'scan-multi') { openMultiScan(); return; }
-      startScan('byId', []);
+      openMultiScan();
       break;
     }
 

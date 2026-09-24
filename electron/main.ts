@@ -2,7 +2,6 @@ import { app, BrowserWindow, shell, ipcMain, Tray, Menu, nativeImage, screen } f
 import { autoUpdater } from 'electron-updater';
 import path from 'path';
 import os from 'os';
-import url from 'url';
 import fs from 'fs';
 
 // GPU 兼容开关：JVEDIO_NO_GPU=1 时禁用硬件加速（排查 WebContentsView 黑屏等合成问题）
@@ -136,8 +135,9 @@ function getMainWindow(): BrowserWindow | null {
 /** 让指定窗口跳转到指定 hash 路由（开发=dev server + hash；生产=loadFile + hash） */
 function navigateDetailWindow(w: BrowserWindow, route: string): void {
   if (VITE_DEV_SERVER_URL) {
-    const u = url.parse(VITE_DEV_SERVER_URL);
-    w.loadURL(url.format({ ...u, hash: `#${route}` }));
+    const u = new URL(VITE_DEV_SERVER_URL);
+    u.hash = route;
+    w.loadURL(u.toString());
   } else {
     const indexHtml = path.join(process.env.DIST!, 'index.html');
     w.loadFile(indexHtml, { hash: route });

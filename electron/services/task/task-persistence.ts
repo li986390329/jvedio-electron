@@ -40,7 +40,7 @@ function scheduleSave(): void {
   if (saveTimer) return
   saveTimer = setTimeout(() => {
     saveTimer = null
-    if (dirty) { dirty = false; saveNow() }
+    if (dirty) { dirty = false; void saveNowAsync() }
   }, 800)
 }
 
@@ -51,6 +51,24 @@ export function saveNow(): void {
     fs.writeFileSync(STATE_FILE, JSON.stringify({ version: 1, savedAt: Date.now(), tasks: data }, null, 0))
   } catch (e) {
     logService.warn('TaskPersist', `[saveNow] 失败：${e instanceof Error ? e.message : String(e)}`)
+  }
+}
+
+/**
+ * 异步写盘（周期落盘走这里）。
+ * 【修复】此前 saveNow 用 fs.writeFileSync 在定时器回调里同步写盘，
+ * 任务状态较大时（批量补全上千条任务）会阻塞主进程事件循环数秒，
+ * 导致渲染层依赖主进程的 IPC（如移除任务后的 refresh）长时间无响应 → 界面假死。
+ * 改为 fs.promises.writeFile：定时器回调立刻返回，磁盘 I/O 在 libuv 线程池完成，
+ * 主进程事件循环保持响应。before-quit 仍用同步 saveNow 保证退出前落盘。
+ */
+async function saveNowAsync(): Promise<void> {
+  try {
+    const data = collectState()
+    const json = JSON.stringify({ version: 1, savedAt: Date.now(), tasks: data }, null, 0)
+    await fs.promises.writeFile(STATE_FILE, json)
+  } catch (e) {
+    logService.warn('TaskPersist', `[saveNowAsync] 失败：${e instanceof Error ? e.message : String(e)}`)
   }
 }
 

@@ -259,18 +259,20 @@ export class ScanTask extends AbstractTask {
       const scopeIds = opts.onlyNew
         ? [...new Set([...(newDataIds || []), ...(updatedDataIds || [])])]
         : undefined
-      let ids = scanService.filterUnsyncedDataIds(dbId, scopeIds)
+      let rows = scanService.filterUnsynced(dbId, scopeIds)
 
       // 只同步本次新增时，若这批都已同步过（比如重复扫描），则不再重复投递
-      if (opts.limit && opts.limit > 0) ids = ids.slice(0, Math.floor(opts.limit))
-      if (!ids.length) {
+      if (opts.limit && opts.limit > 0) rows = rows.slice(0, Math.floor(opts.limit))
+      if (!rows.length) {
         this.emitProgress({ phase: 'sync', progress: 92, message: '无需要同步的影片（信息均已完整）', syncedQueued: 0 })
         return 0
       }
 
       const webType = normalizeSite(opts.site)
-      const taskIds = scrapeManager.startBatch(ids.map(dataId => ({
-        dataId,
+      // vid 一并传入：任务名直接是「刮削: ABC-123」，等待中也能看出是哪部片
+      const taskIds = scrapeManager.startBatch(rows.map(r => ({
+        dataId: r.dataId,
+        vid: r.vid,
         dbId,
         webType,
         overrideInfo: opts.overrideInfo ?? false,

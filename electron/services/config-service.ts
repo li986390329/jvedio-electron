@@ -314,6 +314,16 @@ export interface TrimConfigDefaults {
   Overwrite: boolean
 }
 
+/** 同步（补全）任务调度配置 */
+export interface ScrapeConfigDefaults {
+  /**
+   * 同时进行的同步（补全）请求数（1~8，默认 2）。
+   * 运行中修改会即时生效：调大则调度器立刻拉起更多排队任务，
+   * 调小则已启动的任务跑完不再补充直至降到新上限。
+   */
+  Concurrency: number
+}
+
 export interface AllConfigKeys {
   ScanConfig: ScanConfigDefaults
   CompressConfig: CompressConfigDefaults
@@ -328,6 +338,7 @@ export interface AllConfigKeys {
   ActorSources: ActorSourcesDefaults
   R18Config: R18Config
   DriveConfig: DriveConfigDefaults
+  ScrapeConfig: ScrapeConfigDefaults
   VideoConfig: VideoConfigDefaults
   FilterConfig: FilterConfigDefaults
   'WindowConfig.Settings': WindowSettingsConfig
@@ -394,6 +405,7 @@ export const CONFIG_DEFAULTS: AllConfigKeys = {
   ThemeConfig: { ThemeID: '', ThemeIndex: 0 },
   R18Config: { ...R18_CONFIG_DEFAULT },
   DriveConfig: { AutoHide: true },
+  ScrapeConfig: { Concurrency: 2 },
   Servers: [],
   ActorSources: [
     { name: 'minnano',   baseUrl: 'https://www.minnano-av.com', enabled: true,  capabilities: ['profile'], note: '日本女优档案（生日/三围/血型）' },

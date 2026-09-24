@@ -47,10 +47,16 @@ export function registerRenameIpc(ipcMain: IpcMain): void {
         if (!ids.length) return [];
         const db = DBConnection.getDatasDB();
         const placeholders = ids.map(() => '?').join(',');
+        // 【修复】此前这里写的是 m.VID / m.Runtime / m.Director / m.Studio / m.WebType，
+        // 但这些列在 metadata 表并不存在（VID/Duration/Director/Studio/WebType 都在
+        // metadata_video），SQL 会抛 "no such column" 并被外层 catch 吞成空数组 ——
+        // 于是重命名预览永远返回 []，功能等于不可用。现按真实列归属取值并起别名。
         const rows = db.prepare(`
-          SELECT m.DataID, m.Path, m.Title, m.VID, m.Year, m.Runtime,
-                 m.Country, m.Director, m.Studio, m.Rating, m.ReleaseDate,
-                 m.WebType as VideoType
+          SELECT m.DataID, m.Path, m.Title, m.Country, m.Rating, m.ReleaseDate,
+                 m.ReleaseYear AS Year,
+                 mv.VID AS VID, mv.Duration AS Runtime,
+                 mv.Director AS Director, mv.Studio AS Studio,
+                 mv.WebType AS VideoType
           FROM metadata m LEFT JOIN metadata_video mv ON mv.DataID=m.DataID
           WHERE m.DataID IN (${placeholders})
         `).all(...ids) as any[];
@@ -115,7 +121,12 @@ export function registerRenameIpc(ipcMain: IpcMain): void {
   /**
    * 执行批量重命名：[{ dataID, oldPath, newPath }]
    * 返回 [{ dataID, ok, error? }]
-   * 同步更新 DB 中 metadata_video.Path（若联表存在）
+   * 同步更新 DB 中 metadata.Path
+   *
+   * 【修复】此前写的是 `UPDATE metadata_video SET Path=?`，但 metadata_video 表
+   * 根本没有 Path 列（本地路径列在 metadata.Path），这条 SQL 会抛
+   * "no such column: Path"，被外层 catch 吞掉 —— 结果是文件改了名、库内地址没更新，
+   * 影片随即变成「文件不存在」。现改为更新 metadata.Path。
    */
   ipcMain.handle('rename:executeBatch',
     async (_e, items: { dataID: number; oldPath: string; newPath: string }[]): Promise<any[]> => {
@@ -139,8 +150,11 @@ export function registerRenameIpc(ipcMain: IpcMain): void {
               if (!isNaN(id)) {
                 const db = DBConnection.getDatasDB();
                 const tx = db.transaction(() => {
-                  db.prepare('UPDATE metadata_video SET Path=? WHERE DataID=?')
-                    .run(it.newPath, id);
+                  db.prepare(
+                    `UPDATE metadata SET Path=?, PathExist=1,
+                       UpdateDate=STRFTIME('%Y-%m-%d %H:%M:%S','NOW','localtime')
+                     WHERE DataID=?`,
+                  ).run(it.newPath, id);
                   // 若关联 .nfo 也改名
                   const oldExt = path.extname(it.oldPath);
                   const newExt = path.extname(it.newPath);

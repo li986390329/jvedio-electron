@@ -6,6 +6,7 @@
 import { BaseManager, type TaskSnapshot } from './base-manager'
 import { TaskDispatcher } from './task-dispatcher'
 import { ScrapeTask, type ScrapeTaskOptions, type ScrapeTaskResult } from '../scrape-task'
+import { configService } from '../config-service'
 
 export interface ScrapeSnapshot extends TaskSnapshot {
   dataId: number
@@ -54,6 +55,20 @@ export class ScrapeManager extends BaseManager<ScrapeTask> {
     return ScrapeManager.instance
   }
 
+  /**
+   * 从 ScrapeConfig.Concurrency 读取并应用到调度器。
+   * 每次提交任务时调用一次，保证「设置在运行中修改后即时生效」。
+   */
+  private applyConfigConcurrency(): void {
+    const n = Number(configService.get('ScrapeConfig.Concurrency', 2)) || 2
+    this.dispatcher.setConcurrency(n)
+  }
+
+  /** 外部（设置页滑块）实时调整并发：立即生效，正在跑的任务也会按新上限补/收 */
+  setConcurrency(n: number): void {
+    this.dispatcher.setConcurrency(n)
+  }
+
   protected onTaskFinished(task: ScrapeTask): void {
     try { this.onTaskDone?.(this.snapshotOf(task)) } catch { /* 通知失败不影响任务流转 */ }
   }
@@ -97,17 +112,39 @@ export class ScrapeManager extends BaseManager<ScrapeTask> {
     super.addTask(task)
   }
 
-  /** 提交单条刮削 */
+  /**
+   * 去重：除任务 id 外，同一部片（同库 + 同 DataID）在队列/运行中已有任务时不再重复入队。
+   *
+   * 【修复】基类只按任务 id 去重，而 id 是每次新建的，于是重复点「扫描新增」、
+   * 或「扫描入库后自动同步」与「扫描新增」叠加时，同一部片会被排进队列多次：
+   * 白白占用并发、对站点重复请求同一番号，等待列表里还全是重复条目。
+   */
+  exists(task: ScrapeTask): boolean {
+    if (super.exists(task)) return true
+    for (const t of this.currentTasks.values()) {
+      if (t !== task && t.dataId === task.dataId && t.dbId === task.dbId) return true
+    }
+    return false
+  }
+
+  /** 提交单条刮削；同一部片已在队列中则跳过，返回空串（调用方据此不计数） */
   start(opts: ScrapeTaskOptions): string {
+    this.applyConfigConcurrency()
     const task = new ScrapeTask(opts)
+    if (this.exists(task)) return ''
     this.addTask(task)
     return task.id
   }
 
   /** 批量提交（走同一个调度器，自动遵守并发/防封策略） */
   startBatch(items: ScrapeTaskOptions[]): string[] {
+    this.applyConfigConcurrency()
     const ids: string[] = []
-    for (const it of items) ids.push(this.start(it))
+    for (const it of items) {
+      const id = this.start(it)
+      // 被去重跳过的不再计入，保证「已将 N 部影片加入同步队列」是真实入队数
+      if (id) ids.push(id)
+    }
     return ids
   }
 }

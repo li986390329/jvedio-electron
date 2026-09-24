@@ -343,6 +343,8 @@ interface ApiWindow {
     }) => Promise<IpcResult<{ taskIds: string[]; count: number; message?: string }>>;
     list: () => Promise<IpcResult<any[]>>;
     cancel: (p: { taskId?: string; all?: boolean }) => Promise<IpcResult<boolean>>;
+    /** 运行中实时调整同步（补全）并发数（1~16） */
+    setConcurrency: (n: number) => Promise<IpcResult<{ concurrency: number }>>;
     onProgress: (cb: (s: any) => void) => () => void;
     onInfoSaved: (cb: (p: { dataId: number }) => void) => () => void;
     onDone: (cb: (s: any) => void) => () => void;
@@ -416,6 +418,11 @@ interface ApiWindow {
     get: (k: string) => Promise<any>;
     set: (k: string, v: any) => Promise<boolean>;
     getAll: () => Promise<Record<string, any>>;
+  };
+  /** 文件名规范化：扫描「文件名 ≠ 番号」的条目并批量改名（含库内地址同步） */
+  filenameFix: {
+    scan: (p?: { dbId?: number }) => Promise<IpcResult<any[]>>;
+    apply: (items: { dataId: number; oldPath: string; newPath: string }[]) => Promise<IpcResult<any[]>>;
   };
   magnet: {
     copy: (l: string) => Promise<IpcResult<boolean>>;
