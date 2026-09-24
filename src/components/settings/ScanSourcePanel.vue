@@ -14,13 +14,10 @@
 <template>
   <div class="panel">
     <div class="panel-head">
-      <div>
-        <h3>影片扫描数据源</h3>
-        <p class="desc">
-          配置该库从哪些目录扫描影片，并可随时对目录或整库发起扫描。
-          目录会写入库表 <code>app_databases.ScanPath</code>，扫描任务直接读取。
-        </p>
-      </div>
+      <p class="desc">
+        配置该库从哪些目录扫描影片，并可随时对目录或整库发起扫描。
+        目录会写入库表 <code>app_databases.ScanPath</code>，扫描任务直接读取。
+      </p>
       <el-button :icon="Refresh" :loading="loading" @click="loadDatabases">刷新库列表</el-button>
     </div>
 

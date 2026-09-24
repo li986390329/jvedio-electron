@@ -264,7 +264,7 @@ export function registerVideoIpc(ipcMain: IpcMain): void {
       if (!row) return { ok: false, error: 'video not found' }
       const hit = db.prepare(`
         SELECT m.DataID FROM metadata m
-         WHERE m.DBId=? AND m.DataType=0
+         WHERE m.DBId=? AND ${VALID_VIDEO_SQL('m')}
          ORDER BY m.DataID LIMIT 1 OFFSET ?
       `).get(row.DBId, target - 1) as { DataID: number } | undefined
       if (!hit) return { ok: false, error: 'index out of range' }

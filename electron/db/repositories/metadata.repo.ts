@@ -1,7 +1,7 @@
 // metadata.repo：主查询仓储（对应 VideoMapper + MetaDataMapper），负责视频列表/详情/增删改
 // 来源：Mapper/Common/VideoMapper.cs + Mapper/Common/MetaDataMapper.cs
 import type Database from 'better-sqlite3'
-import { HAS_PATH_SQL, INCOMPLETE_INFO_SQL } from '../video-scope'
+import { HAS_PATH_SQL, NOT_OFFLINE_SQL, INCOMPLETE_INFO_SQL } from '../video-scope'
 import type { Video, MetaData, MetadataVideo, VideoListQuery, VideoListResult } from '../../../src/types/video'
 
 // 列清单（避免 SELECT *）
@@ -51,7 +51,12 @@ export class MetadataRepo {
 
   // ========== 主查询（分页 + JOIN metadata_video）==========
   list(q: VideoListQuery): VideoListResult {
-    const where: string[] = ['m.DBId=@dbId', 'm.DataType=@dataType']
+    // 基础作用域：当前库 + 影片类型 + 磁盘在线（NOT_OFFLINE）。
+    // NOT_OFFLINE 由 drive-watcher 维护（U 盘拔除/移动硬盘断电置 1，插回置 0），
+    // 在此统一叠加，使主列表与侧栏统计（stats.side 走 VALID_VIDEO_SQL）、
+    // 详情页翻页器口径一致，拔除磁盘时影片自动从列表消失、插回自动恢复。
+    // 「是否有本地路径」(HAS_PATH) 仍由下方 hideNoPath 条件控制，保留该开关原语义。
+    const where: string[] = ['m.DBId=@dbId', 'm.DataType=@dataType', NOT_OFFLINE_SQL('m')]
     const args: Record<string, any> = {
       dbId: q.dbId,
       dataType: q.dataType,

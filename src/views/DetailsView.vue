@@ -40,33 +40,39 @@
       </div>
 
       <div class="tb-pager">
-        <button
-          class="pager-btn" :class="{ 'is-disabled': !neighbors.prev }"
-          :disabled="!neighbors.prev" :title="prevTip" @click="onPrev">
-          <el-icon :size="15"><ArrowLeftBold /></el-icon>
-          <span class="pager-text">
-            <span class="pager-main">上一部</span>
-            <span class="pager-sub">{{ prevCode || '已是第一部' }}</span>
-          </span>
-        </button>
+        <div class="pager-group">
+          <button
+            class="pager-btn" :class="{ 'is-disabled': !neighbors.prev }"
+            :disabled="!neighbors.prev" :title="prevTip" @click="onPrev">
+            <el-icon :size="16"><ArrowLeftBold /></el-icon>
+            <span class="pager-text">
+              <span class="pager-main">上一部</span>
+              <span class="pager-sub">{{ prevCode || '已是第一部' }}</span>
+            </span>
+          </button>
 
-        <div class="pager-pos" :title="navTotal ? `共 ${navTotal} 部，可在输入框内直接输入序号回车跳转` : ''">
-          <span>第</span>
-          <el-input
-            v-model="jumpText" class="pager-jump" size="small" :disabled="!navTotal"
-            @keyup.enter="onJump" @blur="syncJumpText" />
-          <span>/ {{ navTotal || '—' }} 部</span>
+          <div class="pager-divider" />
+
+          <div class="pager-pos" :title="navTotal ? `共 ${navTotal} 部，可在输入框内直接输入序号回车跳转` : ''">
+            <span class="pager-label">第</span>
+            <el-input
+              v-model="jumpText" class="pager-jump" size="small" :disabled="!navTotal"
+              @keyup.enter="onJump" @blur="syncJumpText" />
+            <span class="pager-total">/ {{ navTotal || '—' }} 部</span>
+          </div>
+
+          <div class="pager-divider" />
+
+          <button
+            class="pager-btn pager-btn-next" :class="{ 'is-disabled': !neighbors.next }"
+            :disabled="!neighbors.next" :title="nextTip" @click="onNext">
+            <span class="pager-text">
+              <span class="pager-main">下一部</span>
+              <span class="pager-sub">{{ nextCode || '已是最后一部' }}</span>
+            </span>
+            <el-icon :size="16"><ArrowRightBold /></el-icon>
+          </button>
         </div>
-
-        <button
-          class="pager-btn pager-btn-next" :class="{ 'is-disabled': !neighbors.next }"
-          :disabled="!neighbors.next" :title="nextTip" @click="onNext">
-          <span class="pager-text">
-            <span class="pager-main">下一部</span>
-            <span class="pager-sub">{{ nextCode || '已是最后一部' }}</span>
-          </span>
-          <el-icon :size="15"><ArrowRightBold /></el-icon>
-        </button>
       </div>
 
       <div class="tb-side tb-right">
@@ -1214,30 +1220,39 @@ watch([computedStage, imageMode], ([v]) => { stageUrl.value = v || ''; }, { imme
 
 /* ========== 顶部功能栏（返回 / 翻页 / 操作） ========== */
 .details-top-bar {
-  flex-shrink:0; display:flex; align-items:center; gap:8px;
-  padding: 6px 14px; background: var(--tabbar-bg, var(--window-bg));
-  border-bottom: 1px solid var(--divider-color); min-height:52px; z-index:10;
+  flex-shrink:0; display:flex; align-items:center; gap:12px;
+  padding: 8px 16px; background: var(--tabbar-bg, var(--window-bg));
+  border-bottom: 1px solid var(--divider-color); min-height:56px; z-index:10;
 }
 .tb-side { display:flex; align-items:center; gap:8px; min-width:0; }
 .tb-left { flex-shrink:0; }
 .tb-right { flex-shrink:0; margin-left:auto; }
 
-/* 翻页器：左箭头 + 序号框 + 右箭头，居中 */
+/* 翻页器：整体一个分段控件（上一部 | 第 N/M 部 | 下一部），居中 */
 .tb-pager {
-  flex:1; display:flex; align-items:center; justify-content:center; gap:10px; min-width:0;
+  flex:1; display:flex; align-items:center; justify-content:center; min-width:0;
+}
+.pager-group {
+  display:flex; align-items:stretch; gap:0;
+  background: var(--sidebar-bg);
+  border:1px solid var(--divider-color);
+  border-radius:10px; padding:3px;
+}
+.pager-divider {
+  width:1px; align-self:stretch; margin:4px 2px;
+  background: var(--divider-color); flex-shrink:0;
 }
 .pager-btn {
-  display:flex; align-items:center; gap:7px; padding:5px 12px;
-  border:1px solid var(--divider-color); border-radius:8px;
-  background: var(--sidebar-bg); color: var(--window-fg);
-  cursor:pointer; transition: background .15s, border-color .15s, color .15s;
+  display:flex; align-items:center; gap:7px; padding:6px 14px;
+  border:none; border-radius:8px; background:transparent; color: var(--window-fg);
+  cursor:pointer; transition: background .15s, color .15s;
+  min-width:96px; justify-content:center;
 }
 .pager-btn:hover:not(.is-disabled) {
   background: var(--el-color-primary-light-9);
-  border-color: var(--el-color-primary-light-5);
   color: var(--el-color-primary);
 }
-.pager-btn.is-disabled { opacity:.45; cursor:not-allowed; }
+.pager-btn.is-disabled { opacity:.4; cursor:not-allowed; }
 .pager-btn .pager-text { display:flex; flex-direction:column; align-items:flex-start; line-height:1.25; min-width:0; }
 .pager-btn-next .pager-text { align-items:flex-end; }
 .pager-main { font-size:13px; font-weight:600; white-space:nowrap; }
@@ -1249,10 +1264,16 @@ watch([computedStage, imageMode], ([v]) => { stageUrl.value = v || ''; }, { imme
 /* 序号框：直接输入序号回车跳转 */
 .pager-pos {
   display:flex; align-items:center; gap:6px; font-size:13px;
-  color:var(--window-sub-fg); white-space:nowrap;
+  color:var(--window-sub-fg); white-space:nowrap; padding:0 6px;
 }
-.pager-jump { width:64px; flex-shrink:0; }
+.pager-label { color: var(--window-muted-fg); }
+.pager-total { color: var(--window-sub-fg); font-weight:500; }
+.pager-jump { width:60px; flex-shrink:0; }
 .pager-jump :deep(.el-input__inner) { text-align:center; padding:0 4px; }
+.pager-jump :deep(.el-input__wrapper) {
+  background: var(--window-bg);
+  box-shadow: 0 0 0 1px var(--divider-color) inset;
+}
 
 /* ===== 媒体工具（FFmpeg 功能按钮） ===== */
 .ff-tools { display:flex; flex-wrap:wrap; gap:8px; }

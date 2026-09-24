@@ -1,7 +1,6 @@
 export * from './app.store';
 export * from './database.store';
 export * from './video.store';
-export * from './ui.store';
 export * from './task.store';
 export * from './selection.store';
 // settings.store 已删除：其 load/save 为 TODO 占位且全项目无引用，

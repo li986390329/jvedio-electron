@@ -11,7 +11,6 @@ import * as ElementPlusIconsVue from '@element-plus/icons-vue';
 
 import App from './App.vue';
 import router, { injectAppStoreToRouter } from './router';
-import i18n from './locales';
 import './styles/main.css';
 import { useAppStore } from './stores/app.store';
 import { applyThemeToDom, readStoredTheme } from './utils/theme';
@@ -29,7 +28,6 @@ for (const [key, component] of Object.entries(ElementPlusIconsVue)) {
 
 app.use(pinia);
 app.use(router);
-app.use(i18n);
 app.use(ElementPlus, { locale: zhCn });
 
 /**
