@@ -324,6 +324,90 @@ export interface ScrapeConfigDefaults {
   Concurrency: number
 }
 
+/** 字幕生成配置（离线 ASR + 离线翻译） */
+export interface SubtitleConfigDefaults {
+  /** 是否启用字幕生成功能 */
+  Enabled: boolean
+  /** whisper.cpp 可执行文件（whisper-cli.exe）完整路径；留空则按 AsrRoot / 默认位置查找 */
+  AsrExePath: string
+  /** ggml 模型文件完整路径，如 ggml-small.bin；留空则按 AsrModelDir / AsrRoot 下查找 */
+  AsrModelPath: string
+  /**
+   * ASR 根目录：whisper-cli.exe 与 models 所在的那一级目录。
+   * 例：D:\JveEle\jvedio-electron\whisper
+   * 引擎在 <root>/whisper-cli.exe 或 <root>/Release/ 下找；
+   * 模型在 <root>/models/ 下找。留空才回落到内置默认目录。
+   */
+  AsrRoot: string
+  /** 模型目录；留空则用 <AsrRoot>/models */
+  AsrModelDir: string
+  /** whisper 计算线程数（-t）；留空取 CPU 逻辑核数 */
+  AsrThreads: number
+  /** 是否关闭 beam search（-bo 1 -bs 1）。关掉约快 2~4 倍，准确率轻微下降 */
+  AsrBeam: boolean
+  /**
+   * whisper 上下文长度（-mc）。默认 0 = 不把上一段文本带进下一段解码。
+   * 长音频上 whisper 会拿自己刚生成的文本续写，陷入「同一句反复输出」的幻觉
+   * （实测某部片子 3549 行里只有 169 行不重复，单行重复 2310 次）。
+   * 0 是 whisper.cpp 官方给的抑制手段；想恢复旧行为填 -1。
+   */
+  AsrMaxContext: number
+  /** whisper processors 数（-p），1 为关闭；多核机器可试 2 */
+  AsrProcessors: number
+  /** 音频语言（whisper -l 参数），默认 ja */
+  Language: string
+  /**
+   * 并发数（默认 1）。ASR 非常吃 CPU/GPU，
+   * 并发 >1 在低配机上容易把机器拖到卡死，故默认串行。
+   */
+  Concurrency: number
+  /** 抽音时是否做预处理（响度归一 + 轻量降噪 + 高通），能提升识别率 */
+  AudioPreprocess: boolean
+  /** 优先抽取视频内封字幕流（有则免 ASR，又快又准） */
+  PreferEmbedded: boolean
+  /** 优先使用同目录已有的外挂字幕（srt/ass/vtt） */
+  PreferExternal: boolean
+  /**
+   * 翻译后端：
+   *  none    = 不翻译，直接输出识别到的日语字幕
+   *  command = 调用外部命令翻译（见 TranslateCommand，离线 argos，日→英→中两跳）
+   *  nllb    = 调用外部命令翻译（离线 NLLB，**日→中一步直连**，不经英文中转）
+   *  online  = 走免费在线翻译（见 TranslateOnlineProvider，不占 CPU/GPU）
+   *
+   * 三者共用 TranslateCommand 这个命令位：脚本不同，机制相同。
+   * 想换后端就重新点一次对应的「生成脚本」按钮，命令会被覆盖。
+   */
+  TranslateBackend: 'none' | 'command' | 'nllb' | 'online'
+  /**
+   * 外部翻译命令。约定：把待翻译文本按行写入临时文件，
+   * 用 {in} 占位输入文件、{out} 占位输出文件，程序需把译文按行写回 {out}。
+   * 例（argos-translate 的包装脚本）：
+   *   python C:\tools\tr.py --in {in} --out {out}
+   */
+  TranslateCommand: string
+  /**
+   * 离线翻译用什么设备跑推理。
+   *  auto = 检测到 CUDA 就用显卡，否则回 CPU（推荐）
+   *  cuda = 强制显卡，没有显卡直接报错，避免「以为在用显卡其实在 CPU 上干耗」
+   *  cpu  = 锁 CPU
+   */
+  TranslateDevicePolicy: 'auto' | 'cuda' | 'cpu'
+  /** 在线翻译提供方：mymemory（实测可用）/ google（需系统代理）/ libretranslate（自建实例） */
+  TranslateOnlineProvider: 'mymemory' | 'google' | 'libretranslate'
+  /** 在线翻译并发路数，越大越快，但容易被限流；默认 8 */
+  TranslateOnlineConcurrency: number
+  /** 在线翻译单条超时（毫秒） */
+  TranslateOnlineTimeoutMs: number
+  /** 自定义 LibreTranslate 实例地址 */
+  TranslateOnlineEndpoint: string
+  /** LibreTranslate 的 apiKey（mymemory 用不到） */
+  TranslateOnlineKey: string
+  /** MyMemory 注册邮箱：填了每天额度从 5000 字符提到 5 万字符（官方口径） */
+  TranslateOnlineEmail: string
+  /** 字幕输出后缀（生成到视频同目录，不覆盖原文件/原字幕） */
+  OutputSuffix: string
+}
+
 export interface AllConfigKeys {
   ScanConfig: ScanConfigDefaults
   CompressConfig: CompressConfigDefaults
@@ -339,6 +423,7 @@ export interface AllConfigKeys {
   R18Config: R18Config
   DriveConfig: DriveConfigDefaults
   ScrapeConfig: ScrapeConfigDefaults
+  SubtitleConfig: SubtitleConfigDefaults
   VideoConfig: VideoConfigDefaults
   FilterConfig: FilterConfigDefaults
   'WindowConfig.Settings': WindowSettingsConfig
@@ -406,6 +491,32 @@ export const CONFIG_DEFAULTS: AllConfigKeys = {
   R18Config: { ...R18_CONFIG_DEFAULT },
   DriveConfig: { AutoHide: true },
   ScrapeConfig: { Concurrency: 2 },
+  SubtitleConfig: {
+    Enabled: false,
+    AsrExePath: '',
+    AsrModelPath: '',
+    AsrRoot: '',
+    AsrModelDir: '',
+    AsrThreads: 0,
+    AsrBeam: true,
+    AsrMaxContext: 0,
+    AsrProcessors: 1,
+    Language: 'ja',
+    Concurrency: 1,
+    AudioPreprocess: true,
+    PreferEmbedded: true,
+    PreferExternal: true,
+    TranslateBackend: 'none',
+    TranslateCommand: '',
+    TranslateDevicePolicy: 'auto',
+    TranslateOnlineProvider: 'mymemory',
+    TranslateOnlineConcurrency: 8,
+    TranslateOnlineTimeoutMs: 20000,
+    TranslateOnlineEndpoint: '',
+    TranslateOnlineKey: '',
+    TranslateOnlineEmail: '',
+    OutputSuffix: '.zh',
+  },
   Servers: [],
   ActorSources: [
     { name: 'minnano',   baseUrl: 'https://www.minnano-av.com', enabled: true,  capabilities: ['profile'], note: '日本女优档案（生日/三围/血型）' },

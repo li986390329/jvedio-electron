@@ -38,6 +38,7 @@
         alt="cover"
         class="card-cover"
         loading="lazy"
+        decoding="async"
         @error="onCoverError" />
       <div v-else class="card-cover placeholder">
         <el-icon :size="56" color="var(--window-muted-fg)"><VideoCamera /></el-icon>
@@ -139,6 +140,7 @@
     <VideoContextMenu
       ref="ctxMenuRef"
       @sync="ctxSync"
+      @subtitle="ctxSubtitle"
       @adv-sync="ctxSync"
       @edit="ctxEdit"
       @add-to-list="ctxAddToList"
@@ -178,7 +180,7 @@ import { useApi } from '@/composables/use-api';
 import { usePlayer } from '@/composables/use-player';
 import { useVideoStore } from '@/stores/video.store';
 import { useSelectionStore } from '@/stores/selection.store';
-import { coverUrl as coverFromJson, parseImageUrls } from '@/utils/image.utils';
+import { coverUrl as bigCoverUrl, thumbUrl, toFileUrl, parseImageUrls } from '@/utils/image.utils';
 import VideoContextMenu from './VideoContextMenu.vue';
 
 const props = withDefaults(defineProps<{
@@ -248,11 +250,18 @@ const resumeTip = computed(() => {
 const selection = useSelectionStore();
 const ctxMenuRef = ref<InstanceType<typeof VideoContextMenu> | null>(null);
 
-/* ---------- 封面 URL（优先本地落盘路径 → BigPicUrl/SmallPicUrl 兜底） ---------- */
+/* ---------- 封面 URL（本地缩略图优先 → 本地海报 → 远程小图/大图兜底） ---------- */
 function computeCover(v: any): string | undefined {
-  const local = coverFromJson(parseImageUrls(v?.ImageUrls))
-  if (local) return local
-  return v?.BigPicUrl || v?.SmallPicUrl || undefined
+  const o = parseImageUrls(v?.ImageUrls)
+  // 网格展示尺寸小（默认 ~300px），优先用更小的本地缩略图可显著降低图片解码与内存开销；
+  // 本地优先保证不退化成远程请求（仅当本地两者都缺失才回退远程）。
+  if (o.smallimage_local) return toFileUrl(o.smallimage_local)
+  if (o.bigimage_local) return toFileUrl(o.bigimage_local)
+  const thumb = thumbUrl(o)
+  if (thumb) return thumb
+  const cover = bigCoverUrl(o)
+  if (cover) return cover
+  return v?.SmallPicUrl || v?.BigPicUrl || undefined
 }
 const coverUrl = ref<string | undefined>(computeCover(props.video));
 watch(
@@ -408,6 +417,31 @@ const dataIdStr = computed(() => String(props.video.VID || props.video.Code || '
 /** 数据库主键 DataID，所有写库/打开类 IPC 都必须用这个，不能用 VID */
 const dataId = computed(() => Number(props.video.Id ?? props.video.DataID ?? 0));
 export type WebType = 'bus' | 'db' | 'library' | 'fc2' | 'r18'
+
+/**
+ * 右键「生成中文字幕」：离线为这部影片生成中文字幕（ASR + 可选翻译）。
+ * 改为走 subtitle:batch 入队，任务面板实时显示进度并支持取消/继续/重试。
+ * 只生成新字幕文件（默认 xxx.zh.srt），不覆盖原视频/原字幕。
+ */
+async function ctxSubtitle(): Promise<void> {
+  const videoPath = String((props.video as any)?.Path || '');
+  const myDataId = dataId.value;
+  if (!videoPath) { ElMessage.warning('该视频没有本地路径，无法生成字幕'); return; }
+  if (!(hasApi && (api as any)?.subtitle?.batch)) {
+    ElMessage.info('当前环境不支持字幕生成');
+    return;
+  }
+  try {
+    const r: any = await (api as any).subtitle.batch({ videoPaths: [videoPath] });
+    if (r?.ok && r.count > 0) {
+      ElMessage.success(`已加入字幕生成任务，进度见任务面板`);
+    } else {
+      ElMessage.info('该影片已有字幕生成任务，未重复添加');
+    }
+  } catch (e: any) {
+    ElMessage.error('字幕生成入队失败：' + (e?.message || String(e)));
+  }
+}
 
 /**
  * 右键「同步信息」：走完整刮削链路（抓取 → 入库 → 下载海报/缩略图/演员头像）
@@ -734,6 +768,7 @@ async function ctxDeleteFile(): Promise<void> {
   position: relative;
   width: 100%;
   min-height: 154px;
+  height: 200px;
   /* aspect-ratio: 3 / 4; */
   background: linear-gradient(135deg, var(--el-color-info-light-9, #f4f4f5), var(--el-color-primary-light-9, #ecf5ff));
   overflow: hidden;

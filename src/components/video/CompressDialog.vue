@@ -256,7 +256,9 @@ async function loadEnv(): Promise<void> {
       if (!p.data.some((x: any) => x.id === form.presetId)) form.presetId = p.data[0].id;
       // 沿用设置里保存的默认参数（用户没手动改过时才生效）
       // PresetId 为 'auto' 时不覆盖，交给 applyHw() 按本机硬件挑最优档
-      const cc = (all as any)?.CompressConfig;
+      // config:getAll 返回 { ok, data } 信封，需取 .data（与 SettingsView 一致）
+      const allRaw: any = all;
+      const cc = allRaw?.CompressConfig ?? allRaw?.data?.CompressConfig;
       if (cc && !userPicked.value) {
         if (cc.PresetId && cc.PresetId !== 'auto' && p.data.some((x: any) => x.id === cc.PresetId)) {
           form.presetId = cc.PresetId;

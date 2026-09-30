@@ -140,7 +140,9 @@ const warn = ref('');
 const diag = ref<string[]>([]);
 
 let watchdog: ReturnType<typeof setTimeout> | null = null;
-let ro: ResizeObserver | null = null;
+/** guest 渲染进程无响应后的自动恢复定时器（带次数上限，避免无限重载循环） */
+let recoverTimer: ReturnType<typeof setTimeout> | null = null;
+let unresponsiveCount = 0;
 
 function pushDiag(msg: string): void {
   const line = `${new Date().toLocaleTimeString('zh-CN', { hour12: false })} ${msg}`;
@@ -152,12 +154,38 @@ function startWatchdog(): void {
   stopWatchdog();
   watchdog = setTimeout(() => {
     if (!loading.value) return;
-    warn.value = '加载已超过 30 秒——多为网络/代理不通或站点人机验证，可「停止」后重试，或用系统浏览器打开';
-    pushDiag('看门狗：30s 未完成加载');
+    warn.value = '加载已超过 30 秒——多为网络/代理不通或站点人机验证，已自动停止本次加载，可点「刷新」重试，或用系统浏览器打开';
+    pushDiag('看门狗：30s 未完成加载，已停止');
+    // 关键修复：挂起的加载必须主动 stop()，否则会一直转圈卡住界面
+    withWv((wv) => { try { wv.stop(); } catch { /* ignore */ } });
+    loading.value = false;
   }, 30_000);
 }
 function stopWatchdog(): void {
   if (watchdog) { clearTimeout(watchdog); watchdog = null; }
+}
+
+/** 安排一次自动恢复（guest 无响应后宽限 4s 再 reload）。连续无响应超过 2 次则放弃，避免反复重载循环 */
+function scheduleRecovery(): void {
+  if (recoverTimer) return;
+  recoverTimer = setTimeout(() => {
+    recoverTimer = null;
+    if (unresponsiveCount >= 2) {
+      warn.value = '页面持续无响应，已停止自动恢复——可点「停止」后重试，或用系统浏览器打开';
+      pushDiag('页面持续无响应，放弃自动恢复');
+      return;
+    }
+    unresponsiveCount++;
+    warn.value = '页面长时间无响应，正在尝试自动重载…';
+    pushDiag(`页面无响应，自动重载（第 ${unresponsiveCount} 次）`);
+    withWv((wv) => { try { wv.stop(); } catch { /* ignore */ } try { wv.reload(); } catch { /* ignore */ } });
+  }, 4000);
+}
+function clearRecovery(): void {
+  if (recoverTimer) { clearTimeout(recoverTimer); recoverTimer = null; }
+  // 注意：这里只清定时器，不重置 unresponsiveCount —— 否则每次 reload 触发的
+  // did-start-loading 会把计数清零，导致页面始终无响应时无限重载。
+  // 计数只在页面真正 dom-ready（成功渲染）时才清零。
 }
 
 /** webview 未 attach 完成前调用其方法会抛异常，统一包一层 */
@@ -210,6 +238,7 @@ function bindWebview(wv: any): void {
     loading.value = true;
     error.value = '';
     warn.value = '';
+    clearRecovery();
     startWatchdog();
     pushDiag('开始加载');
   });
@@ -217,6 +246,8 @@ function bindWebview(wv: any): void {
     // DOM 就绪即可交互。站点部分 CDN 子资源可能被墙 hang 住导致 did-stop-loading
     // 迟迟不来，不能等它 —— 否则就会"一直转圈"。
     stopWatchdog();
+    clearRecovery();
+    unresponsiveCount = 0; // 页面成功渲染 → 重置无响应计数，允许后续再次自动恢复
     loading.value = false;
     canGoBack.value = !!wv.canGoBack();
     canGoForward.value = !!wv.canGoForward();
@@ -224,6 +255,7 @@ function bindWebview(wv: any): void {
   });
   on('did-stop-loading', () => {
     stopWatchdog();
+    clearRecovery();
     loading.value = false;
     canGoBack.value = !!wv.canGoBack();
     canGoForward.value = !!wv.canGoForward();
@@ -250,13 +282,17 @@ function bindWebview(wv: any): void {
     pushDiag(`加载失败：${error.value}`);
   });
   on('render-process-gone', () => {
+    stopWatchdog();
+    clearRecovery();
     loading.value = false;
     error.value = '页面渲染进程崩溃，请点「重试」重新加载';
     pushDiag('渲染进程崩溃');
   });
   on('unresponsive', () => {
-    warn.value = '页面长时间无响应，可能被站点脚本卡住，可点「停止」后重试';
+    // 关键修复：guest 无响应不能只提示，要自动恢复，否则用户会被永久卡住
+    warn.value = '页面长时间无响应，正在尝试自动恢复…';
     pushDiag('页面无响应');
+    scheduleRecovery();
   });
 }
 
@@ -281,20 +317,14 @@ onMounted(async () => {
   await new Promise(r => setTimeout(r, 0));
   if (wvRef.value) bindWebview(wvRef.value);
 
-  // 布局变化时强制 webview 重排（webview 偶发不跟随 flex 容器尺寸变化）
-  if (hostRef.value && typeof ResizeObserver !== 'undefined') {
-    ro = new ResizeObserver(() => withWv((wv) => {
-      // 触发一次内部尺寸重算（无专用 API，读写 offsetWidth 促使 layout）
-      try { const _ = wv.offsetWidth; } catch { /* ignore */ }
-    }));
-    ro.observe(hostRef.value);
-  }
+  // 说明：不再用 ResizeObserver 读取 wv.offsetWidth 强制重排。
+  // 该写法在 javdb.com 这类重型站点加载时，guest 频繁协商尺寸会触发持续同步重排，
+  // 拖垮主渲染线程导致整个「发现」页卡死。webview 已改用绝对定位充满容器，无需此 hack。
 });
 
 onBeforeUnmount(() => {
   stopWatchdog();
-  ro?.disconnect();
-  ro = null;
+  clearRecovery();
   for (const c of cleanups) { try { c(); } catch { /* ignore */ } }
   cleanups.length = 0;
 });
@@ -380,9 +410,11 @@ onBeforeUnmount(() => {
   overflow: hidden;
 }
 .wv {
-  display: inline-flex;
-  width: 100%;
-  height: 100%;
+  position: absolute;
+  inset: 0;
+  width: auto;
+  height: auto;
+  border: 0;
 }
 
 .ph {

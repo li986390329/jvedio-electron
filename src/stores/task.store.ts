@@ -17,7 +17,7 @@ import { computed, ref } from 'vue';
 import { useApi } from '@/composables/use-api';
 
 /** 任务类型：scrape=同步/补全，scan=扫描，download=下载，screenshot=截图，actor=演员同步 */
-export type TaskKind = 'scrape' | 'scan' | 'download' | 'screenshot' | 'compress' | 'trim' | 'import' | 'export' | 'actor';
+export type TaskKind = 'scrape' | 'scan' | 'download' | 'screenshot' | 'compress' | 'trim' | 'subtitle' | 'import' | 'export' | 'actor';
 
 /** 任务状态：0 等待 1 进行 2 完成 3 失败 4 取消 */
 export type TaskStatusCode = 0 | 1 | 2 | 3 | 4;
@@ -144,14 +144,16 @@ export const useTaskStore = defineStore('task', () => {
     if (!hasApi || loading.value) return;
     loading.value = true;
     try {
-      const [taskResp, scrapeResp, statsResp] = await Promise.all([
+      const [taskResp, scrapeResp, subtitleResp, statsResp] = await Promise.all([
         api.task?.list?.().catch(() => null),
         api.scrape?.list?.().catch(() => null),
+        api.subtitle?.list?.().catch(() => null),
         api.task?.stats?.().catch(() => null),
       ]);
       const merged: TaskItem[] = [];
       for (const s of (taskResp?.data || [])) merged.push(snapToItem(s, 'download'));
       for (const s of (scrapeResp?.data || [])) merged.push(snapToItem(s, 'scrape'));
+      for (const s of (subtitleResp?.data || [])) merged.push(snapToItem(s, 'subtitle'));
       // 保留客户端产生的任务（演员同步等：主进程无对应列表接口，仅由事件驱动落盘）
       const keepActors = tasks.value.filter(t => t.kind === 'actor');
       const keptKeys = new Set(merged.map(t => t.key));
@@ -219,6 +221,7 @@ export const useTaskStore = defineStore('task', () => {
       let r: any;
       if (kind === 'scrape') r = await api.scrape?.cancel?.({ taskId });
       else if (kind === 'actor') r = await api.actor?.cancel?.();
+      else if (kind === 'subtitle') r = await api.subtitle?.cancel?.({ taskId });
       else r = await api.task?.cancel?.(taskId);
       if (r?.ok) { void refresh(); return true; }
       // 刮削任务可能已被 task:cancel 处理，这里再试一次
@@ -390,9 +393,12 @@ export const useTaskStore = defineStore('task', () => {
     refCount++;
     if (refCount === 1) {
       void refresh();
-      // 轮询兜底：无论是否有已知活跃任务都定时刷新，
-      // 否则「从播放器提交截断任务」这类跨窗口事件无法同步到主窗口。
-      pollTimer = setInterval(() => { void refresh(); }, 1500);
+      // 轮询兜底：仅在存在活跃任务时才定时刷新（避免主窗口常驻期间无任务也每 1.5s 打一次 IPC，
+      // 造成不必要的 CPU/IPC 占用，叠加其它负载时加剧整体卡顿）。
+      // 空闲时跨窗口事件（如播放器提交截断任务）已由下方事件订阅的 scheduleRefresh 兜底。
+      pollTimer = setInterval(() => {
+        if (hasActive.value) void refresh();
+      }, 1500);
       if (hasApi) {
         try {
           // 刮削（同步）任务：进度事件先就地合并，再抖动刷新补齐统计
@@ -406,6 +412,14 @@ export const useTaskStore = defineStore('task', () => {
           if (typeof api.scan?.onProgress === 'function') unsubs.push(api.scan.onProgress(() => scheduleRefresh(500)));
           if (typeof api.scan?.onComplete === 'function') unsubs.push(api.scan.onComplete(() => scheduleRefresh(0)));
           if (typeof api.download?.onProgress === 'function') unsubs.push(api.download.onProgress(() => scheduleRefresh(600)));
+          // 字幕生成：主进程通过 subtitle:progress / subtitle:done 推送
+          if (typeof api.subtitle?.onProgress === 'function') {
+            unsubs.push(api.subtitle.onProgress((s: any) => {
+              upsertFromSnapshot(s, 'subtitle');
+              scheduleRefresh(400);
+            }));
+          }
+          if (typeof api.subtitle?.onDone === 'function') unsubs.push(api.subtitle.onDone(() => scheduleRefresh(0)));
           // 演员同步：主进程通过 actor:syncProgress 推送，事件驱动合并为面板里的一行任务
           if (typeof api.actor?.onSyncProgress === 'function') {
             unsubs.push(api.actor.onSyncProgress((e: any) => {

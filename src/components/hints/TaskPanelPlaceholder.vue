@@ -24,6 +24,7 @@
         <el-tab-pane name="actor"      label="演员" />
         <el-tab-pane name="compress"   label="压缩" />
         <el-tab-pane name="trim"       label="截断" />
+        <el-tab-pane name="subtitle"   label="字幕" />
       </el-tabs>
       <div class="tp-actions">
         <span class="tp-total">共 {{ filtered.length }} 条</span>
@@ -136,7 +137,7 @@ const props = withDefaults(defineProps<{
 const taskStore = useTaskStore();
 let stop: (() => void) | null = null;
 
-const VALID_KINDS = ['all', 'screenshot', 'scan', 'download', 'scrape', 'actor', 'compress', 'trim'];
+const VALID_KINDS = ['all', 'screenshot', 'scan', 'download', 'scrape', 'actor', 'compress', 'trim', 'subtitle'];
 const kind = ref(VALID_KINDS.includes(props.filterKind) ? props.filterKind : 'all');
 const filtered = computed(() =>
   kind.value === 'all'
@@ -230,7 +231,7 @@ function clearSelection(): void {
 /* ---------- 文案/样式映射 ---------- */
 const LABELS: Record<string, string> = {
   screenshot: '截图', scan: '扫描', download: '下载',
-  scrape: '补全', actor: '演员', compress: '压缩', trim: '截断',
+  scrape: '补全', actor: '演员', compress: '压缩', trim: '截断', subtitle: '字幕',
 };
 function kindLabel(k: string): string { return LABELS[k] || k; }
 const STATE_TEXT = ['等待中', '进行中', '已完成', '失败', '已取消'] as const;
@@ -260,7 +261,7 @@ function fmtElapsed(ms?: number): string {
 
 /** 支持「继续」的任务类型：仅这 4 类接入了 task:resume（有持久化载荷可重建）
  *  actor 同步 / import / export 未纳入任务持久化，点继续会失败，故不显示该按钮 */
-const RESUMABLE_KINDS = ['download', 'screenshot', 'scrape', 'scan', 'compress', 'trim'];
+const RESUMABLE_KINDS = ['download', 'screenshot', 'scrape', 'scan', 'compress', 'trim', 'subtitle'];
 /** 继续：失败/取消的任务可继续（下载走断点续传，其它类型重新执行） */
 function canResume(row: TaskItem): boolean {
   if (!RESUMABLE_KINDS.includes(row.kind)) return false;

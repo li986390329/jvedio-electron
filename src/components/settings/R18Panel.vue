@@ -124,7 +124,10 @@ onMounted(load)
 async function load(): Promise<void> {
   if (!hasApi || !api?.config) return
   try {
-    const v = await api.config.get('R18Config') as Partial<R18Config> | null
+    // config:get 返回 { ok, data } 信封，必须取 .data，否则会把 ok/data 两个键
+    // 塞进配置对象，真正的字段一个都读不到
+    const resp: any = await api.config.get('R18Config')
+    const v = (resp?.ok ? resp.data : resp) as Partial<R18Config> | null
     if (v) Object.assign(cfg, v)
   } catch {
     /* 用默认值 */

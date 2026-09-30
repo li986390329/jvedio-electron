@@ -480,6 +480,58 @@ contextBridge.exposeInMainWorld('api', {
     apply: (items: { dataId: number; oldPath: string; newPath: string }[]) =>
       invokeSafe('filenameFix:apply', items)
   },
+  // ========== 离线字幕生成（ASR + 翻译） ==========
+  subtitle: {
+    checkEnv: () => invokeSafe('subtitle:checkEnv'),
+    /** 一次性体检：缺什么、该怎么办 */
+    diagnose: () => invokeSafe('subtitle:diagnose'),
+    /** 模型直链清单 */
+    models: () => invokeSafe('subtitle:models'),
+    /** 从本地 whisper 预编译包提取引擎 */
+    installEngine: (params: { zipPath: string }) => invokeSafe('subtitle:installEngine', params),
+    /** 生成离线翻译脚本并写入配置 */
+    setupTranslate: () => invokeSafe('subtitle:setupTranslate'),
+    /** 在资源管理器中定位文件 */
+    reveal: (filePath: string) => invokeSafe('subtitle:reveal', filePath),
+    list: () => invokeSafe('subtitle:list'),
+    generate: (params: { videoPath: string; dataId?: number }) => invokeSafe('subtitle:generate', params),
+    batch: (params: { dataIds?: number[]; videoPaths?: string[] }) => invokeSafe('subtitle:batch', params),
+    cancel: (params?: { taskId?: string; all?: boolean }) => invokeSafe('subtitle:cancel', params),
+    setConcurrency: (n: number) => invokeSafe('subtitle:setConcurrency', n),
+    outputPath: (videoPath: string) => invokeSafe('subtitle:outputPath', videoPath),
+    /** 选已有的字幕文件（可多选），用于「已有字幕转中文」 */
+    pickFiles: () => invokeSafe('subtitle:pickFiles'),
+    /** 把选中的字幕文件批量翻译成中文 */
+    translateFiles: (params: { files: string[] }) => invokeSafe('subtitle:translateFiles', params),
+    /** 字幕文件转中文：文件级进度 */
+    onFileProgress: (callback: (data: any) => void) => {
+      const handler = (_e: any, data: any) => callback(data);
+      ipcRenderer.on('subtitle:fileProgress', handler);
+      return () => ipcRenderer.removeListener('subtitle:fileProgress', handler);
+    },
+    /** 字幕文件转中文：翻译行级进度 */
+    onFileLine: (callback: (data: any) => void) => {
+      const handler = (_e: any, data: any) => callback(data);
+      ipcRenderer.on('subtitle:fileLine', handler);
+      return () => ipcRenderer.removeListener('subtitle:fileLine', handler);
+    },
+    /** 字幕文件转中文：实时日志 */
+    onFileLog: (callback: (data: any) => void) => {
+      const handler = (_e: any, data: any) => callback(data);
+      ipcRenderer.on('subtitle:fileLog', handler);
+      return () => ipcRenderer.removeListener('subtitle:fileLog', handler);
+    },
+    onProgress: (callback: (snapshot: any) => void) => {
+      const handler = (_e: any, data: any) => callback(data);
+      ipcRenderer.on('subtitle:progress', handler);
+      return () => ipcRenderer.removeListener('subtitle:progress', handler);
+    },
+    onDone: (callback: (snapshot: any) => void) => {
+      const handler = (_e: any, data: any) => callback(data);
+      ipcRenderer.on('subtitle:done', handler);
+      return () => ipcRenderer.removeListener('subtitle:done', handler);
+    },
+  },
   // ========== 系统对话框 ==========
   dialog: {
     openDirectory: (opts?: any) => invokeSafe('dialog:openDirectory', opts),

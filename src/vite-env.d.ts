@@ -419,6 +419,28 @@ interface ApiWindow {
     set: (k: string, v: any) => Promise<boolean>;
     getAll: () => Promise<Record<string, any>>;
   };
+  /** 离线字幕生成（ASR 转写 + 离线翻译，批量走任务队列） */
+  subtitle: {
+    checkEnv: () => Promise<IpcResult<any>>;
+    /** 一次性体检：缺什么、该怎么办 */
+    diagnose: () => Promise<IpcResult<any>>;
+    /** 模型直链清单 */
+    models: () => Promise<IpcResult<{ catalog: any[]; page: string; dir: string }>>;
+    /** 从本地 whisper 预编译包提取引擎 */
+    installEngine: (p: { zipPath: string }) => Promise<IpcResult<any>>;
+    /** 生成离线翻译脚本并写入配置 */
+    setupTranslate: () => Promise<IpcResult<any>>;
+    /** 在资源管理器中定位文件 */
+    reveal: (filePath: string) => Promise<IpcResult<any>>;
+    list: () => Promise<IpcResult<any[]>>;
+    generate: (p: { videoPath: string; dataId?: number }) => Promise<IpcResult<any>>;
+    batch: (p: { dataIds?: number[]; videoPaths?: string[] }) => Promise<IpcResult<{ taskIds: string[]; count: number }>>;
+    cancel: (p?: { taskId?: string; all?: boolean }) => Promise<IpcResult<boolean>>;
+    setConcurrency: (n: number) => Promise<IpcResult<{ concurrency: number }>>;
+    outputPath: (videoPath: string) => Promise<IpcResult<string>>;
+    onProgress: (cb: (s: any) => void) => () => void;
+    onDone: (cb: (s: any) => void) => () => void;
+  };
   /** 文件名规范化：扫描「文件名 ≠ 番号」的条目并批量改名（含库内地址同步） */
   filenameFix: {
     scan: (p?: { dbId?: number }) => Promise<IpcResult<any[]>>;

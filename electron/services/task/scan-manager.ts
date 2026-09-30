@@ -395,7 +395,7 @@ export class ScanManager {
           task.status = p.status as TaskStatus
           task.progress = p.progress
           task.message = p.message
-          task.elapsedMs = p.elapsedMs
+          task.restoreTiming(Number((p as any)?.elapsedMs) || 0, Number((p as any)?.finishedAt) || 0)
           task.running = false
           this.pushHistory(task)
         } catch { /* 重建失败则跳过 */ }

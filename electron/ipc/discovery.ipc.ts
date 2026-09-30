@@ -77,39 +77,68 @@ export function registerDiscoveryIpc(
     const items = (params?.names || []).filter(x => x && String(x.name || '').trim())
     if (!items.length) return { ok: true, data: { total: 0, success: 0, failed: 0, results: [] } }
     try {
-      const ctrl = new AbortController()
-      avatarController = ctrl
-      const results: any[] = []
-      let success = 0, failed = 0
-      for (let i = 0; i < items.length; i++) {
-        if (ctrl.signal.aborted) break
-        const it = items[i]
-        emit('discovery:avatarProgress', { name: it.name, current: i + 1, total: items.length, phase: 'fetch' })
-        try {
-          const r = await discoveryService.fetchActorAvatar({
-            name: it.name, remoteUrl: it.remoteUrl, signal: ctrl.signal,
-          })
-          success++
-          results.push({ ...r, ok: true })
-          emit('discovery:avatarProgress', {
-            name: it.name, current: i + 1, total: items.length, phase: 'item', ok: true,
-            localAvatarPath: r.localAvatarPath, actorId: r.actorId, inLibrary: r.inLibrary,
-          })
-        } catch (e: any) {
-          failed++
-          results.push({ name: it.name, ok: false, error: e?.message || String(e) })
-          emit('discovery:avatarProgress', {
-            name: it.name, current: i + 1, total: items.length, phase: 'item', ok: false,
-            error: e?.message || String(e),
-          })
+      // 主控制器：用户点「停止补全」时整体取消（挂接到每条独立控制器）
+      const master = new AbortController()
+      avatarController = master
+      // 并发上限：避免一次性打爆源站 / 占用过多连接
+      const CONCURRENCY = 5
+      // 单条超时：任一演员抓取超过该时长即放弃，绝不让单个挂起拖垮整批
+      const ITEM_TIMEOUT_MS = 30_000
+      const results: any[] = new Array(items.length)
+      let done = 0, success = 0, failed = 0
+
+      let cursor = 0
+      const worker = async (): Promise<void> => {
+        while (true) {
+          const i = cursor++
+          if (i >= items.length) return
+          if (master.signal.aborted) return
+          const it = items[i]
+          // 每条独立控制器：挂接主取消信号 + 单条超时，超时/取消即 abort 穿透到底层 net 请求
+          const itemCtrl = new AbortController()
+          const onMasterAbort = (): void => { try { itemCtrl.abort() } catch { /* ignore */ } }
+          if (master.signal.aborted) itemCtrl.abort()
+          else master.signal.addEventListener('abort', onMasterAbort, { once: true })
+          const itemTimer = setTimeout(() => {
+            logService.warn('DiscoveryIPC', `[actorAvatars] 单条超时 ${ITEM_TIMEOUT_MS}ms，放弃 ${it.name}`)
+            itemCtrl.abort()
+          }, ITEM_TIMEOUT_MS)
+          try {
+            const r = await discoveryService.fetchActorAvatar({
+              name: it.name, remoteUrl: it.remoteUrl, signal: itemCtrl.signal,
+            })
+            success++
+            results[i] = { ...r, ok: true }
+            done++
+            emit('discovery:avatarProgress', {
+              name: it.name, current: done, total: items.length, phase: 'item', ok: true,
+              localAvatarPath: r.localAvatarPath, actorId: r.actorId, inLibrary: r.inLibrary,
+            })
+          } catch (e: any) {
+            failed++
+            results[i] = { name: it.name, ok: false, error: e?.message || String(e) }
+            done++
+            emit('discovery:avatarProgress', {
+              name: it.name, current: done, total: items.length, phase: 'item', ok: false,
+              error: e?.message || String(e),
+            })
+          } finally {
+            clearTimeout(itemTimer)
+            try { master.signal.removeEventListener('abort', onMasterAbort) } catch { /* ignore */ }
+          }
         }
       }
-      const canceled = ctrl.signal.aborted
+
+      const poolSize = Math.min(CONCURRENCY, items.length)
+      await Promise.all(Array.from({ length: poolSize }, () => worker()))
+
+      const canceled = master.signal.aborted
+      const filled = results.filter(Boolean)
       emit('discovery:avatarProgress', {
         phase: canceled ? 'canceled' : 'done', total: items.length,
-        current: results.length, success, failed,
+        current: done, success, failed,
       })
-      return { ok: true, data: { total: items.length, success, failed, canceled, results } }
+      return { ok: true, data: { total: items.length, success, failed, canceled, results: filled } }
     } catch (e: any) {
       return { ok: false, error: e?.message || String(e) }
     } finally {

@@ -68,6 +68,12 @@
             </Transition>
           </div>
 
+          <!-- 离线生成中文字幕 -->
+          <div class="ctx-item" @click="act('subtitle')">
+            <el-icon :size="16"><ChatDotSquare /></el-icon>
+            <span class="ctx-label">生成中文字幕</span>
+          </div>
+
           <div class="ctx-divider" />
 
           <!-- 修改信息 -->
@@ -236,6 +242,7 @@ import {
   CircleClose,
   VideoCamera, Camera, Film, InfoFilled, Coin, Scissor,
   VideoPlay, Monitor,
+  ChatDotSquare,
 } from '@element-plus/icons-vue';
 
 const visible = ref(false);
@@ -327,6 +334,8 @@ const emit = defineEmits<{
   ffScreenshot: [];
   ffGif: [];
   ffMediaInfo: [];
+  /** 离线生成中文字幕 */
+  subtitle: [];
   close: [];
 }>();
 

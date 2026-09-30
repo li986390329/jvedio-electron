@@ -74,6 +74,7 @@
             <VideoCompressPanel v-else-if="activeNav === 'video-compress'" :compress="cpCfg" />
             <SyncPanel v-else-if="activeNav === 'sync'" :scrape="scrapeCfg" />
             <FilenameFixPanel v-else-if="activeNav === 'filename-fix'" />
+            <SubtitlePanel v-else-if="activeNav === 'subtitle'" :sub="subCfg" @saved="onSubSaved" />
           </div>
         </el-scrollbar>
       </div>
@@ -100,11 +101,13 @@ import R18Panel from '@/components/settings/R18Panel.vue';
 import VideoCompressPanel from '@/components/settings/VideoCompressPanel.vue';
 import SyncPanel from '@/components/settings/SyncPanel.vue';
 import FilenameFixPanel from '@/components/settings/FilenameFixPanel.vue';
+import SubtitlePanel from '@/components/settings/SubtitlePanel.vue';
 import { useApi } from '@/composables/use-api';
 import type {
   ScanConfigDefaults, DownloadConfigDefaults, FFmpegConfigDefaults,
   ProxyConfigDefaults, WindowSettingsConfig, RenameConfigDefaults,
-  CompressConfigDefaults, DriveConfigDefaults, ScrapeConfigDefaults
+  CompressConfigDefaults, DriveConfigDefaults, ScrapeConfigDefaults,
+  SubtitleConfigDefaults
 } from '../../electron/services/config-service';
 
 interface NavItem {
@@ -136,6 +139,7 @@ const navGroups: { title: string; items: NavItem[] }[] = [
       { key: 'video-compress', label: '视频压缩', desc: 'FFmpeg 无损压缩：档位、输出方式与批量任务', icon: Coin },
       { key: 'sync', label: '同步设置', desc: '补全任务的并发数（运行中可实时调整）', icon: Refresh },
       { key: 'filename-fix', label: '文件名规范', desc: '批量修正文件名与番号不一致，并同步库内地址', icon: Files },
+      { key: 'subtitle', label: '字幕生成', desc: '离线为影片生成中文字幕（语音识别 + 翻译）', icon: VideoPlay },
     ],
   },
 ];
@@ -197,6 +201,20 @@ const rnCfg = reactive<RenameConfigDefaults>({
 const driveCfg = reactive<DriveConfigDefaults>({
   AutoHide: true
 });
+const subCfg = reactive<SubtitleConfigDefaults>({
+  Enabled: false,
+  AsrExePath: '', AsrModelPath: '',
+  AsrRoot: '', AsrModelDir: '',
+  AsrThreads: 0, AsrBeam: true, AsrMaxContext: 0, AsrProcessors: 1,
+  Language: 'ja', Concurrency: 1,
+  AudioPreprocess: true, PreferEmbedded: true, PreferExternal: true,
+  TranslateBackend: 'none', TranslateCommand: '',
+  TranslateDevicePolicy: 'auto',
+  TranslateOnlineProvider: 'mymemory', TranslateOnlineConcurrency: 8,
+  TranslateOnlineTimeoutMs: 20000, TranslateOnlineEndpoint: '',
+  TranslateOnlineKey: '', TranslateOnlineEmail: '',
+  OutputSuffix: '.zh',
+});
 const windowSettings = reactive<WindowSettingsConfig>({
   PicPathMode: 1, AutoGenScreenShot: true, CloseToTaskBar: true, TeenMode: true,
   AutoAddPrefix: true, Prefix: '', AutoBackupPeriodIndex: 1, AutoBackup: true,
@@ -215,7 +233,12 @@ const windowSettings = reactive<WindowSettingsConfig>({
 async function loadAll(): Promise<void> {
   if (!hasApi || !api?.config) return;
   try {
-    const all = await api.config.getAll() as Record<string, any>;
+    // 【关键】config:getAll 和 config:get 一样返回 { ok, data } 信封（见 settings.ipc.ts），
+    // 必须取 .data。之前直接把信封当配置表用，all.ScanConfig 之类恒为 undefined，
+    // 于是所有面板加载到的都是默认值；更糟的是点「保存设置」会把这些默认值写回数据库，
+    // 把用户真正保存过的配置覆盖掉 —— 表现就是「保存了，下次进来还要重新填」。
+    const resp: any = await api.config.getAll();
+    const all = (resp?.ok ? resp.data : resp) as Record<string, any>;
     if (all?.ScanConfig) Object.assign(scanCfg, all.ScanConfig);
     if (all?.DownloadConfig) Object.assign(dlCfg, all.DownloadConfig);
     if (all?.FFmpegConfig) Object.assign(ffCfg, all.FFmpegConfig);
@@ -224,6 +247,7 @@ async function loadAll(): Promise<void> {
     if (all?.CompressConfig) Object.assign(cpCfg, all.CompressConfig);
     if (all?.ScrapeConfig) Object.assign(scrapeCfg, all.ScrapeConfig);
     if (all?.DriveConfig) Object.assign(driveCfg, all.DriveConfig);
+    if (all?.SubtitleConfig) Object.assign(subCfg, all.SubtitleConfig);
     if (all?.['WindowConfig.Settings']) {
       Object.assign(windowSettings, all['WindowConfig.Settings']);
       uiState.general.CurrentLanguage = windowSettings.CurrentLanguage || 'zh-CN';
@@ -232,16 +256,40 @@ async function loadAll(): Promise<void> {
     ElMessage.error(`加载配置失败：${e?.message || String(e)}`);
   } finally {
     loaded.value = true;
-    dirty.value = false;
     hookDirties();
+    // 先注册监听、再以「刚加载完的状态」作为基线，避免把加载本身当成改动
+    markBaseline();
   }
 }
 
+/**
+ * 「未保存」不能一看 watcher 触发就点亮 —— 控件初始化（比如数字框把 0 夹到 min）
+ * 也会触发，于是用户什么都没改就看到「未保存」。
+ * 改为和「上次保存/加载时的快照」逐字比对，只有内容真的变了才算脏。
+ */
+let baseline = '';
+function currentSnapshot(): string {
+  return JSON.stringify([
+    scanCfg, dlCfg, ffCfg, pxCfg, rnCfg, cpCfg, scrapeCfg, subCfg, windowSettings, uiState.general,
+  ]);
+}
+/** 记下当前状态为「已保存」基线 */
+function markBaseline(): void {
+  baseline = currentSnapshot();
+  dirty.value = false;
+}
+
 function hookDirties(): void {
-  for (const t of [scanCfg, dlCfg, ffCfg, pxCfg, rnCfg, cpCfg, scrapeCfg, windowSettings]) {
-    watch(t, () => { if (loaded.value) dirty.value = true; }, { deep: true });
+  const onChange = () => { if (loaded.value) dirty.value = currentSnapshot() !== baseline; };
+  for (const t of [scanCfg, dlCfg, ffCfg, pxCfg, rnCfg, cpCfg, scrapeCfg, subCfg, windowSettings]) {
+    watch(t, onChange, { deep: true });
   }
-  watch(uiState.general, () => { if (loaded.value) dirty.value = true; }, { deep: true });
+  watch(uiState.general, onChange, { deep: true });
+}
+
+/** 字幕面板自己即时落盘了，这里同步清掉「未保存」 */
+function onSubSaved(): void {
+  if (loaded.value) markBaseline();
 }
 
 function plain(obj: any): any {
@@ -262,6 +310,7 @@ async function onSave(): Promise<void> {
       ['CompressConfig', plain(cpCfg)],
       ['ScrapeConfig', plain(scrapeCfg)],
       ['DriveConfig', plain(driveCfg)],
+      ['SubtitleConfig', plain(subCfg)],
       ['WindowConfig.Settings', plain(windowSettings)]
     ];
     for (const [k, v] of batch) {
@@ -269,7 +318,7 @@ async function onSave(): Promise<void> {
     }
     // 让「外接磁盘自动隐藏」开关立即生效（关闭时清空离线标记并恢复影片）
     try { await api.drive.setAutoHide(driveCfg.AutoHide); } catch { /* ignore */ }
-    dirty.value = false;
+    markBaseline();
     ElMessage.success('设置已保存');
   } catch (e: any) {
     ElMessage.error(`保存失败：${e?.message || String(e)}`);

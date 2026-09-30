@@ -6,7 +6,7 @@
           「运行中」「版本号」无信息量，一并移除，只留有用的计数与资源占用。
 -->
 <template>
-  <div class="statusbar" :style="{ height: height + 'px' }">
+  <div class="statusbar" :style="{ minHeight: height + 'px' }">
     <!-- 左：计数（库名在标题栏/侧栏已有，此处不再重复展示） -->
     <div class="seg seg-left">
       <span class="seg-txt muted">共 <b>{{ totalCount }}</b> 项，当前 <b>{{ filteredCount }}</b></span>
@@ -22,17 +22,15 @@
       </span>
     </div>
 
-    <!-- 中：任务计数 -->
+    <!-- 中：任务计数（按需求只保留 任务面板 / 补全 / 截断 / 压缩 / 字幕） -->
     <div class="seg seg-center">
-      <StatusChip icon="Camera"       :count="screenshotCount" label="截图" @click="$emit('open-task', 'screenshot')" />
-      <StatusChip icon="View"         :count="scanCount"       label="扫描" :color="'primary'" @click="$emit('open-task', 'scan')" />
-      <StatusChip icon="Download"     :count="downloadCount"   label="下载" :color="'success'" @click="$emit('open-task', 'download')" />
-      <StatusChip icon="MagicStick"   :count="scrapeCount"     label="补全" :color="'info'"    @click="$emit('open-task', 'scrape')" />
-      <StatusChip icon="Histogram"    :count="compressCount"   label="压缩" :color="'warning'" @click="$emit('open-task', 'compress')" />
-      <StatusChip icon="Scissor"      :count="trimCount"       label="截断" :color="'danger'"  @click="$emit('open-task', 'trim')" />
       <el-button class="task-panel-btn" size="small" text @click="$emit('open-task', 'all')">
         <el-icon style="margin-right:4px"><List /></el-icon><span class="tpb-label">任务面板</span>
       </el-button>
+      <StatusChip icon="MagicStick"   :count="scrapeCount"     label="补全" :color="'info'"    @click="$emit('open-task', 'scrape')" />
+      <StatusChip icon="Scissor"      :count="trimCount"       label="截断" :color="'danger'"  @click="$emit('open-task', 'trim')" />
+      <StatusChip icon="Histogram"    :count="compressCount"   label="压缩" :color="'warning'" @click="$emit('open-task', 'compress')" />
+      <StatusChip icon="ChatDotSquare" :count="subtitleCount"  label="字幕" :color="'success'" @click="$emit('open-task', 'subtitle')" />
     </div>
 
     <!-- 右：资源占用 + 主题切换 -->
@@ -74,6 +72,7 @@ const props = withDefaults(defineProps<{
   scrapeCount?: number;
   compressCount?: number;
   trimCount?: number;
+  subtitleCount?: number;
   cpuPct?: number | null;
   memMb?: number | null;
   /** 离线（不可达）的磁盘清单 */
@@ -90,6 +89,7 @@ const props = withDefaults(defineProps<{
   scrapeCount: 0,
   compressCount: 0,
   trimCount: 0,
+  subtitleCount: 0,
   cpuPct: null,
   memMb: null,
   offlineDisks: () => [],
@@ -130,17 +130,21 @@ const driveTitle = computed(() => {
   width: 100%; flex-shrink: 0;
   background: var(--statusbar-bg);
   border-top: 1px solid var(--divider-color);
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  padding: 0 12px;
+  justify-content: space-between;
+  row-gap: 4px;
+  column-gap: 12px;
+  padding: 4px 12px;
   color: var(--window-sub-fg);
   font-size: 12px;
   overflow: hidden;
+  box-sizing: border-box;
 }
-.seg { display: flex; align-items: center; gap: 10px; min-width: 0; }
-.seg-center { justify-content: center; gap: 4px; overflow: hidden; }
-.seg-right  { justify-content: flex-end; }
+.seg { display: flex; align-items: center; gap: 10px; min-width: 0; flex-wrap: wrap; }
+.seg-center { justify-content: center; gap: 4px; flex: 1 1 auto; }
+.seg-right  { justify-content: flex-end; flex: 0 0 auto; }
 /* 图标与文字同一基线，避免 el-icon 与文字错位 */
 .seg-txt { font-size: 12px; display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
 .seg-txt b { color: var(--window-fg); font-weight: 600; margin: 0 2px; }
@@ -171,5 +175,12 @@ const driveTitle = computed(() => {
   .cpu-mem { display: none; }
   .tpb-label { display: none; }
   .seg { gap: 4px; }
+}
+/* 极窄窗口：状态栏 chip 只保留图标+数字，避免中部与左右覆盖 */
+@media (max-width: 720px) {
+  .statusbar { padding: 4px 8px; column-gap: 8px; }
+  .seg { gap: 4px; }
+  .seg-center :deep(.chip-label) { display: none; }
+  .seg-center :deep(.chip) { padding: 3px 5px; gap: 3px; }
 }
 </style>

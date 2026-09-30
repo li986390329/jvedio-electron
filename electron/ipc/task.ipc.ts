@@ -8,6 +8,7 @@ import { compressManager } from '../services/task/compress-manager'
 import { trimManager } from '../services/task/trim-manager'
 import { scanManager } from '../services/task/scan-manager'
 import { scrapeManager } from '../services/task/scrape-manager'
+import { subtitleManager } from '../services/task/subtitle-manager'
 import { logService } from '../services/log-service'
 
 /** 任务状态：0 等待 1 进行 2 完成 3 失败 4 取消 */
@@ -36,7 +37,7 @@ function accumulate(bucket: StatBucket, status: unknown): void {
 }
 
 export function registerTaskIpc(ipcMain: IpcMain, _getMainWindow: () => BrowserWindow | null): void {
-  // 汇总「下载 / 截图 / 扫描」三类任务（扫描含历史，任务面板才能看到已结束的扫描）
+  // 汇总「下载 / 截图 / 扫描 / 压缩 / 截断 / 字幕」任务（含历史，任务面板才能看到已结束记录）
   ipcMain.handle('task:list', async () => {
     try {
       const downloads = downloadManager.listDownloads()
@@ -44,7 +45,8 @@ export function registerTaskIpc(ipcMain: IpcMain, _getMainWindow: () => BrowserW
       const scans = scanManager.listTasks()
       const compresses = compressManager.listTasks()
       const trims = trimManager.listTasks()
-      return { ok: true, data: [...downloads, ...screenshots, ...scans, ...compresses, ...trims] }
+      const subtitles = subtitleManager.listSubtitleSnapshots()
+      return { ok: true, data: [...downloads, ...screenshots, ...scans, ...compresses, ...trims, ...subtitles] }
     } catch (e: any) {
       return { ok: false, error: e?.message || String(e) }
     }
@@ -59,12 +61,13 @@ export function registerTaskIpc(ipcMain: IpcMain, _getMainWindow: () => BrowserW
         ...(scanManager.listTasks() as any[]),
         ...(compressManager.listTasks() as any[]),
         ...(trimManager.listTasks() as any[]),
+        ...(subtitleManager.listSubtitleSnapshots() as any[]),
         ...(scrapeManager.listScrapeSnapshots() as any[]),
       ]
       const byKind: Record<string, StatBucket> = {
         scan: emptyBucket(), scrape: emptyBucket(),
         download: emptyBucket(), screenshot: emptyBucket(), compress: emptyBucket(),
-        trim: emptyBucket(),
+        trim: emptyBucket(), subtitle: emptyBucket(),
       }
       const overall = emptyBucket()
       for (const t of all) {
@@ -97,6 +100,8 @@ export function registerTaskIpc(ipcMain: IpcMain, _getMainWindow: () => BrowserW
       if (compressManager.cancelTask(taskId)) return { ok: true }
       // 截断任务
       if (trimManager.cancelTask(taskId)) return { ok: true }
+      // 字幕任务
+      if (subtitleManager.cancelTask(taskId)) return { ok: true }
       return { ok: false, error: 'Task not found' }
     } catch (e: any) {
       return { ok: false, error: e?.message || String(e) }
@@ -112,6 +117,7 @@ export function registerTaskIpc(ipcMain: IpcMain, _getMainWindow: () => BrowserW
       screenshotManager.cancelAll()
       compressManager.cancelAll()
       trimManager.cancelAll()
+      subtitleManager.cancelAll()
       logService.info('TaskIPC', '[task:cancelAll] 已请求取消全部任务')
       return { ok: true }
     } catch (e: any) {
@@ -137,6 +143,11 @@ export function registerTaskIpc(ipcMain: IpcMain, _getMainWindow: () => BrowserW
       const beforeT = (trimManager.listTasks() as any[]).length
       trimManager.removeCompleted()
       cleared += beforeT - (trimManager.listTasks() as any[]).length
+      // 字幕任务：BaseManager 的 removeCompleted 只清 Completed/Failed，补清 Canceled
+      const beforeSub = (subtitleManager.listSubtitleSnapshots() as any[]).length
+      subtitleManager.removeCompleted()
+      subtitleManager.listHistory().filter(t => t.status === 4).forEach(t => subtitleManager.removeTask(t.id))
+      cleared += beforeSub - (subtitleManager.listSubtitleSnapshots() as any[]).length
       return { ok: true, cleared }
     } catch (e: any) {
       return { ok: false, error: e?.message || String(e) }
@@ -154,6 +165,7 @@ export function registerTaskIpc(ipcMain: IpcMain, _getMainWindow: () => BrowserW
         screenshotManager.getTaskLogs(taskId) ||
         compressManager.getTaskLogs(taskId) ||
         trimManager.getTaskLogs(taskId) ||
+        subtitleManager.getTaskLogs(taskId) ||
         []
       return { ok: true, data: logs }
     } catch (e: any) {
@@ -183,6 +195,7 @@ export function registerTaskIpc(ipcMain: IpcMain, _getMainWindow: () => BrowserW
         else if (screenshotManager.removeTask(id)) removed++
         else if (scanManager.removeTask(id)) removed++
         else if (scrapeManager.removeTask(id)) removed++
+        else if (subtitleManager.removeTask(id)) removed++
       }
       return { ok: true, removed }
     } catch (e: any) {
@@ -201,6 +214,7 @@ export function registerTaskIpc(ipcMain: IpcMain, _getMainWindow: () => BrowserW
       else if (kind === 'scan') ok = scanManager.resume(taskId)
       else if (kind === 'compress') ok = compressManager.resume(taskId)
       else if (kind === 'trim') ok = trimManager.resume(taskId)
+      else if (kind === 'subtitle') ok = subtitleManager.resume(taskId)
       if (ok) return { ok: true }
       return { ok: false, error: '任务不存在或无法继续' }
     } catch (e: any) {

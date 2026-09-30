@@ -155,11 +155,11 @@ export abstract class BaseManager<T extends AbstractTask> {
       task.title = p.title || task.title
       task.progress = p.progress
       task.message = p.message
-      task.elapsedMs = p.elapsedMs
       // 还原真实时间戳：老持久化数据没有这两个字段时，从 id 内嵌的创建时间反推
       task.createdAt = Number(p.createdAt) || idToTime(p.id) || task.createdAt || Date.now()
       task.finishedAt = Number(p.finishedAt)
         || (p.status >= 2 ? task.createdAt + (Number(p.elapsedMs) || 0) : 0)
+      task.restoreTiming(Number(p.elapsedMs) || 0, task.finishedAt)
       if (p.status <= 1) {
         task.status = TaskStatus.Pending
         this.addTask(task)

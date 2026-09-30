@@ -18,14 +18,22 @@ export abstract class AbstractTask {
   logs: string[] = []
   message: string = ''
   success: boolean = false
-  elapsedMs: number = 0
   /** 任务创建时间戳（ms）。持久化后跨进程重启仍可据此还原顺序 */
   createdAt: number = 0
   /** 任务结束时间戳（ms）；未结束为 0 */
   finishedAt: number = 0
 
   private token: { canceled: boolean } = { canceled: false }
-  private startedAt: number = 0
+  protected startedAt: number = 0
+
+  /**
+   * 已耗时（ms）。
+   * 运行中实时走秒 —— 早期版本只在 run() 收尾时赋值，导致「耗时」列在整个执行期间恒为 0。
+   */
+  get elapsedMs(): number {
+    if (!this.startedAt) return 0
+    return (this.finishedAt || Date.now()) - this.startedAt
+  }
 
   onCompleted?: (t: AbstractTask) => void
   onError?: (t: AbstractTask, e: unknown) => void
@@ -60,8 +68,21 @@ export abstract class AbstractTask {
     this.status = TaskStatus.Pending
     this.success = false
     this.message = ''
+    this.finishedAt = 0
     this.logs = []
     await this.run()
+  }
+
+  /**
+   * 从持久化数据恢复耗时。
+   * elapsedMs 是只读 getter（靠 startedAt 实时算），所以恢复时要反推出 startedAt，
+   * 否则重启后历史任务的「耗时」会一律变成 0。
+   */
+  restoreTiming(elapsedMs: number, finishedAt: number): void {
+    const em = Math.max(0, Number(elapsedMs) || 0)
+    const ft = Number(finishedAt) || 0
+    this.startedAt = ft > 0 ? ft - em : 0
+    if (ft > 0) this.finishedAt = ft
   }
 
   protected log(msg: string): void {
@@ -99,7 +120,7 @@ export abstract class AbstractTask {
         this.onError?.(this, e)
       }
     } finally {
-      this.elapsedMs = Date.now() - this.startedAt
+      // 只记结束时刻；耗时由 elapsedMs getter 按 (finishedAt - startedAt) 算出
       this.finishedAt = Date.now()
       this.running = false
     }

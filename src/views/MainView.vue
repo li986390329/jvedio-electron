@@ -164,12 +164,10 @@
           <StatusBar
             :total-count="videoStore.totalCount"
             :filtered-count="videoStore.list.length"
-            :screenshot-count="taskStore.countByKind.screenshot || 0"
-            :scan-count="taskStore.countByKind.scan || 0"
-            :download-count="taskStore.countByKind.download || 0"
             :scrape-count="taskStore.countByKind.scrape || 0"
             :compress-count="taskStore.countByKind.compress || 0"
             :trim-count="taskStore.countByKind.trim || 0"
+            :subtitle-count="taskStore.countByKind.subtitle || 0"
             :offline-disks="offlineDisks"
             :drive-auto-hide="driveAutoHide"
             @open-task="onOpenTask"
@@ -936,7 +934,7 @@ function onSelectClassify(classify: string, value: string): void {
 function onOpenTask(kind: string): void {
   const mapTitle: Record<string, string> = {
     screenshot: '截图任务', scan: '扫描任务', download: '下载任务',
-    scrape: '补全任务', compress: '压缩任务', trim: '截断任务',
+    scrape: '补全任务', compress: '压缩任务', trim: '截断任务', subtitle: '字幕任务',
   };
   // 「进行中」只统计等待/运行中的任务（countByKind 含已结束的，会让提示失真）
   const counts: Record<string, number> = {
@@ -946,6 +944,7 @@ function onOpenTask(kind: string): void {
     scrape:     taskStore.activeCountByKind.scrape || 0,
     compress:   taskStore.activeCountByKind.compress || 0,
     trim:       taskStore.activeCountByKind.trim || 0,
+    subtitle:   taskStore.activeCountByKind.subtitle || 0,
   };
 
   switch (kind) {
@@ -954,14 +953,15 @@ function onOpenTask(kind: string): void {
     case 'scrape':
     case 'screenshot':
     case 'compress':
-    case 'trim': {
+    case 'trim':
+    case 'subtitle': {
       // 若主视图没有该类任务，则提示并打开任务面板
       const title = mapTitle[kind] || '任务面板';
       const cnt = counts[kind] || 0;
       // 打开通用任务面板 + 附加筛选 payload
       appStore.addTab('GeoTask', title, { filterKind: kind });
       if (cnt === 0) {
-        ElMessage.info(`${title}：当前无进行中的任务（可从扫描/爬虫/下载工具栏触发）`);
+        ElMessage.info(`${title}：当前无进行中的任务`);
       } else {
         ElMessage.success(`${title}：共 ${cnt} 个进行中的任务`);
       }
@@ -1050,7 +1050,9 @@ onMounted(async () => {
         if (st?.ok && Array.isArray(st.data)) driveStatuses.value = st.data as any;
       } catch { /* ignore */ }
       try {
-        const ah = await api.config.get('DriveConfig.AutoHide');
+        // config:get 返回 { ok, data } 信封，需取 .data
+        const ahResp: any = await api.config.get('DriveConfig.AutoHide');
+        const ah = ahResp?.ok ? ahResp.data : ahResp;
         if (typeof ah === 'boolean') driveAutoHide.value = ah;
       } catch { /* ignore */ }
     } catch (_) { /* 绑定失败静默忽略 */ }

@@ -10,6 +10,11 @@ const META_FIELDS = `m.DataID,m.DBId,m.Title,m.Size,m.Path,m.Hash,m.Country,m.Re
   m.ViewDate,m.FirstScanDate,m.LastScanDate,m.CreateDate,m.UpdateDate,m.PathExist`
 const VIDEO_FIELDS = `v.MVID,v.VID,v.VideoType,v.Series,v.Director,v.Studio,v.Publisher,
   v.Plot,v.Outline,v.Duration,v.SubSection,v.ImageUrls,v.WebType,v.WebUrl,v.ExtraInfo`
+// 列表视图专用：网格只用到封面/基本信息，「剧情简介(Plot)/大纲(Outline)/扩展信息(ExtraInfo)」
+// 这类大文本字段 fromViewModel 根本不读取，却会随每行一起序列化并经 IPC 传回渲染层，
+// 大库下徒增 DB 读取与 IPC 体积。列表查询改用此精简字段集，详情页 getById 仍取完整字段。
+const LIST_VIDEO_FIELDS = `v.MVID,v.VID,v.VideoType,v.Series,v.Director,v.Studio,v.Publisher,
+  v.Duration,v.SubSection,v.ImageUrls,v.WebType,v.WebUrl`
 // 关联表聚合字段（对齐原版 VideoMapper.SelectFields 的 Label/TagIDs）
 // 供前端 toViewModel 组装 ActorList/LabelList/HasSubtitleCn/IsHD/MagnetCount
 const AGG_FIELDS = `
@@ -178,7 +183,7 @@ export class MetadataRepo {
     const totalRow = this.db.prepare(countSql).get(args) as { c: number }
     const total = totalRow.c
 
-    const listSql = `SELECT ${META_FIELDS},${VIDEO_FIELDS},${AGG_FIELDS}
+    const listSql = `SELECT ${META_FIELDS},${LIST_VIDEO_FIELDS},${AGG_FIELDS}
       FROM metadata m LEFT JOIN metadata_video v ON v.DataID=m.DataID
       ${whereSql} ORDER BY ${sortField} ${sortOrder} LIMIT @limit OFFSET @offset`
     const list = this.db.prepare(listSql).all({ ...args, limit, offset }) as Video[]

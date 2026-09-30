@@ -11,6 +11,7 @@ import { registerTaskIpc } from './task.ipc';
 import { registerNfoIpc } from './nfo.ipc';
 import { registerRenameIpc } from './rename.ipc';
 import { registerFilenameFixIpc } from './filename-fix.ipc';
+import { registerSubtitleIpc } from './subtitle.ipc';
 import { registerMagnetIpc } from './magnet.ipc';
 import { registerDownloadIpc } from './download.ipc';
 import { registerDialogIpc } from './dialog.ipc';
@@ -34,6 +35,7 @@ export function registerIpcHandlers(ipcMain: IpcMain, getMainWindow: () => Brows
   registerNfoIpc(ipcMain);
   registerRenameIpc(ipcMain);
   registerFilenameFixIpc(ipcMain);
+  registerSubtitleIpc(ipcMain, getMainWindow);
   registerMagnetIpc(ipcMain);
   registerDownloadIpc(ipcMain, getMainWindow);
   registerDialogIpc(ipcMain, getMainWindow);
