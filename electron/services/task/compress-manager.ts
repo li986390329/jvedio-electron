@@ -339,6 +339,7 @@ export class CompressTask extends AbstractTask {
 
     const preset: CompressPreset = await this.resolvePreset()
     this.setProgress(2, `准备压缩（${preset.name}）…`)
+    this.log(`开始压缩: ${input}（预设 ${preset.name}${this.opts.speed ? `，速度 ${this.opts.speed}` : ''}${this.opts.maxHeight ? `，最高 ${this.opts.maxHeight}p` : ''}${this.opts.hwaccel ? '，硬件解码' : ''}）`)
 
     // 用 ffprobe 预先拿时长，进度才准
     let duration = 0

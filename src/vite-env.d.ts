@@ -306,6 +306,8 @@ interface ApiWindow {
     duplicates: (p: { dbId: number }) => Promise<IpcResult<{ key: string; vid?: string; hash?: string; size: number; candidates: any[]; keepDataId: number }[]>>;
     /** 选择保留哪个重复项 */
     resolveDuplicate: (p: { dbId: number; keepDataId: number; otherDataIds: number[]; keepPath?: string }) => Promise<IpcResult<any>>;
+    /** 批量解决重复记录（「应用全部」）：单次事务处理多组 */
+    resolveDuplicates: (p: { dbId: number; items: { keepDataId: number; otherDataIds: number[] }[] }) => Promise<IpcResult<{ resolved?: number }>>;
     /** 校验本地文件：检查磁盘文件是否还在 */
     verify: (p: { dbId: number }) => Promise<IpcResult<{ checked: number; exist: number; missing: number; recovered: number }>>;
     /** 清理失效路径：清空已丢失文件的 Path（信息保留，重新扫描可再次关联） */

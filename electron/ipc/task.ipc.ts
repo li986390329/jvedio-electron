@@ -158,16 +158,19 @@ export function registerTaskIpc(ipcMain: IpcMain, _getMainWindow: () => BrowserW
   ipcMain.handle('task:logs', async (_e, taskId: string) => {
     try {
       if (!taskId) return { ok: false, error: 'taskId required' }
-      const logs =
-        scanManager.getTaskLogs(taskId) ||
-        scrapeManager.getTaskLogs(taskId) ||
-        downloadManager.getTaskLogs(taskId) ||
-        screenshotManager.getTaskLogs(taskId) ||
-        compressManager.getTaskLogs(taskId) ||
-        trimManager.getTaskLogs(taskId) ||
-        subtitleManager.getTaskLogs(taskId) ||
-        []
-      return { ok: true, data: logs }
+      // 先按「是否真正持有该任务」定位归属管理器，再取日志。
+      // 旧实现用 `||` 串联各管理器的 getTaskLogs：空数组是 falsy，会一直往后查，
+      // 既可能在「找到但无日志」的任务上误命中别的管理器，也无法区分「未找到」与「找到但空」。
+      const managers = [
+        scanManager, scrapeManager, downloadManager, screenshotManager,
+        compressManager, trimManager, subtitleManager,
+      ]
+      for (const m of managers) {
+        if (m.hasTask?.(taskId)) {
+          return { ok: true, data: m.getTaskLogs(taskId) }
+        }
+      }
+      return { ok: true, data: [] }
     } catch (e: any) {
       return { ok: false, error: e?.message || String(e) }
     }

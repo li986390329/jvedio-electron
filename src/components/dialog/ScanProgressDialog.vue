@@ -7,47 +7,134 @@
 <template>
   <el-dialog
     v-model="visible"
-    title="扫描进度"
-    width="660px"
+    :title="''"
+    width="720px"
+    :show-close="false"
     :close-on-click-modal="false"
     :before-close="onBeforeClose"
     @close="$emit('close')"
-    append-to-body>
-    <div class="scan-dialog">
-      <div class="scan-phase">
-        当前阶段：<span class="phase-name">{{ phaseName }}</span>
-        <el-tag style="margin-left:10px" :type="phaseTagType">{{ phaseText }}</el-tag>
-        <span v-if="syncedQueued > 0" class="sync-chip">
-          <el-icon :size="12"><MagicStick /></el-icon>已入同步队列 {{ syncedQueued }}
-        </span>
-      </div>
-
-      <el-progress
-        :percentage="progress"
-        :status="failed ? 'exception' : (done ? 'success' : (canceled ? 'warning' : undefined))"
-        :stroke-width="14"
-        :text-inside="true" />
-
-      <div class="scan-stats">
-        <div class="stat"><span class="n">{{ scanned }}</span><span class="l">已扫描</span></div>
-        <div class="stat"><span class="n success">{{ imported }}</span><span class="l">新增</span></div>
-        <div class="stat"><span class="n info">{{ skipped }}</span><span class="l">跳过（重复）</span></div>
-        <div class="stat"><span class="n danger">{{ failed }}</span><span class="l">失败</span></div>
-      </div>
-
-      <div class="log-box" ref="logBoxRef">
-        <div v-for="(line, i) in logs" :key="i" class="log-line" :class="line.type">
-          <span class="t">[{{ line.time }}]</span>
-          <span class="m">{{ line.msg }}</span>
+    append-to-body
+    class="scan-progress-dlg">
+    <template #header>
+      <div class="sp-head">
+        <div class="sp-head-icon" :class="headState">
+          <el-icon v-if="headState === 'running'"><Loading /></el-icon>
+          <el-icon v-else-if="headState === 'success'"><CircleCheckFilled /></el-icon>
+          <el-icon v-else-if="headState === 'failed'"><CircleCloseFilled /></el-icon>
+          <el-icon v-else-if="headState === 'canceled'"><WarningFilled /></el-icon>
         </div>
-        <div v-if="!logs.length" class="log-empty">等待开始...</div>
+        <div class="sp-head-text">
+          <div class="sp-title">扫描进度</div>
+          <div class="sp-sub">
+            <template v-if="headState === 'running'">{{ phaseName }} · 已用 {{ elapsedText }}</template>
+            <template v-else-if="headState === 'success'">已完成 · 用时 {{ durationText }}</template>
+            <template v-else-if="headState === 'failed'">扫描失败</template>
+            <template v-else-if="headState === 'canceled'">已取消</template>
+          </div>
+        </div>
+        <div class="sp-head-right">
+          <el-tag v-if="syncedQueued > 0" type="primary" effect="light" round class="sp-sync-chip">
+            <el-icon><MagicStick /></el-icon>
+            <span>已入同步队列 {{ syncedQueued }}</span>
+          </el-tag>
+        </div>
+        <button class="sp-close" type="button" aria-label="关闭" @click="onHeaderClose">
+          <el-icon><Close /></el-icon>
+        </button>
+      </div>
+    </template>
+
+    <div class="scan-dialog">
+      <!-- 阶段流水线：一眼看清当前所处环节 -->
+      <div class="sp-steps">
+        <div
+          v-for="(s, i) in STEPS"
+          :key="s.key"
+          class="sp-step"
+          :class="stepClass(i)">
+          <div class="sp-step-dot">
+            <el-icon v-if="stepState(i) === 'done'"><Check /></el-icon>
+            <el-icon v-else-if="stepState(i) === 'active'"><Loading /></el-icon>
+            <el-icon v-else-if="stepState(i) === 'error'"><CloseBold /></el-icon>
+            <span v-else>{{ i + 1 }}</span>
+          </div>
+          <div class="sp-step-label">{{ s.label }}</div>
+          <div v-if="i < STEPS.length - 1" class="sp-step-bar" :class="{ filled: i < currentStep }"></div>
+        </div>
+      </div>
+
+      <!-- 进度条 + 当前处理文件 -->
+      <div class="sp-progress">
+        <el-progress
+          :percentage="progress"
+          :status="failed ? 'exception' : (done ? 'success' : (canceled ? 'warning' : undefined))"
+          :stroke-width="12"
+          :text-inside="true" />
+      </div>
+      <div v-if="headState === 'running' && currentFile" class="sp-current">
+        <el-icon><Document /></el-icon>
+        <span class="sp-current-label">正在处理</span>
+        <span class="sp-current-file text-ellipsis" :title="currentFile">{{ currentFile }}</span>
+      </div>
+
+      <!-- 统计网格 -->
+      <div class="sp-stats">
+        <div class="sp-stat">
+          <div class="sp-stat-n">{{ scanned }}</div>
+          <div class="sp-stat-l">扫描文件</div>
+        </div>
+        <div class="sp-stat success">
+          <div class="sp-stat-n">{{ imported }}</div>
+          <div class="sp-stat-l">新增</div>
+        </div>
+        <div class="sp-stat info">
+          <div class="sp-stat-n">{{ updated }}</div>
+          <div class="sp-stat-l">更新</div>
+        </div>
+        <div class="sp-stat warning">
+          <div class="sp-stat-n">{{ skipped }}</div>
+          <div class="sp-stat-l">跳过（重复）</div>
+        </div>
+        <div class="sp-stat danger">
+          <div class="sp-stat-n">{{ failedCount }}</div>
+          <div class="sp-stat-l">失败</div>
+        </div>
+      </div>
+
+      <!-- 运行日志（主题感知，自动滚动可关） -->
+      <div class="sp-log-wrap">
+        <div class="sp-log-head">
+          <span class="sp-log-title">运行日志</span>
+          <el-switch
+            v-model="autoScroll"
+            size="small"
+            inline-prompt
+            active-text="自动滚动"
+            inactive-text="手动" />
+        </div>
+        <div class="log-box" ref="logBoxRef">
+          <div v-for="(line, i) in logs" :key="i" class="log-line" :class="line.type">
+            <span class="t">[{{ line.time }}]</span>
+            <span class="m">{{ line.msg }}</span>
+          </div>
+          <div v-if="!logs.length" class="log-empty">等待开始...</div>
+        </div>
       </div>
 
       <!-- 重复记录：同 VID / 同 Hash 的多个本地文件，扫描完成后可在此选择保留哪个 -->
       <div v-if="finished && duplicateGroups.length" class="dup-section">
         <div class="dup-head">
           <el-icon :size="15"><WarnTriangleFilled /></el-icon>
-          <span>重复记录（{{ duplicateGroups.length }} 组）—— 选择保留的本地文件</span>
+          <span class="dup-head-text">重复记录（{{ duplicateGroups.length }} 组）—— 选择每组保留的本地文件</span>
+          <el-button
+            size="small"
+            type="primary"
+            :loading="resolvingAll"
+            :disabled="resolving"
+            class="dup-apply-all"
+            @click="applyAll">
+            应用全部（保留默认）
+          </el-button>
         </div>
         <div v-if="dupLoading" class="dup-loading">正在分析重复项…</div>
         <div v-for="g in duplicateGroups" :key="g.key" class="dup-group">
@@ -67,27 +154,40 @@
               </el-radio>
             </label>
           </el-radio-group>
-          <el-button size="small" type="primary" :loading="resolving" @click="applyDup(g)">应用</el-button>
+          <el-button size="small" type="primary" plain :loading="resolving" :disabled="resolvingAll" @click="applyDup(g)">应用</el-button>
         </div>
       </div>
     </div>
 
     <template #footer>
-      <el-button v-if="!done && !canceled && !failed" :icon="CloseBold" type="warning" @click="onCancel">
-        取消扫描
-      </el-button>
-      <el-button :icon="List" @click="$emit('open-task')">任务面板</el-button>
-      <el-button type="primary" :disabled="!finished" @click="visible = false">
-        {{ finished ? '完成' : '后台运行' }}
-      </el-button>
+      <div class="sp-footer">
+        <div class="sp-footer-left">
+          <el-button :icon="List" @click="$emit('open-task')">任务面板</el-button>
+          <el-button
+            v-if="headState === 'running'"
+            :icon="CloseBold"
+            type="warning"
+            plain
+            @click="onCancel">
+            取消扫描
+          </el-button>
+        </div>
+        <div class="sp-footer-right">
+          <el-button v-if="headState === 'running'" @click="onBackground">后台运行</el-button>
+          <el-button v-else type="primary" @click="visible = false">完成</el-button>
+        </div>
+      </div>
     </template>
   </el-dialog>
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, reactive, ref } from 'vue';
+import { computed, nextTick, onBeforeUnmount, reactive, ref } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
-import { CloseBold, List, MagicStick, WarnTriangleFilled } from '@element-plus/icons-vue';
+import {
+  Check, CircleCheckFilled, CircleCloseFilled, Close, CloseBold,
+  Document, List, Loading, MagicStick, WarnTriangleFilled, WarningFilled,
+} from '@element-plus/icons-vue';
 import { useApi } from '@/composables/use-api';
 
 const emit = defineEmits<{ cancel: []; 'open-task': []; close: [] }>();
@@ -105,6 +205,23 @@ interface ProgressPayload {
   syncedQueued?: number;
 }
 
+/* ---------- 阶段流水线：把后端 phase 映射为可视步骤 ---------- */
+const STEPS = [
+  { key: 'scan', label: '遍历目录', phases: ['scan'] },
+  { key: 'parse', label: '解析文件', phases: ['parse'] },
+  { key: 'import', label: '去重入库', phases: ['import'] },
+  { key: 'nfo', label: '导入 NFO', phases: ['nfo'] },
+  { key: 'notimport', label: '未导入', phases: ['notimport'] },
+  { key: 'sync', label: '自动同步', phases: ['sync', 'failfno'] },
+  { key: 'done', label: '完成', phases: ['done'] },
+] as const;
+
+const PHASE_TO_STEP: Record<string, number> = (() => {
+  const map: Record<string, number> = {};
+  STEPS.forEach((s, i) => s.phases.forEach(p => (map[p] = i)));
+  return map;
+})();
+
 const visible = ref(false);
 const finished = ref(false);
 const canceled = ref(false);
@@ -117,10 +234,18 @@ const updated = ref(0);
 const skipped = ref(0);
 const failedCount = ref(0);
 const syncedQueued = ref(0);
+const currentFile = ref('');
 const logs = ref<{ time: string; type: 'info' | 'ok' | 'warn' | 'err'; msg: string }[]>([]);
 const logBoxRef = ref<HTMLElement | null>(null);
+const autoScroll = ref(true);
 
-/* ---------- 重复记录（同 VID / 同 Hash 的多个本地文件，可选保留哪个） ---------- */
+/* 计时：运行中每秒刷新已用时间，结束后冻结总耗时 */
+const now = ref(Date.now());
+const startTs = ref(0);
+const endTs = ref(0);
+let timer: ReturnType<typeof setInterval> | null = null;
+
+/* ---------- 重复记录 ---------- */
 interface DupCandidate { dataId: number; path: string; size: number; hash: string; fileExists: boolean }
 interface DupGroup { key: string; vid?: string; hash?: string; size: number; candidates: DupCandidate[]; keepDataId: number }
 const dbId = ref(0);
@@ -128,26 +253,68 @@ const duplicateGroups = ref<DupGroup[]>([]);
 const selected = reactive<Record<string, number>>({});
 const dupLoading = ref(false);
 const resolving = ref(false);
+const resolvingAll = ref(false);
 
 const PHASE_MAP: Record<string, string> = {
-  scan: '遍历目录',
-  find: '扫描未同步影片',
-  parse: '解析文件（VID / Hash）',
-  import: '去重入库',
-  nfo: '导入 NFO',
-  notimport: '记录未导入原因',
-  sync: '自动同步未同步影片',
-  failfno: '生成报告',
-  done: '完成',
+  scan: '遍历目录', find: '扫描未同步影片', parse: '解析文件（VID / Hash）',
+  import: '去重入库', nfo: '导入 NFO', notimport: '记录未导入原因',
+  sync: '自动同步未同步影片', failfno: '生成报告', done: '完成',
 };
-const PHASE_SEQ = ['scan', 'parse', 'import', 'nfo', 'notimport', 'sync', 'failfno', 'done'];
 
-const done = computed(() => progress.value >= 100 && !failed.value);
+const done = computed(() => progress.value >= 100 && !failed.value && !canceled.value);
+const headState = computed<'running' | 'success' | 'failed' | 'canceled'>(() => {
+  if (failed.value) return 'failed';
+  if (canceled.value) return 'canceled';
+  if (done.value) return 'success';
+  return 'running';
+});
 const phaseName = computed(() => PHASE_MAP[phase.value] || phase.value);
-const phaseText = computed(() =>
-  failed.value ? '失败' : done.value ? '已完成' : canceled.value ? '已取消' : '运行中');
-const phaseTagType = computed(() =>
-  failed.value ? 'danger' : done.value ? 'success' : canceled.value ? 'warning' : 'primary');
+
+const currentStep = computed(() => {
+  const idx = PHASE_TO_STEP[phase.value];
+  return typeof idx === 'number' ? idx : 0;
+});
+
+function stepState(i: number): 'done' | 'active' | 'pending' | 'error' | 'canceled' {
+  if (headState.value === 'failed') {
+    if (i < currentStep.value) return 'done';
+    if (i === currentStep.value) return 'error';
+    return 'pending';
+  }
+  if (headState.value === 'canceled') {
+    if (i < currentStep.value) return 'done';
+    if (i === currentStep.value) return 'canceled';
+    return 'pending';
+  }
+  if (i < currentStep.value) return 'done';
+  if (i === currentStep.value) return 'active';
+  return 'pending';
+}
+function stepClass(i: number): string {
+  return `is-${stepState(i)}`;
+}
+
+const elapsedMs = computed(() => ((endTs.value || now.value) - startTs.value));
+const elapsedText = computed(() => fmtDuration(elapsedMs.value));
+const durationText = computed(() => fmtDuration((endTs.value || now.value) - startTs.value));
+
+function fmtDuration(ms: number): string {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  if (s < 60) return `${s} 秒`;
+  const m = Math.floor(s / 60);
+  const rs = s % 60;
+  if (m < 60) return `${m} 分 ${rs} 秒`;
+  const h = Math.floor(m / 60);
+  return `${h} 时 ${m % 60} 分`;
+}
+
+function startTimer(): void {
+  stopTimer();
+  timer = setInterval(() => { now.value = Date.now(); }, 1000);
+}
+function stopTimer(): void {
+  if (timer) { clearInterval(timer); timer = null; }
+}
 
 function log(type: 'info' | 'ok' | 'warn' | 'err', msg: string): void {
   if (!msg) return;
@@ -155,9 +322,11 @@ function log(type: 'info' | 'ok' | 'warn' | 'err', msg: string): void {
   const time = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`;
   logs.value.push({ time, type, msg });
   if (logs.value.length > 500) logs.value.splice(0, logs.value.length - 500);
-  nextTick(() => {
-    if (logBoxRef.value) logBoxRef.value.scrollTop = logBoxRef.value.scrollHeight;
-  });
+  if (autoScroll.value) {
+    nextTick(() => {
+      if (logBoxRef.value) logBoxRef.value.scrollTop = logBoxRef.value.scrollHeight;
+    });
+  }
 }
 
 function open(): void {
@@ -167,11 +336,16 @@ function open(): void {
   failed.value = false;
   progress.value = 0;
   phase.value = 'scan';
+  currentFile.value = '';
   scanned.value = imported.value = updated.value = skipped.value = failedCount.value = syncedQueued.value = 0;
   dbId.value = 0;
   duplicateGroups.value = [];
   for (const k of Object.keys(selected)) delete selected[k];
   logs.value = [];
+  startTs.value = Date.now();
+  endTs.value = 0;
+  now.value = startTs.value;
+  startTimer();
   log('info', '正在启动扫描任务…');
 }
 
@@ -181,6 +355,7 @@ function pushProgress(p: ProgressPayload): void {
   progress.value = Math.max(0, Math.min(100, Number(p.progress) || 0));
   if (p.phase) phase.value = p.phase;
   if (typeof p.totalFound === 'number') scanned.value = p.totalFound;
+  if (p.currentFile) currentFile.value = String(p.currentFile);
   if (typeof p.newAdded === 'number') imported.value = p.newAdded;
   if (typeof p.updated === 'number') updated.value = p.updated;
   if (typeof p.skipped === 'number') skipped.value = p.skipped;
@@ -198,6 +373,8 @@ function pushProgress(p: ProgressPayload): void {
 /** 由 MainView 在 scan:complete 时调用 */
 function finish(result: { ok: boolean; result?: any; error?: string }): void {
   finished.value = true;
+  stopTimer();
+  endTs.value = Date.now();
   if (!result?.ok) {
     failed.value = true;
     log('err', `扫描失败：${result?.error || '未知错误'}`);
@@ -214,7 +391,6 @@ function finish(result: { ok: boolean; result?: any; error?: string }): void {
   phase.value = 'done';
   log('ok', `扫描完成：新增 ${imported.value}，更新 ${updated.value}，跳过 ${skipped.value}` +
     (syncedQueued.value > 0 ? `，已加入同步队列 ${syncedQueued.value} 条` : ''));
-  // 扫描完成后拉取「重复记录」，供用户选择保留哪个本地文件
   void loadDuplicates();
 }
 
@@ -259,6 +435,32 @@ async function applyDup(g: DupGroup): Promise<void> {
   }
 }
 
+/** 批量应用全部组（使用各组当前选中，默认即各组 keepDataId），单次事务提交 */
+async function applyAll(): Promise<void> {
+  if (!duplicateGroups.value.length) return;
+  const items = duplicateGroups.value.map(g => {
+    const keep = selected[g.key] ?? g.keepDataId;
+    return {
+      keepDataId: keep,
+      otherDataIds: g.candidates.filter(c => c.dataId !== keep).map(c => c.dataId),
+    };
+  });
+  resolvingAll.value = true;
+  try {
+    const r: any = await api.scan.resolveDuplicates({ dbId: dbId.value, items });
+    if (r?.ok) {
+      ElMessage.success(`已应用 ${items.length} 组重复记录，仅保留所选本地文件`);
+      duplicateGroups.value = [];
+    } else {
+      ElMessage.error('批量应用失败：' + (r?.error || '未知错误'));
+    }
+  } catch (e: any) {
+    ElMessage.error('批量应用异常：' + (e?.message || e));
+  } finally {
+    resolvingAll.value = false;
+  }
+}
+
 async function onCancel(): Promise<void> {
   try {
     await ElMessageBox.confirm('确定取消当前扫描吗？已入库的数据会保留。', '取消扫描', { type: 'warning' });
@@ -268,8 +470,19 @@ async function onCancel(): Promise<void> {
   }
   canceled.value = true;
   finished.value = true;
+  stopTimer();
+  endTs.value = Date.now();
   log('warn', '用户取消扫描');
   emit('cancel');
+}
+
+function onBackground(): void {
+  ElMessage.info('扫描转入后台运行，可在任务面板查看进度');
+  visible.value = false;
+}
+
+function onHeaderClose(): void {
+  onBeforeClose(() => { visible.value = false; });
 }
 
 function onBeforeClose(doneFn: () => void): void {
@@ -277,48 +490,129 @@ function onBeforeClose(doneFn: () => void): void {
   doneFn();
 }
 
+onBeforeUnmount(() => stopTimer());
+
 defineExpose({ open, pushProgress, finish });
 </script>
 
 <style scoped>
-.scan-dialog { display: flex; flex-direction: column; gap: 14px; }
-.scan-phase { display: flex; align-items: center; font-size: 13px; color: var(--window-sub-fg); }
-.scan-phase .phase-name { color: var(--window-fg); font-weight: 600; }
-.sync-chip {
-  display: inline-flex; align-items: center; gap: 4px; margin-left: 10px;
-  padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 600;
-  color: var(--chip-primary-fg); background: var(--chip-primary-bg);
+.scan-progress-dlg :deep(.el-dialog__header) { padding: 0; margin: 0; }
+.scan-progress-dlg :deep(.el-dialog__body) { padding: 0 20px 8px; }
+.scan-progress-dlg :deep(.el-dialog__footer) { padding: 10px 20px 16px; }
+
+/* ---------- 头部 ---------- */
+.sp-head {
+  display: flex; align-items: center; gap: 12px;
+  padding: 16px 20px; border-bottom: 1px solid var(--divider-color);
+  background: var(--window-bg);
 }
-.scan-stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
-.stat {
-  background: var(--sidebar-bg); border-radius: 10px; padding: 10px 14px;
-  display: flex; flex-direction: column; gap: 4px;
+.sp-head-icon {
+  width: 40px; height: 40px; border-radius: 50%; flex-shrink: 0;
+  display: flex; align-items: center; justify-content: center; font-size: 20px;
 }
-.stat .n { font-size: 22px; font-weight: 700; }
-.stat .n.success { color: var(--el-color-success); }
-.stat .n.info { color: var(--el-color-info); }
-.stat .n.danger { color: var(--el-color-danger); }
-.stat .l { font-size: 12px; color: var(--window-muted-fg); }
+.sp-head-icon.running { color: var(--el-color-primary); background: var(--chip-primary-bg); animation: sp-spin 1.1s linear infinite; }
+.sp-head-icon.success { color: #fff; background: var(--el-color-success); }
+.sp-head-icon.failed { color: #fff; background: var(--el-color-danger); }
+.sp-head-icon.canceled { color: #fff; background: var(--el-color-warning); }
+.sp-head-text { flex: 1; min-width: 0; }
+.sp-title { font-size: 16px; font-weight: 700; color: var(--window-fg); }
+.sp-sub { font-size: 12.5px; color: var(--window-muted-fg); margin-top: 2px; }
+.sp-head-right { flex-shrink: 0; }
+.sp-sync-chip { display: inline-flex; align-items: center; gap: 4px; font-weight: 600; }
+.sp-close {
+  flex-shrink: 0; border: none; background: transparent; cursor: pointer;
+  width: 30px; height: 30px; border-radius: 6px; color: var(--window-muted-fg);
+  display: flex; align-items: center; justify-content: center; font-size: 16px;
+}
+.sp-close:hover { background: var(--sidebar-hover-bg); color: var(--window-fg); }
+
+@keyframes sp-spin { to { transform: rotate(360deg); } }
+
+.scan-dialog { display: flex; flex-direction: column; gap: 16px; padding-top: 16px; }
+
+/* ---------- 阶段流水线 ---------- */
+.sp-steps { display: flex; align-items: flex-start; }
+.sp-step { position: relative; flex: 1; display: flex; flex-direction: column; align-items: center; gap: 6px; }
+.sp-step-dot {
+  width: 28px; height: 28px; border-radius: 50%;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 13px; font-weight: 700;
+  background: var(--sidebar-bg); color: var(--window-muted-fg);
+  border: 2px solid var(--divider-color); transition: all .25s;
+  z-index: 1;
+}
+.sp-step-label { font-size: 11.5px; color: var(--window-muted-fg); white-space: nowrap; }
+.sp-step-bar {
+  position: absolute; top: 14px; left: 50%; width: 100%; height: 2px;
+  background: var(--divider-color); z-index: 0;
+}
+.sp-step-bar.filled { background: var(--el-color-success); }
+
+.sp-step.is-done .sp-step-dot { background: var(--el-color-success); color: #fff; border-color: var(--el-color-success); }
+.sp-step.is-done .sp-step-label { color: var(--window-sub-fg); }
+.sp-step.is-active .sp-step-dot {
+  background: var(--el-color-primary); color: #fff; border-color: var(--el-color-primary);
+  box-shadow: 0 0 0 4px var(--chip-primary-bg);
+}
+.sp-step.is-active .sp-step-label { color: var(--el-color-primary); font-weight: 600; }
+.sp-step.is-error .sp-step-dot { background: var(--el-color-danger); color: #fff; border-color: var(--el-color-danger); }
+.sp-step.is-error .sp-step-label { color: var(--el-color-danger); }
+.sp-step.is-canceled .sp-step-dot { background: var(--el-color-warning); color: #fff; border-color: var(--el-color-warning); }
+.sp-step.is-canceled .sp-step-label { color: var(--el-color-warning); }
+
+/* ---------- 进度条 + 当前文件 ---------- */
+.sp-progress { padding: 0 2px; }
+.sp-current {
+  display: flex; align-items: center; gap: 6px; font-size: 12.5px;
+  color: var(--window-sub-fg); padding: 0 2px;
+}
+.sp-current-label { color: var(--window-muted-fg); flex-shrink: 0; }
+.sp-current-file { color: var(--window-fg); font-family: ui-monospace, Consolas, monospace; }
+
+/* ---------- 统计网格 ---------- */
+.sp-stats { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; }
+.sp-stat {
+  background: var(--sidebar-bg); border: 1px solid var(--divider-color);
+  border-radius: 10px; padding: 10px 8px; display: flex; flex-direction: column; gap: 4px;
+  align-items: center;
+}
+.sp-stat-n { font-size: 22px; font-weight: 700; color: var(--window-fg); line-height: 1; }
+.sp-stat-l { font-size: 11.5px; color: var(--window-muted-fg); }
+.sp-stat.success .sp-stat-n { color: var(--el-color-success); }
+.sp-stat.info .sp-stat-n { color: var(--el-color-info); }
+.sp-stat.warning .sp-stat-n { color: var(--el-color-warning); }
+.sp-stat.danger .sp-stat-n { color: var(--el-color-danger); }
+
+/* ---------- 日志 ---------- */
+.sp-log-wrap { display: flex; flex-direction: column; gap: 6px; }
+.sp-log-head { display: flex; align-items: center; justify-content: space-between; }
+.sp-log-title { font-size: 13px; font-weight: 600; color: var(--window-fg); }
 .log-box {
-  height: 220px; overflow: auto; background: #0b0d10; color: #d4d4d4;
+  height: 200px; overflow: auto;
+  background: var(--sidebar-bg); border: 1px solid var(--divider-color);
   border-radius: 10px; padding: 10px 14px;
-  font-family: ui-monospace, Consolas, monospace; font-size: 12px;
+  font-family: ui-monospace, Consolas, monospace; font-size: 12px; color: var(--window-fg);
 }
-.log-line { padding: 2px 0; }
-.log-line .t { color: #6b7280; margin-right: 8px; }
-.log-line.ok .m { color: #7ee787; }
-.log-line.warn .m { color: #ffa657; }
-.log-line.err .m { color: #ff7b72; }
-.log-empty { color: #6b7280; padding: 10px 0; }
+.log-line { padding: 2px 0; word-break: break-all; }
+.log-line .t { color: var(--window-muted-fg); opacity: .7; margin-right: 8px; }
+.log-line.ok .m { color: var(--chip-success-fg); }
+.log-line.warn .m { color: var(--chip-warning-fg); }
+.log-line.err .m { color: var(--chip-danger-fg); }
+.log-empty { color: var(--window-muted-fg); padding: 10px 0; }
+
+/* ---------- 重复记录 ---------- */
 .dup-section {
-  border: 1px solid var(--el-color-warning-light-5, #f0d9a8);
-  border-radius: 10px; padding: 10px 12px; background: var(--el-color-warning-light-9, #2a2418);
+  border: 1px solid var(--chip-warning-border, #F1CC94);
+  border-radius: 10px; padding: 10px 12px;
+  background: var(--chip-warning-bg, #FBF3E3);
 }
 .dup-head {
   display: flex; align-items: center; gap: 6px;
-  font-size: 13px; font-weight: 600; color: var(--el-color-warning);
+  font-size: 13px; font-weight: 600; color: var(--chip-warning-fg, #AD7A2D);
   margin-bottom: 8px;
 }
+.dup-head-text { flex: 1; min-width: 0; }
+.dup-apply-all { flex-shrink: 0; }
 .dup-loading { font-size: 12.5px; color: var(--window-muted-fg); padding: 6px 0; }
 .dup-group { padding: 8px 0; border-top: 1px dashed var(--divider-color); }
 .dup-group:first-of-type { border-top: none; }
@@ -333,4 +627,8 @@ defineExpose({ open, pushProgress, finish });
   max-width: 460px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-block;
 }
 .cand-meta { margin-left: 8px; font-size: 11.5px; color: var(--window-muted-fg); }
+
+/* ---------- 底部 ---------- */
+.sp-footer { display: flex; align-items: center; justify-content: space-between; }
+.sp-footer-left, .sp-footer-right { display: flex; align-items: center; gap: 10px; }
 </style>

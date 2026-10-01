@@ -28,6 +28,8 @@ export interface PersistedTask {
   message: string
   elapsedMs: number
   payload: any
+  /** 任务日志（task:logs 用），重启后仍需可见，故一并落盘（上限截断，避免 state 文件膨胀） */
+  logs?: string[]
   /** 创建时间戳（ms），老数据缺省时由 id 反推 */
   createdAt?: number
   /** 结束时间戳（ms），未结束为 0 */
@@ -36,6 +38,8 @@ export interface PersistedTask {
 
 /** 任务变更钩子：任意任务 addTask / 进入历史 / 取消 / 重启用后触发，用于触发状态落盘 */
 let taskChangeHook: (() => void) | null = null
+/** 持久化的日志条数上限：超出只保留末尾，避免 task-state.json 随任务量膨胀 */
+const PERSIST_LOG_LIMIT = 200
 export function setTaskChangeHook(fn: (() => void) | null): void {
   taskChangeHook = fn
 }
@@ -137,6 +141,7 @@ export abstract class BaseManager<T extends AbstractTask> {
       message: t.message,
       elapsedMs: t.elapsedMs,
       payload: (t as any).payload ?? {},
+      logs: (t.logs || []).slice(-PERSIST_LOG_LIMIT),
       createdAt: t.createdAt,
       finishedAt: t.finishedAt,
     }
@@ -159,6 +164,8 @@ export abstract class BaseManager<T extends AbstractTask> {
       task.createdAt = Number(p.createdAt) || idToTime(p.id) || task.createdAt || Date.now()
       task.finishedAt = Number(p.finishedAt)
         || (p.status >= 2 ? task.createdAt + (Number(p.elapsedMs) || 0) : 0)
+      // 恢复落盘的日志（旧数据无 logs 字段时为 undefined，保持空数组）
+      if (Array.isArray(p.logs)) task.logs = p.logs.slice(-PERSIST_LOG_LIMIT)
       task.restoreTiming(Number(p.elapsedMs) || 0, task.finishedAt)
       if (p.status <= 1) {
         task.status = TaskStatus.Pending
@@ -204,6 +211,11 @@ export abstract class BaseManager<T extends AbstractTask> {
   getTaskLogs(id: string): string[] {
     const task = this.currentTasks.get(id) ?? this.historyTasks.find(t => t.id === id)
     return task?.logs ?? []
+  }
+
+  /** 是否真正持有该任务（当前队列或历史），用于 task:logs 精确定位归属管理器 */
+  hasTask(id: string): boolean {
+    return this.currentTasks.has(id) || this.historyTasks.some(t => t.id === id)
   }
 
   removeCompleted(): void {

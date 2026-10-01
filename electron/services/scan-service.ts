@@ -555,6 +555,45 @@ export class ScanService {
   }
 
   /**
+   * 批量解决重复记录（单次事务，供「应用全部」使用）。
+   * items 中每项 { keepDataId, otherDataIds } 与 resolveDuplicate 语义一致。
+   */
+  resolveDuplicates(
+    dbId: number, items: { keepDataId: number; otherDataIds: number[] }[]
+  ): { ok: boolean; error?: string; resolved?: number } {
+    if (!dbId) return { ok: false, error: 'dbId 必填' }
+    const list = Array.isArray(items) ? items : []
+    if (!list.length) return { ok: true, resolved: 0 }
+    const db = DBConnection.getDatasDB()
+    try {
+      const now = new Date().toISOString().slice(0, 19).replace('T', ' ')
+      const tx = db.transaction(() => {
+        for (const it of list) {
+          const keepDataId = Number(it.keepDataId)
+          if (!keepDataId) continue
+          const pathRow = db.prepare('SELECT Path FROM metadata WHERE DataID=?').get(keepDataId) as { Path: string } | undefined
+          const keptPath = pathRow?.Path || ''
+          db.prepare(
+            `UPDATE metadata SET Path=@p, PathExist=1, LastScanDate=@t,
+               UpdateDate=STRFTIME('%Y-%m-%d %H:%M:%S','NOW','localtime') WHERE DataID=@id`
+          ).run({ p: keptPath, t: now, id: keepDataId })
+          for (const oid of (it.otherDataIds || [])) {
+            if (oid === keepDataId) continue
+            db.prepare(
+              `UPDATE metadata SET Path='', PathExist=0,
+                 UpdateDate=STRFTIME('%Y-%m-%d %H:%M:%S','NOW','localtime') WHERE DataID=@id`
+            ).run({ id: oid })
+          }
+        }
+      })
+      tx()
+      return { ok: true, resolved: list.length }
+    } catch (e: any) {
+      return { ok: false, error: e?.message || String(e) }
+    }
+  }
+
+  /**
    * 校验本地文件：遍历有路径的影片，用 fs.existsSync 检查磁盘文件是否还在，
    * 回填 metadata.PathExist（1=在 / 0=丢失），返回统计。用于发现「库里有记录但文件已被删/移动」的情况。
    */

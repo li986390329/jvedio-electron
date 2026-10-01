@@ -193,6 +193,9 @@ contextBridge.exposeInMainWorld('api', {
     /** 选择保留哪个重复项 */
     resolveDuplicate: (params: { dbId: number; keepDataId: number; otherDataIds: number[]; keepPath?: string }) =>
       invokeSafe('scan:resolveDuplicate', params),
+    /** 批量解决重复记录（「应用全部」）：单次事务处理多组 */
+    resolveDuplicates: (params: { dbId: number; items: { keepDataId: number; otherDataIds: number[] }[] }) =>
+      invokeSafe('scan:resolveDuplicates', params),
     /** 校验本地文件：检查磁盘文件是否还在，回填 PathExist */
     verify: (params: { dbId: number }) => invokeSafe('scan:verify', params),
     /** 清理失效路径：文件已不在磁盘上的记录清空 Path，从列表中移除（信息保留） */

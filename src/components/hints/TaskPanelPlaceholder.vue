@@ -14,30 +14,52 @@
 -->
 <template>
   <div class="task-panel w-full h-full min-w-0 min-h-0 flex-col flex">
+    <!-- ① 标题栏：标题 + 总览 + 全局操作（与选中批量操作分离） -->
     <div class="tp-head">
-      <el-tabs v-model="kind" size="small" class="tp-tabs">
-        <el-tab-pane name="all"        label="全部任务" />
-        <el-tab-pane name="screenshot" label="截图" />
-        <el-tab-pane name="scan"       label="扫描" />
-        <el-tab-pane name="download"   label="下载" />
-        <el-tab-pane name="scrape"     label="补全" />
-        <el-tab-pane name="actor"      label="演员" />
-        <el-tab-pane name="compress"   label="压缩" />
-        <el-tab-pane name="trim"       label="截断" />
-        <el-tab-pane name="subtitle"   label="字幕" />
-      </el-tabs>
+      <div class="tp-title">
+        <span class="tp-title-text">任务中心</span>
+        <span class="tp-overview">
+          <em v-if="overview.running" class="ov ov-run">进行中 {{ overview.running }}</em>
+          <em v-if="overview.pending" class="ov ov-wait">等待 {{ overview.pending }}</em>
+          <em v-if="overview.failed" class="ov ov-fail">失败 {{ overview.failed }}</em>
+          <em v-else-if="!overview.total" class="ov">暂无任务</em>
+          <em v-else class="ov">共 {{ overview.total }} 条</em>
+        </span>
+      </div>
       <div class="tp-actions">
-        <span class="tp-total">共 {{ filtered.length }} 条</span>
-        <el-button size="small" text type="success" :icon="RefreshRight" :disabled="!failedSelected.length" @click="onRecoverSelected">
-          恢复失败<el-badge v-if="failedSelected.length" :value="failedSelected.length" class="tp-badge" type="success" />
-        </el-button>
-        <el-button size="small" text type="danger" :icon="Delete" :disabled="!selectedRows.length" @click="onDeleteSelected">
-          删除选中<el-badge v-if="selectedRows.length" :value="selectedRows.length" class="tp-badge" type="danger" />
-        </el-button>
         <el-button size="small" text :icon="Refresh" :loading="taskStore.loading" @click="taskStore.refresh()">刷新</el-button>
         <el-button size="small" text type="warning" :icon="Close" :disabled="!taskStore.hasActive" @click="onCancelAll">全部取消</el-button>
         <el-button size="small" text type="info" :icon="Delete" :disabled="!taskStore.finishedCount" @click="onClearFinished">清空已完成</el-button>
       </div>
+    </div>
+
+    <!-- ② 分类筛选：胶囊条，每个带总数 + 进行中蓝点 + 失败红色徽标，一眼看清哪类有事 -->
+    <div class="tp-filters">
+      <button
+        v-for="f in filters"
+        :key="f.key"
+        class="tp-chip"
+        :class="{ active: kind === f.key }"
+        type="button"
+        @click="kind = f.key">
+        <span class="tp-chip-label">{{ f.label }}</span>
+        <span class="tp-chip-count">{{ chipTotal(f.key) }}</span>
+        <span v-if="chipActive(f.key)" class="tp-dot tp-dot-run" :title="`${chipActive(f.key)} 个进行中`" />
+        <span v-if="chipFailed(f.key)" class="tp-chip-badge tp-chip-badge-err" :title="`${chipFailed(f.key)} 个失败`">{{ chipFailed(f.key) }}</span>
+      </button>
+    </div>
+
+    <!-- ③ 批量操作条：仅当选中时浮现，与全局操作分离 -->
+    <div v-if="selectedCount" class="tp-bulk">
+      <span class="tp-bulk-info">已选 <b>{{ selectedCount }}</b> 项</span>
+      <span class="tp-bulk-spacer" />
+      <el-button size="small" text type="success" :icon="RefreshRight" :disabled="!failedSelected.length" @click="onRecoverSelected">
+        恢复失败<el-badge v-if="failedSelected.length" :value="failedSelected.length" class="tp-badge" type="success" />
+      </el-button>
+      <el-button size="small" text type="danger" :icon="Delete" :disabled="!selectedRows.length" @click="onDeleteSelected">
+        删除选中<el-badge v-if="selectedRows.length" :value="selectedRows.length" class="tp-badge" type="danger" />
+      </el-button>
+      <el-button size="small" text @click="clearSelection">取消选择</el-button>
     </div>
 
     <div class="tp-body flex-1 min-h-0 flex-col flex">
@@ -137,13 +159,56 @@ const props = withDefaults(defineProps<{
 const taskStore = useTaskStore();
 let stop: (() => void) | null = null;
 
-const VALID_KINDS = ['all', 'screenshot', 'scan', 'download', 'scrape', 'actor', 'compress', 'trim', 'subtitle'];
-const kind = ref(VALID_KINDS.includes(props.filterKind) ? props.filterKind : 'all');
+/** 分类筛选条目：顺序即展示顺序；'all' 为汇总视图 */
+const filters = [
+  { key: 'all',        label: '全部' },
+  { key: 'scrape',     label: '补全' },
+  { key: 'scan',       label: '扫描' },
+  { key: 'download',   label: '下载' },
+  { key: 'screenshot', label: '截图' },
+  { key: 'actor',      label: '演员' },
+  { key: 'compress',   label: '压缩' },
+  { key: 'trim',       label: '截断' },
+  { key: 'subtitle',   label: '字幕' },
+] as const;
+const VALID_KINDS = filters.map(f => f.key);
+const kind = ref<string>(VALID_KINDS.includes(props.filterKind as any) ? props.filterKind : 'all');
+
 const filtered = computed(() =>
   kind.value === 'all'
     ? taskStore.visibleTasks
     : taskStore.visibleTasks.filter(t => t.kind === kind.value)
 );
+
+/* ---------- 分类计数（基于 visibleTasks，与列表一致：移除后计数同步下降） ---------- */
+const kindBuckets = computed(() => {
+  const total: Record<string, number> = {};
+  const active: Record<string, number> = {};
+  const failed: Record<string, number> = {};
+  for (const t of taskStore.visibleTasks) {
+    total[t.kind] = (total[t.kind] || 0) + 1;
+    if (t.status === 0 || t.status === 1) active[t.kind] = (active[t.kind] || 0) + 1;
+    if (t.status === 3) failed[t.kind] = (failed[t.kind] || 0) + 1;
+  }
+  return { total, active, failed };
+});
+function chipTotal(k: string): number {
+  return k === 'all' ? taskStore.visibleTasks.length : (kindBuckets.value.total[k] || 0);
+}
+function chipActive(k: string): number {
+  return k === 'all' ? (taskStore.runningCount + taskStore.pendingCount) : (kindBuckets.value.active[k] || 0);
+}
+function chipFailed(k: string): number {
+  return k === 'all' ? taskStore.failedCount : (kindBuckets.value.failed[k] || 0);
+}
+
+/* ---------- 顶部总览（进行中 / 等待 / 失败 / 总数） ---------- */
+const overview = computed(() => ({
+  total: taskStore.visibleTasks.length,
+  running: taskStore.runningCount,
+  pending: taskStore.pendingCount,
+  failed: taskStore.failedCount,
+}));
 
 /**
  * 选中态：只存行 key（不存行对象）。
@@ -338,14 +403,64 @@ onBeforeUnmount(() => {
 .min-h-0 { min-height: 0; }
 .overflow-auto { overflow: auto; }
 .p-10 { padding: 10px; }
+/* ① 标题栏：标题 + 总览 + 全局操作，两栏对齐 */
 .tp-head {
   display: flex; align-items: center; justify-content: space-between;
   gap: 8px; flex-shrink: 0;
-  padding: 4px 12px 0; border-bottom: 1px solid var(--divider-color); background: var(--tabbar-bg);
+  padding: 8px 12px; border-bottom: 1px solid var(--divider-color); background: var(--tabbar-bg);
 }
-.tp-tabs { flex: 1; min-width: 0; }
-.tp-tabs :deep(.el-tabs__header) { margin-bottom: 0; }
+.tp-title { display: flex; align-items: baseline; gap: 12px; min-width: 0; flex-wrap: wrap; }
+.tp-title-text { font-size: 14px; font-weight: 600; color: var(--window-fg); white-space: nowrap; }
+.tp-overview { display: inline-flex; align-items: center; gap: 6px; font-style: normal; }
+.ov {
+  padding: 1px 8px; border-radius: 10px; font-size: 12px; line-height: 18px;
+  color: var(--window-muted-fg); background: rgba(127, 127, 127, 0.14); white-space: nowrap;
+}
+.ov-run  { color: var(--el-color-primary); background: var(--el-color-primary-light-9, #ecf5ff); }
+.ov-wait { color: var(--el-color-info);    background: var(--el-color-info-light-9, #f4f4f5); }
+.ov-fail { color: var(--el-color-danger);  background: var(--el-color-danger-light-9, #fef0f0); }
 .tp-actions { flex-shrink: 0; display: flex; align-items: center; gap: 4px; }
+
+/* ② 分类筛选胶囊条：横向滚动，每个带计数 / 状态徽标 */
+.tp-filters {
+  display: flex; align-items: center; gap: 6px; flex-shrink: 0;
+  padding: 8px 12px; overflow-x: auto; overflow-y: hidden;
+  border-bottom: 1px solid var(--divider-color); background: var(--window-bg);
+}
+.tp-chip {
+  position: relative; display: inline-flex; align-items: center; gap: 6px;
+  flex-shrink: 0; padding: 4px 10px; border-radius: 16px; cursor: pointer;
+  font-size: 12px; line-height: 1; white-space: nowrap; user-select: none;
+  color: var(--window-fg); background: var(--el-fill-color-light, rgba(127, 127, 127, 0.1));
+  border: 1px solid transparent; transition: background .12s, color .12s, border-color .12s;
+}
+.tp-chip:hover { background: var(--el-fill-color, rgba(127, 127, 127, 0.18)); }
+.tp-chip.active {
+  color: var(--el-color-primary); background: var(--el-color-primary-light-9, #ecf5ff);
+  border-color: var(--el-color-primary-light-5, #a0cfff); font-weight: 600;
+}
+.tp-chip-label { font-weight: inherit; }
+.tp-chip-count { font-size: 11px; color: var(--window-muted-fg); }
+.tp-chip.active .tp-chip-count { color: var(--el-color-primary); }
+.tp-dot { width: 6px; height: 6px; border-radius: 50%; display: inline-block; }
+.tp-dot-run { background: var(--el-color-primary); }
+.tp-chip-badge {
+  position: absolute; top: -6px; right: -6px; min-width: 16px; height: 16px;
+  padding: 0 4px; border-radius: 8px; font-size: 10px; line-height: 16px;
+  text-align: center; color: #fff; font-weight: 700;
+}
+.tp-chip-badge-err { background: var(--el-color-danger); }
+
+/* ③ 批量操作条：选中时浮现，与全局操作分离 */
+.tp-bulk {
+  display: flex; align-items: center; gap: 6px; flex-shrink: 0;
+  padding: 6px 12px; border-bottom: 1px solid var(--divider-color);
+  background: var(--el-color-primary-light-9, #ecf5ff);
+}
+.tp-bulk-info { font-size: 12px; color: var(--window-fg); white-space: nowrap; }
+.tp-bulk-info b { color: var(--el-color-primary); }
+.tp-bulk-spacer { flex: 1; }
+
 .tp-badge { margin-left: 2px; }
 .tp-badge :deep(.el-badge__content) { height: 16px; line-height: 16px; padding: 0 5px; border: none; }
 .vid-chip {
@@ -354,7 +469,6 @@ onBeforeUnmount(() => {
   color: var(--chip-primary-fg); background: var(--chip-primary-bg);
 }
 .tp-body { overflow: hidden; }
-.tp-total { font-size: 12px; color: var(--window-muted-fg); margin-right: 2px; }
 
 /* ---------- 虚拟滚动列表 ----------
    表头与数据行共用同一套 grid 列宽，保证列对齐。 */

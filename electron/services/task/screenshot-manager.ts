@@ -50,6 +50,7 @@ export class ScreenshotTask extends AbstractTask {
     const ignoreStart = this.opts.ignoreStart ?? 1
     const ignoreEnd = this.opts.ignoreEnd ?? 1
     const random = this.opts.random ?? true
+    this.log(`开始截图: ${this.opts.videoPath}（${count} 张，${random ? '随机' : '等分'}取点${this.opts.prefix ? `，前缀 ${this.opts.prefix}` : ''}）`)
 
     try {
       const info = await ffmpegService.getVideoInfo(this.opts.videoPath)
@@ -95,6 +96,7 @@ export class GifTask extends AbstractTask {
   protected async doWork(): Promise<void> {
     this.checkStatus()
     this.setProgress(10, '开始生成GIF...')
+    this.log(`开始生成 GIF: ${this.opts.videoPath} -> ${this.opts.outputFile}`)
     try {
       this.outputFile = await ffmpegService.generateGif({
         videoPath: this.opts.videoPath,

@@ -205,6 +205,22 @@ export function registerScanIpc(ipcMain: IpcMain, getMainWindow: () => BrowserWi
     }
   })
 
+  /** 批量解决重复记录（「应用全部」）：单次事务处理多组，避免逐组 IPC 往返 */
+  ipcMain.handle('scan:resolveDuplicates', async (_event, params: {
+    dbId: number; items: { keepDataId: number; otherDataIds: number[] }[]
+  }) => {
+    try {
+      const dbId = Number(params?.dbId)
+      const items = Array.isArray(params?.items) ? params!.items : []
+      if (!dbId) return { ok: false, error: 'dbId 必填' }
+      if (!items.length) return { ok: true, resolved: 0 }
+      const r = scanService.resolveDuplicates(dbId, items)
+      return r.ok ? { ok: true, resolved: r.resolved } : { ok: false, error: r.error }
+    } catch (e: any) {
+      return { ok: false, error: e?.message || String(e) }
+    }
+  })
+
   /** 校验本地文件：检查磁盘文件是否还在，回填 PathExist，返回统计 */
   ipcMain.handle('scan:verify', async (_event, params: { dbId: number }) => {
     try {

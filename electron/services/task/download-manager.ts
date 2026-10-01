@@ -6,6 +6,7 @@ import * as path from 'path'
 import axios from 'axios'
 import { AbstractTask, TaskDispatcher } from './task-dispatcher'
 import { BaseManager } from './base-manager'
+import { formatBytes } from './compress-manager'
 
 export interface DownloadTaskOptions {
   url: string
@@ -54,6 +55,7 @@ export class DownloadTask extends AbstractTask {
 
   protected async doWork(): Promise<void> {
     this.ensureDir()
+    this.log(`开始下载: ${this.url} -> ${this.savePath}`)
     let lastError: unknown = null
 
     for (let attempt = 0; attempt <= this.retries; attempt++) {
@@ -68,6 +70,11 @@ export class DownloadTask extends AbstractTask {
         const st = fs.statSync(this.savePath)
         if (st.size > 0) startOffset = st.size
       } catch { startOffset = 0 }
+      if (attempt === 0 && startOffset > 0) {
+        this.log(`检测到本地已存在 ${formatBytes(startOffset)}，将从断点继续（第 1 次尝试）`)
+      } else if (attempt > 0) {
+        this.log(`第 ${attempt + 1} 次尝试（共 ${this.retries + 1} 次）…`)
+      }
       try {
         this.setProgress(
           startOffset > 0 ? Math.floor((startOffset / Math.max(1, this.totalBytes)) * 100) : 0,
@@ -119,7 +126,8 @@ export class DownloadTask extends AbstractTask {
         })
 
         this.setProgress(100, '下载完成')
-        this.log(`Download OK: ${this.url} -> ${this.savePath}`)
+        const totalText = this.totalBytes > 0 ? `（${formatBytes(this.totalBytes)}）` : ''
+        this.log(`下载完成 OK: ${this.savePath}${totalText}`)
         return
       } catch (e) {
         lastError = e

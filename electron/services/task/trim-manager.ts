@@ -235,6 +235,7 @@ export class TrimTask extends AbstractTask {
     const outputDir = overwrite ? '' : (this.opts.outputDir || '')
     const output = overwrite ? input : trimOutputFor(input, this.opts.outputSuffix, outputDir)
     this.setProgress(2, `准备截断（${mode === 'copy' ? '流拷贝' : '重新编码'}，去掉开头 ${startSec}s）…`)
+    this.log(`开始截断: ${input}（${mode === 'copy' ? '流拷贝' : '重新编码'}，去掉开头 ${startSec}s${overwrite ? '，覆盖原文件' : `，输出 ${output}`}${this.opts.faststart ? '，含 faststart' : ''}）`)
 
     // 预先拿时长：进度百分比与「秒数是否超长」校验都依赖它
     // （只探测一次，随后传给 ffmpegService.trim 复用，避免大文件重复 ffprobe）

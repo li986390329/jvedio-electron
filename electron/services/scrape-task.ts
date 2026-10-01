@@ -398,6 +398,7 @@ export class ScrapeTask extends AbstractTask {
     if (!vid) throw new Error('同步信息需要 VID')
     this.vid = vid
     this.title = `刮削: ${vid}`
+    this.log(`开始刮削: DataID=${this.dataId} VID=${vid}${this.webType ? ` 站点=${this.webType}` : ' 自动选站'}${this.overrideInfo ? ' 强制覆盖' : ''}${this.downloadPreview ? ' 含预览图' : ''}`)
 
     const videoPath = video.Path || ''
     const hash = video.Hash || ''

@@ -120,6 +120,7 @@ export class ScanTask extends AbstractTask {
 
     // 阶段1: 扫描目录 (0-30)
     this.emitProgress({ phase: 'scan', progress: 0, message: '开始扫描目录...' })
+    this.log(`阶段1/7 扫描目录：库#${this.params.dbId} ${this.params.scanPaths.join(', ')}`)
     const dataType = this.params.dataType ?? 0
 
     // 异步枚举：每 50 个目录让出一次事件循环，后台扫描大目录树也不阻塞主进程
@@ -146,6 +147,7 @@ export class ScanTask extends AbstractTask {
 
     // 阶段2: 解析文件 (30-60)
     this.emitProgress({ phase: 'parse', progress: 30, message: '解析 VID / Hash...' })
+    this.log(`阶段2/7 解析 VID/Hash：${files.length} 个文件`)
     const fetchVID = this.params.fetchVID ?? true
     const minFileSize = this.params.minFileSize ?? 0
 
@@ -182,6 +184,7 @@ export class ScanTask extends AbstractTask {
 
     // 阶段3: 去重 + 入库 (60-70)
     this.emitProgress({ phase: 'import', progress: 60, message: '去重并入库...' })
+    this.log(`阶段3/7 去重并入库：${merged.items.length} 个有效条目`)
     const importResult = await scanService.handleImport(merged.items, this.params.dbId)
     if (merged.notImported.length) {
       importResult.skipped += merged.notImported.length
@@ -199,6 +202,7 @@ export class ScanTask extends AbstractTask {
     // 阶段4: NFO 导入 (70-80)
     if (this.params.scanNfo) {
       this.emitProgress({ phase: 'nfo', progress: 70, message: '导入 NFO...' })
+      this.log(`阶段4/7 导入 NFO`)
       try {
         const nfoUpdated = scanService.handleImportNFO(merged.items, this.params.dbId, (i, total) => {
           this.setProgress(70 + Math.floor((i / total) * 10), `NFO 导入: ${i}/${total}`)
@@ -211,10 +215,12 @@ export class ScanTask extends AbstractTask {
       }
     } else {
       this.emitProgress({ phase: 'nfo', progress: 80, message: '跳过 NFO 导入' })
+      this.log(`阶段4/7 跳过 NFO 导入`)
     }
 
     // 阶段5: 处理未导入 (80-85)
     this.emitProgress({ phase: 'notimport', progress: 80, message: '记录未导入原因...' })
+    this.log(`阶段5/7 记录未导入原因（${importResult.notImported.length} 条）`)
     try {
       scanService.handleNotImport(importResult.notImported, this.params.dbId)
       this.emitProgress({ phase: 'notimport', progress: 85, message: '未导入记录已保存' })
@@ -223,6 +229,7 @@ export class ScanTask extends AbstractTask {
     }
 
     // 阶段6: 扫描后自动同步（把未同步影片投进刮削队列）(85-95)
+    this.log(`阶段6/7 扫描后自动同步${this.params.autoSync ? '' : '（已关闭）'}`)
     this.result.syncedQueued = this.autoSyncUnscraped(importResult.newDataIds, importResult.updatedDataIds)
 
     // 阶段7: 生成报告 (95-100)
@@ -367,6 +374,7 @@ export class ScanManager {
       message: t.message,
       elapsedMs: t.elapsedMs,
       payload: t.payload ?? {},
+      logs: (t.logs || []).slice(-200),
     })
     const out: PersistedTask[] = []
     if (this.currentTask) out.push(snap(this.currentTask))
@@ -395,6 +403,7 @@ export class ScanManager {
           task.status = p.status as TaskStatus
           task.progress = p.progress
           task.message = p.message
+          if (Array.isArray((p as any)?.logs)) task.logs = ((p as any).logs as string[]).slice(-200)
           task.restoreTiming(Number((p as any)?.elapsedMs) || 0, Number((p as any)?.finishedAt) || 0)
           task.running = false
           this.pushHistory(task)
@@ -465,6 +474,11 @@ export class ScanManager {
   getTaskLogs(id: string): string[] {
     if (this.currentTask?.id === id) return this.currentTask.logs
     return this.historyTasks.find(t => t.id === id)?.logs ?? []
+  }
+
+  /** 是否真正持有该任务（用于 task:logs 精确定位归属管理器） */
+  hasTask(id: string): boolean {
+    return this.currentTask?.id === id || this.historyTasks.some(t => t.id === id)
   }
 }
 
