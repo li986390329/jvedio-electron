@@ -1,29 +1,22 @@
 <!--
   视频详情页 DetailsView.vue（对应 Window_Details.xaml）
-  03-核心业务功能.md §B3
 
-  布局对齐原版（Window_Details.xaml:345-720）：
-    Grid(Margin=10)
-      ├─ Column0(auto)：上一部/下一部导航
-      └─ Column1(*)
-         ├─ Row0(auto, MinHeight 45)：标题栏（VID + 标题）
-         └─ Row1(*)
-            ├─ Column0(*)
-            │   ├─ Row0(*)：大图区（海报/预览图/截图 三态切换）+ 播放按钮
-            │   └─ Row1(200)：**缩略图带**（ExtraPic / ScreenShot 横向滚动）← 原版 ThumbGrid
-            └─ Column1(400)：信息区
-               ├─ 顶部固定：VID 大字 + 复制 + 标签戳 + 发行日期 + 时长 + 评分星级
-               └─ 可滚动：演员横向条 + 各信息字段
+  【本轮重构】此前该页是「边加功能边堆区块」长出来的，暴露出三类问题：
+    1. 布局错乱：VID 大字 / 标题 / 元信息 / 评分被切成互不相干的散块，
+       阅读顺序是「番号 → 徽标 → 日期 → 星级 → 标题 → 演员 → 导演…」，
+       没有主次，长标题还把星级挤出视口。
+    2. 功能重复：截图 / 动图生成在「缩略图带 + 媒体工具」各有一套；
+       「读取媒体信息」按钮与独立的「媒体信息」区块是同一件事；
+       文件路径后面「打开文件夹」出现两次；顶栏「返回」与「关闭」做的是同一件事。
+    3. 点了没反应：导演 / 系列 / 工作室 / 发行商 / 分类 都只弹一句 toast；
+       收藏切换只改内存，刷新就没了。
 
-  【修复】
-   - 左侧下方缩略图带此前 screenshots 数组从未被赋值，永远不显示；
-     底部「封面/截图」切换也没接任何数据。现由 video:images IPC 从落盘目录读取。
-   - 右侧顶部原本放的是 Title，原版放的是 VID 大字 + 日期/时长 + 评分星级，
-     信息层级混乱，现对齐原版。
-   - 同步信息 / 评分 / 上一部 / 下一部 此前只弹 toast，现接真实 IPC。
-  - 【FFmpeg 集成】详情页自带「媒体工具」：生成截图 / 生成 GIF / 视频压缩 / 截断片头 / 读取媒体信息。
-    没有截图时直接在缩略图带里给出「生成截图」按钮（后台任务 + 就地轮询进度 + 完成后自动切换展示），
-    不再需要回到主界面右键批量生成。
+  现在的信息架构（左媒体 / 右信息，职责不交叉）：
+    左：舞台（当前大图 + 播放 + 放大）→ 缩略图带（图片来源分段 + 就地生成）
+    右：Hero（番号·标题·徽标·元信息·评分·收藏）
+        → 演员 → 剧情简介 → 制作信息（含分类 / 标签）→ 文件与工具（含媒体信息）
+
+  生成类入口只保留一处（缩略图带），右侧只留压缩 / 截断这类与图片无关的动作。
 -->
 <template>
   <div class="details-root">
@@ -32,11 +25,13 @@
       :prevent-close="true"
       @close-click="onClose" />
 
-    <!-- ===== 顶部功能栏（原底部栏上移）：返回 / 翻页 / 操作 =====
-         翻页：按钮点击、← → 方向键、中间序号框直接跳转 -->
-    <div class="details-top-bar">
-      <div class="tb-side tb-left">
-        <el-button :icon="BackToMain" size="small" text @click="onClose" title="返回 (Esc)">返回</el-button>
+    <!-- ===== 顶部功能栏：返回 / 翻页 / 操作（「关闭」已去掉，与「返回」重复） ===== -->
+    <header class="top-bar">
+      <div class="tb-group">
+        <button class="tb-btn" type="button" title="返回 (Esc)" @click="onClose">
+          <el-icon :size="15"><BackToMain /></el-icon>
+          <span>返回</span>
+        </button>
       </div>
 
       <div class="tb-pager">
@@ -44,16 +39,20 @@
           <button
             class="pager-btn" :class="{ 'is-disabled': !neighbors.prev }"
             :disabled="!neighbors.prev" :title="prevTip" @click="onPrev">
-            <el-icon :size="16"><ArrowLeftBold /></el-icon>
+            <el-icon :size="15"><ArrowLeftBold /></el-icon>
             <span class="pager-text">
               <span class="pager-main">上一部</span>
-              <span class="pager-sub">{{ prevCode || '已是第一部' }}</span>
+              <span class="pager-sub">{{ prevLabel }}</span>
             </span>
           </button>
 
           <div class="pager-divider" />
 
-          <div class="pager-pos" :title="navTotal ? `共 ${navTotal} 部，可在输入框内直接输入序号回车跳转` : ''">
+          <div
+            class="pager-pos"
+            :title="navTotal
+              ? `共 ${navTotal} 部，可直接输入序号回车跳转（${navScoped ? '顺序与主窗口列表一致' : '按入库顺序'}）`
+              : ''">
             <span class="pager-label">第</span>
             <el-input
               v-model="jumpText" class="pager-jump" size="small" :disabled="!navTotal"
@@ -68,373 +67,357 @@
             :disabled="!neighbors.next" :title="nextTip" @click="onNext">
             <span class="pager-text">
               <span class="pager-main">下一部</span>
-              <span class="pager-sub">{{ nextCode || '已是最后一部' }}</span>
+              <span class="pager-sub">{{ nextLabel }}</span>
             </span>
-            <el-icon :size="16"><ArrowRightBold /></el-icon>
+            <el-icon :size="15"><ArrowRightBold /></el-icon>
           </button>
         </div>
       </div>
 
-      <div class="tb-side tb-right">
-        <el-button :icon="RefreshRight" size="small" :loading="syncing" @click="onSyncInfo">同步信息</el-button>
-        <el-button :icon="EditPen" size="small" type="primary" @click="onEdit">编辑</el-button>
-        <el-button :icon="Close" size="small" @click="onClose" title="关闭 (Esc)">关闭</el-button>
+      <div class="tb-group tb-right">
+        <el-button size="small" :icon="RefreshRight" :loading="syncing" @click="onSyncInfo">
+          同步信息
+        </el-button>
+        <el-button size="small" type="primary" :icon="EditPen" @click="onEdit">编辑</el-button>
       </div>
-    </div>
+    </header>
 
     <div class="details-body" v-loading="loading">
-      <!-- ===== 左侧：大图 + 缩略图带 ===== -->
-      <section class="left-pane">
-        <div class="image-stage" @dblclick="onOpenImageViewer">
-          <img v-if="stageUrl" :src="stageUrl" class="cover-img" @error="stageUrl = ''" />
-          <div v-else class="cover-empty">
-            <el-icon :size="80" color="var(--window-muted-fg)"><VideoCamera /></el-icon>
+      <!-- ===== 左侧：媒体舞台 + 缩略图带 ===== -->
+      <section class="stage-pane">
+        <div class="stage" @dblclick="onOpenImageViewer">
+          <img v-if="stageUrl" :src="stageUrl" class="stage-img" alt="" @error="stageUrl = ''" />
+          <div v-else class="stage-empty">
+            <el-icon :size="64"><VideoCamera /></el-icon>
             <p>暂无图片</p>
           </div>
-          <button class="play-button" @click="onPlay" title="播放 (Space)">
-            <el-icon :size="36" color="#fff"><VideoPlay /></el-icon>
+
+          <!-- 左上角：当前在看哪一类图的第几张（双击可放大） -->
+          <div class="stage-meta">
+            <span class="stage-kind">{{ currentKindLabel }}</span>
+            <span v-if="imageMode !== 0 && thumbList.length" class="stage-idx">
+              {{ curThumbIdx + 1 }} / {{ thumbList.length }}
+            </span>
+          </div>
+
+          <button
+            class="stage-zoom" type="button" title="查看大图（也可双击图片）"
+            @click.stop="onOpenImageViewer">
+            <el-icon :size="15"><ZoomIn /></el-icon>
+          </button>
+
+          <button class="play-fab" type="button" title="播放 (Space)" @click.stop="onPlay">
+            <el-icon :size="30"><VideoPlay /></el-icon>
           </button>
         </div>
 
-        <!-- 原版 ThumbGrid：Row1 固定高 200 -->
-        <div class="thumb-strip">
+        <div class="strip">
           <div class="strip-head">
-            <span class="strip-title">缩略图</span>
-            <el-radio-group v-model="imageMode" size="small">
-              <el-radio-button :value="0">封面</el-radio-button>
-              <el-radio-button :value="1">预览图</el-radio-button>
-              <el-radio-button :value="2">截图</el-radio-button>
-              <el-radio-button :value="3">动图</el-radio-button>
-            </el-radio-group>
-            <span class="strip-count">{{ thumbList.length }} 张</span>
-            <!-- 已有截图/动图时给一个「重新生成」，不必回主界面（空状态里另有「生成」按钮） -->
-            <el-button
-              v-if="(imageMode === 2 || imageMode === 3) && thumbList.length > 0"
-              class="strip-regen"
-              size="small" text :icon="RefreshRight"
-              :loading="ffBusy !== ''"
-              @click="imageMode === 2 ? onGenerateScreenshots() : onGenerateGif()">
-              重新生成
-            </el-button>
-          </div>
-
-          <el-scrollbar ref="stripRef" class="strip-scroll" v-if="thumbList.length">
-            <!-- 预览图是横向排列：滚轮默认只会纵向滚动，这里把滚轮（含触控板）转成横向滚动 -->
-            <div class="thumbs" @wheel="onStripWheel">
-              <div
-                v-for="(src, i) in thumbList" :key="src + i"
-                class="thumb" :class="{ active: imageMode !== 0 && i === curThumbIdx }"
-                @click="onThumbClick(i)"
-                @dblclick="onOpenThumb(src)">
-                <img :src="src" loading="lazy" @error="onThumbError(i)" />
-              </div>
+            <div class="seg" role="tablist" aria-label="图片来源">
+              <button
+                v-for="m in imageModes" :key="m.value"
+                class="seg-item" :class="{ active: imageMode === m.value, 'is-empty': !m.count }"
+                type="button" role="tab" :aria-selected="imageMode === m.value"
+                @click="imageMode = m.value">
+                {{ m.label }}<span class="seg-count">{{ m.count }}</span>
+              </button>
             </div>
-          </el-scrollbar>
-          <div v-else class="strip-empty">
-            <template v-if="imageMode === 0">该影片暂无封面，可在主界面右键「同步信息」获取</template>
-            <template v-else-if="imageMode === 1">尚无预览图（刮削时需开启「下载预览图」）</template>
-            <!-- 无截图时直接就地生成，不再需要回主界面用 ffmpeg 批量生成 -->
-            <template v-else-if="imageMode === 2">
-              <div class="strip-gen">
-                <div class="gen-tip">该影片还没有截图</div>
-                <el-button
-                  type="primary" size="small" :icon="Camera"
-                  :loading="ffBusy === 'screenshot'"
-                  :disabled="!canRunFf && ffBusy === ''"
-                  @click="onGenerateScreenshots">
-                  生成截图
-                </el-button>
-              </div>
-            </template>
-            <template v-else>
-              <div class="strip-gen">
-                <div class="gen-tip">该影片还没有 GIF 动图</div>
-                <el-button
-                  type="primary" size="small" :icon="Film"
-                  :loading="ffBusy === 'gif'"
-                  :disabled="!canRunFf && ffBusy === ''"
-                  @click="onGenerateGif">
-                  生成动图
-                </el-button>
-              </div>
-            </template>
+
+            <!-- 生成类入口只此一处（右侧「媒体工具」不再重复放截图 / 动图） -->
+            <button
+              v-if="canGenerate" class="strip-gen-btn" type="button"
+              :disabled="!canRunFf && !ffBusy" :title="genTip"
+              @click="onGenerate">
+              <el-icon :size="14"><RefreshRight v-if="hasCurrentKind" /><Camera v-else /></el-icon>
+              <span>{{ ffBusy ? '生成中…' : genLabel }}</span>
+            </button>
           </div>
 
-          <!-- 生成进度（截图 / 动图 共用） -->
-          <div v-if="ffBusy" class="gen-prog">
-            <el-progress :percentage="ffProgress" :stroke-width="6" style="flex:1;max-width:320px" />
-            <span class="gen-msg">{{ ffMessage }}</span>
+          <div class="strip-body">
+            <el-scrollbar v-if="thumbList.length" ref="stripRef" class="strip-scroll">
+              <div class="thumbs" @wheel="onStripWheel">
+                <div
+                  v-for="(src, i) in thumbList" :key="src + i"
+                  class="thumb" :class="{ active: i === curThumbIdx }"
+                  @click="onThumbClick(i)"
+                  @dblclick="onOpenThumb(src)">
+                  <img :src="src" loading="lazy" @error="onThumbError(i)" />
+                </div>
+              </div>
+            </el-scrollbar>
+
+            <div v-else class="strip-empty">
+              <template v-if="imageMode === 0">该影片暂无封面，可点右上角「同步信息」获取</template>
+              <template v-else-if="imageMode === 1">尚无预览图（刮削时需开启「下载预览图」）</template>
+              <template v-else-if="imageMode === 2">该影片还没有截图</template>
+              <template v-else>该影片还没有 GIF 动图</template>
+              <span v-if="ffmpegOk === false" class="strip-hint">未检测到 ffmpeg，请在「设置 → 通用」中配置</span>
+            </div>
+
+            <!-- 生成进度（截图 / 动图 共用） -->
+            <div v-if="ffBusy" class="gen-prog">
+              <el-progress :percentage="ffProgress" :stroke-width="5" class="gen-bar" />
+              <span class="gen-msg">{{ ffMessage }}</span>
+            </div>
           </div>
         </div>
       </section>
 
-      <!-- ===== 右侧信息 400px（对齐原版 InfoGrid） ===== -->
-      <aside class="right-pane">
-        <div class="info-scroll">
-              <!-- 顶部固定区：VID 大字 + 复制 + 标签戳 + 日期/时长 + 评分星级 -->
-              <div class="info-header">
-                <div class="vid-row">
-                  <span class="vid text-ellipsis" :title="currentVideo?.Code">{{ currentVideo?.Code || '(无番号)' }}</span>
-                  <el-tooltip content="复制番号">
-                    <el-button text size="small" :icon="DocumentCopy" @click="onCopyVid" />
-                  </el-tooltip>
-                </div>
-
-                <div class="stamp-row">
-                  <el-tag v-if="currentVideo?.IsHD" type="warning" size="small">HD</el-tag>
-                  <el-tag v-if="currentVideo?.HasSubtitleCn" type="success" size="small">中字</el-tag>
-                  <el-tag v-if="currentVideo?.VideoType===1" type="danger" size="small">无码</el-tag>
-                  <el-tag v-else-if="currentVideo?.VideoType===2" type="info" size="small">有码</el-tag>
-                  <el-tag v-else-if="currentVideo?.VideoType===3" type="warning" size="small">欧美</el-tag>
-                  <el-tag v-if="currentVideo?.IsFavorite" type="warning" effect="dark" size="small" closable @close="toggleFav(false)">
-                    <el-icon style="margin-right:2px"><StarFilled /></el-icon>已收藏
-                  </el-tag>
-                </div>
-
-                <div class="meta-row">
-                  <span v-if="currentVideo?.ReleaseDate">
-                    <el-icon style="margin-right:4px"><Calendar /></el-icon>{{ formatDate(currentVideo.ReleaseDate) }}
-                  </span>
-                  <span v-if="currentVideo?.Duration">
-                    <el-icon style="margin-right:4px"><Timer /></el-icon>{{ currentVideo.Duration }} min
-                  </span>
-                </div>
-
-                <el-rate
-                  v-model="rating"
-                  :max="5"
-                  allow-half
-                  size="large"
-                  class="rating-row"
-                  @change="onRateChange" />
+      <!-- ===== 右侧信息面板 ===== -->
+      <aside class="info-pane">
+        <el-scrollbar class="info-scroll">
+          <div class="info-inner">
+            <!-- ① Hero：番号 → 标题 → 徽标 → 元信息 → 评分，一条主阅读线 -->
+            <div class="hero">
+              <div class="hero-top">
+                <span class="hero-vid text-ellipsis" :title="currentVideo?.Code">
+                  {{ currentVideo?.Code || '(无番号)' }}
+                </span>
+                <button class="ghost-btn" type="button" title="复制番号" @click="onCopyVid">
+                  <el-icon :size="14"><DocumentCopy /></el-icon>
+                </button>
+                <button
+                  class="fav-btn" :class="{ 'is-on': isFav }" type="button"
+                  :title="isFav ? '取消收藏' : '收藏'" @click="onToggleFav">
+                  <el-icon :size="17"><StarFilled v-if="isFav" /><Star v-else /></el-icon>
+                </button>
               </div>
 
-              <!-- 标题（原版在窗口标题栏，这里补一行便于阅读长标题） -->
-              <div class="section">
-                <div class="sec-title">标题</div>
-                <div class="title-text">{{ currentVideo?.Title || '(无标题)' }}</div>
+              <h1 class="hero-title">{{ currentVideo?.Title || '（无标题）' }}</h1>
+
+              <div v-if="stamps.length" class="hero-stamps">
+                <el-tag v-for="s in stamps" :key="s.text" :type="s.type" size="small" effect="light">
+                  {{ s.text }}
+                </el-tag>
               </div>
 
-              <!-- 演员列表（单行横向 pill，点击跳转主窗口筛选该演员作品） -->
-              <div class="section">
-                <div class="sec-title">演员 <el-tag size="small" effect="plain">{{ actorList.length }}</el-tag></div>
-                <div class="actor-row">
-                  <div
-                    v-for="a in actorList"
-                    :key="a.name"
-                    class="actor-chip"
-                    :title="`查看 ${a.name} 的全部作品`"
-                    @click="showSameActor(a)">
-                    <span class="actor-avatar">
-                      <img v-if="a.thumb" :src="a.thumb" />
-                      <el-icon v-else :size="16"><User /></el-icon>
-                    </span>
-                    <span class="actor-name text-ellipsis">{{ a.name }}</span>
-                  </div>
-                  <div v-if="!actorList.length" class="empty-inline">暂无演员信息</div>
-                </div>
+              <div class="hero-meta">
+                <span v-if="releaseText">
+                  <el-icon :size="13"><Calendar /></el-icon>{{ releaseText }}
+                </span>
+                <span v-if="currentVideo?.Duration">
+                  <el-icon :size="13"><Timer /></el-icon>{{ currentVideo.Duration }} 分钟
+                </span>
+                <!-- 文件大小不在这里：它属于「文件与工具」，避免出现两次 -->
+                <span v-if="!releaseText && !currentVideo?.Duration" class="muted">
+                  暂无发行信息
+                </span>
               </div>
 
-              <!-- 信息行 -->
-              <div class="section info-grid">
-                <InfoRow label="导演" :value="currentVideo?.Director" @click="showSame('Director', currentVideo?.Director)" />
-                <InfoRow label="系列" :value="currentVideo?.Series" @click="showSame('Series', currentVideo?.Series)" />
-                <InfoRow label="制作组" :value="currentVideo?.Studio" @click="showSame('Studio', currentVideo?.Studio)" />
-                <InfoRow label="发行" :value="currentVideo?.Publisher" @click="showSame('Publisher', currentVideo?.Publisher)" />
-              </div>
-
-              <!-- 分类 -->
-              <div class="section">
-                <div class="sec-title">分类</div>
-                <el-space wrap>
-                  <el-tag v-for="g in (currentVideo?.GenreList||[])" :key="g" type="primary" effect="plain" size="small" @click="showSame('Genre', g)">{{ g }}</el-tag>
-                  <span v-if="!(currentVideo?.GenreList||[]).length" class="empty-inline">暂无分类</span>
-                </el-space>
-              </div>
-
-              <!-- 标签 -->
-              <div class="section">
-                <div class="sec-title">标签</div>
-                <el-space wrap>
-                  <el-tag v-for="l in (currentVideo?.LabelList||[])" :key="l" size="small" closable @close="removeLabel(l)">{{ l }}</el-tag>
-                  <span v-if="!(currentVideo?.LabelList||[]).length" class="empty-inline">暂无标签</span>
-                  <el-button size="small" :icon="Plus" text @click="onAddLabel">管理标签</el-button>
-                </el-space>
-              </div>
-
-              <!-- 标签管理：已有标签点选复用 + 新建，避免同一标签被打出多种写法 -->
-              <el-dialog v-model="labelDialogVisible" title="管理标签" width="460px" append-to-body>
-                <div class="label-editor">
-                  <div class="label-block">
-                    <div class="label-block-title">当前标签</div>
-                    <el-space wrap>
-                      <el-tag
-                        v-for="l in pendingLabels"
-                        :key="l"
-                        size="small"
-                        closable
-                        @close="dropPendingLabel(l)">{{ l }}</el-tag>
-                      <span v-if="!pendingLabels.length" class="empty-inline">暂无标签，可从下方已有标签点选或新建</span>
-                    </el-space>
-                  </div>
-
-                  <div v-if="allLabels.length" class="label-block">
-                    <div class="label-block-title">已有标签（点击添加，数字为使用该标签的影片数）</div>
-                    <el-space wrap>
-                      <el-tag
-                        v-for="item in allLabels"
-                        :key="item.name"
-                        size="small"
-                        class="label-pick"
-                        :type="pendingLabels.includes(item.name) ? 'info' : 'success'"
-                        effect="plain"
-                        @click="pickLabel(item.name)">{{ item.name }} · {{ item.count }}</el-tag>
-                    </el-space>
-                  </div>
-
-                  <div class="label-block">
-                    <div class="label-block-title">新建标签</div>
-                    <el-input
-                      v-model="newLabelText"
-                      size="small"
-                      placeholder="输入标签名后回车添加，支持逗号分隔多个"
-                      @keyup.enter="addNewLabel" />
-                  </div>
-                </div>
-                <template #footer>
-                  <el-button size="small" @click="labelDialogVisible = false">取消</el-button>
-                  <el-button size="small" type="primary" :loading="savingLabels" @click="saveLabels">保存</el-button>
-                </template>
-              </el-dialog>
-
-              <!-- 文件：原「视频信息」tab 里唯一有实际价值的内容（路径 + 打开文件夹）合并到这里 -->
-              <div class="section">
-                <div class="sec-title">文件</div>
-                <div class="info-grid">
-                  <InfoRow label="文件名" :value="fileName" copy @click-copy="onCopyFileName" />
-                  <InfoRow label="文件大小" :value="formatSize(currentVideo?.Size)" />
-                </div>
-                <div class="path-box">
-                  <el-input :model-value="currentVideo?.Path" readonly>
-                    <template #append>
-                      <el-button :icon="FolderOpened" @click="onOpenVideoFolder" title="打开所在文件夹" />
-                    </template>
-                  </el-input>
-                </div>
-                <div class="path-actions">
-                  <el-button size="small" text :icon="DocumentCopy" @click="onCopyPath">复制路径</el-button>
-                  <el-button size="small" text :icon="FolderOpened" @click="onOpenVideoFolder">打开所在文件夹</el-button>
-                </div>
-                <!-- 分段视频：合并记录只保存了第一段路径，这里列出全部分段供单独播放 -->
-                <div v-if="sectionPaths.length > 1" class="sub-sections">
-                  <span class="sub-label">分段（{{ sectionPaths.length }}）</span>
-                  <el-button
-                    v-for="(p, i) in sectionPaths" :key="p"
-                    size="small" :type="p === currentVideo?.Path ? 'primary' : 'default'"
-                    :title="p" @click="onPlaySection(p)">
-                    {{ i + 1 }}
-                  </el-button>
-                </div>
-              </div>
-
-              <!-- 剧情简介 -->
-              <div class="section">
-                <div class="sec-title">剧情简介</div>
-                <el-input v-model="plotText" type="textarea" :rows="4" resize="none" placeholder="暂无简介" @blur="onSavePlot" />
-              </div>
-
-              <!-- FFmpeg 工具：截图 / 动图 / 压缩 / 截断 / 媒体信息，全部就地完成，无需回主界面 -->
-              <div class="section">
-                <div class="sec-title">
-                  媒体工具
-                  <el-tag v-if="ffmpegOk === false" size="small" type="danger" effect="plain">未检测到 ffmpeg</el-tag>
-                </div>
-                <div class="ff-tools">
-                  <el-button
-                    size="small" :icon="Camera"
-                    :loading="ffBusy === 'screenshot'" :disabled="!canRunFf"
-                    @click="onGenerateScreenshots">
-                    {{ hasScreenshot ? '重新生成截图' : '生成截图' }}
-                  </el-button>
-                  <el-button
-                    size="small" :icon="Film"
-                    :loading="ffBusy === 'gif'" :disabled="!canRunFf"
-                    @click="onGenerateGif">
-                    {{ images.gif ? '重新生成动图' : '生成动图' }}
-                  </el-button>
-                  <el-button size="small" :icon="Coin" :disabled="!canRunFf" @click="onCompress">视频压缩</el-button>
-                  <el-button size="small" :icon="Scissor" :disabled="!canRunFf" @click="onTrim">截断片头</el-button>
-                  <el-button
-                    size="small" :icon="InfoFilled"
-                    :loading="loadingVideoInfo" :disabled="!canRunFf"
-                    @click="onReadMediaInfo">
-                    读取媒体信息
-                  </el-button>
-                </div>
-                <div v-if="ffBusy" class="ff-prog">
-                  <el-progress :percentage="ffProgress" :stroke-width="6" />
-                  <span class="ff-msg">{{ ffMessage }}</span>
-                </div>
-                <div v-else-if="!currentVideo?.Path" class="empty-inline">该影片没有本地文件路径，媒体工具不可用</div>
-                <div v-else-if="ffmpegOk === false" class="empty-inline">
-                  未检测到 ffmpeg，请在「设置 → 通用」中配置 ffmpeg 路径
-                </div>
-              </div>
-
-              <!-- 媒体信息：依赖 ffmpeg，没有就不占版面；默认收起，点「读取」才解析 -->
-              <div class="section">
-                <div class="sec-title">
-                  媒体信息
-                  <el-button
-                    size="small" text type="primary" :loading="loadingVideoInfo"
-                    @click="toggleMediaInfo">
-                    {{ mediaInfoOpen ? '收起' : (hasMediaInfo ? '展开' : '读取') }}
-                  </el-button>
-                </div>
-                <template v-if="mediaInfoOpen">
-                  <div v-if="loadingVideoInfo" class="loading-center">
-                    <el-icon :size="28" class="loading-anim"><Loading /></el-icon><span>读取媒体信息中...</span>
-                  </div>
-                  <template v-else-if="hasMediaInfo">
-                    <div class="sec-sub">视频</div>
-                    <div class="info-grid">
-                      <InfoRow label="格式" :value="videoInfo?.format" />
-                      <InfoRow label="时长" :value="videoInfo?.duration" />
-                      <InfoRow label="帧率" :value="videoInfo?.frameRate" />
-                      <InfoRow label="码率" :value="videoInfo?.bitRate" />
-                      <InfoRow label="分辨率" :value="videoInfo?.resolution" />
-                      <InfoRow label="DAR" :value="videoInfo?.displayAspectRatio" />
-                      <InfoRow label="位深" :value="videoInfo?.bitDepth" />
-                      <InfoRow label="总帧数" :value="videoInfo?.frameCount" />
-                    </div>
-                    <div class="sec-sub">音频</div>
-                    <div class="info-grid">
-                      <InfoRow label="格式" :value="videoInfo?.audioFormat" />
-                      <InfoRow label="码率" :value="videoInfo?.audioBitRate" />
-                      <InfoRow label="采样率" :value="videoInfo?.audioSamplingRate" />
-                      <InfoRow label="声道" :value="videoInfo?.channel" />
-                    </div>
-                  </template>
-                  <div v-else class="empty-inline">未读取到媒体信息（需要 ffmpeg，或文件已被移动 / 删除）</div>
-                </template>
+              <div class="hero-rate">
+                <el-rate v-model="rating" :max="5" allow-half size="large" @change="onRateChange" />
+                <span class="rate-text">{{ rating ? rating.toFixed(1) : '未评分' }}</span>
               </div>
             </div>
+
+            <!-- ② 演员 -->
+            <DetailsSection title="演员" :count="actorList.length">
+              <div v-if="actorList.length" class="actor-row">
+                <button
+                  v-for="a in actorList" :key="a.name"
+                  class="actor-chip" type="button"
+                  :title="`查看 ${a.name} 的全部作品`"
+                  @click="showSameActor(a)">
+                  <span class="actor-avatar" :style="{ '--h': avatarHue(a.name) }">
+                    <img v-if="a.thumb" :src="a.thumb" alt="" />
+                    <span v-else class="monogram">{{ initials(a.name) }}</span>
+                  </span>
+                  <span class="actor-name text-ellipsis">{{ a.name }}</span>
+                </button>
+              </div>
+              <p v-else class="muted">暂无演员信息</p>
+            </DetailsSection>
+
+            <!-- ③ 剧情简介：默认只读展示，点击就地编辑（blur 自动保存） -->
+            <DetailsSection title="剧情简介">
+              <template #extra>
+                <button
+                  v-if="!plotEditing" class="link-btn" type="button" @click="startPlotEdit">
+                  {{ plotText ? '编辑' : '添加' }}
+                </button>
+              </template>
+              <el-input
+                v-if="plotEditing"
+                v-model="plotText" class="plot-edit" type="textarea" :rows="5" resize="none"
+                placeholder="填写剧情简介…" @blur="endPlotEdit" />
+              <p
+                v-else class="plot-view" :class="{ 'is-empty': !plotText }"
+                @click="startPlotEdit">
+                {{ plotText || '暂无简介，点击添加' }}
+              </p>
+            </DetailsSection>
+
+            <!-- ④ 制作信息 + 分类 + 标签（统一在一块，避免同一类信息被切成三段） -->
+            <DetailsSection title="信息">
+              <div class="kv-list">
+                <div
+                  v-for="r in metaRows" :key="r.key"
+                  class="kv" :class="{ 'is-link': !!r.value }"
+                  :title="r.value ? `筛选 ${r.label} = ${r.value}` : ''"
+                  @click="showSame(r.key, r.value)">
+                  <span class="kv-k">{{ r.label }}</span>
+                  <span class="kv-v text-ellipsis">{{ r.value || '—' }}</span>
+                </div>
+              </div>
+
+              <div class="sub">
+                <div class="sub-title">分类</div>
+                <div v-if="(currentVideo?.GenreList || []).length" class="chips">
+                  <button
+                    v-for="g in (currentVideo?.GenreList || [])" :key="g"
+                    class="chip chip-genre" type="button" :title="`筛选类型 = ${g}`"
+                    @click="showSame('Genre', g)">{{ g }}</button>
+                </div>
+                <p v-else class="muted">暂无分类</p>
+              </div>
+
+              <div class="sub">
+                <div class="sub-title">
+                  我的标签
+                  <button class="link-btn" type="button" @click="onAddLabel">管理</button>
+                </div>
+                <div v-if="(currentVideo?.LabelList || []).length" class="chips">
+                  <span v-for="l in (currentVideo?.LabelList || [])" :key="l" class="chip chip-label">
+                    {{ l }}
+                    <button class="chip-x" type="button" title="移除标签" @click="removeLabel(l)">×</button>
+                  </span>
+                </div>
+                <p v-else class="muted">暂无标签</p>
+              </div>
+            </DetailsSection>
+
+            <!-- ⑤ 文件与工具：路径 / 分段 / 压缩 / 截断 / 媒体信息（默认展开，媒体信息默认收起） -->
+            <DetailsSection title="文件与工具" collapsible>
+              <div class="kv-list">
+                <div class="kv">
+                  <span class="kv-k">文件名</span>
+                  <span class="kv-v text-ellipsis" :title="fileName">{{ fileName || '—' }}</span>
+                  <button class="ghost-btn" type="button" title="复制文件名" @click="onCopyFileName">
+                    <el-icon :size="13"><DocumentCopy /></el-icon>
+                  </button>
+                </div>
+                <div class="kv">
+                  <span class="kv-k">大小</span>
+                  <span class="kv-v">{{ currentVideo?.Size ? formatSize(currentVideo.Size) : '—' }}</span>
+                </div>
+              </div>
+
+              <div class="path-row">
+                <el-input :model-value="currentVideo?.Path" readonly class="path-input" />
+              </div>
+              <div class="file-actions">
+                <el-button size="small" :icon="DocumentCopy" @click="onCopyPath">复制路径</el-button>
+                <el-button size="small" :icon="FolderOpened" @click="onOpenVideoFolder">打开文件夹</el-button>
+                <el-button size="small" :icon="Coin" :disabled="!canRunFf" @click="onCompress">压缩</el-button>
+                <el-button size="small" :icon="Scissor" :disabled="!canRunFf" @click="onTrim">截断片头</el-button>
+              </div>
+
+              <!-- 分段视频：记录里的 Path 只指向第一段，全部分段列在这里供单独播放 -->
+              <div v-if="sectionPaths.length > 1" class="sub">
+                <div class="sub-title">分段（{{ sectionPaths.length }}）</div>
+                <div class="chips">
+                  <button
+                    v-for="(p, i) in sectionPaths" :key="p"
+                    class="chip" :class="{ 'is-current': p === currentVideo?.Path }"
+                    type="button" :title="p" @click="onPlaySection(p)">
+                    第 {{ i + 1 }} 段
+                  </button>
+                </div>
+              </div>
+
+              <div class="sub">
+                <button class="mi-toggle" type="button" @click="toggleMediaInfo">
+                  <span>媒体信息</span>
+                  <el-icon :size="13" :class="{ 'is-open': mediaInfoOpen }" class="mi-arrow">
+                    <ArrowRightBold />
+                  </el-icon>
+                </button>
+
+                <div v-if="mediaInfoOpen" class="mi-body">
+                  <div v-if="loadingVideoInfo" class="mi-loading">
+                    <el-icon :size="20" class="is-spinning"><Loading /></el-icon>
+                    <span>读取中…</span>
+                  </div>
+                  <template v-else-if="hasMediaInfo">
+                    <div class="sub-title">视频</div>
+                    <div class="kv-list">
+                      <div class="kv"><span class="kv-k">格式</span><span class="kv-v">{{ videoInfo?.format || '—' }}</span></div>
+                      <div class="kv"><span class="kv-k">时长</span><span class="kv-v">{{ videoInfo?.duration || '—' }}</span></div>
+                      <div class="kv"><span class="kv-k">分辨率</span><span class="kv-v">{{ videoInfo?.resolution || '—' }}</span></div>
+                      <div class="kv"><span class="kv-k">帧率</span><span class="kv-v">{{ videoInfo?.frameRate || '—' }}</span></div>
+                      <div class="kv"><span class="kv-k">码率</span><span class="kv-v">{{ videoInfo?.bitRate || '—' }}</span></div>
+                      <div class="kv"><span class="kv-k">位深</span><span class="kv-v">{{ videoInfo?.bitDepth || '—' }}</span></div>
+                    </div>
+                    <div class="sub-title">音频</div>
+                    <div class="kv-list">
+                      <div class="kv"><span class="kv-k">格式</span><span class="kv-v">{{ videoInfo?.audioFormat || '—' }}</span></div>
+                      <div class="kv"><span class="kv-k">码率</span><span class="kv-v">{{ videoInfo?.audioBitRate || '—' }}</span></div>
+                      <div class="kv"><span class="kv-k">声道</span><span class="kv-v">{{ videoInfo?.channel || '—' }}</span></div>
+                    </div>
+                  </template>
+                  <p v-else class="muted">
+                    {{ currentVideo?.Path ? '未读取到媒体信息（需要 ffmpeg，或文件已被移动 / 删除）' : '该影片没有本地文件路径' }}
+                  </p>
+                </div>
+              </div>
+
+              <p v-if="ffmpegOk === false" class="muted">未检测到 ffmpeg，压缩与截断不可用</p>
+            </DetailsSection>
+          </div>
+        </el-scrollbar>
       </aside>
     </div>
+
+    <!-- 标签管理：已有标签点选复用 + 新建，避免同一标签被打出多种写法 -->
+    <el-dialog v-model="labelDialogVisible" title="管理标签" width="460px" append-to-body>
+      <div class="label-editor">
+        <div class="label-block">
+          <div class="label-block-title">当前标签</div>
+          <el-space wrap>
+            <el-tag
+              v-for="l in pendingLabels" :key="l" size="small" closable
+              @close="dropPendingLabel(l)">{{ l }}</el-tag>
+            <span v-if="!pendingLabels.length" class="muted">暂无标签，可从下方已有标签点选或新建</span>
+          </el-space>
+        </div>
+
+        <div v-if="allLabels.length" class="label-block">
+          <div class="label-block-title">已有标签（点击添加，数字为使用该标签的影片数）</div>
+          <el-space wrap>
+            <el-tag
+              v-for="item in allLabels" :key="item.name" size="small" class="label-pick"
+              :type="pendingLabels.includes(item.name) ? 'info' : 'success'" effect="plain"
+              @click="pickLabel(item.name)">{{ item.name }} · {{ item.count }}</el-tag>
+          </el-space>
+        </div>
+
+        <div class="label-block">
+          <div class="label-block-title">新建标签</div>
+          <el-input
+            v-model="newLabelText" size="small"
+            placeholder="输入标签名后回车添加，支持逗号分隔多个"
+            @keyup.enter="addNewLabel" />
+        </div>
+      </div>
+      <template #footer>
+        <el-button size="small" @click="labelDialogVisible = false">取消</el-button>
+        <el-button size="small" type="primary" :loading="savingLabels" @click="saveLabels">保存</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue';
+import { ref, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { ElMessage, ElMessageBox } from 'element-plus';
+import { ElMessage } from 'element-plus';
 import {
-  ArrowLeftBold, ArrowRightBold, VideoCamera, VideoPlay, StarFilled, User, Plus,
-  RefreshRight, EditPen, Close, FolderOpened, Loading, Back as BackToMain,
-  DocumentCopy, Calendar, Timer, Camera, Film, Coin, Scissor, InfoFilled,
+  ArrowLeftBold, ArrowRightBold, VideoCamera, VideoPlay, Star, StarFilled,
+  RefreshRight, EditPen, Back as BackToMain, DocumentCopy, Calendar, Timer,
+  Camera, Coin, Scissor, FolderOpened, Loading, ZoomIn,
 } from '@element-plus/icons-vue';
 import TitleBar from '@/components/layout/TitleBar.vue';
-import InfoRow from '@/components/common/InfoRow.vue';
+import DetailsSection from '@/components/details/DetailsSection.vue';
 import { useApi } from '@/composables/use-api';
 import { useCompressDialog } from '@/composables/use-compress-dialog';
 import { useTrimDialog } from '@/composables/use-trim-dialog';
@@ -479,25 +462,72 @@ const curThumbIdx = ref(0);
 const brokenThumbs = ref<Set<string>>(new Set());
 const stageUrl = ref('');
 
+/**
+ * 封面可用地址：本地大图 → 本地小图 → 库内记录的大图（本地优先）→ 小图。
+ *
+ * 【修复】此前「封面」段只统计 images.big / images.small（磁盘上现成的文件），
+ * 而大图区还会回退 currentVideo.BigPicUrl —— 于是「上方明明显示着封面、外面列表也看得到，
+ * 段上的数字却是 0」。计数与展示必须同源，这里统一成一个 computed。
+ */
+const coverSrc = computed(() =>
+  images.value.big
+  || images.value.small
+  || String(currentVideo.value?.BigPicUrl || '').trim()
+  || String(currentVideo.value?.SmallPicUrl || '').trim()
+  || '');
+
 const thumbList = computed(() => {
-  const src = imageMode.value === 1 ? images.value.extra
-    : imageMode.value === 2 ? images.value.screenshot
-      : imageMode.value === 3 ? (images.value.gif ? [images.value.gif] : [])
-        : [];
+  // 封面模式下也把封面放进缩略图带（只有一张）。
+  // 此前封面模式 thumbList 恒为空 → 底部永远挂着「该影片暂无封面」的提示，
+  // 可大图区明明显示着封面，自相矛盾。
+  const src = imageMode.value === 0 ? (coverSrc.value ? [coverSrc.value] : [])
+    : imageMode.value === 1 ? images.value.extra
+      : imageMode.value === 2 ? images.value.screenshot
+        : imageMode.value === 3 ? (images.value.gif ? [images.value.gif] : [])
+          : [];
   return src.filter(s => !brokenThumbs.value.has(s));
 });
 
 /** 大图区当前显示：封面模式显示海报，否则显示选中的缩略图 */
 const computedStage = computed(() => {
-  if (imageMode.value === 0) return images.value.big || images.value.small || currentVideo.value?.BigPicUrl || '';
-  return thumbList.value[curThumbIdx.value] || images.value.big || '';
+  if (imageMode.value === 0) return coverSrc.value;
+  return thumbList.value[curThumbIdx.value] || coverSrc.value;
 });
 
-/** 是否已有截图（决定按钮文案是「生成」还是「重新生成」） */
-const hasScreenshot = computed(() => (images.value.screenshot || []).length > 0);
+/** 分段控件：每类图带自己的张数，空类别一眼可见（不必切过去才知道有没有） */
+const imageModes = computed(() => ([
+  { value: 0 as const, label: '封面', count: coverSrc.value ? 1 : 0 },
+  { value: 1 as const, label: '预览图', count: images.value.extra.length },
+  { value: 2 as const, label: '截图', count: images.value.screenshot.length },
+  { value: 3 as const, label: '动图', count: images.value.gif ? 1 : 0 },
+]));
+const currentKindLabel = computed(() => {
+  const m = imageModes.value.find(x => x.value === imageMode.value);
+  return m ? m.label : '';
+});
+/** 生成类入口只在截图 / 动图两类下出现（封面、预览图来自刮削，不是本地生成的） */
+const canGenerate = computed(() => imageMode.value === 2 || imageMode.value === 3);
+const hasCurrentKind = computed(() =>
+  imageMode.value === 2 ? (images.value.screenshot.length > 0) : !!images.value.gif);
+const genLabel = computed(() => {
+  if (imageMode.value === 2) return images.value.screenshot.length ? '重新生成' : '生成截图';
+  if (imageMode.value === 3) return images.value.gif ? '重新生成' : '生成动图';
+  return '';
+});
+const genTip = computed(() => {
+  if (!currentVideo.value?.Path) return '该影片没有本地文件路径';
+  if (ffmpegOk.value === false) return '未检测到 ffmpeg，请在「设置 → 通用」中配置';
+  return genLabel.value;
+});
+function onGenerate(): void {
+  if (imageMode.value === 2) void onGenerateScreenshots();
+  else if (imageMode.value === 3) void onGenerateGif();
+}
 
 const rating = ref(0);
 const plotText = ref('');
+/** 简介：默认只读，点击就地编辑（避免一进详情就看到一排可输入框） */
+const plotEditing = ref(false);
 const loadingVideoInfo = ref(false);
 const videoInfo = ref<any>({});
 /** 媒体信息默认收起：依赖 ffmpeg，没有时不占版面，点「读取」才解析 */
@@ -510,10 +540,38 @@ const neighbors = ref<{ prev: any; next: any }>({ prev: null, next: null });
 /** 翻页进度：当前第几部 / 共多少部 */
 const navIndex = ref(0);
 const navTotal = ref(0);
+/** 翻页顺序是否跟随主窗口网格（false = 无列表上下文，回退为入库顺序） */
+const navScoped = ref(false);
 const jumpText = ref('');
 
 const actorList = computed(() =>
   (currentVideo.value?.ActorList || []).map(name => ({ name, thumb: '' })));
+
+const isFav = computed(() => !!currentVideo.value?.IsFavorite);
+
+/** Hero 徽标：HD / 中字 / 码制，收藏单独做按钮（要能一键切换，标签戳做不到） */
+const stamps = computed<{ text: string; type: 'success' | 'info' | 'warning' | 'danger' }[]>(() => {
+  const v = currentVideo.value;
+  if (!v) return [];
+  const out: { text: string; type: 'success' | 'info' | 'warning' | 'danger' }[] = [];
+  if (v.IsHD) out.push({ text: 'HD', type: 'warning' });
+  if (v.HasSubtitleCn) out.push({ text: '中字', type: 'success' });
+  if (v.VideoType === 1) out.push({ text: '无码', type: 'danger' });
+  else if (v.VideoType === 2) out.push({ text: '有码', type: 'info' });
+  else if (v.VideoType === 3) out.push({ text: '欧美', type: 'warning' });
+  return out;
+});
+
+/** 制作信息四行：导演 / 系列 / 工作室 / 发行商，值非空即可点着跳主窗口筛选 */
+const metaRows = computed(() => {
+  const v = currentVideo.value;
+  return [
+    { key: 'Director', label: '导演', value: v?.Director || '' },
+    { key: 'Series', label: '系列', value: v?.Series || '' },
+    { key: 'Studio', label: '工作室', value: v?.Studio || '' },
+    { key: 'Publisher', label: '发行商', value: v?.Publisher || '' },
+  ];
+});
 
 /** 文件名（从 Path 里取，不依赖 ffmpeg） */
 const fileName = computed(() => {
@@ -522,18 +580,43 @@ const fileName = computed(() => {
   const seg = p.replace(/\\/g, '/').split('/');
   return seg[seg.length - 1] || p;
 });
+const releaseText = computed(() => formatDate(currentVideo.value?.ReleaseDate));
 
-/** 上一部 / 下一部的番号，直接显示在翻页按钮上，翻之前就知道翻到哪 */
-const prevCode = computed(() => String(neighbors.value.prev?.VID || '').trim());
-const nextCode = computed(() => String(neighbors.value.next?.VID || '').trim());
+/**
+ * 上一部 / 下一部的副标题：优先番号，没有番号就退回 #DataID。
+ *
+ * 【修复】此前写法是 `prevCode || '已是第一部'`，而 prevCode 取自邻居的 VID：
+ * 库里有 27% 的影片（未刮削 / 欧美的）VID 为空，于是「邻居明明存在、按钮也能点」，
+ * 文案却显示「已是第一部」；上下两部都无番号时还会**同时**显示
+ * 「已是第一部 + 已是最后一部」。判断必须基于「邻居是否存在」，不是「番号是否为空」。
+ */
+function neighborLabel(n: any, endText: string): string {
+  if (!n) return endText;
+  const vid = String(n?.VID || '').trim();
+  if (vid) return vid;
+  const id = Number(n?.DataID || 0);
+  return id ? `#${id}` : '（无番号）';
+}
+const prevLabel = computed(() => neighborLabel(neighbors.value.prev, '已是第一部'));
+const nextLabel = computed(() => neighborLabel(neighbors.value.next, '已是最后一部'));
 const prevTip = computed(() => {
   const n = neighbors.value.prev;
-  return n ? `上一部：${n.VID || n.DataID}${n.Title ? `　${n.Title}` : ''}　（← 键）` : '已经是第一部';
+  if (!n) return '已经是第一部';
+  const t = String(n.Title || '').trim();
+  return `上一部：${prevLabel.value}${t ? `　${t}` : ''}　（← 键）${scopeNote.value}`;
 });
 const nextTip = computed(() => {
   const n = neighbors.value.next;
-  return n ? `下一部：${n.VID || n.DataID}${n.Title ? `　${n.Title}` : ''}　（→ 键）` : '已经是最后一部';
+  if (!n) return '已经是最后一部';
+  const t = String(n.Title || '').trim();
+  return `下一部：${nextLabel.value}${t ? `　${t}` : ''}　（→ 键）${scopeNote.value}`;
 });
+/**
+ * 翻页顺序来源说明：
+ * scoped=true 表示顺序来自主窗口网格当前的排序 + 筛选（翻页与列表里看到的下一个一致）；
+ * false 表示没有可用的列表上下文（例如从演员窗口打开详情），回退为「同库按入库顺序」。
+ */
+const scopeNote = computed(() => (navScoped.value ? '' : '　·　按入库顺序'));
 
 function formatDate(v: any): string {
   if (!v) return '';
@@ -550,26 +633,49 @@ function formatSize(bytes: any): string {
   return `${((bytes as number)/1024/1024).toFixed(1)} MB`;
 }
 
+/** 演员头像没有图时用首字做 monogram，色相由名字派生（同一个人每次打开颜色一致） */
+function avatarHue(name: string): number {
+  let h = 0;
+  for (let i = 0; i < name.length; i++) h = (h * 31 + name.charCodeAt(i)) % 360;
+  return h;
+}
+function initials(name: string): string {
+  const t = String(name || '').trim();
+  return t ? t.slice(0, 1).toUpperCase() : '?';
+}
+
 /* ---------- 加载 ---------- */
+/** 加载令牌：连续翻页（按住方向键）时，旧请求的响应必须丢弃，否则会把上一部的数据写回界面 */
+let loadToken = 0;
+
 async function loadDetail(): Promise<void> {
+  const token = ++loadToken;
+  const id = String(dataId.value);
   loading.value = true;
   curThumbIdx.value = 0;
   brokenThumbs.value = new Set();
+  plotEditing.value = false;
+  // 换影片：先清空上一部的图片清单（否则加载失败时会残留上一部的图，串片）；
+  // 图片来源也先回到封面，等清单到位后再按「有预览图先看预览图」重新选
+  images.value = { big: '', small: '', extra: [], screenshot: [], gif: '' };
+  imageMode.value = 0;
   // 换影片：上一部影片还在跑的截图/GIF 轮询必须停掉，否则进度会串到新影片上
   stopFfPoll();
   ffBusy.value = '';
   ffProgress.value = 0;
   ffMessage.value = '';
   videoInfo.value = {};   // 换影片后旧的 ffmpeg 结果不能留，避免串片
+  mediaInfoOpen.value = false;
   try {
     if (hasApi) {
-      const r = await api.video.get(String(dataId.value));
+      const r = await api.video.get(id);
+      if (token !== loadToken) return;   // 已经被更新的加载取代
       if (r?.ok && r.data) {
         // DB 返回的是 flat Video 对象 → 必须经 VideoUtils.toViewModel 转 VideoItemDetail，
         // 否则 ActorList/GenreList/LabelList/Code 等展示字段全是 undefined
         currentVideo.value = VideoUtils.toViewModel(r.data as any);
         // 标记「最近观看」：打开详情即视为已浏览，写入 ViewDate（侧栏「最近观看」依赖该字段）
-        if (hasApi) void api.video?.markWatched?.(String(dataId.value)).catch(() => {});
+        if (hasApi) void api.video?.markWatched?.(id).catch(() => {});
       } else if (r && !r.ok) {
         ElMessage.error('加载视频详情失败：' + (r.error || '未知错误'));
       }
@@ -577,17 +683,24 @@ async function loadDetail(): Promise<void> {
     const rawRating = Number(currentVideo.value?.Rating ?? 0);
     rating.value = rawRating > 5 ? rawRating / 2 : (isNaN(rawRating) ? 0 : rawRating);
     plotText.value = (currentVideo.value as any)?.raw?.Plot || '';
-    await Promise.all([loadImages(), loadNeighbors()]);
-    if (mediaInfoOpen.value) void loadVideoInfo();
+    await Promise.all([loadImages(token), loadNeighbors(token)]);
+    if (token !== loadToken) return;
+    // 默认展示：优先预览图（列表里已经看过封面了，进详情要看更有信息量的一组），
+    // 没有预览图才回落到封面
+    imageMode.value = images.value.extra.length ? 1 : 0;
+    curThumbIdx.value = 0;
   } finally {
-    loading.value = false;
+    if (token === loadToken) loading.value = false;
   }
 }
 
-async function loadImages(): Promise<void> {
+async function loadImages(token?: number): Promise<void> {
   if (!hasApi || !api?.video?.images) return;
+  const id = String(dataId.value);
   try {
-    const r = await api.video.images(String(dataId.value));
+    const r = await api.video.images(id);
+    if (token != null && token !== loadToken) return;
+    if (String(dataId.value) !== id) return;   // 期间又翻页了，丢弃
     if (r?.ok && r.data) {
       images.value = {
         big: r.data.big || '',
@@ -602,14 +715,18 @@ async function loadImages(): Promise<void> {
   }
 }
 
-async function loadNeighbors(): Promise<void> {
+async function loadNeighbors(token?: number): Promise<void> {
   if (!hasApi || !api?.video?.neighbors) return;
+  const id = String(dataId.value);
   try {
-    const r = await api.video.neighbors(String(dataId.value));
+    const r = await api.video.neighbors(id);
+    if (token != null && token !== loadToken) return;
+    if (String(dataId.value) !== id) return;   // 期间又翻页了，丢弃（否则翻页按钮会指向上一部）
     if (r?.ok && r.data) {
       neighbors.value = { prev: r.data.prev ?? null, next: r.data.next ?? null };
       navIndex.value = Number(r.data.index || 0);
       navTotal.value = Number(r.data.total || 0);
+      navScoped.value = r.data.scoped !== false;   // 只有显式 false 才是「回退到入库顺序」
       syncJumpText();
     }
   } catch { /* 导航按钮置灰即可 */ }
@@ -641,7 +758,7 @@ async function onJump(): Promise<void> {
 
 /**
  * 媒体信息：折叠式，展开时才调用 ffmpeg 解析一次。
- * 解析结果为空（没装 ffmpeg / 文件已移动）时给出明确说明，不再留一片空白 tab。
+ * 解析结果为空（没装 ffmpeg / 文件已移动）时给出明确说明，不再留一片空白。
  */
 async function toggleMediaInfo(): Promise<void> {
   if (mediaInfoOpen.value) { mediaInfoOpen.value = false; return; }
@@ -665,8 +782,8 @@ async function loadVideoInfo(): Promise<void> {
 /* ============================================================
    FFmpeg 媒体工具
    ------------------------------------------------------------
-   原先「没有截图」只能回主界面右键批量生成；压缩 / 截断 / GIF 也只在主界面入口。
-   这里把 ffmpeg 的全部能力搬进详情页，就地提交后台任务 + 就地轮询进度 + 就地刷新展示。
+   截图 / 动图 的生成入口在缩略图带（就地提交后台任务 + 就地轮询 + 完成后自动切换展示）；
+   压缩 / 截断 与图片无关，留在右侧「文件与工具」里。
    ============================================================ */
 const compressDlg = useCompressDialog();
 const trimDlg = useTrimDialog();
@@ -826,13 +943,6 @@ function onTrim(): void {
   trimDlg.open(ffCandidate());
 }
 
-/** 读取媒体信息（ffprobe） */
-async function onReadMediaInfo(): Promise<void> {
-  mediaInfoOpen.value = true;
-  await loadVideoInfo();
-  if (!hasMediaInfo.value) ElMessage.warning('未读取到媒体信息（需要 ffmpeg，或文件已被移动 / 删除）');
-}
-
 /* ---------- 交互 ---------- */
 function onThumbClick(i: number): void {
   curThumbIdx.value = i;
@@ -937,12 +1047,34 @@ async function onRateChange(v: number): Promise<void> {
   }
 }
 
+/** 收藏：此前只改内存，刷新就丢；现在走 video:toggleFavorite 落库，失败回滚 */
+async function onToggleFav(): Promise<void> {
+  const v = currentVideo.value;
+  if (!v) return;
+  const next = !isFav.value;
+  v.IsFavorite = next;                       // 乐观更新：点了立刻有反馈
+  if (!hasApi || !api?.video?.toggleFavorite) return;
+  try {
+    const r = await api.video.toggleFavorite(String(dataId.value), next);
+    if (r && r.ok === false) {
+      v.IsFavorite = !next;
+      ElMessage.error('收藏保存失败：' + ((r as any)?.error || '未知错误'));
+    }
+  } catch (e: any) {
+    v.IsFavorite = !next;
+    ElMessage.error('收藏保存异常：' + (e?.message || e));
+  }
+}
+
+function startPlotEdit(): void { plotEditing.value = true; }
+function endPlotEdit(): void {
+  plotEditing.value = false;
+  void onSavePlot();
+}
 async function onSavePlot(): Promise<void> {
   if (!hasApi) return;
   try { await api.video.update(String(dataId.value), { Plot: plotText.value }); } catch { /* 忽略 */ }
 }
-
-function toggleFav(v: boolean): void { if (currentVideo.value) currentVideo.value.IsFavorite = v; }
 
 /* ---------- 标签管理 ---------- */
 const labelDialogVisible = ref(false);
@@ -1006,17 +1138,27 @@ async function removeLabel(l: string): Promise<void> {
     ElMessage.error('移除标签异常：' + (e?.message || e));
   }
 }
+
+/**
+ * 点击导演 / 系列 / 工作室 / 发行商 / 类型 → 通知主窗口按该值筛选。
+ * 此前只弹一句 toast，点了等于没点；详情窗口是独立渲染进程，
+ * 只能由主进程转发（detail:filter → nav:filter）。
+ */
 function showSame(kind: string, value: string | undefined): void {
-  if (!value) return;
-  ElMessage.info(`筛选同类：${kind} = ${value}`);
+  const v = String(value || '').trim();
+  if (!v) return;
+  if (hasApi && api?.window?.showFilterFromDetail) {
+    api.window.showFilterFromDetail({ kind, value: v });
+    return;
+  }
+  ElMessage.info(`筛选同类：${kind} = ${v}`);
 }
 function showSameActor(a: { name: string }): void {
-  // 详情窗口是独立渲染进程，无法直接操控主窗口；
-  // 通过 IPC 通知主进程聚焦并按该演员筛选其作品。
+  // 演员多走一步：主进程会解析 ActorID，能用精确筛选就不用模糊搜索
   if (hasApi && api?.window?.showActorFromDetail) {
-    api.window.showActorFromDetail(a.name)
+    api.window.showActorFromDetail(a.name);
   } else {
-    showSame('Actor', a.name)
+    showSame('Actor', a.name);
   }
 }
 function onOpenImageViewer(): void {
@@ -1025,7 +1167,11 @@ function onOpenImageViewer(): void {
 function onOpenVideoFolder(): void {
   if (hasApi && currentVideo.value) api.videoOps.openPath(0, String(currentVideo.value.DataID ?? currentVideo.value.Id));
 }
-function onCopyFileName(): void { ElMessage.success('已复制文件名'); }
+function onCopyFileName(): void {
+  const n = fileName.value;
+  if (!n) return;
+  navigator.clipboard?.writeText(n).then(() => ElMessage.success('已复制文件名')).catch(() => ElMessage.info(n));
+}
 async function onCopyPath(): Promise<void> {
   const p = currentVideo.value?.Path || '';
   if (!p) { ElMessage.warning('无路径可复制'); return; }
@@ -1066,6 +1212,8 @@ function onGlobalKey(e: KeyboardEvent): void {
       e.preventDefault(); onPlay();
       break;
     case 'Escape':
+      // 正在编辑简介时，Esc 先退出编辑，不关窗口
+      if (plotEditing.value) { plotEditing.value = false; void onSavePlot(); break; }
       e.preventDefault(); void onClose();
       break;
   }
@@ -1095,197 +1243,451 @@ watch(() => route.params.id, (v) => {
 watch(dataId, (n, o) => { if (n && n !== o) void loadDetail(); });
 // 大图区跟随模式/选中项
 watch([computedStage, imageMode], ([v]) => { stageUrl.value = v || ''; }, { immediate: true });
+// 切换图片类别回到第一张，避免从「第 7 张截图」切到封面时索引越界显示错图
+watch(imageMode, () => { curThumbIdx.value = 0; });
+// 进入编辑态后自动聚焦，少一次点击
+watch(plotEditing, async (v) => {
+  if (!v) return;
+  await nextTick();
+  const ta = document.querySelector('.plot-edit textarea') as HTMLTextAreaElement | null;
+  ta?.focus();
+});
 </script>
 
 <style scoped>
 .details-root {
-  width:100%; height:100%; flex:1; min-width:0; min-height:0;
-  display:flex; flex-direction:column;
-  background:var(--window-bg); color:var(--window-fg); overflow:hidden;
+  width: 100%; height: 100%; flex: 1; min-width: 0; min-height: 0;
+  display: flex; flex-direction: column;
+  background: var(--window-bg); color: var(--window-fg); overflow: hidden;
 }
 .details-body {
-  flex:1; min-width:0; min-height:0;
-  display:grid; grid-template-columns: 1fr 400px; overflow:hidden;
+  flex: 1; min-width: 0; min-height: 0;
+  /* 左舞台自适应、右信息栏 320~400px：窗口 1000px 时仍保持左右布局
+     （此前这里写的是固定 420px + 1180px 断点，而详情窗口默认宽 1000px，
+      一打开就掉进竖排分支，整页挤成一团 —— 断点必须小于窗口默认宽度） */
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(320px, 400px);
+  overflow: hidden;
 }
 
-/* ========== 左侧 ========== */
-.left-pane { display:flex; flex-direction:column; min-width:0; min-height:0; background:#000; }
-.image-stage {
-  flex:1; min-height:0; position:relative;
-  display:flex; align-items:center; justify-content:center; overflow:hidden; background:#0a0a0a;
+/* ============================================================
+   顶部功能栏：左（返回）/ 中（翻页）/ 右（操作）
+   ============================================================ */
+.top-bar {
+  flex-shrink: 0; display: flex; align-items: center; gap: var(--sp-3);
+  padding: var(--sp-2) var(--sp-4);
+  background: var(--tabbar-bg, var(--window-bg));
+  border-bottom: 1px solid var(--divider-color);
+  min-height: 48px;
 }
-.cover-img { max-width:100%; max-height:100%; object-fit:contain; }
-.cover-empty { color:var(--window-muted-fg); text-align:center; }
-.cover-empty p { margin:10px 0 0; font-size:13px; }
-.play-button {
-  position:absolute; right:28px; bottom:28px; width:64px; height:64px; border-radius:50%;
-  background: linear-gradient(135deg, var(--jvedio-play-btn) 0%, var(--jvedio-play-btn-hover) 100%);
-  border:none; cursor:pointer; display:flex; align-items:center; justify-content:center;
-  box-shadow: 0 6px 24px rgba(224,124,74,.45); transition: transform .15s;
+.tb-group { display: flex; align-items: center; gap: var(--sp-2); flex-shrink: 0; }
+.tb-right { margin-left: auto; }
+.tb-btn {
+  display: inline-flex; align-items: center; gap: 6px;
+  height: 30px; padding: 0 10px;
+  border: 1px solid var(--divider-color); border-radius: var(--r-md);
+  background: var(--window-bg); color: var(--window-sub-fg);
+  font-size: var(--fs-base); cursor: pointer;
+  transition:
+    background var(--dur-fast) var(--ease-standard),
+    color var(--dur-fast) var(--ease-standard),
+    border-color var(--dur-fast) var(--ease-standard);
 }
-.play-button:hover { transform: scale(1.05); }
-
-/* 原版 ThumbGrid：固定 200px 高，内含头部 + 横向滚动缩略图 */
-.thumb-strip {
-  height:200px; flex-shrink:0; background:#111; border-top:1px solid #222;
-  display:flex; flex-direction:column; min-height:0;
+.tb-btn:hover {
+  background: var(--el-color-primary-light-9);
+  border-color: var(--el-color-primary-light-5);
+  color: var(--el-color-primary);
 }
-.strip-head {
-  display:flex; align-items:center; gap:12px;
-  padding:8px 12px 6px; flex-shrink:0;
-}
-.strip-title { font-size:12px; color:#bbb; font-weight:600; letter-spacing:.5px; }
-.strip-count { margin-left:auto; font-size:11px; color:#888; }
-.strip-regen { margin-left:10px; padding:0 6px; height:24px; color:#ccc; }
-.strip-regen:hover { color: var(--el-color-primary); }
-.strip-scroll { flex:1; min-height:0; }
-.thumbs { display:flex; gap:8px; padding:0 12px 10px; }
-.thumb {
-  width:160px; height:90px; border-radius:6px; overflow:hidden;
-  border:2px solid transparent; cursor:pointer; flex-shrink:0; background:#000;
-  transition: border-color .15s, transform .15s;
-}
-.thumb:hover { transform: translateY(-2px); }
-.thumb.active { border-color: var(--el-color-primary); }
-.thumb img { width:100%; height:100%; object-fit:contain; }
-.strip-empty {
-  flex:1; display:flex; align-items:center; justify-content:center;
-  padding:12px; color:#777; font-size:12px; text-align:center;
-}
-/* 空状态里的就地生成入口：不再要求用户回主界面批量生成 */
-.strip-gen { display:flex; flex-direction:column; align-items:center; gap:10px; }
-.gen-tip { font-size:12px; color:#888; }
-.gen-prog {
-  display:flex; align-items:center; gap:10px;
-  padding:0 12px 8px; flex-shrink:0;
-}
-.gen-msg { font-size:11px; color:#999; max-width:320px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-
-/* ========== 右侧（对齐原版 InfoGrid） ========== */
-.right-pane {
-  display:flex; flex-direction:column; min-width:0; min-height:0;
-  border-left:1px solid var(--divider-color);
-}
-.info-scroll { flex:1; min-height:0; height:100%; overflow:auto; }
-
-/* 顶部固定区：VID 大字 + 标签戳 + 日期/时长 + 评分星级（原版 infoGrid.Row0） */
-.info-header { padding: 14px 18px 10px; border-bottom:1px solid var(--divider-color); }
-.vid-row { display:flex; align-items:center; gap:4px; min-width:0; }
-.vid {
-  font-size:24px; font-weight:700; line-height:1.2;
-  font-family: 'Times New Roman', var(--font-sans), serif;
-  max-width:300px;
-}
-.stamp-row { display:flex; gap:6px; flex-wrap:wrap; margin-top:8px; }
-.meta-row {
-  display:flex; align-items:center; gap:16px; margin-top:8px;
-  font-size:13px; color:var(--window-sub-fg);
-}
-.meta-row > span { display:flex; align-items:center; }
-.rating-row { margin-top:8px; }
-
-.section { padding: 10px 18px; }
-.sec-title {
-  font-size:12px; color:var(--window-muted-fg); margin-bottom:8px;
-  font-weight:600; letter-spacing:.5px; display:flex; align-items:center; gap:6px;
-}
-.title-text { font-size:13px; line-height:1.6; color:var(--window-fg); word-break:break-word; }
-.actor-row { display:flex; flex-wrap:wrap; gap:8px; }
-.actor-chip {
-  display:inline-flex; align-items:center; gap:8px;
-  max-width:100%; padding:4px 10px 4px 4px;
-  background: var(--sidebar-bg); border:1px solid var(--divider-color);
-  border-radius:999px; cursor:pointer;
-  transition: background .15s, border-color .15s;
-}
-.actor-chip:hover { background: var(--hover-bg, var(--el-color-primary-light-9)); border-color: var(--el-color-primary-light-5); }
-.actor-avatar {
-  width:28px; height:28px; flex-shrink:0; border-radius:50%; overflow:hidden;
-  background: var(--chip-info-bg); display:flex; align-items:center; justify-content:center;
-  color:var(--window-muted-fg);
-}
-.actor-avatar img { width:100%; height:100%; object-fit:cover; }
-.actor-name { font-size:13px; line-height:1.2; color:var(--window-fg); }
-.info-grid { display:flex; flex-direction:column; gap:6px; }
-.sec-sub { font-size:12px; color:var(--window-sub-fg); margin:6px 0 2px; font-weight:600; }
-.empty-inline { color:var(--window-muted-fg); font-size:13px; }
-.path-box { margin-top:8px; }
-.path-actions { display:flex; align-items:center; gap:2px; margin-top:4px; }
-.sub-sections { display:flex; align-items:center; flex-wrap:wrap; gap:6px; margin-top:8px; }
-.sub-sections .sub-label { font-size:12px; color:var(--window-muted-fg); margin-right:2px; }
-.loading-center { display:flex; align-items:center; gap:10px; padding:40px; color:var(--window-muted-fg); justify-content:center; }
-.loading-anim { animation:spin .9s linear infinite; }
-@keyframes spin { to { transform: rotate(360deg); } }
-.text-ellipsis { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; min-width:0; }
-
-/* ========== 顶部功能栏（返回 / 翻页 / 操作） ========== */
-.details-top-bar {
-  flex-shrink:0; display:flex; align-items:center; gap:12px;
-  padding: 8px 16px; background: var(--tabbar-bg, var(--window-bg));
-  border-bottom: 1px solid var(--divider-color); min-height:56px; z-index:10;
-}
-.tb-side { display:flex; align-items:center; gap:8px; min-width:0; }
-.tb-left { flex-shrink:0; }
-.tb-right { flex-shrink:0; margin-left:auto; }
 
 /* 翻页器：整体一个分段控件（上一部 | 第 N/M 部 | 下一部），居中 */
-.tb-pager {
-  flex:1; display:flex; align-items:center; justify-content:center; min-width:0;
-}
+.tb-pager { flex: 1; display: flex; align-items: center; justify-content: center; min-width: 0; }
 .pager-group {
-  display:flex; align-items:stretch; gap:0;
+  display: flex; align-items: stretch;
   background: var(--sidebar-bg);
-  border:1px solid var(--divider-color);
-  border-radius:10px; padding:3px;
+  border: 1px solid var(--divider-color);
+  border-radius: var(--r-lg); padding: 3px;
 }
 .pager-divider {
-  width:1px; align-self:stretch; margin:4px 2px;
-  background: var(--divider-color); flex-shrink:0;
+  width: 1px; align-self: stretch; margin: 5px 2px;
+  background: var(--divider-color); flex-shrink: 0;
 }
 .pager-btn {
-  display:flex; align-items:center; gap:7px; padding:6px 14px;
-  border:none; border-radius:8px; background:transparent; color: var(--window-fg);
-  cursor:pointer; transition: background .15s, color .15s;
-  min-width:96px; justify-content:center;
+  display: flex; align-items: center; gap: var(--sp-2); padding: 4px var(--sp-3);
+  border: none; border-radius: var(--r-md); background: transparent; color: var(--window-fg);
+  cursor: pointer; min-width: 88px; justify-content: center;
+  transition: background var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard);
 }
 .pager-btn:hover:not(.is-disabled) {
   background: var(--el-color-primary-light-9);
   color: var(--el-color-primary);
 }
-.pager-btn.is-disabled { opacity:.4; cursor:not-allowed; }
-.pager-btn .pager-text { display:flex; flex-direction:column; align-items:flex-start; line-height:1.25; min-width:0; }
-.pager-btn-next .pager-text { align-items:flex-end; }
-.pager-main { font-size:13px; font-weight:600; white-space:nowrap; }
+.pager-btn.is-disabled { opacity: .4; cursor: not-allowed; }
+.pager-btn .pager-text { display: flex; flex-direction: column; align-items: flex-start; line-height: 1.25; min-width: 0; }
+.pager-btn-next .pager-text { align-items: flex-end; }
+.pager-main { font-size: var(--fs-base); font-weight: var(--fw-semibold); white-space: nowrap; }
 .pager-sub {
-  font-size:11px; color:var(--window-muted-fg); white-space:nowrap;
-  max-width:120px; overflow:hidden; text-overflow:ellipsis;
+  font-size: var(--fs-2xs); color: var(--window-muted-fg); white-space: nowrap;
+  max-width: 108px; overflow: hidden; text-overflow: ellipsis;
 }
-
-/* 序号框：直接输入序号回车跳转 */
 .pager-pos {
-  display:flex; align-items:center; gap:6px; font-size:13px;
-  color:var(--window-sub-fg); white-space:nowrap; padding:0 6px;
+  display: flex; align-items: center; gap: var(--sp-2); font-size: var(--fs-base);
+  color: var(--window-sub-fg); white-space: nowrap; padding: 0 var(--sp-2);
 }
 .pager-label { color: var(--window-muted-fg); }
-.pager-total { color: var(--window-sub-fg); font-weight:500; }
-.pager-jump { width:60px; flex-shrink:0; }
-.pager-jump :deep(.el-input__inner) { text-align:center; padding:0 4px; }
+.pager-jump { width: 56px; flex-shrink: 0; }
+.pager-jump :deep(.el-input__inner) { text-align: center; padding: 0 4px; }
 .pager-jump :deep(.el-input__wrapper) {
   background: var(--window-bg);
   box-shadow: 0 0 0 1px var(--divider-color) inset;
 }
 
-/* ===== 媒体工具（FFmpeg 功能按钮） ===== */
-.ff-tools { display:flex; flex-wrap:wrap; gap:8px; }
-.ff-tools .el-button { margin-left:0; }
-.ff-prog { margin-top:10px; }
-.ff-msg { display:block; margin-top:4px; font-size:12px; color:var(--window-muted-fg); }
+/* ============================================================
+   左侧：媒体舞台 + 缩略图带
+   ============================================================ */
+.stage-pane {
+  display: flex; flex-direction: column; min-width: 0; min-height: 0;
+  background: #000;
+}
+.stage {
+  flex: 1; min-height: 0; position: relative;
+  display: flex; align-items: center; justify-content: center; overflow: hidden;
+  /* 中心极淡提亮，让封面像被照亮，避免纯黑背景的平板感 */
+  background: radial-gradient(circle at 50% 42%, #151515 0%, #050505 100%);
+}
+.stage-img { max-width: 100%; max-height: 100%; object-fit: contain; }
+.stage-empty { color: var(--window-muted-fg); text-align: center; }
+.stage-empty p { margin: var(--sp-3) 0 0; font-size: var(--fs-base); }
 
-/* ========== 标签管理对话框 ========== */
-.label-editor { display:flex; flex-direction:column; gap:16px; }
-.label-block { display:flex; flex-direction:column; gap:8px; }
-.label-block-title { font-size:12px; font-weight:600; color:var(--window-muted-fg); }
-/* 可点选的已有标签：给出手型与 hover 反馈，避免看不出能点 */
-.label-pick { cursor:pointer; user-select:none; transition:all .15s ease; }
-.label-pick:hover { filter:brightness(1.08); transform:translateY(-1px); }
+/* 左上角浮层：当前类别 + 序号（数字很轻，不抢封面） */
+.stage-meta {
+  position: absolute; top: var(--sp-3); left: var(--sp-3);
+  display: flex; align-items: center; gap: var(--sp-2);
+  padding: 4px 10px; border-radius: var(--r-full);
+  background: rgba(0, 0, 0, .42);
+  backdrop-filter: blur(6px);
+  color: rgba(255, 255, 255, .82);
+  font-size: var(--fs-2xs);
+  letter-spacing: var(--ls-wide);
+  pointer-events: none;
+}
+.stage-kind { font-weight: var(--fw-semibold); }
+.stage-idx { color: rgba(255, 255, 255, .55); font-variant-numeric: tabular-nums; }
+
+.stage-zoom {
+  position: absolute; top: var(--sp-3); right: var(--sp-3);
+  width: 30px; height: 30px; border-radius: var(--r-md);
+  display: inline-flex; align-items: center; justify-content: center;
+  border: none; cursor: pointer;
+  background: rgba(0, 0, 0, .42);
+  backdrop-filter: blur(6px);
+  color: rgba(255, 255, 255, .8);
+  transition: background var(--dur-fast) var(--ease-standard), transform var(--dur-base) var(--ease-spring);
+}
+.stage-zoom:hover { background: rgba(0, 0, 0, .62); transform: scale(1.06); }
+
+.play-fab {
+  position: absolute; right: var(--sp-6); bottom: var(--sp-6);
+  width: 60px; height: 60px; border-radius: var(--r-full);
+  background: linear-gradient(135deg, var(--jvedio-play-btn) 0%, var(--jvedio-play-btn-hover) 100%);
+  border: none; cursor: pointer; display: flex; align-items: center; justify-content: center;
+  color: #fff;
+  box-shadow: 0 10px 28px rgba(224, 124, 74, .48);
+  transition:
+    transform var(--dur-base) var(--ease-spring),
+    filter var(--dur-fast) var(--ease-standard);
+}
+.play-fab:hover { transform: scale(1.07); filter: brightness(1.06); }
+.play-fab:active { transform: scale(.97); }
+
+/* ---- 缩略图带：图片来源分段 + 就地生成 ---- */
+.strip {
+  height: 184px; flex-shrink: 0;
+  display: flex; flex-direction: column; min-height: 0;
+  background: #0d0d0d; border-top: 1px solid #1f1f1f;
+}
+.strip-head {
+  display: flex; align-items: center; gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3); flex-shrink: 0;
+}
+.seg {
+  display: inline-flex; align-items: center; gap: 2px; padding: 2px;
+  background: rgba(255, 255, 255, .06); border-radius: var(--r-md);
+}
+.seg-item {
+  display: inline-flex; align-items: center; gap: 5px;
+  height: 24px; padding: 0 10px; border: none; border-radius: var(--r-sm);
+  background: transparent; color: #b7b7b7;
+  font-size: var(--fs-sm); cursor: pointer; white-space: nowrap;
+  transition: background var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard);
+}
+.seg-item:hover { color: #fff; background: rgba(255, 255, 255, .07); }
+.seg-item.active { background: rgba(255, 255, 255, .14); color: #fff; font-weight: var(--fw-semibold); }
+.seg-item.is-empty { color: #6b6b6b; }
+.seg-count {
+  font-size: var(--fs-2xs); color: #8b8b8b;
+  font-variant-numeric: tabular-nums;
+}
+.seg-item.active .seg-count { color: rgba(255, 255, 255, .7); }
+
+.strip-gen-btn {
+  margin-left: auto; display: inline-flex; align-items: center; gap: 5px;
+  height: 26px; padding: 0 10px; border-radius: var(--r-sm);
+  border: 1px solid rgba(255, 255, 255, .12);
+  background: transparent; color: #ccc;
+  font-size: var(--fs-sm); cursor: pointer; flex-shrink: 0;
+  transition: background var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard);
+}
+.strip-gen-btn:hover:not(:disabled) {
+  background: var(--el-color-primary-light-9);
+  color: var(--el-color-primary);
+  border-color: var(--el-color-primary-light-5);
+}
+.strip-gen-btn:disabled { opacity: .45; cursor: not-allowed; }
+
+.strip-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.strip-scroll { flex: 1; min-height: 0; }
+.thumbs { display: flex; gap: var(--sp-2); padding: 2px var(--sp-3) var(--sp-3); }
+.thumb {
+  width: 148px; height: 84px; border-radius: var(--r-md); overflow: hidden;
+  border: 2px solid transparent; cursor: pointer; flex-shrink: 0; background: #000;
+  transition:
+    border-color var(--dur-fast) var(--ease-standard),
+    transform var(--dur-base) var(--ease-smooth),
+    box-shadow var(--dur-base) var(--ease-smooth);
+}
+.thumb:hover { transform: translateY(-3px); box-shadow: var(--elev-3); }
+.thumb.active { border-color: var(--el-color-primary); }
+.thumb img { width: 100%; height: 100%; object-fit: cover; transition: transform var(--dur-slower) var(--ease-smooth); }
+.thumb:hover img { transform: scale(1.06); }
+.strip-empty {
+  flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: var(--sp-2); padding: var(--sp-3); color: #7a7a7a;
+  font-size: var(--fs-sm); text-align: center;
+}
+.strip-hint { font-size: var(--fs-2xs); color: #5f5f5f; }
+.gen-prog {
+  display: flex; align-items: center; gap: var(--sp-3);
+  padding: 0 var(--sp-3) var(--sp-2); flex-shrink: 0;
+}
+.gen-bar { flex: 1; max-width: 320px; }
+.gen-msg {
+  font-size: var(--fs-2xs); color: #999; max-width: 320px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+
+/* ============================================================
+   右侧：信息面板
+   ============================================================ */
+.info-pane {
+  display: flex; flex-direction: column; min-width: 0; min-height: 0;
+  border-left: 1px solid var(--divider-color);
+}
+.info-scroll { flex: 1; min-height: 0; height: 100%; }
+.info-inner { padding-bottom: var(--sp-8); }
+
+/* ---- ① Hero：一条主阅读线 ---- */
+.hero { padding: var(--sp-5) var(--sp-5) var(--sp-4); }
+.hero-top { display: flex; align-items: center; gap: var(--sp-2); min-width: 0; }
+.hero-vid {
+  flex: 1; min-width: 0;
+  font-size: var(--fs-3xl); font-weight: var(--fw-extrabold);
+  line-height: var(--lh-tight); letter-spacing: var(--ls-tight);
+  font-family: 'Times New Roman', var(--font-sans, system-ui), serif;
+}
+.ghost-btn {
+  flex-shrink: 0; width: 26px; height: 26px; border: none; border-radius: var(--r-sm);
+  background: transparent; color: var(--window-muted-fg); cursor: pointer;
+  display: inline-flex; align-items: center; justify-content: center;
+  transition: background var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard);
+}
+.ghost-btn:hover { background: var(--el-fill-color-light, rgba(127, 127, 127, .12)); color: var(--window-fg); }
+.fav-btn {
+  flex-shrink: 0; width: 32px; height: 32px; border-radius: var(--r-full);
+  border: 1px solid var(--divider-color); background: transparent;
+  color: var(--window-muted-fg); cursor: pointer;
+  display: inline-flex; align-items: center; justify-content: center;
+  transition:
+    background var(--dur-fast) var(--ease-standard),
+    color var(--dur-fast) var(--ease-standard),
+    transform var(--dur-base) var(--ease-spring);
+}
+.fav-btn:hover { color: var(--el-color-warning); border-color: var(--el-color-warning-light-5, #f5dab1); transform: scale(1.06); }
+.fav-btn.is-on {
+  color: var(--el-color-warning);
+  border-color: var(--el-color-warning-light-5, #f5dab1);
+  background: var(--el-color-warning-light-9, rgba(230, 162, 60, .12));
+}
+
+.hero-title {
+  margin: var(--sp-2) 0 0; max-height: calc(var(--fs-md) * var(--lh-snug) * 2);
+  font-size: var(--fs-md); font-weight: var(--fw-medium); line-height: var(--lh-snug);
+  color: var(--window-sub-fg);
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
+}
+.hero-stamps { display: flex; flex-wrap: wrap; gap: var(--sp-2); margin-top: var(--sp-3); }
+.hero-meta {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-4);
+  margin-top: var(--sp-3); font-size: var(--fs-base); color: var(--window-sub-fg);
+}
+.hero-meta > span { display: inline-flex; align-items: center; gap: 5px; }
+.hero-rate {
+  display: flex; align-items: center; gap: var(--sp-3); margin-top: var(--sp-3);
+}
+.hero-rate :deep(.el-rate__icon) { margin-right: 2px; }
+.rate-text { font-size: var(--fs-sm); color: var(--window-muted-fg); font-variant-numeric: tabular-nums; }
+
+/* ---- ② 演员 ---- */
+.actor-row { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
+.actor-chip {
+  display: inline-flex; align-items: center; gap: var(--sp-2);
+  max-width: 100%; padding: 3px 12px 3px 3px;
+  background: var(--sidebar-bg); border: 1px solid var(--divider-color);
+  border-radius: var(--r-full); cursor: pointer;
+  transition:
+    background var(--dur-fast) var(--ease-standard),
+    border-color var(--dur-fast) var(--ease-standard),
+    transform var(--dur-base) var(--ease-spring);
+}
+.actor-chip:hover {
+  background: var(--el-color-primary-light-9);
+  border-color: var(--el-color-primary-light-5);
+  transform: translateY(-1px);
+}
+.actor-avatar {
+  width: 26px; height: 26px; flex-shrink: 0; border-radius: var(--r-full); overflow: hidden;
+  display: flex; align-items: center; justify-content: center;
+  background: linear-gradient(140deg,
+    hsl(var(--h, 210) 62% 58%) 0%,
+    hsl(calc(var(--h, 210) + 34) 58% 46%) 100%);
+  color: #fff;
+  transition: transform var(--dur-base) var(--ease-spring);
+}
+.actor-chip:hover .actor-avatar { transform: scale(1.08); }
+.actor-avatar img { width: 100%; height: 100%; object-fit: cover; }
+.monogram { font-size: var(--fs-sm); font-weight: var(--fw-bold); line-height: 1; }
+.actor-name { font-size: var(--fs-base); line-height: 1.2; color: var(--window-fg); }
+
+/* ---- ③ 剧情简介 ---- */
+.plot-view {
+  margin: 0; font-size: var(--fs-base); line-height: var(--lh-relaxed);
+  color: var(--window-fg); white-space: pre-wrap; word-break: break-word;
+  cursor: text; border-radius: var(--r-sm);
+  padding: var(--sp-2); margin: calc(var(--sp-2) * -1);
+  transition: background var(--dur-fast) var(--ease-standard);
+}
+.plot-view:hover { background: var(--el-fill-color-light, rgba(127, 127, 127, .08)); }
+.plot-view.is-empty { color: var(--window-muted-fg); font-size: var(--fs-sm); }
+.plot-edit :deep(.el-textarea__inner) { font-size: var(--fs-base); line-height: var(--lh-relaxed); }
+
+/* ---- ④ 信息：键值行 + 分类 / 标签 ---- */
+.kv-list { display: flex; flex-direction: column; }
+.kv {
+  display: grid; grid-template-columns: 68px 1fr auto; align-items: center; gap: var(--sp-2);
+  padding: 5px 0; border-radius: var(--r-sm);
+  font-size: var(--fs-base);
+  transition: background var(--dur-fast) var(--ease-standard);
+}
+.kv.is-link { cursor: pointer; }
+.kv.is-link:hover { background: var(--el-fill-color-light, rgba(127, 127, 127, .08)); }
+.kv.is-link:hover .kv-v { color: var(--el-color-primary); }
+.kv-k { color: var(--window-muted-fg); font-size: var(--fs-sm); text-align: right; }
+.kv-v { color: var(--window-fg); min-width: 0; }
+
+.sub { margin-top: var(--sp-4); }
+.sub-title {
+  display: flex; align-items: center; gap: var(--sp-2);
+  font-size: var(--fs-2xs); color: var(--window-muted-fg);
+  font-weight: var(--fw-semibold); letter-spacing: var(--ls-caps);
+  text-transform: uppercase; margin-bottom: var(--sp-2);
+}
+.chips { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
+.chip {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 3px 10px; border-radius: var(--r-full);
+  border: 1px solid var(--divider-color); background: var(--sidebar-bg);
+  color: var(--window-sub-fg); font-size: var(--fs-sm); cursor: pointer;
+  transition:
+    background var(--dur-fast) var(--ease-standard),
+    border-color var(--dur-fast) var(--ease-standard),
+    transform var(--dur-base) var(--ease-spring);
+}
+.chip:hover {
+  background: var(--el-color-primary-light-9);
+  border-color: var(--el-color-primary-light-5);
+  color: var(--el-color-primary);
+  transform: translateY(-1px);
+}
+.chip-genre { border-color: transparent; background: var(--chip-primary-bg, rgba(64, 158, 255, .12)); color: var(--chip-primary-fg, var(--el-color-primary)); }
+.chip-label { cursor: default; }
+.chip-label:hover { transform: none; background: var(--sidebar-bg); border-color: var(--divider-color); color: var(--window-sub-fg); }
+.chip.is-current { border-color: var(--el-color-primary); color: var(--el-color-primary); }
+.chip-x {
+  border: none; background: transparent; padding: 0 0 0 2px; margin: 0;
+  color: inherit; opacity: .5; cursor: pointer; font-size: var(--fs-md); line-height: 1;
+}
+.chip-x:hover { opacity: 1; color: var(--el-color-danger); }
+
+/* ---- ⑤ 文件与工具 ---- */
+.path-row { margin-top: var(--sp-3); }
+.path-input :deep(.el-input__inner) {
+  font-size: var(--fs-sm); color: var(--window-sub-fg);
+  font-family: ui-monospace, Consolas, monospace;
+}
+.file-actions { display: flex; flex-wrap: wrap; gap: var(--sp-2); margin-top: var(--sp-2); }
+.file-actions .el-button { margin-left: 0; }
+
+.mi-toggle {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 0; border: none; background: transparent; cursor: pointer;
+  font-size: var(--fs-2xs); font-weight: var(--fw-semibold);
+  letter-spacing: var(--ls-caps); text-transform: uppercase;
+  color: var(--window-muted-fg);
+  transition: color var(--dur-fast) var(--ease-standard);
+}
+.mi-toggle:hover { color: var(--window-fg); }
+.mi-arrow { transition: transform var(--dur-base) var(--ease-smooth); transform: rotate(0deg); }
+.mi-arrow.is-open { transform: rotate(90deg); }
+.mi-body { margin-top: var(--sp-2); }
+.mi-loading { display: flex; align-items: center; gap: var(--sp-2); color: var(--window-muted-fg); font-size: var(--fs-sm); }
+.is-spinning { animation: ds-spin .9s linear infinite; }
+
+/* ---- 通用 ---- */
+.muted { margin: 0; color: var(--window-muted-fg); font-size: var(--fs-base); }
+.text-ellipsis { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; min-width: 0; }
+.link-btn {
+  border: none; background: none; padding: 0; margin: 0;
+  font-size: var(--fs-2xs); letter-spacing: var(--ls-wide);
+  color: var(--el-color-primary); cursor: pointer; font-family: inherit;
+}
+.link-btn:hover { text-decoration: underline; }
+
+/* 标签管理对话框 */
+.label-editor { display: flex; flex-direction: column; gap: var(--sp-4); }
+.label-block { display: flex; flex-direction: column; gap: var(--sp-2); }
+.label-block-title {
+  font-size: var(--fs-sm); font-weight: var(--fw-semibold);
+  color: var(--window-muted-fg); letter-spacing: var(--ls-wide);
+}
+.label-pick {
+  cursor: pointer; user-select: none;
+  transition: filter var(--dur-fast) var(--ease-standard), transform var(--dur-base) var(--ease-spring);
+}
+.label-pick:hover { filter: brightness(1.08); transform: translateY(-1px); }
+
+/* 响应式：仅在「确存放不下两栏」时才落为上下布局（详情窗口 minWidth=760），
+   且上下布局要给出明确的高度配比 —— 舞台 44%、信息 56%，
+   否则 auto 行会把舞台压成一条缝。 */
+@media (max-width: 800px) {
+  .details-body {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(220px, 44%) minmax(0, 1fr);
+  }
+  .info-pane { border-left: none; border-top: 1px solid var(--divider-color); }
+  .strip { height: 156px; }            /* 窄窗口下缩略图带收一点，把高度让给舞台 */
+  .thumb { width: 128px; height: 74px; }
+}
+/* 矮窗口：缩略图带再收一档，保证大图区至少还有可用高度 */
+@media (max-height: 640px) {
+  .strip { height: 150px; }
+  .thumb { width: 124px; height: 72px; }
+}
 </style>

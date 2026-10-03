@@ -736,6 +736,11 @@ async function ctxDeleteFile(): Promise<void> {
 </script>
 
 <style scoped>
+/* ============================================================
+   影片卡片 —— 全应用最高频视觉单元
+   悬停编排：卡片抬升 → 封面缓推近 → 电影感压暗蒙层 → 播放键回弹入场
+   所有过渡只走 transform / opacity，避免重排，保证滚动时依然 60fps
+   ============================================================ */
 .video-card {
   display: flex;
   flex-direction: column;
@@ -746,22 +751,25 @@ async function ctxDeleteFile(): Promise<void> {
   overflow: hidden;
   cursor: pointer;
   position: relative;
-  transition: transform .18s ease, box-shadow .18s ease, border-color .18s ease;
-  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05);
+  box-shadow: var(--elev-1);
+  transition:
+    transform var(--dur-base) var(--ease-smooth),
+    box-shadow var(--dur-base) var(--ease-smooth),
+    border-color var(--dur-fast) var(--ease-standard);
 }
 .video-card:hover {
-  transform: translateY(-3px);
-  box-shadow: 0 10px 24px rgba(15, 23, 42, 0.10);
+  transform: translateY(-4px);
+  box-shadow: var(--elev-3);
   border-color: var(--el-color-primary-light-5, #a0cfff);
   z-index: 2;
 }
-.video-card.is-favorite {
-  border-color: var(--el-color-warning-light-5, #f5dab1);
-}
+.video-card:active { transform: translateY(-1px); }
+.video-card.is-favorite { border-color: var(--el-color-warning-light-5, #f5dab1); }
 .video-card.checked {
   border-color: var(--el-color-primary, #409eff);
-  box-shadow: 0 0 0 2px var(--el-color-primary-light-6, #79bbff) inset;
+  box-shadow: inset 0 0 0 2px var(--el-color-primary, #409eff), var(--elev-2);
 }
+.video-card.is-edit { cursor: default; }
 
 /* ========== 1. 封面区 ========== */
 .card-cover-wrap {
@@ -769,12 +777,24 @@ async function ctxDeleteFile(): Promise<void> {
   width: 100%;
   min-height: 154px;
   height: 200px;
-  /* aspect-ratio: 3 / 4; */
   background: linear-gradient(135deg, var(--el-color-info-light-9, #f4f4f5), var(--el-color-primary-light-9, #ecf5ff));
   overflow: hidden;
   cursor: zoom-in;
   flex-shrink: 0;
 }
+/* 电影感压暗蒙层：仅悬停浮现，为播放键与角标提供对比度 */
+.card-cover-wrap::after {
+  content: '';
+  position: absolute;
+  z-index: 1;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(to top, rgba(0, 0, 0, .58) 0%, rgba(0, 0, 0, .12) 38%, transparent 62%);
+  opacity: 0;
+  transition: opacity var(--dur-base) var(--ease-decelerate);
+}
+.video-card:hover .card-cover-wrap::after { opacity: 1; }
+
 .card-cover {
   width: 100%;
   height: 100%;
@@ -785,11 +805,9 @@ async function ctxDeleteFile(): Promise<void> {
   display: block;
   /* contain 留白区底色跟随卡片本体：暗色下若用近黑色，会与卡片形成明显色差 */
   background: var(--card-bg, var(--el-color-info-light-9, #f4f4f5));
-  transition: transform .3s ease;
+  transition: transform var(--dur-slower) var(--ease-smooth);
 }
-.video-card:hover .card-cover {
-  transform: scale(1.04);
-}
+.video-card:hover .card-cover { transform: scale(1.055); }
 .card-cover.placeholder {
   display: flex;
   flex-direction: column;
@@ -798,95 +816,120 @@ async function ctxDeleteFile(): Promise<void> {
   gap: 8px;
 }
 .ph-hint {
-  font-size: 12px;
+  font-size: var(--fs-xs);
   color: var(--window-muted-fg, #909399);
-  font-weight: 600;
-  letter-spacing: 0.5px;
+  font-weight: var(--fw-semibold);
+  letter-spacing: var(--ls-wide);
 }
 .video-card.is-le .card-cover {
   filter: blur(30px) brightness(0.9);
   transform: scale(1.12);
 }
 
-/* 角标按钮（收藏/编辑勾选） */
+/* 角标按钮（收藏）：常态隐藏，仅「已收藏 / 悬停 / 键盘聚焦」时显现，
+   减少视觉噪音的同时形成明确的悬停反馈 */
 .corner-btn {
   position: absolute;
-  width: 32px;
-  height: 32px;
+  z-index: 3;
+  width: 30px;
+  height: 30px;
   border: none;
-  background: rgba(15, 23, 42, 0.42);
-  backdrop-filter: blur(6px);
-  -webkit-backdrop-filter: blur(6px);
+  background: rgba(15, 23, 42, 0.38);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
   color: #ffffff;
-  border-radius: 999px;
+  border-radius: var(--r-full);
   cursor: pointer;
   display: flex;
   align-items: center;
   justify-content: center;
-  transition: all .15s ease;
+  opacity: 0;
+  transform: translateY(-4px) scale(.92);
+  transition:
+    opacity var(--dur-fast) var(--ease-decelerate),
+    transform var(--dur-base) var(--ease-spring),
+    background var(--dur-fast) var(--ease-standard);
 }
 .corner-btn.fav { top: 10px; right: 10px; color: var(--jvedio-star-color, #e6a23c); }
-.corner-btn:hover { background: rgba(15, 23, 42, 0.62); transform: scale(1.1); }
+.video-card:hover .corner-btn,
+.video-card.checked .corner-btn,
+.corner-btn:focus-visible { opacity: 1; transform: none; }
+.video-card:hover .corner-btn:hover { background: rgba(15, 23, 42, 0.66); transform: scale(1.12); }
+.video-card:hover .corner-btn:active { transform: scale(.94); }
 .video-card.is-favorite .corner-btn.fav {
-  background: rgba(230, 162, 60, 0.92);
+  opacity: 1;
+  transform: none;
+  background: rgba(230, 162, 60, 0.94);
   color: #fff;
+  box-shadow: 0 4px 12px rgba(230, 162, 60, .34);
 }
+.video-card.is-favorite .corner-btn.fav:hover { transform: scale(1.12); background: rgba(230, 162, 60, 1); }
 
+/* 播放按钮：悬停回弹入场 */
 .play-btn {
   position: absolute;
+  z-index: 3;
   left: 50%;
   top: 50%;
-  transform: translate(-50%, -50%) scale(0.9);
+  transform: translate(-50%, -50%) scale(.78);
   opacity: 0;
-  width: 58px;
-  height: 58px;
+  width: 56px;
+  height: 56px;
   border: none;
   background: linear-gradient(135deg, #ff8a3d, #ef6c00);
   color: #fff;
-  border-radius: 999px;
+  border-radius: var(--r-full);
   cursor: pointer;
   display: flex;
   align-items: center;
   justify-content: center;
-  box-shadow: 0 8px 22px rgba(239, 108, 0, 0.38);
-  transition: all .2s ease;
+  box-shadow: 0 10px 26px rgba(239, 108, 0, .42);
+  transition:
+    opacity var(--dur-fast) var(--ease-decelerate),
+    transform var(--dur-base) var(--ease-spring),
+    filter var(--dur-fast) var(--ease-standard);
 }
 .video-card:hover .play-btn { opacity: 1; transform: translate(-50%, -50%) scale(1); }
-.play-btn:hover { filter: brightness(1.08); }
+.video-card:hover .play-btn:hover { filter: brightness(1.09); transform: translate(-50%, -50%) scale(1.07); }
+.video-card:hover .play-btn:active { transform: translate(-50%, -50%) scale(.95); }
 
+/* 编辑态勾选框 */
 .corner-check {
   position: absolute;
+  z-index: 3;
   top: 10px;
   right: 10px;
   width: 30px;
   height: 30px;
   background: rgba(255, 255, 255, 0.92);
-  border-radius: 6px;
+  border-radius: var(--r-md);
   display: flex;
   align-items: center;
   justify-content: center;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
+  box-shadow: var(--elev-2);
 }
 
-/* 标签戳：改为一行横向排布（原先竖向堆叠会让「未看 / 中字」各占一行、挤压封面且显乱） */
-/* 续播进度条：贴在封面底部，提示「上次播到哪儿」 */
+/* 续播进度条：贴在封面底部，提示「上次播到哪儿」（需在压暗蒙层之上） */
 .card-resume {
   position: absolute;
+  z-index: 2;
   left: 0;
   right: 0;
   bottom: 0;
-  height: 3px;
-  background: rgba(0, 0, 0, .45);
+  height: 4px;
+  background: rgba(0, 0, 0, .5);
   pointer-events: none;
 }
 .card-resume .resume-fill {
   height: 100%;
-  background: var(--el-color-primary, #409eff);
-  transition: width .2s;
+  background: linear-gradient(90deg, var(--el-color-primary, #409eff), var(--el-color-success, #67c23a));
+  box-shadow: 0 0 8px rgba(64, 158, 255, .55);
+  transition: width var(--dur-base) var(--ease-standard);
 }
 
 .card-stamps {
   position: absolute;
+  z-index: 2;
   left: 10px;
   top: 10px;
   display: flex;
@@ -897,26 +940,29 @@ async function ctxDeleteFile(): Promise<void> {
   max-width: calc(100% - 56px); /* 避让右上角收藏按钮，防止重叠 */
 }
 .stamp {
-  font-size: 11px;
-  padding: 2px 8px;
-  border-radius: 6px;
-  font-weight: 700;
+  font-size: var(--fs-2xs);
+  padding: 2px 7px;
+  border-radius: var(--r-xs);
+  font-weight: var(--fw-bold);
   color: #fff;
-  backdrop-filter: blur(6px);
-  -webkit-backdrop-filter: blur(6px);
-  letter-spacing: 0.3px;
+  letter-spacing: var(--ls-wide);
+  line-height: 1.5;
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border: 1px solid rgba(255, 255, 255, .22);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, .18);
 }
-.stamp.unwatched { background: rgba(64, 158, 255, 0.9); }
-.stamp.watched   { background: rgba(103, 194, 58, 0.9); }
-.stamp.subtitle  { background: rgba(245, 108, 108, 0.9); }
-.stamp.nosync    { background: rgba(144, 147, 153, 0.92); }
+.stamp.unwatched { background: rgba(64, 158, 255, 0.92); }
+.stamp.watched   { background: rgba(103, 194, 58, 0.92); }
+.stamp.subtitle  { background: rgba(245, 108, 108, 0.92); }
+.stamp.nosync    { background: rgba(144, 147, 153, 0.94); }
 
-/* ========== 信息区（星级 / VID+评分 / 日期+时长 / 名称 / 标签） ========== */
+/* ========== 信息区（VID+评分 / 日期+时长 / 名称 / 标签） ========== */
 .card-meta {
-  padding: 12px 12px 12px;
+  padding: var(--sp-3);
   display: flex;
   flex-direction: column;
-  gap: 7px;              /* 行间距：原先 4px 过密，这里取舒适值且不过分占高 */
+  gap: 6px;
   flex: 1;
   min-width: 0;
 }
@@ -927,26 +973,24 @@ async function ctxDeleteFile(): Promise<void> {
   justify-content: space-between;
   gap: 8px;
   min-width: 0;
-  margin-top: 8px;
 }
-/* 行 1：星级单独成行 */
-.meta-rate-row { min-height: 20px; justify-content: end;}
-.meta-rate-empty {
-  font-size: 11.5px;
-  color: var(--window-muted-fg, #909399);
-}
+.meta-row + .meta-row { margin-top: 2px; }
+.meta-rate-row { min-height: 20px; justify-content: end; }
+.meta-rate-empty { font-size: var(--fs-xs); color: var(--window-muted-fg, #909399); }
 .mini-rate { flex-shrink: 0; height: 18px; line-height: 1; }
 .mini-rate :deep(.el-rate__icon) { font-size: 13px; margin-right: 2px; }
+
+/* 番号胶囊：卡片内最强的识别锚点 */
 .code-chip {
   display: inline-block;
-  padding: 2px 10px;
-  border-radius: 999px;
+  padding: 2px 9px;
+  border-radius: var(--r-full);
   background: var(--chip-primary-bg, #ddeeff);
   color: var(--chip-primary-fg, #3076bf);
   border: 1px solid var(--chip-primary-border, #96caff);
-  font-weight: 700;
-  letter-spacing: 0.5px;
-  font-size: 12px;
+  font-weight: var(--fw-bold);
+  letter-spacing: var(--ls-wide);
+  font-size: var(--fs-xs);
   flex: 1 1 auto;
   min-width: 0;
   max-width: 100%;
@@ -954,13 +998,22 @@ async function ctxDeleteFile(): Promise<void> {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* 行 3：发行日期 + 时长 */
+.meta-rating {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--jvedio-star-color, #e6a23c);
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-semibold);
+  flex-shrink: 0;
+}
+/* 发行日期 + 时长 */
 .meta-date {
   display: inline-flex;
   align-items: center;
   gap: 4px;
   color: var(--window-muted-fg, #909399);
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -970,26 +1023,18 @@ async function ctxDeleteFile(): Promise<void> {
   align-items: center;
   gap: 3px;
   color: var(--window-muted-fg, #909399);
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
   flex-shrink: 0;
 }
-.meta-rating {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  color: var(--jvedio-star-color, #e6a23c);
-  font-size: 12px;
-  font-weight: 600;
-  flex-shrink: 0;
-}
-/* 行 4：影片名称 */
+/* 影片名称：卡片内的标题层级 */
 .meta-title {
-  font-weight: 600;
+  margin-top: 2px;
+  font-weight: var(--fw-semibold);
   color: var(--window-fg, #1f2937);
-  font-size: 13px;
-  line-height: 1.45;
+  font-size: var(--fs-base);
+  line-height: var(--lh-snug);
+  letter-spacing: var(--ls-snug);
 }
-/* 行 5：自定义标签（详情页维护） */
 .meta-labels {
   display: flex;
   flex-wrap: wrap;
@@ -997,10 +1042,10 @@ async function ctxDeleteFile(): Promise<void> {
   min-width: 0;
 }
 .meta-label {
-  font-size: 11px;
+  font-size: var(--fs-2xs);
   line-height: 1.6;
   padding: 0 6px;
-  border-radius: 4px;
+  border-radius: var(--r-xs);
   background: var(--chip-warning-bg, #fbeedc);
   color: var(--chip-warning-fg, #ad7a2d);
   border: 1px solid var(--chip-warning-border, #f1cc94);
@@ -1028,7 +1073,7 @@ async function ctxDeleteFile(): Promise<void> {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 6px 12px;
+  padding: 7px var(--sp-3);
   border-top: 1px solid var(--divider-color, #eaecef);
   background: var(--card-bg, #ffffff);
   flex-shrink: 0;
@@ -1036,32 +1081,33 @@ async function ctxDeleteFile(): Promise<void> {
 .progress-track {
   flex: 1 1 auto;
   height: 4px;
-  border-radius: 2px;
+  border-radius: var(--r-full);
   background: var(--divider-color, #eaecef);
   overflow: hidden;
 }
 .progress-fill {
   height: 100%;
+  border-radius: var(--r-full);
   background: linear-gradient(90deg, var(--el-color-primary, #409eff), var(--el-color-success, #67c23a));
-  transition: width .3s ease;
+  transition: width var(--dur-slow) var(--ease-smooth);
 }
 .progress-text {
   flex: 0 0 auto;
-  font-size: 11px;
-  font-weight: 600;
+  font-size: var(--fs-2xs);
+  font-weight: var(--fw-semibold);
   color: var(--window-muted-fg, #909399);
   min-width: 28px;
   text-align: right;
 }
 
-/* ========== 暗色主题适配（默认暗色） ========== */
+/* ========== 暗色主题适配 ========== */
 html.dark .video-card {
   background: var(--card-bg);
   border-color: var(--divider-color);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.45);
+  box-shadow: var(--elev-1);
 }
 html.dark .video-card:hover {
-  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.6);
+  box-shadow: var(--elev-3);
   border-color: var(--el-color-primary-light-5, #409eff);
 }
 /* 封面留白区：亮色下的浅蓝渐变在暗色里会发灰发白，换成深灰渐变 */

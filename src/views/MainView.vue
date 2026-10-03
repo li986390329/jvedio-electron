@@ -103,6 +103,10 @@
 
           <!-- 内容主区域：根据 Tab.type 渲染 -->
           <div class="work-area flex-1 min-w-0 min-h-0">
+            <!-- Tab 切换过渡：out-in 保证同一时刻只有一个视图，避免两视图并排导致跳版。
+                 变换只作用于视图根元素 —— 滚动容器（IntersectionObserver 的 root）
+                 与哨兵同步位移，相对几何不变，增量挂载不受影响。 -->
+            <Transition name="view-fade" mode="out-in">
             <!-- 视频/收藏/最近 -->
           <VideoGrid
             v-if="isVideoListTab"
@@ -151,6 +155,7 @@
 
             <!-- 无Tab空状态 -->
             <EmptyTabHint v-else />
+            </Transition>
           </div>
 
           <!-- 分页 -->
@@ -507,7 +512,11 @@ async function onOpenDetail(v: VideoItemDetail): Promise<void> {
   // 非 Electron 环境(无 API) 兜底用路由跳转，保证纯浏览器预览可运行
   if (hasApi) {
     try {
-      const r = await api.window.openDetails(v.Id);
+      // 带上网格当前的排序/筛选条件：详情窗口的翻页序列据此复现，
+      // 于是「下一部」就是网格里的下一个，而不是按入库顺序跳到无关的片子
+      let listQuery: any = undefined;
+      try { listQuery = videoStore.buildQuery(); } catch { listQuery = undefined; }
+      const r = await api.window.openDetails(v.Id, { listQuery });
       if (r && r.ok) return;
       ElMessage.error('打开详情窗口失败：' + (r?.error || '未知错误'));
     } catch (e) {
@@ -900,8 +909,26 @@ function onNavActor(payload: { actorId: number | null; name: string }): void {
     onSearch('actor', payload.name);
   }
 }
-// nav:actor 订阅的卸载函数（避免重复订阅 / 内存泄漏）
+/** 详情窗口点击导演/系列/工作室/发行商/类型/标签 → 主窗口按该值筛选 */
+function onNavFilter(payload: { kind: string; value: string }): void {
+  const kind = String(payload?.kind || '');
+  const value = String(payload?.value || '');
+  if (!kind || !value) return;
+  if (kind === 'Actor') { onNavActor({ actorId: null, name: value }); return; }
+  // 后端 classify 白名单（metadata.repo.list）：命中则走精确筛选
+  if (['Genre', 'Label', 'Series', 'Studio', 'Director', 'Publisher'].includes(kind)) {
+    onSelectClassify(kind, value);
+    return;
+  }
+  // 兜底：按字段模糊搜索（与 video.store 的 SUPPORTED_SEARCH_FIELDS 对齐）
+  const field = String(kind).toLowerCase();
+  if (['code', 'title', 'path', 'director', 'studio', 'publisher', 'series', 'plot', 'label'].includes(field)) {
+    onSearch(field, value);
+  }
+}
+// nav:actor / nav:filter 订阅的卸载函数（避免重复订阅 / 内存泄漏）
 let navActorUnsub: (() => void) | null = null;
+let navFilterUnsub: (() => void) | null = null;
 /** 播放器续播进度订阅的卸载函数 */
 let progressUnsub: (() => void) | null = null;
 /** 外接磁盘上下线订阅的卸载函数 */
@@ -920,6 +947,7 @@ function onSelectClassify(classify: string, value: string): void {
   videoStore.filters.page = 1;
   const CLS_CN: Record<string, string> = {
     Label: '我的标签', Genre: '类型', Series: '系列', Studio: '工作室', Director: '导演',
+    Publisher: '发行商',
   };
   const idx = appStore.addTab('GeoVideo', `${CLS_CN[classify] || classify}：${value}`, { classify, value });
   if (idx >= 0) void videoStore.loadList();
@@ -1020,6 +1048,10 @@ onMounted(async () => {
       // 【问题 3 收尾】订阅详情窗口发起的「按演员筛选」跳转
       if (api.window?.onNavActor && typeof api.window.onNavActor === 'function') {
         navActorUnsub = api.window.onNavActor(onNavActor);
+      }
+      // 详情窗口按「导演/系列/工作室/发行商/类型/标签」筛选
+      if (api.window?.onNavFilter && typeof api.window.onNavFilter === 'function') {
+        navFilterUnsub = api.window.onNavFilter(onNavFilter);
       }
       // 批量同步：刮削信息写库后防抖刷新列表，卡片自动显示新标题/封面
       if (api.scrape?.onInfoSaved && typeof api.scrape.onInfoSaved === 'function') {
@@ -1127,10 +1159,14 @@ onBeforeUnmount(() => {
     try { driveUnsub(); } catch {}
     driveUnsub = null;
   }
-  // 清理 nav:actor 订阅（详情窗口跳转）
+  // 清理 nav:actor / nav:filter 订阅（详情窗口跳转）
   if (typeof navActorUnsub === 'function') {
     try { navActorUnsub(); } catch {}
     navActorUnsub = null;
+  }
+  if (typeof navFilterUnsub === 'function') {
+    try { navFilterUnsub(); } catch {}
+    navFilterUnsub = null;
   }
 });
 </script>
@@ -1177,6 +1213,25 @@ onBeforeUnmount(() => {
   display: flex;
   min-width: 0;
   overflow: hidden;
-  background: var(--window-bg);
+  /* 极淡的顶部下沉渐变：让内容画布与上方工具栏/标签栏拉开层次，
+     中性灰 5.5% 在浅色与暗色主题下都成立，不会改变内容对比度 */
+  background:
+    linear-gradient(180deg, rgba(127, 127, 127, .055), transparent 140px),
+    var(--window-bg);
 }
+
+/* Tab 切换视图过渡：入场减速、离场加速（离场更快，减少等待感）。
+   prefers-reduced-motion 由 design-system.css 全局降级，此处无需重复声明。 */
+.view-fade-enter-active {
+  transition:
+    opacity var(--dur-base) var(--ease-decelerate),
+    transform var(--dur-base) var(--ease-decelerate);
+}
+.view-fade-leave-active {
+  transition:
+    opacity var(--dur-instant) var(--ease-accelerate),
+    transform var(--dur-instant) var(--ease-accelerate);
+}
+.view-fade-enter-from { opacity: 0; transform: translateY(8px); }
+.view-fade-leave-to   { opacity: 0; transform: translateY(-4px); }
 </style>

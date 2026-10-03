@@ -33,15 +33,21 @@ defineEmits<{ 'open-all': []; 'open-fav': []; 'open-actor': []; 'open-label': []
 <style scoped>
 .card {
   max-width: 520px;
-  padding: 28px;
+  padding: var(--sp-7);
   text-align: center;
   background: var(--card-bg, #fff);
   border: 1px dashed var(--divider-color, #e5e7eb);
-  border-radius: 16px;
+  border-radius: var(--r-2xl);
+  animation: ds-fade-up var(--dur-slower) var(--ease-decelerate) backwards;
 }
-.big-ico { margin-bottom: 4px; }
-.title { font-size: 16px; margin: 6px 0 4px; color: var(--window-fg); }
-.desc  { font-size: 13px; color: var(--window-muted-fg); margin: 0; line-height: 1.6; }
-.mt-8 { margin-top: 16px; }
-.gap-8 { gap: 8px; }
+.big-ico { margin-bottom: var(--sp-1); }
+.title {
+  font-size: var(--fs-lg); font-weight: var(--fw-semibold);
+  letter-spacing: var(--ls-snug);
+  margin: var(--sp-2) 0 var(--sp-1);
+  color: var(--window-fg);
+}
+.desc  { font-size: var(--fs-sm); color: var(--window-muted-fg); margin: 0; line-height: var(--lh-relaxed); }
+.mt-8 { margin-top: var(--sp-4); }
+.gap-8 { gap: var(--sp-2); }
 </style>

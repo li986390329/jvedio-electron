@@ -333,6 +333,21 @@ export const useVideoStore = defineStore('video', () => {
     };
   }
 
+  /**
+   * 把当前网格的「排序 + 全部筛选条件」同步给主进程。
+   *
+   * 详情窗口是独立渲染进程，读不到这里的 pinia 列表；主进程拿到同一份 VideoListQuery
+   * 后能用 MetadataRepo.listRows() 复现**同一条 SQL** 的有序序列，
+   * 详情页的「上一部 / 下一部 / 第 N 部」就严格跟随网格当前的排序与筛选。
+   * 严格跟随后，用户在网格里按评分排序、或筛了某个演员，翻页顺序也就跟着变。
+   */
+  function syncDetailScope(q?: VideoListQuery): void {
+    if (!hasApi || !api?.window?.setDetailScope) return;
+    try {
+      api.window.setDetailScope(q || buildQuery());
+    } catch { /* 同步失败不影响列表本身，翻页会回退到入库顺序 */ }
+  }
+
   /** 加载列表（真实IPC调用，失败则回退demo数据） */
   async function loadList(): Promise<void> {
     loading.value = true;
@@ -349,6 +364,8 @@ export const useVideoStore = defineStore('video', () => {
       if (resp?.ok) {
         videoList.value = resp.data?.list || [];
         totalCount.value = resp.data?.total || 0;
+        // 列表就绪 → 把本次的排序/筛选同步给主进程，供详情窗口翻页定位
+        syncDetailScope(q);
         void loadPlaybackProgress();
       } else {
         error.value = resp?.error || '加载失败';
@@ -442,5 +459,6 @@ export const useVideoStore = defineStore('video', () => {
     loadList, setPage, setPageSize, setSort,
     setViewMode, setImageWidth, doSearch, clearSearch, toggleFavoriteOnly,
     resetFilters, applyTabFilters, loadPlaybackProgress, applyProgressUpdate,
+    buildQuery, syncDetailScope,
   };
 });

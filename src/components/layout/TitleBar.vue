@@ -14,7 +14,7 @@
     <!-- 左侧拖拽区 + 标题 -->
     <div class="tb-drag">
       <!-- 小 Logo + 应用名（与原版 Window_Main 标题栏左对齐一致） -->
-      <span style="display:inline-flex; align-items:center; gap:6px; margin-right:12px;">
+      <span class="tb-brand">
         <el-icon :size="14" color="var(--el-color-primary)"><VideoPlay /></el-icon>
         <span class="tb-title">{{ title }}</span>
       </span>
@@ -30,17 +30,17 @@
       必须由这里自绘，否则右上角三钮全空。
     -->
     <div class="tb-controls" v-if="!isWin || customControls">
-      <button class="tb-btn" title="最小化" @click.stop="onMin">
+      <button type="button" class="tb-btn" :aria-label="'最小化'" title="最小化" @click.stop="onMin">
         <svg viewBox="0 0 12 12"><rect x="2" y="5.5" width="8" height="1" rx=".5" fill="currentColor"/></svg>
       </button>
-      <button class="tb-btn" :title="isMax ? '还原' : '最大化'" @click.stop="onMax">
+      <button type="button" class="tb-btn" :aria-label="isMax ? '还原' : '最大化'" :title="isMax ? '还原' : '最大化'" @click.stop="onMax">
         <svg v-if="!isMax" viewBox="0 0 12 12"><rect x="2.5" y="2.5" width="7" height="7" fill="none" stroke="currentColor" stroke-width="1"/></svg>
         <svg v-else viewBox="0 0 12 12">
           <rect x="3.5" y="4.5" width="6" height="6" fill="none" stroke="currentColor" stroke-width="1"/>
           <path d="M2.5,7.5 L2.5,2.5 L7.5,2.5" fill="none" stroke="currentColor" stroke-width="1"/>
         </svg>
       </button>
-      <button class="tb-btn close" title="关闭" @click.stop="onClose">
+      <button type="button" class="tb-btn close" aria-label="关闭" title="关闭" @click.stop="onClose">
         <svg viewBox="0 0 12 12"><path d="M2,2 L10,10 M10,2 L2,10" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>
       </button>
     </div>

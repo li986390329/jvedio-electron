@@ -10,13 +10,15 @@
         <el-button :icon="Refresh" @click="reload">刷新</el-button>
         <el-button :icon="Upload" @click="showImport = true">导入旧版数据</el-button>
         <div style="flex:1" />
-        <el-input v-model="keyword" placeholder="搜索库名称..." clearable style="width:260px">
+        <el-input v-model="keyword" placeholder="搜索库名称..." clearable class="kw-input">
           <template #prefix><el-icon><Search /></el-icon></template>
         </el-input>
-        <el-switch v-model="showHide" style="margin-left:12px" active-text="显示隐藏" />
+        <el-switch v-model="showHide" active-text="显示隐藏" />
       </div>
 
-      <el-table :data="filteredList" v-loading="loading" stripe style="width:100%" empty-text="暂无数据库">
+      <!-- 表格卡片化：让密集数据有一个明确的容器边界 -->
+      <div class="table-card">
+        <el-table :data="filteredList" v-loading="loading" stripe style="width:100%" empty-text="暂无数据库">
         <el-table-column type="index" label="#" width="60" align="center" />
         <el-table-column prop="Name" label="名称" min-width="200">
           <template #default="{ row }">
@@ -44,6 +46,7 @@
           </template>
         </el-table-column>
       </el-table>
+      </div>
     </div>
 
     <!-- 新建 DB 对话框（与启动页共享） -->
@@ -175,7 +178,43 @@ onMounted(async () => {
 </script>
 
 <style scoped>
-.db-root { width:100%; height:100%; flex:1; min-width:0; min-height:0; display:flex; flex-direction:column; background:var(--window-bg); color:var(--window-fg); overflow:hidden; }
-.db-body { flex:1; min-width:0; min-height:0; overflow:hidden; display:flex; flex-direction:column; padding: 14px 18px; }
-.toolbar { display:flex; align-items:center; gap:10px; margin-bottom:12px; }
+.db-root {
+  width: 100%; height: 100%; flex: 1; min-width: 0; min-height: 0;
+  display: flex; flex-direction: column;
+  background: var(--window-bg); color: var(--window-fg);
+  overflow: hidden;
+}
+.db-body {
+  flex: 1; min-width: 0; min-height: 0; overflow: hidden;
+  display: flex; flex-direction: column;
+  padding: var(--sp-4) var(--sp-5);
+  gap: var(--sp-3);
+}
+.toolbar {
+  display: flex; align-items: center; gap: var(--sp-2);
+  flex-shrink: 0; flex-wrap: wrap;
+}
+.kw-input { width: 260px; }
+
+.table-card {
+  flex: 1; min-height: 0;
+  border: 1px solid var(--divider-color);
+  border-radius: var(--r-lg);
+  background: var(--window-bg);
+  box-shadow: var(--elev-1);
+  overflow: hidden;
+}
+
+/* 表头：收紧字距 + 略淡背景，与卡片边界呼应 */
+.table-card :deep(.el-table__header-wrapper th.el-table__cell) {
+  background: var(--toolbar-bg);
+  font-size: var(--fs-sm);
+  letter-spacing: var(--ls-snug);
+}
+.table-card :deep(.el-table__row) { transition: background var(--dur-fast) var(--ease-standard); }
+
+@media (max-width: 820px) {
+  .db-body { padding: var(--sp-3); }
+  .kw-input { width: 100%; }
+}
 </style>

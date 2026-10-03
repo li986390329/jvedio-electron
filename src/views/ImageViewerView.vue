@@ -14,7 +14,7 @@
           <el-button :icon="ZoomIn" :disabled="scale >= 4" @click="scale = Math.min(4, scale + 0.1)">放大</el-button>
           <el-button @click="fitScreen = !fitScreen">{{ fitScreen ? '实际大小' : '适应屏幕' }}</el-button>
         </el-button-group>
-        <el-button-group style="margin-left:12px;">
+        <el-button-group class="rot-group">
           <el-button :icon="RefreshLeft" @click="rotation = (rotation - 90 + 360) % 360">左转 90°</el-button>
           <el-button :icon="RefreshRight" @click="rotation = (rotation + 90) % 360">右转 90°</el-button>
           <el-button @click="rotation = 0; scale = 1;">重置</el-button>
@@ -48,10 +48,10 @@
       </div>
 
       <!-- 左右导航按钮 -->
-      <button v-if="curIdx > 0" class="nav-btn prev" @click="curIdx--" title="上一张 (←)">
+      <button v-if="curIdx > 0" type="button" class="nav-btn prev" aria-label="上一张" @click="curIdx--" title="上一张 (←)">
         <el-icon :size="28"><CaretLeft /></el-icon>
       </button>
-      <button v-if="curIdx < list.length - 1" class="nav-btn next" @click="curIdx++" title="下一张 (→)">
+      <button v-if="curIdx < list.length - 1" type="button" class="nav-btn next" aria-label="下一张" @click="curIdx++" title="下一张 (→)">
         <el-icon :size="28"><CaretRight /></el-icon>
       </button>
     </div>
@@ -90,7 +90,7 @@ watch(curIdx, (i) => {
 });
 const imgWrapStyle = computed(() => ({
   transform: `translate(${panX.value}px, ${panY.value}px) scale(${scale.value}) rotate(${rotation.value}deg)`,
-  transition: panning.value ? 'none' : 'transform .15s ease-out',
+  transition: panning.value ? 'none' : 'transform var(--dur-base) var(--ease-smooth)',
 }));
 
 function onWheel(e: WheelEvent) {
@@ -161,26 +161,102 @@ onMounted(() => {
 </script>
 
 <style scoped>
-.iv-root { width:100%; height:100%; flex:1; min-width:0; min-height:0; display:flex; flex-direction:column; background:#111; color:#fff; overflow:hidden; }
-.iv-body { flex:1; min-width:0; min-height:0; display:flex; flex-direction:column; position:relative; }
-.iv-toolbar { display:flex; align-items:center; gap:6px; padding:10px 16px; background:#1a1a1a; border-bottom:1px solid #333; }
-.iv-stage { flex:1; min-height:0; background:#000; display:flex; align-items:center; justify-content:center; overflow:hidden; cursor:grab; }
-.iv-stage:active { cursor:grabbing; }
-.iv-img-wrap { transform-origin: center center; will-change: transform; max-width: 100%; max-height: 100%; display:flex; align-items:center; justify-content:center; }
-.iv-img-wrap.fit-screen img { max-width: 96vw; max-height: 70vh; object-fit: contain; }
-.iv-img-wrap img { max-width: 100%; max-height: 100%; object-fit: contain; user-select:none; }
-.iv-strip { height:100px; background:#1a1a1a; border-top:1px solid #333; flex-shrink:0; }
-.iv-strip .thumbs { display:flex; gap:8px; padding:10px 14px; }
-.iv-strip .thumb { width:140px; height:80px; border-radius:6px; overflow:hidden; background:#000; border:2px solid transparent; cursor:pointer; flex-shrink:0; }
-.iv-strip .thumb.active { border-color:var(--el-color-primary); }
-.iv-strip .thumb img { width:100%; height:100%; object-fit:cover; }
-.nav-btn {
-  position:absolute; top:50%; transform: translateY(-50%); width:48px; height:48px; border-radius:50%;
-  background: rgba(255,255,255,.12); border:none; color:#fff; cursor:pointer; display:flex; align-items:center; justify-content:center;
-  backdrop-filter: blur(6px);
+.iv-root {
+  width: 100%; height: 100%; flex: 1; min-width: 0; min-height: 0;
+  display: flex; flex-direction: column;
+  background: #111; color: #fff; overflow: hidden;
 }
-.nav-btn:hover { background: rgba(64,158,255,.5); }
+.iv-body { flex:1; min-width:0; min-height:0; display:flex; flex-direction:column; position:relative; }
+
+/* 这是一个恒暗的看图环境：标题栏必须随之转暗，
+   否则浅色主题下顶上会浮着一条白条，破坏沉浸感 */
+.iv-root :deep(.title-bar) {
+  background: #171717;
+  border-bottom-color: #2a2a2a;
+  color: #fff;
+}
+.iv-root :deep(.tb-title) { color: rgba(255, 255, 255, .72); }
+.iv-root :deep(.tb-btn) { color: rgba(255, 255, 255, .72); }
+.iv-root :deep(.tb-btn:hover) { background: rgba(255, 255, 255, .10); color: #fff; }
+.iv-root :deep(.tb-btn.close:hover) { background: var(--el-color-danger); color: #fff; }
+
+.iv-toolbar {
+  display: flex; align-items: center; gap: var(--sp-2);
+  padding: var(--sp-3) var(--sp-4);
+  background: #1a1a1a; border-bottom: 1px solid #2a2a2a;
+  flex-shrink: 0;
+}
+.rot-group { margin-left: var(--sp-3); }
+
+/* 舞台：中心微亮的暗场，比纯黑更像画廊 */
+.iv-stage {
+  flex: 1; min-height: 0;
+  background:
+    radial-gradient(120% 90% at 50% 42%, #17171a 0%, #0b0b0c 58%, #000 100%);
+  display: flex; align-items: center; justify-content: center;
+  overflow: hidden; cursor: grab;
+}
+.iv-stage:active { cursor: grabbing; }
+.iv-img-wrap {
+  transform-origin: center center; will-change: transform;
+  max-width: 100%; max-height: 100%;
+  display: flex; align-items: center; justify-content: center;
+  transition: transform var(--dur-base) var(--ease-smooth);
+}
+.iv-img-wrap.fit-screen img { max-width: 96vw; max-height: 70vh; object-fit: contain; }
+.iv-img-wrap img {
+  max-width: 100%; max-height: 100%; object-fit: contain; user-select: none;
+  border-radius: var(--r-sm);
+  box-shadow: 0 18px 50px rgba(0, 0, 0, .6);
+}
+
+.iv-strip {
+  height: 100px; background: #1a1a1a; border-top: 1px solid #2a2a2a; flex-shrink: 0;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, .22) transparent;
+}
+.iv-strip::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, .22); }
+.iv-strip .thumbs { display: flex; gap: var(--sp-2); padding: var(--sp-3) var(--sp-4); }
+.iv-strip .thumb {
+  width: 140px; height: 80px; flex-shrink: 0;
+  border-radius: var(--r-md); overflow: hidden;
+  background: #000; border: 2px solid transparent; cursor: pointer;
+  opacity: .68;
+  transition: opacity var(--dur-fast) var(--ease-standard),
+              border-color var(--dur-fast) var(--ease-standard),
+              transform var(--dur-fast) var(--ease-spring);
+}
+.iv-strip .thumb:hover { opacity: 1; transform: translateY(-2px); }
+.iv-strip .thumb.active {
+  border-color: var(--el-color-primary);
+  opacity: 1;
+}
+.iv-strip .thumb img { width: 100%; height: 100%; object-fit: cover; }
+
+.nav-btn {
+  position: absolute; top: 50%; transform: translateY(-50%);
+  width: 48px; height: 48px; border-radius: var(--r-full);
+  background: rgba(255, 255, 255, .10);
+  border: none; color: #fff; cursor: pointer;
+  display: flex; align-items: center; justify-content: center;
+  backdrop-filter: blur(6px);
+  transition: background var(--dur-fast) var(--ease-standard),
+              transform var(--dur-fast) var(--ease-spring),
+              opacity var(--dur-fast) var(--ease-standard);
+}
+.nav-btn:hover { background: rgba(64, 158, 255, .45); transform: translateY(-50%) scale(1.06); }
+.nav-btn:active { transform: translateY(-50%) scale(.94); }
 .nav-btn.prev { left: 24px; }
 .nav-btn.next { right: 24px; }
+
 :deep(.el-button) { --el-button-bg-color: #2a2a2a; --el-button-text-color: #fff; --el-button-border-color: #444; }
+
+/* 响应式：窄屏隐藏旋转组文字负担，缩小左右导航 */
+@media (max-width: 720px) {
+  .iv-toolbar { flex-wrap: wrap; }
+  .rot-group { margin-left: 0; }
+  .nav-btn { width: 40px; height: 40px; }
+  .nav-btn.prev { left: 10px; }
+  .nav-btn.next { right: 10px; }
+}
 </style>

@@ -472,10 +472,10 @@ async function onSettingsMenu(cmd: string): Promise<void> {
   color: var(--window-fg);
 }
 .sidebar-top {
-  padding: 10px 12px;
+  padding: var(--sp-3);
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--sp-2);
   border-bottom: 1px solid var(--divider-color);
   min-height: 52px;
 }
@@ -484,63 +484,69 @@ async function onSettingsMenu(cmd: string): Promise<void> {
   border: 1px solid var(--divider-color);
   background: var(--window-bg);
   color: var(--window-sub-fg);
-  border-radius: 8px;
+  border-radius: var(--r-md);
   cursor: pointer;
   display: flex; align-items: center; justify-content: center;
-  transition: all .15s;
   flex-shrink: 0;
+  transition:
+    background var(--dur-fast) var(--ease-standard),
+    color var(--dur-fast) var(--ease-standard),
+    border-color var(--dur-fast) var(--ease-standard),
+    transform var(--dur-fast) var(--ease-spring);
 }
 .back-btn:hover {
   background: var(--sidebar-active-bg);
   color: var(--sidebar-active-fg);
   border-color: var(--el-color-primary-light-5);
+  transform: translateY(-1px);
 }
+.back-btn:active { transform: translateY(0); }
 .db-select { flex: 1; min-width: 0; }
 .db-select :deep(.el-input__wrapper) { box-shadow: 0 0 0 1px var(--divider-color) inset; }
 
 .sidebar-nav {
   flex: 1 1 auto;
   min-height: 0;
-  padding: 8px 6px;
+  padding: var(--sp-2);
 }
-.nav-group { margin-bottom: 10px; }
+.nav-group { margin-bottom: var(--sp-3); }
 .nav-group-title {
-  font-size: 11px;
+  font-size: var(--fs-2xs);
   color: var(--sidebar-group-title-fg);
-  padding: 8px 10px 4px;
-  font-weight: 600;
-  letter-spacing: 0.5px;
+  padding: var(--sp-2) var(--sp-2) var(--sp-1);
+  font-weight: var(--fw-semibold);
+  letter-spacing: var(--ls-caps);
   text-transform: uppercase;
 }
 
 /* 底部行：与右侧状态栏同高同基线，内容水平撑满 + 垂直居中 */
 .sidebar-bottom {
-  padding: 0 12px;
+  padding: 0 var(--sp-3);
   border-top: 1px solid var(--divider-color);
   height: 44px;
   flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: var(--sp-2);
 }
 .mini-logo {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--sp-2);
   min-width: 0;
 }
 .logo-img {
   width: 24px;
   height: 24px;
-  border-radius: 6px;      /* 小圆角贴合 UI 质感 */
+  border-radius: var(--r-sm);
   flex-shrink: 0;
   user-select: none;
 }
 .logo-text {
-  font-weight: 700;
-  font-size: 14px;
-  letter-spacing: .3px;
+  font-weight: var(--fw-bold);
+  font-size: var(--fs-md);
+  letter-spacing: var(--ls-wide);
   color: var(--window-fg);
 }
 /* 设置按钮：更大的点击区 + 图标尺寸，与左侧 Logo 垂直居中对齐 */
@@ -550,14 +556,20 @@ async function onSettingsMenu(cmd: string): Promise<void> {
   border: 1px solid var(--divider-color);
   background: var(--window-bg);
   color: var(--window-sub-fg);
-  border-radius: 8px;
+  border-radius: var(--r-md);
   cursor: pointer;
   display: flex; align-items: center; justify-content: center;
-  transition: background .15s, color .15s, border-color .15s;
+  transition:
+    background var(--dur-fast) var(--ease-standard),
+    color var(--dur-fast) var(--ease-standard),
+    border-color var(--dur-fast) var(--ease-standard),
+    transform var(--dur-fast) var(--ease-spring);
 }
 .icon-btn:hover {
   background: var(--sidebar-active-bg);
   color: var(--sidebar-active-fg);
   border-color: var(--el-color-primary-light-5);
+  transform: translateY(-1px);
 }
+.icon-btn:active { transform: translateY(0); }
 </style>

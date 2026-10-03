@@ -63,19 +63,20 @@ const desc = computed(() => {
 <style scoped>
 .empty-state {
   flex: 1; display: flex; align-items: center; justify-content: center;
-  padding: 40px 20px;
+  padding: var(--sp-10) var(--sp-5);
 }
 .empty-card {
   max-width: 420px;
   text-align: center;
-  padding: 30px 28px;
+  padding: var(--sp-7) var(--sp-6);
   background: var(--card-bg);
   border: 1px dashed var(--divider-color);
-  border-radius: 14px;
+  border-radius: var(--r-xl);
+  animation: ds-fade-up var(--dur-slower) var(--ease-decelerate) both;
 }
 .empty-icon {
   color: var(--el-color-primary-light-5);
-  margin-bottom: 10px;
+  margin-bottom: var(--sp-3);
   animation: floaty 2.4s ease-in-out infinite;
 }
 @keyframes floaty {
@@ -83,16 +84,19 @@ const desc = computed(() => {
   50% { transform: translateY(-6px); }
 }
 .empty-title {
-  font-size: 16px;
-  margin: 8px 0 4px;
+  font-size: var(--fs-lg);
+  font-weight: var(--fw-semibold);
+  letter-spacing: var(--ls-snug);
+  margin: var(--sp-2) 0 var(--sp-1);
   color: var(--window-fg);
 }
 .empty-desc {
-  font-size: 13px;
+  font-size: var(--fs-sm);
+  line-height: var(--lh-normal);
   color: var(--window-muted-fg);
-  margin: 0 0 16px;
+  margin: 0 0 var(--sp-4);
 }
 .empty-actions {
-  display: flex; gap: 10px; justify-content: center; flex-wrap: wrap;
+  display: flex; gap: var(--sp-3); justify-content: center; flex-wrap: wrap;
 }
 </style>

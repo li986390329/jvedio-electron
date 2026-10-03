@@ -25,6 +25,7 @@ import { registerMediaScheme, handleMediaProtocol } from './services/player-serv
 import { startMpv, quitMpv, onProgressSaved } from './services/mpv-service';
 import { startDriveWatcher, stopDriveWatcher, refreshDriveState, getDriveStatus } from './services/drive-watcher';
 import { registerMpvIpc } from './ipc/mpv.ipc';
+import { setBrowseScope, clearBrowseScope } from './services/detail-browse.service';
 import log from 'electron-log';
 
 /* ====== 全局日志初始化：确保 electron-log 主进程控制台 + 文件都输出 ======
@@ -603,10 +604,13 @@ function createWindow(): void {
    * - 复用同一份渲染入口（index.html），App.vue 通过 router-view 识别 path: '/details/:id'
    * - 【需求】详情窗口全局只保留一个实例：已存在则复用并跳转到目标视频，不再每次新开窗口
    */
-  ipcMain.handle('window:openDetails', (_e, videoId: any) => {
+  ipcMain.handle('window:openDetails', (_e, videoId: any, opts?: { listQuery?: any }) => {
     const vid = String(videoId || '');
     if (!vid) { return { ok: false, error: 'videoId 为空' }; }
     try {
+      // 带上主窗口网格当前的排序 / 筛选条件：详情窗口的「上一部 / 下一部」据此复现同一序列，
+      // 否则翻页会按入库顺序走，与网格里看到的顺序不一致。
+      if (opts && opts.listQuery) setBrowseScope(opts.listQuery);
       const isWin = process.platform === 'win32';
       const isMac = process.platform === 'darwin';
       const targetRoute = `/details/${encodeURIComponent(vid)}`;
@@ -619,9 +623,11 @@ function createWindow(): void {
         return { ok: true, id: detailWin.id, reused: true };
       }
 
+      // 默认尺寸：需 ≥ 详情视口 800px（低于该值会退化为上下布局），
+      // 1120px 下左舞台约 720px、右信息栏 400px，两栏都不憋屈
       detailWin = new BrowserWindow({
-        width: 1000,
-        height: 720,
+        width: 1120,
+        height: 760,
         minWidth: 760,
         minHeight: 520,
         // 独立窗口：不设 parent，主窗口缩小/最小化不影响详情窗口
@@ -656,8 +662,9 @@ function createWindow(): void {
       detailWin.on('enter-full-screen', () => detailWin?.webContents.send('window:stateChange', { fullscreen: true }));
       detailWin.on('leave-full-screen', () => detailWin?.webContents.send('window:stateChange', { fullscreen: false }));
       detailWin.once('ready-to-show', () => detailWin?.show());
-      // 窗口关闭时清空引用，下次点击会重新创建（保证「全局只保留一个窗口」）
-      detailWin.on('closed', () => { detailWin = null; });
+      // 窗口关闭时清空引用，下次点击会重新创建（保证「全局只保留一个窗口」）；
+      // 同时清掉翻页上下文 —— 下次打开详情时由主窗口重新同步，避免用陈旧的排序/筛选。
+      detailWin.on('closed', () => { detailWin = null; clearBrowseScope(); });
       detailWin.webContents.setWindowOpenHandler(({ url: u }) => {
         if (u.startsWith('https:')) shell.openExternal(u);
         return { action: 'deny' };
@@ -673,6 +680,17 @@ function createWindow(): void {
       return { ok: false, error: String(err?.message || err) };
     }
   });
+  /**
+   * 主窗口每次加载列表后调用：同步当前网格的排序 / 筛选条件。
+   * 详情窗口的「上一部 / 下一部 / 第 N 部」据此复现同一序列，
+   * 于是主窗口改了排序（番号倒序 / 评分）或加了筛选（某演员、某类型），
+   * 详情窗口的翻页会立刻跟着走，而不是各走一套。
+   * 用 send 通道（无需返回值），条件没变时服务端直接跳过不重建序列。
+   */
+  ipcMain.on('window:setDetailScope', (_e, listQuery: any) => {
+    setBrowseScope(listQuery);
+  });
+
   /**
    * 打开内置播放器独立窗口（自研播放器）
    * 约定 hash 路由：#/player?path=<编码后的视频路径>&dataId=<库内ID>
@@ -840,6 +858,20 @@ function createWindow(): void {
       actorId = row ? Number(row.ActorID) : null;
     } catch { /* ignore */ }
     main.webContents.send('nav:actor', { actorId, name });
+  });
+
+  /**
+   * 详情窗口点击「导演 / 系列 / 工作室 / 发行商 / 类型 / 标签」→ 通知主窗口按该值筛选。
+   * 与 detail:showActor 同源：详情窗口是独立渲染进程，只能由主进程转发给主窗口。
+   */
+  ipcMain.on('detail:filter', (_e, payload: { kind?: string; value?: string }) => {
+    const kind = String(payload?.kind || '').trim();
+    const value = String(payload?.value || '').trim();
+    if (!kind || !value) return;
+    const main = getMainWindow();
+    if (!main || main.isDestroyed()) return;
+    main.focus();
+    main.webContents.send('nav:filter', { kind, value });
   });
 
   // 就绪后显示，避免白屏闪烁

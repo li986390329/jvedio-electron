@@ -2,6 +2,8 @@
 @import './variables.css';
 /* 主题色系统（多主题色 + 标签对比度 token），须在 variables.css 之后以覆盖其默认值 */
 @import './theme.css';
+/* 设计基础层：排版/间距/圆角/高程/动效/焦点环，须在主题色之后 */
+@import './design-system.css';
 
 /* 原版 + Element 色板 */
 :root {
@@ -65,7 +67,7 @@ body { -webkit-font-smoothing: antialiased; }
   flex-shrink: 0;
   display: flex;
   align-items: center;
-  padding: 0 0 0 12px;
+  padding: 0 0 0 var(--sp-3);
   background: var(--window-bg);
   color: var(--window-fg);
   border-bottom: 1px solid var(--divider-color);
@@ -85,19 +87,27 @@ body { -webkit-font-smoothing: antialiased; }
   -webkit-app-region: drag;
   cursor: default;
 }
+/* 品牌区：图标 + 应用名，作为整窗的视觉锚点 */
+.title-bar .tb-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  margin-right: var(--sp-3);
+  flex-shrink: 0;
+}
 .title-bar .tb-title {
-  font-size: 12px;
-  font-weight: 600;
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-semibold);
   color: var(--window-sub-fg);
-  letter-spacing: 0.5px;
+  letter-spacing: var(--ls-snug);
   pointer-events: none;
 }
 .title-bar .tb-extra {
   display: flex;
   align-items: center;
   height: 100%;
-  padding: 0 6px;
-  gap: 4px;
+  padding: 0 var(--sp-2);
+  gap: var(--sp-1);
   -webkit-app-region: no-drag;
 }
 .title-bar .tb-controls {
@@ -118,24 +128,28 @@ body { -webkit-font-smoothing: antialiased; }
   outline: none;
   color: var(--window-sub-fg);
   cursor: pointer;
-  transition: background .15s, color .15s;
+  transition:
+    background var(--dur-fast) var(--ease-standard),
+    color var(--dur-fast) var(--ease-standard);
 }
+.title-bar .tb-btn svg {
+  width: 12px;
+  height: 12px;
+  /* 按下时图标同步内缩 1px，让「点到了」这件事被看见 */
+  transition: transform var(--dur-instant) var(--ease-standard);
+}
+.title-bar .tb-btn:active svg { transform: scale(.88); }
 .title-bar .tb-btn:hover {
   background: var(--sidebar-hover-bg);
   color: var(--window-fg);
 }
 .title-bar .tb-btn.close:hover {
-  background: #E81123;
+  background: var(--el-color-danger);
   color: #fff;
 }
 html.dark .title-bar .tb-btn.close:hover { background: #C42B1C; }
-.title-bar .tb-btn svg { width: 12px; height: 12px; }
 
-/* 滚动条 */
-::-webkit-scrollbar { width: 10px; height: 10px; }
-::-webkit-scrollbar-thumb { background: var(--el-border-color); border-radius: 5px; }
-::-webkit-scrollbar-thumb:hover { background: var(--el-border-color-darker); }
-::-webkit-scrollbar-track { background: transparent; }
+/* 滚动条：统一由 design-system.css 提供（细窄 / 圆角 / 悬停加深），此处不再重复定义 */
 
 /* ---------- 通用原子类 ---------- */
 .w-full { width: 100%; }
@@ -180,18 +194,14 @@ html.dark .title-bar .tb-btn.close:hover { background: #C42B1C; }
   word-break: break-all;
 }
 
-/* 拖动条 */
+/* 拖动条：6px 命中区 + 中央圆角细线，悬停/拖拽时变粗变长并高亮，
+   让「可拖拽调节」这个能力在视觉上被明确暗示出来 */
 .grid-splitter {
-  width: 4px;
+  width: 6px;
   cursor: col-resize;
   background: transparent;
   position: relative;
   flex-shrink: 0;
-  transition: background .2s;
-}
-.grid-splitter:hover,
-.grid-splitter.dragging {
-  background: var(--el-color-primary-light-6);
 }
 .grid-splitter::after {
   content: '';
@@ -200,8 +210,19 @@ html.dark .title-bar .tb-btn.close:hover { background: #C42B1C; }
   width: 2px; height: 40px;
   background: var(--divider-color);
   transform: translate(-50%, -50%);
-  border-radius: 2px;
+  border-radius: var(--r-full);
+  transition:
+    background var(--dur-fast) var(--ease-standard),
+    width var(--dur-fast) var(--ease-standard),
+    height var(--dur-base) var(--ease-spring);
 }
+.grid-splitter:hover::after,
+.grid-splitter.dragging::after {
+  background: var(--el-color-primary);
+  width: 3px;
+}
+.grid-splitter:hover::after { height: 64px; }
+.grid-splitter.dragging::after { height: 96px; }
 
 /* ========== 对话框内复选框：亮/暗色主题下均清晰可辨 ==========
    修复「复选框与白色弹窗背景重合导致不可见」：统一加浅色底容器 + 明确边框，
@@ -233,9 +254,4 @@ html.dark .title-bar .tb-btn.close:hover { background: #C42B1C; }
 /* 勾选标记（对勾）颜色，暗色主题下同样要清晰 */
 .el-dialog .el-checkbox__inner::after {
   border-color: var(--el-checkbox-checked-icon-color, #ffffff);
-}
-.grid-splitter:hover::after,
-.grid-splitter.dragging::after {
-  background: var(--el-color-primary);
-  height: 60px;
 }

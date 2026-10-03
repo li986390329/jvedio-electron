@@ -22,7 +22,7 @@
           </el-form-item>
           <el-form-item label="用户评分">
             <el-rate v-model="form.Grade" :max="5" allow-half show-score text-color="#ff9900" />
-            <span style="margin-left:10px;color:var(--window-muted-fg);">刮削评分：</span>
+            <span class="rate-label">刮削评分：</span>
             <el-rate v-model="form.Rating" :max="5" allow-half />
           </el-form-item>
           <el-form-item label="发行日期">
@@ -48,9 +48,9 @@
               v-for="(a, i) in form.ActorList"
               :key="a.name + i"
               closable
-              style="margin:0 8px 8px 0;"
+              class="tag-item"
               @close="form.ActorList.splice(i,1)">
-              <el-avatar :size="18" style="margin-right:6px;">
+              <el-avatar :size="18" class="tag-avatar">
                 <el-icon v-if="!a.thumb"><User /></el-icon>
                 <img v-else :src="a.thumb" />
               </el-avatar>
@@ -63,7 +63,7 @@
         <!-- 分类 / 标签戳 / 系列 / 导演 / 厂商 -->
         <el-form-item label="分类 Genre">
           <div class="tag-panel">
-            <el-tag v-for="(g,i) in form.GenreList" :key="g+i" closable style="margin:0 6px 6px 0;"
+            <el-tag v-for="(g,i) in form.GenreList" :key="g+i" closable class="tag-item"
               @close="form.GenreList.splice(i,1)">{{ g }}</el-tag>
             <el-input v-if="addingGenre" v-model="newGenre" size="small" style="width:140px"
               @keyup.enter="addGenre" @blur="cancelAddGenre" ref="genreInputRef" />
@@ -96,14 +96,14 @@
               <el-form-item label="最近扫描"><el-input :model-value="form.LastScanDate" readonly /></el-form-item>
               <el-form-item label="分段视频">
                 <div class="tag-panel">
-                  <el-tag v-for="(p,i) in subsection" :key="p+i" closable style="margin:0 6px 6px 0;"
+                  <el-tag v-for="(p,i) in subsection" :key="p+i" closable class="tag-item"
                     @close="subsection.splice(i,1)">{{ p }}</el-tag>
                   <el-button size="small" :icon="Plus" text>添加分段</el-button>
                 </div>
               </el-form-item>
               <el-form-item label="标签戳" span="2">
                 <div class="tag-panel">
-                  <el-tag v-for="(l,i) in (form.LabelList||[])" :key="l+i" closable style="margin:0 6px 6px 0;"
+                  <el-tag v-for="(l,i) in (form.LabelList||[])" :key="l+i" closable class="tag-item"
                     @close="(form.LabelList as string[]).splice(i,1)">{{ l }}</el-tag>
                   <el-button size="small" :icon="Plus" text @click="onAddCustomLabel">添加标签</el-button>
                 </div>
@@ -290,26 +290,97 @@ onMounted(async () => {
 </script>
 
 <style scoped>
-.edit-root { width:100%; height:100%; flex:1; min-width:0; min-height:0; display:flex; flex-direction:column; background:var(--window-bg); color:var(--window-fg); overflow:hidden; }
-.edit-body { flex:1; min-width:0; min-height:0; overflow:auto; padding: 20px 28px 0; }
+.edit-root {
+  width: 100%; height: 100%; flex: 1; min-width: 0; min-height: 0;
+  display: flex; flex-direction: column;
+  background: var(--window-bg); color: var(--window-fg);
+  overflow: hidden;
+}
+.edit-body {
+  flex: 1; min-width: 0; min-height: 0; overflow: auto;
+  padding: var(--sp-6) var(--sp-7) 0;
+}
 .edit-form { max-width: 1200px; margin: 0 auto; }
-.form-grid { display:grid; grid-template-columns: 1fr 1fr; gap: 4px 24px; }
-.form-grid .el-form-item:nth-last-child(-n+1):nth-child(odd) { grid-column: 1 / -1; }
-.tag-panel { display:flex; flex-wrap:wrap; align-items:center; }
-.more-collapse { border:1px solid var(--divider-color); border-radius:8px; padding:0 12px; margin-top:8px; background: var(--sidebar-bg); }
-.edit-footer { display:flex; align-items:center; gap:12px; padding: 14px 28px; border-top:1px solid var(--divider-color); background: var(--window-bg); }
+
+.form-grid {
+  display: grid; grid-template-columns: 1fr 1fr;
+  gap: var(--sp-1) var(--sp-6);
+}
+/* 奇数个时最后一项占满整行，避免右侧留半行空白 */
+.form-grid > :nth-last-child(1):nth-child(odd) { grid-column: 1 / -1; }
+
+.rate-label {
+  margin-left: var(--sp-3);
+  font-size: var(--fs-xs);
+  color: var(--window-muted-fg);
+  letter-spacing: var(--ls-snug);
+}
+
+.tag-panel {
+  display: flex; flex-wrap: wrap; align-items: center;
+  gap: var(--sp-2);
+}
+.tag-item { display: inline-flex; align-items: center; }
+.tag-avatar { margin-right: var(--sp-1); }
+
+.more-collapse {
+  border: 1px solid var(--divider-color);
+  border-radius: var(--r-lg);
+  padding: 0 var(--sp-3);
+  margin-top: var(--sp-2);
+  background: var(--sidebar-bg);
+}
+
+/* 底部操作栏：上抬一层，明确它是「动作」而不是内容 */
+.edit-footer {
+  display: flex; align-items: center; gap: var(--sp-3);
+  padding: var(--sp-3) var(--sp-7);
+  border-top: 1px solid var(--divider-color);
+  background: var(--window-bg);
+  box-shadow: 0 -6px 18px rgba(16, 24, 40, .05);
+  flex-shrink: 0;
+}
+html.dark .edit-footer { box-shadow: 0 -6px 18px rgba(0, 0, 0, .34); }
+
 .actor-search { min-height: 260px; }
-.actor-candidate-grid { display:grid; grid-template-columns: repeat(auto-fill, minmax(120px,1fr)); gap:10px; max-height: 360px; overflow:auto; }
+.actor-candidate-grid {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+  gap: var(--sp-3); max-height: 360px; overflow: auto;
+}
 .candidate-card {
-  display:flex; flex-direction:column; align-items:center; gap:8px; padding:10px 6px;
-  border-radius:10px; border:2px solid transparent; cursor:pointer; background: var(--sidebar-bg);
+  display: flex; flex-direction: column; align-items: center; gap: var(--sp-2);
+  padding: var(--sp-3) var(--sp-2);
+  border-radius: var(--r-lg);
+  border: 2px solid transparent;
+  cursor: pointer; background: var(--sidebar-bg);
+  transition: background var(--dur-fast) var(--ease-standard),
+              border-color var(--dur-fast) var(--ease-standard),
+              transform var(--dur-fast) var(--ease-spring);
 }
-.candidate-card:hover { background: var(--sidebar-hover-bg); }
-.candidate-card.checked { border-color: var(--el-color-primary); background: var(--sidebar-active-bg); }
+.candidate-card:hover {
+  background: var(--sidebar-hover-bg);
+  transform: translateY(-2px);
+}
+.candidate-card.checked {
+  border-color: var(--el-color-primary);
+  background: var(--sidebar-active-bg);
+}
 .cand-avatar {
-  width:64px; height:64px; border-radius:50%; overflow:hidden; background:#fff; display:flex; align-items:center; justify-content:center;
-  border:1px solid var(--divider-color); color: var(--window-muted-fg);
+  width: 64px; height: 64px; border-radius: var(--r-full); overflow: hidden;
+  background: var(--window-bg);
+  display: flex; align-items: center; justify-content: center;
+  border: 1px solid var(--divider-color); color: var(--window-muted-fg);
 }
-.cand-avatar img { width:100%; height:100%; object-fit:cover; }
-.cand-name { font-size:12px; color: var(--window-sub-fg); }
+.cand-avatar img { width: 100%; height: 100%; object-fit: cover; }
+.cand-name {
+  font-size: var(--fs-sm); color: var(--window-sub-fg);
+  letter-spacing: var(--ls-snug);
+}
+
+/* 响应式：窄屏表单单列 */
+@media (max-width: 900px) {
+  .edit-body { padding: var(--sp-4) var(--sp-4) 0; }
+  .form-grid { grid-template-columns: 1fr; }
+  .edit-footer { padding: var(--sp-3) var(--sp-4); }
+}
 </style>

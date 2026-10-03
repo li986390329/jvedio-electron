@@ -50,7 +50,8 @@
     </div>
 
     <!-- ③ 批量操作条：仅当选中时浮现，与全局操作分离 -->
-    <div v-if="selectedCount" class="tp-bulk">
+    <Transition name="bulk">
+      <div v-if="selectedCount" class="tp-bulk">
       <span class="tp-bulk-info">已选 <b>{{ selectedCount }}</b> 项</span>
       <span class="tp-bulk-spacer" />
       <el-button size="small" text type="success" :icon="RefreshRight" :disabled="!failedSelected.length" @click="onRecoverSelected">
@@ -60,14 +61,15 @@
         删除选中<el-badge v-if="selectedRows.length" :value="selectedRows.length" class="tp-badge" type="danger" />
       </el-button>
       <el-button size="small" text @click="clearSelection">取消选择</el-button>
-    </div>
+      </div>
+    </Transition>
 
     <div class="tp-body flex-1 min-h-0 flex-col flex">
       <!-- 虚拟滚动视口：只有可见的那几十行会真正进入 DOM -->
       <div ref="viewportRef" class="vt-viewport flex-1 min-h-0" @scroll.passive="onScroll">
         <!-- 表头：与数据行共用同一套 grid 列宽保证对齐；sticky 吸顶，
              且放在滚动容器内部，横向滚动时能与数据行一起移动 -->
-        <div class="vt-row vt-head">
+        <div class="vt-row vt-head" :class="{ 'is-stuck': scrollTop > 0 }">
           <div class="vt-cell vt-chk">
             <input
               type="checkbox"
@@ -129,7 +131,13 @@
             </div>
           </div>
         </template>
-        <el-skeleton v-else-if="!taskStore.loaded" :rows="5" animated />
+        <div v-else-if="!taskStore.loaded" class="vt-skeleton">
+          <div
+            v-for="i in 6"
+            :key="i"
+            class="sk-row ds-skeleton"
+            :style="{ width: `${92 - i * 7}%` }" />
+        </div>
         <el-empty v-else description="暂无任务" />
       </div>
     </div>
@@ -406,69 +414,97 @@ onBeforeUnmount(() => {
 /* ① 标题栏：标题 + 总览 + 全局操作，两栏对齐 */
 .tp-head {
   display: flex; align-items: center; justify-content: space-between;
-  gap: 8px; flex-shrink: 0;
-  padding: 8px 12px; border-bottom: 1px solid var(--divider-color); background: var(--tabbar-bg);
+  gap: var(--sp-2); flex-shrink: 0;
+  padding: var(--sp-2) var(--sp-3);
+  border-bottom: 1px solid var(--divider-color);
+  background: linear-gradient(180deg, var(--toolbar-bg), transparent);
 }
-.tp-title { display: flex; align-items: baseline; gap: 12px; min-width: 0; flex-wrap: wrap; }
-.tp-title-text { font-size: 14px; font-weight: 600; color: var(--window-fg); white-space: nowrap; }
-.tp-overview { display: inline-flex; align-items: center; gap: 6px; font-style: normal; }
+.tp-title { display: flex; align-items: baseline; gap: var(--sp-3); min-width: 0; flex-wrap: wrap; }
+.tp-title-text {
+  font-size: var(--fs-md); font-weight: var(--fw-semibold);
+  letter-spacing: var(--ls-snug);
+  color: var(--window-fg); white-space: nowrap;
+}
+.tp-overview { display: inline-flex; align-items: center; gap: var(--sp-2); font-style: normal; }
 .ov {
-  padding: 1px 8px; border-radius: 10px; font-size: 12px; line-height: 18px;
+  padding: 2px var(--sp-2); border-radius: var(--r-full);
+  font-size: var(--fs-xs); line-height: 18px;
   color: var(--window-muted-fg); background: rgba(127, 127, 127, 0.14); white-space: nowrap;
 }
 .ov-run  { color: var(--el-color-primary); background: var(--el-color-primary-light-9, #ecf5ff); }
 .ov-wait { color: var(--el-color-info);    background: var(--el-color-info-light-9, #f4f4f5); }
 .ov-fail { color: var(--el-color-danger);  background: var(--el-color-danger-light-9, #fef0f0); }
-.tp-actions { flex-shrink: 0; display: flex; align-items: center; gap: 4px; }
+.tp-actions { flex-shrink: 0; display: flex; align-items: center; gap: var(--sp-1); }
 
 /* ② 分类筛选胶囊条：横向滚动，每个带计数 / 状态徽标 */
 .tp-filters {
-  display: flex; align-items: center; gap: 6px; flex-shrink: 0;
-  padding: 8px 12px; overflow-x: auto; overflow-y: hidden;
+  display: flex; align-items: center; gap: var(--sp-2); flex-shrink: 0;
+  padding: var(--sp-2) var(--sp-3); overflow-x: auto; overflow-y: hidden;
   border-bottom: 1px solid var(--divider-color); background: var(--window-bg);
+  scrollbar-width: none;
 }
+.tp-filters::-webkit-scrollbar { display: none; }
 .tp-chip {
-  position: relative; display: inline-flex; align-items: center; gap: 6px;
-  flex-shrink: 0; padding: 4px 10px; border-radius: 16px; cursor: pointer;
-  font-size: 12px; line-height: 1; white-space: nowrap; user-select: none;
+  position: relative; display: inline-flex; align-items: center; gap: var(--sp-2);
+  flex-shrink: 0; padding: var(--sp-1) var(--sp-2);
+  border-radius: var(--r-full); cursor: pointer;
+  font-size: var(--fs-sm); line-height: 1; white-space: nowrap; user-select: none;
   color: var(--window-fg); background: var(--el-fill-color-light, rgba(127, 127, 127, 0.1));
-  border: 1px solid transparent; transition: background .12s, color .12s, border-color .12s;
+  border: 1px solid transparent;
+  transition: background var(--dur-fast) var(--ease-standard),
+              color var(--dur-fast) var(--ease-standard),
+              border-color var(--dur-fast) var(--ease-standard),
+              transform var(--dur-fast) var(--ease-spring);
 }
-.tp-chip:hover { background: var(--el-fill-color, rgba(127, 127, 127, 0.18)); }
+.tp-chip:hover {
+  background: var(--el-fill-color, rgba(127, 127, 127, 0.18));
+  transform: translateY(-1px);
+}
+.tp-chip:active { transform: translateY(0); }
 .tp-chip.active {
   color: var(--el-color-primary); background: var(--el-color-primary-light-9, #ecf5ff);
-  border-color: var(--el-color-primary-light-5, #a0cfff); font-weight: 600;
+  border-color: var(--el-color-primary-light-5, #a0cfff); font-weight: var(--fw-semibold);
 }
 .tp-chip-label { font-weight: inherit; }
-.tp-chip-count { font-size: 11px; color: var(--window-muted-fg); }
+.tp-chip-count { font-size: var(--fs-xs); color: var(--window-muted-fg); }
 .tp-chip.active .tp-chip-count { color: var(--el-color-primary); }
-.tp-dot { width: 6px; height: 6px; border-radius: 50%; display: inline-block; }
+.tp-dot { width: 6px; height: 6px; border-radius: var(--r-full); display: inline-block; }
 .tp-dot-run { background: var(--el-color-primary); }
 .tp-chip-badge {
   position: absolute; top: -6px; right: -6px; min-width: 16px; height: 16px;
-  padding: 0 4px; border-radius: 8px; font-size: 10px; line-height: 16px;
-  text-align: center; color: #fff; font-weight: 700;
+  padding: 0 var(--sp-1); border-radius: var(--r-full);
+  font-size: var(--fs-2xs); line-height: 16px;
+  text-align: center; color: #fff; font-weight: var(--fw-bold);
 }
 .tp-chip-badge-err { background: var(--el-color-danger); }
 
 /* ③ 批量操作条：选中时浮现，与全局操作分离 */
 .tp-bulk {
-  display: flex; align-items: center; gap: 6px; flex-shrink: 0;
-  padding: 6px 12px; border-bottom: 1px solid var(--divider-color);
+  display: flex; align-items: center; gap: var(--sp-2); flex-shrink: 0;
+  padding: var(--sp-2) var(--sp-3); border-bottom: 1px solid var(--divider-color);
   background: var(--el-color-primary-light-9, #ecf5ff);
 }
-.tp-bulk-info { font-size: 12px; color: var(--window-fg); white-space: nowrap; }
+.bulk-enter-active, .bulk-leave-active {
+  transition: opacity var(--dur-fast) var(--ease-standard),
+              transform var(--dur-fast) var(--ease-standard);
+}
+.bulk-enter-from, .bulk-leave-to { opacity: 0; transform: translateY(-6px); }
+.tp-bulk-info { font-size: var(--fs-sm); color: var(--window-fg); white-space: nowrap; }
 .tp-bulk-info b { color: var(--el-color-primary); }
 .tp-bulk-spacer { flex: 1; }
 
 .tp-badge { margin-left: 2px; }
 .tp-badge :deep(.el-badge__content) { height: 16px; line-height: 16px; padding: 0 5px; border: none; }
 .vid-chip {
-  display: inline-block; margin-left: 8px; padding: 1px 6px;
-  border-radius: 4px; font-size: 11px; font-weight: 700;
+  display: inline-block; margin-left: var(--sp-2); padding: 1px var(--sp-2);
+  border-radius: var(--r-xs); font-size: var(--fs-xs); font-weight: var(--fw-bold);
   color: var(--chip-primary-fg); background: var(--chip-primary-bg);
 }
 .tp-body { overflow: hidden; }
+
+/* 首次加载骨架：与全应用一致的 shimmer 语言 */
+.vt-skeleton { padding: var(--sp-3) var(--sp-4); }
+.sk-row { height: 14px; margin-bottom: var(--sp-3); }
 
 /* ---------- 虚拟滚动列表 ----------
    表头与数据行共用同一套 grid 列宽，保证列对齐。 */
@@ -489,10 +525,14 @@ onBeforeUnmount(() => {
   position: sticky;
   top: 0;
   z-index: 2;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   color: var(--window-muted-fg);
   background: var(--tabbar-bg, rgba(127, 127, 127, 0.06));
+  transition: box-shadow var(--dur-fast) var(--ease-standard);
 }
+/* 滚动起来后表头落一层极淡阴影，明确「它压在内容之上」 */
+.vt-head.is-stuck { box-shadow: 0 4px 10px rgba(16, 24, 40, .07); }
+html.dark .vt-head.is-stuck { box-shadow: 0 4px 10px rgba(0, 0, 0, .35); }
 .vt-viewport { overflow: auto; position: relative; }
 /* 撑出全部行高的占位层，让滚动条长度与任务总数一致 */
 .vt-total { position: relative; width: 100%; }
@@ -526,10 +566,12 @@ onBeforeUnmount(() => {
 
 /* 行内操作按钮：原生 button + CSS，替代每行的 5 个 el-button 组件 */
 .lnk {
-  border: none; background: none; margin: 0; padding: 2px 4px;
-  font-size: 12px; cursor: pointer; border-radius: 3px;
+  border: none; background: none; margin: 0; padding: 2px var(--sp-1);
+  font-size: var(--fs-sm); cursor: pointer; border-radius: var(--r-xs);
   color: var(--el-color-info);
   font-family: inherit;
+  transition: background var(--dur-fast) var(--ease-standard),
+              color var(--dur-fast) var(--ease-standard);
 }
 .lnk:hover { background: rgba(127, 127, 127, 0.14); }
 .lnk.is-pri  { color: var(--el-color-primary); }
@@ -558,7 +600,7 @@ onBeforeUnmount(() => {
   width: 0;
   border-radius: 3px;
   background: var(--el-color-primary);
-  transition: width .2s ease;
+  transition: width var(--dur-base) var(--ease-standard);
 }
 .mini-prog.is-success .mini-prog-bar { background: var(--el-color-success); }
 .mini-prog.is-exception .mini-prog-bar { background: var(--el-color-danger); }
@@ -573,8 +615,10 @@ onBeforeUnmount(() => {
 
 .log-pre {
   max-height: 50vh; overflow: auto; margin: 0;
-  font-family: ui-monospace, Consolas, monospace; font-size: 12px; line-height: 1.6;
-  background: #0b0d10; color: #d4d4d4; border-radius: 8px; padding: 10px 14px;
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: var(--fs-sm); line-height: var(--lh-relaxed);
+  background: #0b0d10; color: #d4d4d4;
+  border-radius: var(--r-md); padding: var(--sp-3) var(--sp-4);
   white-space: pre-wrap; word-break: break-all;
 }
 </style>

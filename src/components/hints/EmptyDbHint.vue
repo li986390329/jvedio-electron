@@ -13,24 +13,32 @@ defineEmits<{
 </script>
 
 <style scoped>
-.empty-db-wrap { padding: 24px; }
+.empty-db-wrap { padding: var(--sp-6); }
 .card {
   max-width: 480px; text-align: center;
   background: var(--card-bg, #fff);
   border: 1px dashed var(--divider-color, #e5e7eb);
-  border-radius: 16px;
-  padding: 32px 28px;
+  border-radius: var(--r-2xl);
+  padding: var(--sp-8) var(--sp-7);
+  animation: ds-fade-up var(--dur-slower) var(--ease-decelerate) backwards;
 }
 .big-ico {
   color: var(--el-color-primary-light-5);
-  margin-bottom: 8px;
+  margin-bottom: var(--sp-2);
   animation: pulse 1.8s ease-in-out infinite;
 }
 @keyframes pulse { 0%,100%{ transform: scale(1);} 50%{ transform: scale(1.08);} }
-.title { font-size: 20px; color: var(--window-fg, #303133); margin: 8px 0 6px; font-weight: 700; }
-.desc  { font-size: 14px; color: var(--window-muted-fg, #909399); margin: 0 0 22px; line-height: 1.6; }
-.actions { display: flex; justify-content: center; gap: 12px; flex-wrap: wrap; }
-.secondary-row { margin-top: 14px; }
+.title {
+  font-size: var(--fs-xl); color: var(--window-fg, #303133);
+  margin: var(--sp-2) 0 var(--sp-2);
+  font-weight: var(--fw-semibold); letter-spacing: var(--ls-tight);
+}
+.desc {
+  font-size: var(--fs-md); color: var(--window-muted-fg, #909399);
+  margin: 0 0 var(--sp-6); line-height: var(--lh-relaxed);
+}
+.actions { display: flex; justify-content: center; gap: var(--sp-3); flex-wrap: wrap; }
+.secondary-row { margin-top: var(--sp-4); }
 </style>
 
 <template>

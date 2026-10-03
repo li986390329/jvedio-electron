@@ -59,12 +59,12 @@
       </span>
     </div>
 
-    <!-- 骨架屏 -->
+    <!-- 骨架屏：与全应用一致的 shimmer 语言 -->
     <div v-if="loading && !payload" class="grid">
       <div v-for="n in 10" :key="n" class="card skeleton">
-        <div class="ph-img"></div>
-        <div class="ph-line"></div>
-        <div class="ph-line short"></div>
+        <div class="ph-img ds-skeleton"></div>
+        <div class="ph-line ds-skeleton"></div>
+        <div class="ph-line short ds-skeleton"></div>
       </div>
     </div>
 
@@ -72,10 +72,11 @@
     <el-scrollbar v-else-if="payload && payload.list.length" class="panel-body">
       <div class="grid">
         <div
-          v-for="item in payload.list"
+          v-for="(item, i) in payload.list"
           :key="item.videoId || item.vid"
-          class="card"
+          class="card ds-enter"
           :class="{ owned: item.inLibrary }"
+          :style="{ '--i': i }"
           :title="item.title"
           @click="onPick(item)">
           <div class="cover-box">
@@ -287,41 +288,43 @@ defineExpose({ load });
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 10px 14px;
+  gap: var(--sp-3);
+  padding: var(--sp-3) var(--sp-4);
   border-bottom: 1px solid var(--divider-color);
   flex-shrink: 0;
   flex-wrap: wrap;
+  background: linear-gradient(180deg, var(--toolbar-bg), transparent);
 }
 .head-left {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--sp-2);
   min-width: 0;
   flex-wrap: wrap;
 }
 .panel-title {
-  font-size: 15px;
-  font-weight: 700;
+  font-size: var(--fs-lg);
+  font-weight: var(--fw-semibold);
+  letter-spacing: var(--ls-snug);
   color: var(--window-fg);
 }
 .fetch-time {
-  font-size: 12px;
+  font-size: var(--fs-xs);
   color: var(--window-muted-fg);
 }
 .head-right {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--sp-2);
   flex-shrink: 0;
 }
 
 .alert-line {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 6px 14px;
-  font-size: 12px;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-4);
+  font-size: var(--fs-xs);
   color: var(--window-muted-fg);
   flex-shrink: 0;
 }
@@ -337,22 +340,24 @@ defineExpose({ load });
 .grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
-  gap: 12px;
-  padding: 14px;
+  gap: var(--sp-3);
+  padding: var(--sp-4);
 }
 
 .card {
   background: var(--card-bg);
   border: 1px solid var(--divider-color);
-  border-radius: var(--card-radius);
-  padding: 8px;
+  border-radius: var(--r-lg);
+  padding: var(--sp-2);
   cursor: pointer;
-  transition: transform .14s, box-shadow .14s, border-color .14s;
+  transition: transform var(--dur-fast) var(--ease-spring),
+              box-shadow var(--dur-fast) var(--ease-standard),
+              border-color var(--dur-fast) var(--ease-standard);
 }
 .card:hover {
-  transform: translateY(-2px);
+  transform: translateY(-3px);
   border-color: var(--el-color-primary-light-5);
-  box-shadow: var(--card-hover-shadow);
+  box-shadow: var(--elev-2);
 }
 .card.owned {
   border-color: var(--el-color-success-light-5);
@@ -362,7 +367,7 @@ defineExpose({ load });
   position: relative;
   width: 100%;
   aspect-ratio: 147 / 200;
-  border-radius: 6px;
+  border-radius: var(--r-sm);
   overflow: hidden;
   background: var(--sidebar-hover-bg);
   display: flex;
@@ -374,25 +379,28 @@ defineExpose({ load });
   height: 100%;
   object-fit: cover;
   display: block;
+  /* 悬停时封面推近，与卡片抬升构成一组编排 */
+  transition: transform var(--dur-slow) var(--ease-smooth);
 }
+.card:hover .cover-box img { transform: scale(1.05); }
 .cover-fallback {
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--window-muted-fg);
-  padding: 0 6px;
+  padding: 0 var(--sp-2);
   text-align: center;
   word-break: break-all;
 }
 
 .rank-badge {
   position: absolute;
-  top: 4px;
-  left: 4px;
+  top: var(--sp-1);
+  left: var(--sp-1);
   min-width: 20px;
   height: 18px;
   padding: 0 5px;
-  border-radius: 999px;
-  font-size: 11px;
-  font-weight: 700;
+  border-radius: var(--r-full);
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-bold);
   line-height: 18px;
   color: #fff;
   background: rgba(0, 0, 0, .6);
@@ -406,23 +414,24 @@ defineExpose({ load });
   right: 0;
   bottom: 0;
   padding: 0 5px;
-  font-size: 10px;
+  font-size: var(--fs-2xs);
   line-height: 15px;
-  border-radius: 6px 0 0 0;
+  border-radius: var(--r-sm) 0 0 0;
   background: rgba(103, 194, 58, .9);
   color: #fff;
 }
 
 .vid {
-  margin-top: 6px;
-  font-size: 12px;
-  font-weight: 700;
+  margin-top: var(--sp-2);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-semibold);
+  letter-spacing: var(--ls-snug);
   color: var(--window-fg);
 }
 .title {
   margin-top: 2px;
-  font-size: 11px;
-  line-height: 1.35;
+  font-size: var(--fs-xs);
+  line-height: var(--lh-snug);
   color: var(--window-muted-fg);
   min-height: 30px;
 }
@@ -437,7 +446,7 @@ defineExpose({ load });
 .pager {
   display: flex;
   justify-content: center;
-  padding: 8px 14px 12px;
+  padding: var(--sp-2) var(--sp-4) var(--sp-3);
   border-top: 1px solid var(--divider-color);
   flex-shrink: 0;
 }
@@ -448,14 +457,14 @@ defineExpose({ load });
 .ph-img {
   width: 100%;
   aspect-ratio: 147 / 200;
-  border-radius: 6px;
+  border-radius: var(--r-sm);
   background: var(--sidebar-hover-bg);
 }
 .ph-line {
   height: 11px;
   width: 80%;
-  margin-top: 8px;
-  border-radius: 6px;
+  margin-top: var(--sp-2);
+  border-radius: var(--r-sm);
   background: var(--sidebar-hover-bg);
 }
 .ph-line.short { width: 55%; }
@@ -466,9 +475,9 @@ defineExpose({ load });
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 10px;
+  gap: var(--sp-3);
   color: var(--window-muted-fg);
-  font-size: 13px;
+  font-size: var(--fs-base);
 }
 .empty p { margin: 0; }
 </style>

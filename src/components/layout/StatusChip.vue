@@ -30,18 +30,22 @@ const iconComp = computed(() => (ICONS as any)[props.icon] || ICONS.Grid);
 .chip {
   display: inline-flex; align-items: center;
   gap: 5px;
-  padding: 3px 8px;
-  border-radius: 999px;
+  padding: 3px 9px;
+  border-radius: var(--r-full);
   background: transparent;
   color: var(--window-sub-fg);
   cursor: pointer;
-  transition: all .12s;
+  white-space: nowrap;
   position: relative;
+  transition:
+    background var(--dur-fast) var(--ease-standard),
+    color var(--dur-fast) var(--ease-standard);
 }
+/* 悬停只切换配色，不改字重：
+   改 font-weight 会让文字宽度变化，chip 整体左右抖动，在状态栏这种密集排布里尤其明显 */
 .chip:hover {
   background: var(--sidebar-hover-bg);
   color: var(--window-fg);
-  font-weight: 600;
 }
 /* 标签/角标统一走语义 chip token：浅色模式「加深文字 + 实底 + 描边」，
    避免原来的 light-8/9 近白色底压在白卡片上完全看不见 */

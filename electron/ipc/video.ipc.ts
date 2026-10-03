@@ -15,6 +15,8 @@ import { logService } from '../services/log-service'
 import { imagePathService, LOCAL_KEYS, parseImageUrls } from '../services/image-path-service'
 import { ImageType, PathType } from '../types/enums'
 import { ConfigService } from '../services/config-service'
+import { locateInBrowse, browseAt } from '../services/detail-browse.service'
+import type { BrowseRow } from '../services/detail-browse.service'
 
 export function registerVideoIpc(ipcMain: IpcMain): void {
   function getRepos() {
@@ -195,13 +197,20 @@ export function registerVideoIpc(ipcMain: IpcMain): void {
       // 截图：ScreenShot/ 下以 VID 打头（ScreenShot.cs 命名 {VID}_ScreenShot-01.jpg）
       const shotDir = getImageTypeDir(pathType, ImageType.ScreenShot, dataDir)
 
+      // 截图有两种落盘形态，必须都认：
+      //   新版：ScreenShot/{VID}_ScreenShot-01.jpg（散落在根目录、按 VID 前缀过滤）
+      //   旧版：ScreenShot/{VID}/ScreenShot-00.jpg（每个番号一个子目录）
+      // 只认前者会让旧数据整类显示「没有截图」（实测 1212 部里 1204 部被误判）。
+      let shots = listDir(shotDir, nameKey)
+      if (!shots.length) shots = listDir(path.join(shotDir, nameKey))
+
       return {
         ok: true,
         data: {
           big: pick(ImageType.Big),
           small: pick(ImageType.Small),
           extra: listDir(extraDir),
-          screenshot: listDir(shotDir, nameKey),
+          screenshot: shots,
           gif: pick(ImageType.Gif),
         },
       }
@@ -211,12 +220,32 @@ export function registerVideoIpc(ipcMain: IpcMain): void {
   })
 
   /**
-   * 详情页「上一部 / 下一部」：同库内按 DataID 排序的相邻两条
-   * 独立详情窗口是新的渲染进程，拿不到主窗口的 pinia 列表，因此由主进程查询。
+   * 详情页「上一部 / 下一部」。
+   *
+   * 优先走「主窗口网格当前的排序 + 筛选」（detail-browse.service 复现的有序序列），
+   * 这样用户看到的网格是按番号倒序 / 评分排序 / 某个演员筛选时，翻页就按同样的顺序走，
+   * 而不是按入库顺序（DataID）跳到一部毫不相干的片子上。
+   *
+   * 只有没有上下文（从演员窗口打开详情）、或当前影片已不在网格结果里
+   * （打开详情后主窗口改了筛选 / 换了库）时，才回退到「同库按 DataID 顺序」的旧逻辑。
    */
   ipcMain.handle('video:neighbors', async (_e, id: string | number) => {
     const dataId = typeof id === 'string' ? parseInt(id, 10) : id
     if (isNaN(dataId)) return { ok: false, error: 'invalid id' }
+
+    // ① 网格序列命中：顺序、总数、邻居全部以网格为准
+    try {
+      const hit = locateInBrowse(dataId)
+      if (hit) {
+        const pack = (r: BrowseRow | null) => (r ? { DataID: Number(r.DataID), VID: r.VID || '', Title: r.Title || '' } : null)
+        return {
+          ok: true,
+          data: { prev: pack(hit.prev), next: pack(hit.next), index: hit.index, total: hit.total, scoped: true },
+        }
+      }
+    } catch { /* 定位失败不影响下面的兜底 */ }
+
+    // ② 兜底：同库按 DataID 顺序
     try {
       const db = DBConnection.getDatasDB()
       const row = db.prepare(`SELECT DBId FROM metadata WHERE DataID=?`).get(dataId) as { DBId: number } | undefined
@@ -224,7 +253,15 @@ export function registerVideoIpc(ipcMain: IpcMain): void {
       // 翻页作用域必须与主列表一致：只遍历「有效视频」（有本地路径 + 所在磁盘在线）。
       // 否则会把不可播放的脏数据（无 Path / 移动硬盘已拔除）也算进总数与相邻的「上一部/下一部」，
       // 表现为「共 2621 部」而实际能播放只有 1192 部。
-      const scope = VALID_VIDEO_SQL('m')
+      //
+      // 【兜底】若当前影片自己就不在有效集合里（例如它所在磁盘已离线），
+      // 仍用有效集合算邻居就会自相矛盾：prev/next 来自一个「不含当前影片」的集合，
+      // 极端情况下会同时为空（显示成「已是第一部」+「已是最后一部」）。
+      // 这时退化为同库全部影片，保证翻页集合一定包含当前这条。
+      const currentValid = db.prepare(
+        `SELECT 1 AS x FROM metadata m WHERE m.DataID=? AND ${VALID_VIDEO_SQL('m')}`
+      ).get(dataId)
+      const scope = currentValid ? VALID_VIDEO_SQL('m') : `m.DataType=0`
       const prev = db.prepare(`
         SELECT m.DataID, v.VID, m.Title FROM metadata m
         LEFT JOIN metadata_video v ON v.DataID=m.DataID
@@ -244,29 +281,43 @@ export function registerVideoIpc(ipcMain: IpcMain): void {
       ).get(row.DBId, dataId) as { c: number } | undefined
       const total = Number(totalRow?.c || 0)
       const index = Math.min(total, Math.max(1, Number(beforeRow?.c || 1)))
-      return { ok: true, data: { prev: prev ?? null, next: next ?? null, index, total } }
+      return { ok: true, data: { prev: prev ?? null, next: next ?? null, index, total, scoped: false } }
     } catch (e: any) {
       return { ok: false, error: e?.message || String(e) }
     }
   })
 
   /**
-   * 详情页「跳至第 N 部」：以当前影片所在的库为准，按 DataID 顺序取第 index 条。
+   * 详情页「跳至第 N 部」：与 video:neighbors 同一口径 ——
+   * 有网格上下文时按网格顺序取第 N 条，否则按同库 DataID 顺序。
    * index 为 1-based，超出范围返回失败（前端会提示并不跳转）。
    */
   ipcMain.handle('video:atIndex', async (_e, id: string | number, index: number) => {
     const dataId = typeof id === 'string' ? parseInt(id, 10) : id
     if (isNaN(dataId)) return { ok: false, error: 'invalid id' }
     const target = Math.max(1, Math.floor(Number(index) || 1))
+
+    // ① 网格序列：与网格里看到的第 N 个一致
+    try {
+      const hit = browseAt(target)
+      if (hit) return { ok: true, data: { DataID: hit.DataID, index: hit.index } }
+    } catch { /* 落到兜底 */ }
+
+    // ② 兜底：同库按 DataID 顺序
     try {
       const db = DBConnection.getDatasDB()
-      const row = db.prepare(`SELECT DBId FROM metadata WHERE DataID=?`).get(dataId) as { DBId: number } | undefined
-      if (!row) return { ok: false, error: 'video not found' }
+      const row2 = db.prepare(`SELECT DBId FROM metadata WHERE DataID=?`).get(dataId) as { DBId: number } | undefined
+      if (!row2) return { ok: false, error: 'video not found' }
+      // 与 video:neighbors 保持同一口径（含「当前影片不在有效集合内」时的退避）
+      const currentValid = db.prepare(
+        `SELECT 1 AS x FROM metadata m WHERE m.DataID=? AND ${VALID_VIDEO_SQL('m')}`
+      ).get(dataId)
+      const scope = currentValid ? VALID_VIDEO_SQL('m') : `m.DataType=0`
       const hit = db.prepare(`
         SELECT m.DataID FROM metadata m
-         WHERE m.DBId=? AND ${VALID_VIDEO_SQL('m')}
+         WHERE m.DBId=? AND ${scope}
          ORDER BY m.DataID LIMIT 1 OFFSET ?
-      `).get(row.DBId, target - 1) as { DataID: number } | undefined
+      `).get(row2.DBId, target - 1) as { DataID: number } | undefined
       if (!hit) return { ok: false, error: 'index out of range' }
       return { ok: true, data: { DataID: hit.DataID, index: target } }
     } catch (e: any) {

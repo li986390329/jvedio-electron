@@ -86,8 +86,17 @@ contextBridge.exposeInMainWorld('api', {
     setTitleBarOverlay: (dark: boolean) => ipcRenderer.invoke('window:setTitleBarOverlay', dark),
     resizeStartUp: () => ipcRenderer.invoke('window:resizeStartUp'),
     resizeMain: () => ipcRenderer.invoke('window:resizeMain'),
-    /** 打开视频详情独立 BrowserWindow，入参 videoId，返回 {ok,id,error} */
-    openDetails: (videoId: string | number) => invokeSafe('window:openDetails', videoId),
+    /**
+     * 打开视频详情独立 BrowserWindow，入参 videoId，返回 {ok,id,error}。
+     * 第二参数 listQuery 是主窗口网格当前的排序/筛选条件，详情窗口翻页据此复现同一序列。
+     */
+    openDetails: (videoId: string | number, opts?: { listQuery?: any }) =>
+      invokeSafe('window:openDetails', videoId, opts),
+    /**
+     * 主窗口每次加载列表后调用：同步当前网格的排序 / 筛选到主进程，
+     * 供详情窗口翻页定位（send 通道，无返回值）。
+     */
+    setDetailScope: (listQuery: any) => ipcRenderer.send('window:setDetailScope', listQuery),
     /** 打开内置播放器独立窗口，返回 {ok,id,error} */
     openPlayer: (payload: { path: string; dataId?: number | string }) =>
       invokeSafe('window:openPlayer', payload),
@@ -112,6 +121,18 @@ contextBridge.exposeInMainWorld('api', {
     },
     /** 详情窗口点击演员 → 通知主窗口聚焦并筛选该演员（send，无返回值） */
     showActorFromDetail: (name: string) => ipcRenderer.send('detail:showActor', name),
+    /**
+     * 详情窗口点击任意字段（导演/系列/工作室/发行商/类型/标签）→ 通知主窗口按该值筛选。
+     * 此前详情页这些入口只弹一句 toast，点了等于没点。
+     */
+    showFilterFromDetail: (payload: { kind: string; value: string }) =>
+      ipcRenderer.send('detail:filter', payload),
+    /** 主窗口订阅：详情窗口转发的「按任意字段筛选」指令 */
+    onNavFilter: (callback: (payload: { kind: string; value: string }) => void) => {
+      const handler = (_e: any, data: any) => callback(data);
+      ipcRenderer.on('nav:filter', handler);
+      return () => ipcRenderer.removeListener('nav:filter', handler);
+    },
     /** 主窗口订阅：详情窗口转发的「按演员筛选」指令 */
     onNavActor: (callback: (payload: { actorId: number | null; name: string }) => void) => {
       const handler = (_e: any, data: any) => callback(data);
@@ -158,7 +179,10 @@ contextBridge.exposeInMainWorld('api', {
     /** 分类浏览聚合：{ name, count }[]（类型/系列/工作室/导演/标签） */
     classify: (params: any) => invokeSafe('video:classify', params),
     /** 标记已观看（写入 ViewDate，供「最近观看」使用） */
-    markWatched: (id: string | number) => invokeSafe('video:markWatched', id)
+    markWatched: (id: string | number) => invokeSafe('video:markWatched', id),
+    /** 收藏 / 取消收藏（写库；此前详情页只改内存，刷新就丢） */
+    toggleFavorite: (id: string | number, fav: boolean) =>
+      invokeSafe('video:toggleFavorite', id, !!fav)
   },
   // ========== 影片自定义标签 ==========
   label: {

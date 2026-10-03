@@ -160,14 +160,22 @@ interface ApiWindow {
     }) => void) => () => void;
     /** 详情窗口点击演员 → 通知主窗口聚焦并筛选该演员作品（send） */
     showActorFromDetail: (name: string) => void;
+    /** 详情窗口点击导演/系列/工作室/发行商/类型/标签 → 通知主窗口按该值筛选（send） */
+    showFilterFromDetail: (payload: { kind: string; value: string }) => void;
     /** 主窗口订阅：详情窗口转发的「按演员筛选」指令 */
     onNavActor: (callback: (payload: { actorId: number | null; name: string }) => void) => () => void;
+    /** 主窗口订阅：详情窗口转发的「按字段筛选」指令（kind 为后端 classify 名） */
+    onNavFilter: (callback: (payload: { kind: string; value: string }) => void) => () => void;
     /** 详情窗口订阅：主窗口点击其它影片时切换当前详情（复用同一窗口，不整页重载） */
     onDetailsNavigate: (callback: (id: string | number) => void) => () => void;
     /** 动态切换标题栏叠加层配色（暗色/亮色），让右上角控制钮底色跟随主题 */
     setTitleBarOverlay: (dark: boolean) => Promise<boolean>;
-    /** 打开视频详情独立窗口（全局单实例，已存在则复用并切换影片） */
-    openDetails: (videoId: string | number) => Promise<IpcResult<{ id?: number; reused?: boolean }>>;
+    /** 打开视频详情独立窗口（全局单实例，已存在则复用并切换影片）；
+     *  opts.listQuery 带上主窗口网格当前的排序/筛选，详情翻页会严格跟随该顺序 */
+    openDetails: (videoId: string | number, opts?: { listQuery?: any }) =>
+      Promise<IpcResult<{ id?: number; reused?: boolean }>>;
+    /** 主窗口同步当前网格的排序/筛选给主进程（供详情窗口翻页定位，send 通道） */
+    setDetailScope: (listQuery: any) => void;
     /** 打开内置播放器窗口（全局单实例）；payload 为 { path, dataId } */
     openPlayer: (payload: { path: string; dataId?: number | string }) =>
       Promise<IpcResult<{ id?: number; reused?: boolean }>>;
@@ -196,6 +204,8 @@ interface ApiWindow {
       prev: { DataID: number; VID?: string; Title?: string } | null;
       next: { DataID: number; VID?: string; Title?: string } | null;
       index?: number; total?: number;
+      /** true = 顺序来自主窗口网格当前的排序/筛选；false = 回退为「同库按入库顺序」 */
+      scoped?: boolean;
     }>>;
     /** 跳至第 N 部（按 DataID 顺序，1-based），返回 { DataID, index } */
     atIndex: (i: string, index: number) => Promise<IpcResult<{ DataID: number; index: number }>>;
@@ -211,6 +221,8 @@ interface ApiWindow {
     addToList: (i: string, listName: string) => Promise<IpcResult<any>>;
     /** 标记已观看（写入 ViewDate，供「最近观看」使用） */
     markWatched: (i: string | number) => Promise<IpcResult<any>>;
+    /** 收藏 / 取消收藏（写库，FavoriteCount 作 0/1 标记） */
+    toggleFavorite: (i: string | number, fav: boolean) => Promise<IpcResult<boolean>>;
   };
   /** 影片自定义标签（存 metadata_to_label，LabelName 直接存字符串） */
   label: {

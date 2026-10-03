@@ -26,16 +26,19 @@
         <el-scrollbar class="side-nav">
           <div v-for="g in navGroups" :key="g.title" class="nav-group">
             <div class="nav-group-title">{{ g.title }}</div>
-            <div
+            <button
               v-for="it in g.items"
               :key="it.key"
+              type="button"
+              role="tab"
               class="nav-item"
               :class="{ active: activeNav === it.key }"
+              :aria-selected="activeNav === it.key"
               :title="it.desc"
               @click="activeNav = it.key">
-              <div class="icon"><el-icon :size="17"><component :is="it.icon" /></el-icon></div>
-              <div class="label text-ellipsis">{{ it.label }}</div>
-            </div>
+              <span class="icon"><el-icon :size="17"><component :is="it.icon" /></el-icon></span>
+              <span class="label text-ellipsis">{{ it.label }}</span>
+            </button>
           </div>
         </el-scrollbar>
 
@@ -55,27 +58,39 @@
             <span class="head-desc">{{ currentNav?.desc }}</span>
           </div>
           <div class="head-right">
-            <el-tag v-if="dirty" type="warning" size="small">未保存</el-tag>
+            <!-- 未保存：一个小圆点比整块黄色标签更克制，也不抢「保存设置」的主次 -->
+            <span v-if="dirty" class="dirty-dot" title="有未保存的修改">
+              <i /> 未保存
+            </span>
             <el-button :disabled="!dirty" :loading="saving" type="primary" @click="onSave">保存设置</el-button>
             <el-button @click="onReset">恢复默认</el-button>
           </div>
         </div>
 
         <el-scrollbar class="content-body">
-          <div class="content-inner">
-            <ScanSourcePanel v-if="activeNav === 'scan-source'" :scan="scanCfg" />
-            <ServersPanel v-else-if="activeNav === 'servers'" />
-            <ActorSourcePanel v-else-if="activeNav === 'actor-source'" />
-            <R18Panel v-else-if="activeNav === 'r18'" />
-            <GeneralPanel v-else-if="activeNav === 'general'" :general="uiState.general" :win="windowSettings" :drive="driveCfg" />
-            <DownloadPanel v-else-if="activeNav === 'download'" :dl="dlCfg" :ff="ffCfg" />
-            <NetworkPanel v-else-if="activeNav === 'network'" :px="pxCfg" :win="windowSettings" />
-            <RenamePanel v-else-if="activeNav === 'rename'" :rn="rnCfg" />
-            <VideoCompressPanel v-else-if="activeNav === 'video-compress'" :compress="cpCfg" />
-            <SyncPanel v-else-if="activeNav === 'sync'" :scrape="scrapeCfg" />
-            <FilenameFixPanel v-else-if="activeNav === 'filename-fix'" />
-            <SubtitlePanel v-else-if="activeNav === 'subtitle'" :sub="subCfg" @saved="onSubSaved" />
+          <!-- 首次加载：骨架屏（延迟 120ms 出现，避免快加载时的闪一下） -->
+          <div v-if="showSkeleton" class="content-inner">
+            <div class="sk-block ds-skeleton" style="height: 132px" />
+            <div class="sk-block ds-skeleton" style="height: 208px" />
+            <div class="sk-block ds-skeleton" style="height: 168px" />
           </div>
+
+          <Transition v-else name="set-swap" mode="out-in">
+            <div :key="activeNav" class="content-inner">
+              <ScanSourcePanel v-if="activeNav === 'scan-source'" :scan="scanCfg" />
+              <ServersPanel v-else-if="activeNav === 'servers'" />
+              <ActorSourcePanel v-else-if="activeNav === 'actor-source'" />
+              <R18Panel v-else-if="activeNav === 'r18'" />
+              <GeneralPanel v-else-if="activeNav === 'general'" :general="uiState.general" :win="windowSettings" :drive="driveCfg" />
+              <DownloadPanel v-else-if="activeNav === 'download'" :dl="dlCfg" :ff="ffCfg" />
+              <NetworkPanel v-else-if="activeNav === 'network'" :px="pxCfg" :win="windowSettings" />
+              <RenamePanel v-else-if="activeNav === 'rename'" :rn="rnCfg" />
+              <VideoCompressPanel v-else-if="activeNav === 'video-compress'" :compress="cpCfg" />
+              <SyncPanel v-else-if="activeNav === 'sync'" :scrape="scrapeCfg" />
+              <FilenameFixPanel v-else-if="activeNav === 'filename-fix'" />
+              <SubtitlePanel v-else-if="activeNav === 'subtitle'" :sub="subCfg" @saved="onSubSaved" />
+            </div>
+          </Transition>
         </el-scrollbar>
       </div>
     </div>
@@ -83,7 +98,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import {
@@ -156,6 +171,9 @@ const currentNav = computed<NavItem | undefined>(() => {
 const saving = ref(false);
 const loaded = ref(false);
 const dirty = ref(false);
+/** 骨架屏可见性：延迟 120ms 才亮，避免配置秒回时闪一下骨架 */
+const showSkeleton = ref(false);
+let skTimer = 0;
 
 /* ---------- UI 状态（非持久化） ---------- */
 const uiState = reactive({
@@ -256,6 +274,7 @@ async function loadAll(): Promise<void> {
     ElMessage.error(`加载配置失败：${e?.message || String(e)}`);
   } finally {
     loaded.value = true;
+    showSkeleton.value = false;
     hookDirties();
     // 先注册监听、再以「刚加载完的状态」作为基线，避免把加载本身当成改动
     markBaseline();
@@ -350,7 +369,11 @@ function goBack(): void {
   }
 }
 
-onMounted(() => void loadAll());
+onMounted(() => {
+  skTimer = window.setTimeout(() => { if (!loaded.value) showSkeleton.value = true; }, 120);
+  void loadAll();
+});
+onBeforeUnmount(() => { if (skTimer) window.clearTimeout(skTimer); });
 </script>
 
 <style scoped>
@@ -374,56 +397,77 @@ onMounted(() => void loadAll());
   display: flex; flex-direction: column; min-width: 0;
 }
 .side-top {
-  padding: 10px 12px; display: flex; align-items: center; gap: 8px;
+  padding: var(--sp-3) var(--sp-3); display: flex; align-items: center; gap: var(--sp-2);
   border-bottom: 1px solid var(--divider-color); min-height: 52px;
 }
-.side-top-title { font-size: 14px; font-weight: 600; color: var(--window-fg); }
+.side-top-title {
+  font-size: var(--fs-md); font-weight: var(--fw-semibold);
+  letter-spacing: var(--ls-snug); color: var(--window-fg);
+}
 .back-btn {
   width: 32px; height: 32px; flex-shrink: 0;
   border: 1px solid var(--divider-color);
   background: var(--window-bg); color: var(--window-sub-fg);
-  border-radius: 8px; cursor: pointer;
+  border-radius: var(--r-md); cursor: pointer;
   display: flex; align-items: center; justify-content: center;
-  transition: all .15s;
+  transition: background var(--dur-fast) var(--ease-standard),
+              color var(--dur-fast) var(--ease-standard),
+              border-color var(--dur-fast) var(--ease-standard),
+              transform var(--dur-fast) var(--ease-spring);
 }
 .back-btn:hover {
   background: var(--sidebar-active-bg);
   color: var(--sidebar-active-fg);
   border-color: var(--el-color-primary-light-5);
+  transform: translateX(-2px);
 }
-.side-nav { flex: 1 1 auto; min-height: 0; padding: 8px 6px; }
-.nav-group { margin-bottom: 10px; }
+.side-nav { flex: 1 1 auto; min-height: 0; padding: var(--sp-2) var(--sp-2); }
+.nav-group { margin-bottom: var(--sp-3); }
 .nav-group-title {
-  font-size: 11px; color: var(--sidebar-group-title-fg);
-  padding: 8px 10px 4px; font-weight: 600; letter-spacing: .5px;
+  font-size: var(--fs-2xs); color: var(--sidebar-group-title-fg);
+  padding: var(--sp-2) var(--sp-2) var(--sp-1);
+  font-weight: var(--fw-semibold);
+  letter-spacing: var(--ls-caps); text-transform: uppercase;
 }
 .nav-item {
-  display: flex; align-items: center; gap: 10px;
-  padding: 8px 10px; margin-bottom: 2px; border-radius: 8px;
+  width: 100%;
+  display: flex; align-items: center; gap: var(--sp-3);
+  padding: var(--sp-2) var(--sp-2); margin-bottom: 2px;
+  border: none; border-radius: var(--r-md);
+  background: transparent; text-align: left;
   cursor: pointer; color: var(--window-sub-fg);
-  transition: background .12s, color .12s; position: relative;
+  transition: background var(--dur-fast) var(--ease-standard),
+              color var(--dur-fast) var(--ease-standard);
+  position: relative;
 }
 .nav-item:hover { background: var(--sidebar-hover-bg); color: var(--window-fg); }
 .nav-item.active {
   background: var(--sidebar-active-bg);
-  color: var(--sidebar-active-fg); font-weight: 600;
+  color: var(--sidebar-active-fg); font-weight: var(--fw-semibold);
 }
+/* 激活指示：内嵌左侧圆角条，比外发光更克制 */
 .nav-item.active::before {
   content: ''; position: absolute;
-  left: -6px; top: 8px; bottom: 8px; width: 3px;
-  border-radius: 999px; background: var(--sidebar-active-fg);
+  left: calc(var(--sp-2) * -1); top: 6px; bottom: 6px; width: 3px;
+  border-radius: var(--r-full); background: var(--sidebar-active-fg);
 }
 .nav-item .icon {
   width: 26px; height: 26px; flex-shrink: 0;
-  display: flex; align-items: center; justify-content: center; border-radius: 6px;
+  display: flex; align-items: center; justify-content: center;
+  border-radius: var(--r-sm);
+  transition: background var(--dur-fast) var(--ease-standard);
 }
-.nav-item.active .icon { background: rgba(64,158,255,.12); }
-.nav-item .label { flex: 1; min-width: 0; font-size: 13px; }
+.nav-item:hover .icon { background: var(--window-bg); }
+.nav-item.active .icon { background: color-mix(in srgb, var(--el-color-primary) 14%, transparent); }
+.nav-item .label { flex: 1; min-width: 0; font-size: var(--fs-base); }
 .side-bottom {
-  padding: 8px 12px; border-top: 1px solid var(--divider-color); min-height: 56px;
+  padding: var(--sp-2) var(--sp-3); border-top: 1px solid var(--divider-color); min-height: 56px;
 }
 .mini-logo { display: flex; align-items: center; }
-.logo-text { margin-left: 4px; font-weight: 700; font-size: 12px; color: var(--window-sub-fg); }
+.logo-text {
+  margin-left: var(--sp-1); font-weight: var(--fw-bold);
+  font-size: var(--fs-sm); letter-spacing: var(--ls-snug); color: var(--window-sub-fg);
+}
 
 /* ===== 右侧内容 ===== */
 .content {
@@ -432,16 +476,56 @@ onMounted(() => void loadAll());
   background: var(--window-bg);
 }
 .content-head {
-  display: flex; justify-content: space-between; align-items: center; gap: 16px;
-  padding: 12px 20px; border-bottom: 1px solid var(--divider-color);
+  display: flex; justify-content: space-between; align-items: center; gap: var(--sp-4);
+  padding: var(--sp-3) var(--sp-5);
+  border-bottom: 1px solid var(--divider-color);
+  background: linear-gradient(180deg, var(--toolbar-bg), transparent);
 }
-.head-left { display: flex; align-items: baseline; gap: 12px; min-width: 0; }
-.head-left h2 { margin: 0; font-size: 18px; font-weight: 600; }
+.head-left { display: flex; align-items: baseline; gap: var(--sp-3); min-width: 0; }
+.head-left h2 {
+  margin: 0;
+  font-size: var(--fs-xl); font-weight: var(--fw-semibold);
+  letter-spacing: var(--ls-tight); line-height: var(--lh-tight);
+}
 .head-desc {
-  font-size: 12px; color: var(--window-muted-fg);
+  font-size: var(--fs-xs); color: var(--window-muted-fg);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.head-right { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.head-right { display: flex; align-items: center; gap: var(--sp-2); flex-shrink: 0; }
+
+.dirty-dot {
+  display: inline-flex; align-items: center; gap: 6px;
+  font-size: var(--fs-xs); color: var(--el-color-warning);
+  font-weight: var(--fw-medium);
+}
+.dirty-dot i {
+  width: 6px; height: 6px; border-radius: var(--r-full);
+  background: var(--el-color-warning);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--el-color-warning) 22%, transparent);
+}
+
 .content-body { flex: 1; min-height: 0; }
-.content-inner { padding: 18px 20px 32px; }
+.content-inner { padding: var(--sp-5) var(--sp-5) var(--sp-8); }
+.sk-block { margin-bottom: var(--sp-4); }
+
+/* 面板切换：淡入 + 轻微上浮 */
+.set-swap-enter-active { transition: opacity var(--dur-base) var(--ease-decelerate), transform var(--dur-base) var(--ease-decelerate); }
+.set-swap-leave-active { transition: opacity var(--dur-fast) var(--ease-accelerate), transform var(--dur-fast) var(--ease-accelerate); }
+.set-swap-enter-from { opacity: 0; transform: translateY(8px); }
+.set-swap-leave-to   { opacity: 0; transform: translateY(-4px); }
+
+/* ===== 响应式 ===== */
+@media (max-width: 960px) {
+  .settings-side { width: 184px; }
+  .content-head { padding: var(--sp-3) var(--sp-4); }
+  .content-inner { padding: var(--sp-4) var(--sp-4) var(--sp-8); }
+}
+@media (max-width: 760px) {
+  /* 窄屏收成图标条：保留图标与 tooltip，节省横向空间给表单 */
+  .settings-side { width: 64px; }
+  .side-top-title, .nav-group-title, .nav-item .label, .logo-text { display: none; }
+  .nav-item { justify-content: center; padding: var(--sp-2) 0; }
+  .nav-item.active::before { left: 0; }
+  .side-top, .side-bottom { justify-content: center; }
+}
 </style>

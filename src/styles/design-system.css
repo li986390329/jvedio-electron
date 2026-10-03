@@ -1,0 +1,273 @@
+/* ============================================================
+   Jvedio 设计基础层 Design System
+   ------------------------------------------------------------
+   统一的排版比例 / 间距体系 / 圆角 / 高程 / 动效曲线 / 焦点环。
+   目标：让各页面的视觉与动效节奏拥有一致语言，达到
+   Awwwards / FWA 评审维度中的「排版、留白、动效、微交互」标准。
+   放在 theme.css 之后，以便引用主题色 token。
+   ============================================================ */
+
+:root {
+  /* ---------- 排版比例（桌面应用基准 13px，1.2 递进） ---------- */
+  --fs-2xs:  10px;
+  --fs-xs:   11px;
+  --fs-sm:   12px;
+  --fs-base: 13px;
+  --fs-md:   14px;
+  --fs-lg:   16px;
+  --fs-xl:   20px;
+  --fs-2xl:  24px;
+  --fs-3xl:  30px;
+  --fs-4xl:  38px;
+  --fs-5xl:  48px;
+
+  /* 行高：标题收紧、正文放松 */
+  --lh-tight:   1.15;
+  --lh-snug:    1.32;
+  --lh-normal:  1.55;
+  --lh-relaxed: 1.7;
+
+  /* 字距：字号越大越收紧，小字与全大写需放开 */
+  --ls-tight: -0.022em;
+  --ls-snug:  -0.01em;
+  --ls-normal: 0;
+  --ls-wide:   0.02em;
+  --ls-wider:  0.06em;
+  --ls-caps:   0.14em;
+
+  --fw-regular:  400;
+  --fw-medium:   500;
+  --fw-semibold: 600;
+  --fw-bold:     700;
+  --fw-extrabold:800;
+
+  /* ---------- 间距（4px 基准栅格） ---------- */
+  --sp-1:  4px;
+  --sp-2:  8px;
+  --sp-3:  12px;
+  --sp-4:  16px;
+  --sp-5:  20px;
+  --sp-6:  24px;
+  --sp-7:  28px;
+  --sp-8:  32px;
+  --sp-10: 40px;
+  --sp-12: 48px;
+  --sp-16: 64px;
+
+  /* ---------- 圆角 ---------- */
+  --r-xs:   4px;
+  --r-sm:   6px;
+  --r-md:   8px;
+  --r-lg:   10px;
+  --r-xl:   14px;
+  --r-2xl:  20px;
+  --r-3xl:  28px;
+  --r-full: 999px;
+
+  /* ---------- 高程（阴影分层） ---------- */
+  --elev-0: none;
+  --elev-1: 0 1px 2px rgba(16, 24, 40, .04), 0 1px 3px rgba(16, 24, 40, .06);
+  --elev-2: 0 2px 4px rgba(16, 24, 40, .05), 0 6px 14px rgba(16, 24, 40, .08);
+  --elev-3: 0 10px 24px rgba(16, 24, 40, .10), 0 2px 6px rgba(16, 24, 40, .06);
+  --elev-4: 0 18px 44px rgba(16, 24, 40, .14), 0 4px 12px rgba(16, 24, 40, .08);
+
+  /* 内描边（用于选中态，比外发光更克制） */
+  --ring-1: 0 0 0 1px var(--el-color-primary);
+  --ring-2: 0 0 0 2px var(--el-color-primary);
+
+  /* ---------- 动效：时长 ---------- */
+  --dur-instant: 90ms;
+  --dur-fast:    160ms;
+  --dur-base:    240ms;
+  --dur-slow:    360ms;
+  --dur-slower:  560ms;
+  --dur-ambient: 18s;
+
+  /* ---------- 动效：曲线 ---------- */
+  --ease-standard:   cubic-bezier(.4, 0, .2, 1);
+  --ease-decelerate: cubic-bezier(0, 0, .2, 1);      /* 入场：快进慢出 */
+  --ease-accelerate: cubic-bezier(.4, 0, 1, 1);      /* 出场 */
+  --ease-smooth:     cubic-bezier(.22, 1, .36, 1);   /* 丝滑减速，长距离 */
+  --ease-spring:     cubic-bezier(.34, 1.5, .64, 1); /* 轻微回弹，微交互 */
+
+  /* ---------- 焦点环（键盘可达性） ---------- */
+  --focus-ring: 0 0 0 2px var(--window-bg), 0 0 0 4px var(--el-color-primary);
+  --focus-ring-offset: 2px;
+}
+
+/* 暗色主题：阴影需要更强的对比才成立，边框光更明显 */
+html.dark {
+  --elev-1: 0 1px 2px rgba(0, 0, 0, .30), 0 1px 3px rgba(0, 0, 0, .36);
+  --elev-2: 0 2px 6px rgba(0, 0, 0, .34), 0 8px 18px rgba(0, 0, 0, .40);
+  --elev-3: 0 12px 28px rgba(0, 0, 0, .46), 0 2px 8px rgba(0, 0, 0, .38);
+  --elev-4: 0 22px 52px rgba(0, 0, 0, .56), 0 6px 16px rgba(0, 0, 0, .44);
+}
+
+/* ============================================================
+   全局滚动条：细窄、圆角、悬停才加深
+   让应用内所有滚动区域拥有一致且低调的滚动条，避免 Element Plus
+   默认粗滚动条在密集界面中抢视觉。
+   ============================================================ */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--divider-color) transparent;
+}
+*::-webkit-scrollbar { width: 10px; height: 10px; }
+*::-webkit-scrollbar-track { background: transparent; }
+*::-webkit-scrollbar-thumb {
+  background: var(--divider-color);
+  border-radius: var(--r-full);
+  border: 3px solid transparent;
+  background-clip: content-box;
+  transition: background var(--dur-fast) var(--ease-standard);
+}
+*::-webkit-scrollbar-thumb:hover {
+  background: var(--window-muted-fg);
+  background-clip: content-box;
+}
+*::-webkit-scrollbar-corner { background: transparent; }
+
+/* 文本选择色：跟随主题强调色，而非浏览器默认的刺眼蓝 */
+::selection {
+  background: var(--el-color-primary-light-5, #a0cfff);
+  color: var(--window-fg);
+}
+
+/* ============================================================
+   通用动效关键帧
+   ============================================================ */
+@keyframes ds-fade-up {
+  from { opacity: 0; transform: translateY(10px); }
+  to   { opacity: 1; transform: none; }
+}
+@keyframes ds-fade-in {
+  from { opacity: 0; }
+  to   { opacity: 1; }
+}
+@keyframes ds-scale-in {
+  from { opacity: 0; transform: scale(.96); }
+  to   { opacity: 1; transform: none; }
+}
+@keyframes ds-spin {
+  to { transform: rotate(360deg); }
+}
+@keyframes ds-shimmer {
+  from { background-position: -200% 0; }
+  to   { background-position: 200% 0; }
+}
+@keyframes ds-drift-a {
+  0%, 100% { transform: translate3d(0, 0, 0) scale(1); }
+  50%      { transform: translate3d(4%, -3%, 0) scale(1.08); }
+}
+@keyframes ds-drift-b {
+  0%, 100% { transform: translate3d(0, 0, 0) scale(1.05); }
+  50%      { transform: translate3d(-5%, 4%, 0) scale(1); }
+}
+
+/* ---------- 通用入场类（可用 --i 做错峰；上限 12 项，避免长列表尾部等待过久） ----------
+   填充模式必须是 backwards：动画开始前应用起始值（避免先闪一下再动），
+   动画结束后不再锁定终值。若用 both / forwards，animation 会持续覆盖元素的
+   transform，导致卡片 hover 抬升这类交互被静默吃掉。 */
+.ds-enter {
+  animation: ds-fade-up var(--dur-slower) var(--ease-decelerate) backwards;
+  animation-delay: calc(min(var(--i, 0), 12) * 45ms);
+}
+
+/* ---------- 骨架屏 ---------- */
+.ds-skeleton {
+  background: linear-gradient(
+    90deg,
+    var(--sidebar-bg) 25%,
+    var(--sidebar-hover-bg) 37%,
+    var(--sidebar-bg) 63%
+  );
+  background-size: 200% 100%;
+  animation: ds-shimmer 1.4s ease-in-out infinite;
+  border-radius: var(--r-md);
+}
+
+/* ============================================================
+   无障碍：尊重系统「减少动态效果」设置
+   （Awwwards 级作品同样要求可访问性）
+   ============================================================ */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* ============================================================
+   Element Plus 收敛层
+   ------------------------------------------------------------
+   不改 Element Plus 的组件结构，只把它的圆角 / 过渡时长 / 字号
+   对齐到设计 token，并把弹层（dialog / message / notification）
+   的高程交给我们的 5 级体系。这样即使某个面板尚未逐一 token 化，
+   全应用的控件语言也保持一致。
+   注意：本文件在 main.css 中位于 element-plus 之后导入，:root 覆盖生效。
+   ============================================================ */
+:root {
+  --el-border-radius-base:  var(--r-md);    /* 8px  输入框 / 按钮 */
+  --el-border-radius-small: var(--r-sm);    /* 6px  tag / 小控件 */
+  --el-border-radius-round: var(--r-full);
+  --el-transition-duration:      var(--dur-base); /* 240ms */
+  --el-transition-duration-fast: var(--dur-fast); /* 160ms */
+  --el-font-size-base: var(--fs-base);
+  --el-font-size-small: var(--fs-sm);
+}
+
+/* 弹层：统一圆角 + 高程体系 */
+.el-dialog,
+.el-message-box {
+  border-radius: var(--r-xl) !important;
+  box-shadow: var(--elev-4) !important;
+}
+.el-dialog__header {
+  padding: var(--sp-5) var(--sp-6) var(--sp-3);
+  margin-right: 0;
+}
+.el-dialog__title {
+  font-size: var(--fs-lg);
+  font-weight: var(--fw-semibold);
+  letter-spacing: var(--ls-snug);
+  line-height: var(--lh-snug);
+}
+.el-dialog__body { padding: var(--sp-2) var(--sp-6) var(--sp-5); }
+.el-dialog__footer { padding: var(--sp-3) var(--sp-6) var(--sp-5); }
+
+.el-message,
+.el-notification {
+  border-radius: var(--r-lg) !important;
+  box-shadow: var(--elev-3) !important;
+}
+.el-notification__title { font-size: var(--fs-md); font-weight: var(--fw-semibold); }
+.el-notification__content { font-size: var(--fs-sm); line-height: var(--lh-normal); }
+
+/* 按钮：字重一致 + 按下微交互（1px 下沉，不改布局） */
+.el-button {
+  font-weight: var(--fw-medium);
+  letter-spacing: var(--ls-normal);
+}
+.el-button:not(.is-disabled):active { transform: translateY(1px); }
+.el-button + .el-button { margin-left: var(--sp-2); }
+
+/* 标签 / 输入控件：小字号下需要更紧的字距与一致字重 */
+.el-tag { font-weight: var(--fw-medium); border-radius: var(--r-sm); }
+.el-form-item__label { font-weight: var(--fw-medium); color: var(--window-sub-fg); }
+.el-table th.el-table__cell { font-weight: var(--fw-semibold); letter-spacing: var(--ls-snug); }
+
+/* ============================================================
+   全局焦点可见性：仅键盘聚焦时显示焦点环
+   ============================================================ */
+:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+  border-radius: var(--r-sm);
+}
+
+/* 标题栏内的按钮由自绘样式接管焦点环，避免双层描边 */
+.title-bar .tb-btn:focus-visible {
+  box-shadow: inset 0 0 0 1px var(--el-color-primary);
+}

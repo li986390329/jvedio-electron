@@ -54,13 +54,18 @@ const SEARCH_FIELD_SQL: Record<string, string> = {
 export class MetadataRepo {
   constructor(private db: Database.Database) {}
 
-  // ========== 主查询（分页 + JOIN metadata_video）==========
-  list(q: VideoListQuery): VideoListResult {
-    // 基础作用域：当前库 + 影片类型 + 磁盘在线（NOT_OFFLINE）。
-    // NOT_OFFLINE 由 drive-watcher 维护（U 盘拔除/移动硬盘断电置 1，插回置 0），
-    // 在此统一叠加，使主列表与侧栏统计（stats.side 走 VALID_VIDEO_SQL）、
-    // 详情页翻页器口径一致，拔除磁盘时影片自动从列表消失、插回自动恢复。
-    // 「是否有本地路径」(HAS_PATH) 仍由下方 hideNoPath 条件控制，保留该开关原语义。
+  /**
+   * 列表查询的 WHERE 条件（与 list() 完全同源）。
+   * 抽出来是为了让「详情窗口翻页序列」listRows() 复用同一份条件 —— 两处各写一份
+   * 必然出现「翻页顺序和网格里看到的不一样」。
+   *
+   * 基础作用域：当前库 + 影片类型 + 磁盘在线（NOT_OFFLINE）。
+   * NOT_OFFLINE 由 drive-watcher 维护（U 盘拔除/移动硬盘断电置 1，插回置 0），
+   * 在此统一叠加，使主列表与侧栏统计（stats.side 走 VALID_VIDEO_SQL）、
+   * 详情页翻页器口径一致，拔除磁盘时影片自动从列表消失、插回自动恢复。
+   * 「是否有本地路径」(HAS_PATH) 由下方 hideNoPath 条件控制，保留该开关原语义。
+   */
+  private buildWhere(q: VideoListQuery): { whereSql: string; args: Record<string, any> } {
     const where: string[] = ['m.DBId=@dbId', 'm.DataType=@dataType', NOT_OFFLINE_SQL('m')]
     const args: Record<string, any> = {
       dbId: q.dbId,
@@ -166,14 +171,46 @@ export class MetadataRepo {
       where.push('COALESCE(m.Size,0)<=@szt'); args.szt = q.sizeTo
     }
 
-    const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : ''
-    // 排序字段：必须带表别名（metadata=m / metadata_video=v），否则两表都有 DataID 列时会
-    // 报 "ambiguous column name: DataID"，导致整条查询失败、列表为空。
-    // RANDOM() 不含字母数字/下划线/点，单独放行。
-    const sortField =
-      q.sortField === 'RANDOM()' ? 'RANDOM()'
-      : (q.sortField && /^[A-Za-z_][\w.]*$/.test(q.sortField) ? q.sortField : 'm.DataID')
-    const sortOrder = (q.sortOrder || 'DESC').toUpperCase() === 'ASC' ? 'ASC' : 'DESC'
+    return {
+      whereSql: where.length ? `WHERE ${where.join(' AND ')}` : '',
+      args,
+    }
+  }
+
+  /** 列表排序（与 list() 同源）：字段必须带表别名，RANDOM() 单独放行 */
+  private orderBy(q: VideoListQuery): { sortField: string; sortOrder: 'ASC' | 'DESC' } {
+    return {
+      sortField:
+        q.sortField === 'RANDOM()' ? 'RANDOM()'
+        : (q.sortField && /^[A-Za-z_][\w.]*$/.test(q.sortField) ? q.sortField : 'm.DataID'),
+      sortOrder: (q.sortOrder || 'DESC').toUpperCase() === 'ASC' ? 'ASC' : 'DESC',
+    }
+  }
+
+  /**
+   * 与 list() **完全同口径**的有序影片序列（只要 DataID / VID / Title 三列）。
+   *
+   * 用途：详情窗口「上一部 / 下一部 / 第 N 部」要严格跟随主窗口网格当前的排序与筛选，
+   * 就必须复用同一条 WHERE + ORDER BY；各写一份条件必然对不上（用户看到的是番号倒序，
+   * 翻页却按 DataID 走）。
+   *
+   * ⚠️ 调用方必须缓存结果：sortField 为 RANDOM() 时每次查询顺序都不同，
+   *    同一部片翻两页会翻回自己（见 detail-browse.service）。
+   */
+  listRows(q: VideoListQuery): { DataID: number; VID: string; Title: string }[] {
+    const { whereSql, args } = this.buildWhere(q)
+    const { sortField, sortOrder } = this.orderBy(q)
+    const sql = `SELECT m.DataID AS DataID, COALESCE(v.VID,'') AS VID, COALESCE(m.Title,'') AS Title
+      FROM metadata m LEFT JOIN metadata_video v ON v.DataID=m.DataID
+      ${whereSql} ORDER BY ${sortField} ${sortOrder}`
+    return this.db.prepare(sql).all(args) as { DataID: number; VID: string; Title: string }[]
+  }
+
+  // ========== 主查询（分页 + JOIN metadata_video）==========
+  list(q: VideoListQuery): VideoListResult {
+    // 基础作用域/筛选条件与 listRows 同源（buildWhere），保证「看到的顺序 = 翻页的顺序」
+    const { whereSql, args } = this.buildWhere(q)
+    const { sortField, sortOrder } = this.orderBy(q)
     const limit = Math.max(1, q.pageSize || 20)
     const offset = Math.max(0, (q.page - 1) * limit)
 

@@ -72,11 +72,11 @@
       </span>
     </div>
 
-    <!-- 骨架屏 -->
+    <!-- 骨架屏：与全应用一致的 shimmer 语言 -->
     <div v-if="loading && !payload" class="rank-grid">
       <div v-for="n in 12" :key="n" class="rank-card skeleton">
-        <div class="ph-img"></div>
-        <div class="ph-line"></div>
+        <div class="ph-img ds-skeleton"></div>
+        <div class="ph-line ds-skeleton"></div>
       </div>
     </div>
 
@@ -84,9 +84,10 @@
     <el-scrollbar v-else-if="payload && payload.list.length" class="rank-body">
       <div class="rank-grid">
         <div
-          v-for="item in payload.list"
+          v-for="(item, i) in payload.list"
           :key="item.starId || item.name"
-          class="rank-card"
+          class="rank-card ds-enter"
+          :style="{ '--i': i }"
           :title="`${item.name}（#${item.rank}）— 点击查看本地作品`"
           @click="onPick(item)">
           <div class="rank-badge" :class="rankClass(item.rank)">{{ item.rank }}</div>
@@ -354,39 +355,41 @@ defineExpose({ load });
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 10px 14px;
+  gap: var(--sp-3);
+  padding: var(--sp-3) var(--sp-4);
   border-bottom: 1px solid var(--divider-color);
   flex-shrink: 0;
+  background: linear-gradient(180deg, var(--toolbar-bg), transparent);
 }
 .head-left {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--sp-2);
   min-width: 0;
   flex-wrap: wrap;
 }
 .panel-title {
-  font-size: 15px;
-  font-weight: 700;
+  font-size: var(--fs-lg);
+  font-weight: var(--fw-semibold);
+  letter-spacing: var(--ls-snug);
   color: var(--window-fg);
 }
 .fetch-time {
-  font-size: 12px;
+  font-size: var(--fs-xs);
   color: var(--window-muted-fg);
 }
 .head-right {
   display: flex;
-  gap: 8px;
+  gap: var(--sp-2);
   flex-shrink: 0;
 }
 
 .alert-line {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 6px 14px;
-  font-size: 12px;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-4);
+  font-size: var(--fs-xs);
   color: var(--window-muted-fg);
   flex-shrink: 0;
 }
@@ -402,24 +405,26 @@ defineExpose({ load });
 .rank-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
-  gap: 12px;
-  padding: 14px;
+  gap: var(--sp-3);
+  padding: var(--sp-4);
 }
 
 .rank-card {
   position: relative;
   background: var(--card-bg);
   border: 1px solid var(--divider-color);
-  border-radius: var(--card-radius);
-  padding: 10px 8px 8px;
+  border-radius: var(--r-lg);
+  padding: var(--sp-3) var(--sp-2) var(--sp-2);
   cursor: pointer;
   text-align: center;
-  transition: transform .14s, box-shadow .14s, border-color .14s;
+  transition: transform var(--dur-fast) var(--ease-spring),
+              box-shadow var(--dur-fast) var(--ease-standard),
+              border-color var(--dur-fast) var(--ease-standard);
 }
 .rank-card:hover {
-  transform: translateY(-2px);
+  transform: translateY(-3px);
   border-color: var(--el-color-primary-light-5);
-  box-shadow: var(--card-hover-shadow);
+  box-shadow: var(--elev-2);
 }
 
 .rank-badge {
@@ -429,9 +434,9 @@ defineExpose({ load });
   min-width: 22px;
   height: 20px;
   padding: 0 5px;
-  border-radius: 999px;
-  font-size: 12px;
-  font-weight: 700;
+  border-radius: var(--r-full);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-bold);
   line-height: 20px;
   color: #fff;
   background: var(--el-color-info);
@@ -444,8 +449,8 @@ defineExpose({ load });
   position: relative;
   width: 84px;
   height: 84px;
-  margin: 4px auto 8px;
-  border-radius: 50%;
+  margin: var(--sp-1) auto var(--sp-2);
+  border-radius: var(--r-full);
   overflow: hidden;
   background: var(--sidebar-hover-bg);
   display: flex;
@@ -457,10 +462,14 @@ defineExpose({ load });
   height: 100%;
   object-fit: cover;
   display: block;
+  /* 悬停时头像轻微推近，与卡片抬升构成一组编排 */
+  transition: transform var(--dur-slow) var(--ease-smooth);
 }
+.rank-card:hover .avatar-box img { transform: scale(1.06); }
 .avatar-fallback {
-  font-size: 26px;
-  font-weight: 700;
+  font-size: var(--fs-2xl);
+  font-weight: var(--fw-bold);
+  letter-spacing: var(--ls-tight);
   color: var(--window-muted-fg);
 }
 .ava-spin {
@@ -471,16 +480,16 @@ defineExpose({ load });
   justify-content: center;
   background: rgba(0, 0, 0, .35);
   color: #fff;
-  font-size: 18px;
+  font-size: var(--fs-lg);
 }
 .ava-flag {
   position: absolute;
   right: 0;
   bottom: 0;
-  padding: 0 4px;
-  font-size: 10px;
+  padding: 0 var(--sp-1);
+  font-size: var(--fs-2xs);
   line-height: 14px;
-  border-radius: 6px 0 0 0;
+  border-radius: var(--r-sm) 0 0 0;
   background: rgba(0, 0, 0, .5);
   color: #d1d5db;
 }
@@ -490,14 +499,15 @@ defineExpose({ load });
 }
 
 .name {
-  font-size: 13px;
-  font-weight: 600;
+  font-size: var(--fs-base);
+  font-weight: var(--fw-semibold);
+  letter-spacing: var(--ls-snug);
   color: var(--window-fg);
-  margin-bottom: 4px;
+  margin-bottom: var(--sp-1);
 }
 
 .trend {
-  font-size: 11px;
+  font-size: var(--fs-xs);
   color: var(--window-muted-fg);
 }
 .trend.up { color: #67c23a; }
@@ -509,15 +519,15 @@ defineExpose({ load });
 .ph-img {
   width: 84px;
   height: 84px;
-  margin: 4px auto 8px;
-  border-radius: 50%;
+  margin: var(--sp-1) auto var(--sp-2);
+  border-radius: var(--r-full);
   background: var(--sidebar-hover-bg);
 }
 .ph-line {
   height: 12px;
   width: 70%;
   margin: 0 auto;
-  border-radius: 6px;
+  border-radius: var(--r-sm);
   background: var(--sidebar-hover-bg);
 }
 
@@ -527,9 +537,9 @@ defineExpose({ load });
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 10px;
+  gap: var(--sp-3);
   color: var(--window-muted-fg);
-  font-size: 13px;
+  font-size: var(--fs-base);
 }
 .empty p { margin: 0; }
 </style>

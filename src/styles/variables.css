@@ -43,10 +43,10 @@
   --sidebar-group-title-fg: #909399;
 
   /* 顶部与底部 */
-  --tabbar-height:        30px;
+  --tabbar-height:        34px;
   --tabbar-bg:            #FFFFFF;
   --tabbar-active-bg:     #ECF5FF;
-  --statusbar-height:     30px;
+  --statusbar-height:     34px;
   --statusbar-bg:         #F5F7FA;
 
   /* 卡片 */

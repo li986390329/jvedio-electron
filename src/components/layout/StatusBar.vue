@@ -80,7 +80,7 @@ const props = withDefaults(defineProps<{
   /** 是否启用了自动隐藏（false 时离线影片不会被隐藏，仅作提示） */
   driveAutoHide?: boolean;
 }>(), {
-  height: 30,
+  height: 34,
   totalCount: 0,
   filteredCount: 0,
   screenshotCount: 0,
@@ -128,58 +128,73 @@ const driveTitle = computed(() => {
 <style scoped>
 .statusbar {
   width: 100%; flex-shrink: 0;
+  /* 34px：与标签栏同高，为 12px 文字与 chip 留出上下呼吸空间 */
+  min-height: 34px;
   background: var(--statusbar-bg);
   border-top: 1px solid var(--divider-color);
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   justify-content: space-between;
-  row-gap: 4px;
-  column-gap: 12px;
-  padding: 4px 12px;
+  column-gap: var(--sp-4);
+  padding: 0 var(--sp-4);
   color: var(--window-sub-fg);
-  font-size: 12px;
+  font-size: var(--fs-sm);
   overflow: hidden;
   box-sizing: border-box;
 }
-.seg { display: flex; align-items: center; gap: 10px; min-width: 0; flex-wrap: wrap; }
-.seg-center { justify-content: center; gap: 4px; flex: 1 1 auto; }
-.seg-right  { justify-content: flex-end; flex: 0 0 auto; }
+.seg { display: flex; align-items: center; gap: var(--sp-3); min-width: 0; }
+.seg-center { justify-content: center; gap: var(--sp-1); flex: 1 1 auto; }
+.seg-right  { justify-content: flex-end; flex: 0 0 auto; gap: var(--sp-2); }
 /* 图标与文字同一基线，避免 el-icon 与文字错位 */
-.seg-txt { font-size: 12px; display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
-.seg-txt b { color: var(--window-fg); font-weight: 600; margin: 0 2px; }
+.seg-txt { font-size: var(--fs-sm); display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.seg-txt b { color: var(--window-fg); font-weight: var(--fw-semibold); margin: 0 2px; }
 .seg-txt.muted { color: var(--window-muted-fg); }
+
+/* 任务面板入口：与其余 chip 拉开层级（它是"打开",其余是"计数"） */
+.task-panel-btn {
+  border-radius: var(--r-md);
+  font-weight: var(--fw-semibold);
+  transition:
+    background var(--dur-fast) var(--ease-standard),
+    color var(--dur-fast) var(--ease-standard);
+}
+.task-panel-btn:hover { background: var(--sidebar-active-bg); color: var(--el-color-primary); }
 
 /* 外接磁盘离线提示：可点击重测，文字超长时省略号截断（窄窗口不破版） */
 .drive-chip {
-  display: inline-flex; align-items: center; gap: 4px;
-  padding: 1px 8px; border-radius: 10px;
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 2px 9px; border-radius: var(--r-full);
   background: rgba(230, 162, 60, .16);
   color: var(--el-color-warning);
   cursor: pointer; white-space: nowrap; max-width: 100%;
   border: 1px solid rgba(230, 162, 60, .35);
-  transition: background .12s;
+  transition: background var(--dur-fast) var(--ease-standard);
 }
 .drive-chip:hover { background: rgba(230, 162, 60, .28); }
-.drive-chip.off { background: rgba(144, 147, 153, .16); color: var(--window-muted-fg); border-color: rgba(144, 147, 153, .3); }
+.drive-chip.off {
+  background: rgba(144, 147, 153, .16);
+  color: var(--window-muted-fg);
+  border-color: rgba(144, 147, 153, .3);
+}
 .drive-chip-txt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* ========== 窗口放大/缩小的响应式适配 ========== */
 /* 中栏任务计数较多，窗口偏窄时收紧间距，避免溢出被裁切 */
 @media (max-width: 1180px) {
-  .seg { gap: 6px; }
+  .seg { gap: var(--sp-2); }
   .seg-center { gap: 2px; }
 }
 /* 更小窗口：隐藏 CPU/内存 占用与「任务面板」文字，把空间让给磁盘提示与计数 */
 @media (max-width: 920px) {
   .cpu-mem { display: none; }
   .tpb-label { display: none; }
-  .seg { gap: 4px; }
+  .statusbar { column-gap: var(--sp-2); }
 }
 /* 极窄窗口：状态栏 chip 只保留图标+数字，避免中部与左右覆盖 */
 @media (max-width: 720px) {
-  .statusbar { padding: 4px 8px; column-gap: 8px; }
-  .seg { gap: 4px; }
+  .statusbar { padding: 0 var(--sp-2); column-gap: var(--sp-2); }
+  .seg { gap: var(--sp-1); }
   .seg-center :deep(.chip-label) { display: none; }
   .seg-center :deep(.chip) { padding: 3px 5px; gap: 3px; }
 }

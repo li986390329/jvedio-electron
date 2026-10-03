@@ -9,140 +9,180 @@
 -->
 <template>
   <div class="startup-root">
+    <!-- ===== 环境光：极缓慢漂移的柔和光斑，营造空间层次（不拦截交互） ===== -->
+    <div class="ambient" aria-hidden="true">
+      <span class="orb orb-a" />
+      <span class="orb orb-b" />
+      <span class="orb orb-c" />
+    </div>
+
     <!-- ===== 自定义窗口标题栏（无边框模式） ===== -->
     <TitleBar title="Jvedio · 启动" />
     <div class="startup-window">
       <!-- ===== 左侧 SidePanel ===== -->
       <aside class="startup-side">
         <div class="brand">
-          <div class="logo-icon">
-            <el-icon :size="44" color="#fff"><VideoPlay /></el-icon>
+          <div class="logo-mark">
+            <el-icon :size="30"><VideoPlay /></el-icon>
+            <span class="logo-sheen" aria-hidden="true" />
           </div>
           <div class="brand-text">
-            <h1>Jvedio</h1>
-            <p class="ver">v{{ appStore.appVersion }} · Electron 版</p>
+            <h1 class="wordmark">Jvedio</h1>
+            <p class="ver">v{{ appStore.appVersion }}<span class="dot">·</span>Electron</p>
           </div>
         </div>
 
-        <el-radio-group v-model="dataType" class="data-type-group" size="large">
-          <el-radio-button :value="0">
-            <el-icon style="margin-right:4px"><Film /></el-icon>视频
-          </el-radio-button>
-          <el-radio-button :value="1">
-            <el-icon style="margin-right:4px"><Picture /></el-icon>图片
-          </el-radio-button>
-        </el-radio-group>
+        <p class="side-label">数据形态</p>
+        <div class="segmented" role="group" aria-label="数据类型">
+          <span class="seg-thumb" :class="{ right: dataType === 1 }" aria-hidden="true" />
+          <button type="button" class="seg-item" :class="{ active: dataType === 0 }" @click="dataType = 0">
+            <el-icon><Film /></el-icon><span>视频</span>
+          </button>
+          <button type="button" class="seg-item" :class="{ active: dataType === 1 }" @click="dataType = 1">
+            <el-icon><Picture /></el-icon><span>图片</span>
+          </button>
+        </div>
 
-        <!-- <div class="side-tips">
-          <el-alert type="info" :closable="false" show-icon
-            title="兼容原版数据"
-            description="可直接读取旧版 Jvedio 的 app_datas.sqlite 库文件。" />
-        </div> -->
+        <div class="side-foot">
+          <div class="foot-row"><span class="k">媒体库</span><span class="v">{{ dbStore.databases.length }}</span></div>
+          <div class="foot-row"><span class="k">数据总量</span><span class="v">{{ totalCount }}</span></div>
+        </div>
       </aside>
 
-      <!-- ===== 右侧主内容 ===== -->
       <section class="startup-main">
-        <!-- 顶部 Tab -->
+        <!-- 顶部：Tab + 操作 -->
         <div class="top-bar">
-          <div class="tabs">
-            <div class="tab" :class="{ active: activeTab === 'select' }" @click="activeTab = 'select'">
-              <el-icon style="margin-right:5px"><FolderOpened /></el-icon>选择数据库
-            </div>
-            <div class="tab" :class="{ active: activeTab === 'loading' }" @click="activeTab = 'loading'">
-              <el-icon style="margin-right:5px" :class="{ 'loading-anim': activeTab==='loading' }"><Loading /></el-icon>
-              加载中
-            </div>
+          <div class="tabs" role="tablist">
+            <span class="tab-ink" :class="{ right: activeTab === 'loading' }" aria-hidden="true" />
+            <button type="button" class="tab" :class="{ active: activeTab === 'select' }"
+              role="tab" :aria-selected="activeTab === 'select'" @click="activeTab = 'select'">
+              选择数据库
+            </button>
+            <button type="button" class="tab" :class="{ active: activeTab === 'loading' }"
+              role="tab" :aria-selected="activeTab === 'loading'" @click="activeTab = 'loading'">
+              <el-icon :class="{ spin: activeTab === 'loading' }"><Loading /></el-icon>加载中
+            </button>
           </div>
 
-          <!-- 顶部操作：搜索 + 刷新 + 新建 -->
-          <div class="top-actions" v-if="activeTab === 'select'">
-            <el-input v-model="searchText" placeholder="搜索库名称..." size="default" clearable style="width:200px">
-              <template #prefix><el-icon><Search /></el-icon></template>
-            </el-input>
-            <el-button :icon="Refresh" circle size="default" @click="reload" :loading="dbStore.loading" />
-            <el-button type="primary" :icon="Plus" @click="showCreate = true">新建</el-button>
+          <div v-if="activeTab === 'select'" class="top-actions">
+            <div class="search">
+              <el-icon class="search-ic"><Search /></el-icon>
+              <input v-model="searchText" class="search-input" type="text" placeholder="搜索库名称" spellcheck="false" />
+              <button v-if="searchText" type="button" class="search-clear" aria-label="清除搜索" @click="searchText = ''">
+                <el-icon><Close /></el-icon>
+              </button>
+            </div>
+            <button type="button" class="icon-btn" title="刷新库列表" @click="reload">
+              <el-icon :class="{ spin: dbStore.loading }"><Refresh /></el-icon>
+            </button>
+            <button type="button" class="btn-primary" @click="showCreate = true">
+              <el-icon><Plus /></el-icon><span>新建库</span>
+            </button>
           </div>
         </div>
 
         <!-- ===== Tab: 选择数据库 ===== -->
         <div v-show="activeTab === 'select'" class="tab-panel select-panel">
-          <div v-if="dbStore.loading" class="loading-center">
-            <el-icon :size="38" class="loading-anim"><Loading /></el-icon>
-            <p>正在加载库列表...</p>
+          <div v-if="dbStore.loading" class="state-center">
+            <div class="load-ring" />
+            <p>正在加载库列表…</p>
           </div>
 
           <template v-else>
-            <!-- 统计 -->
-            <div class="stats-bar">
-              <div class="stat"><span class="num">{{ filteredDatabases.length }}</span><span class="lbl">个库</span></div>
-              <div class="stat"><span class="num">{{ totalCount }}</span><span class="lbl">条数据</span></div>
-              <el-space style="margin-left:auto">
-                <el-tooltip content="切换平铺/列表"><el-button :icon="Grid" link /></el-tooltip>
-                <el-tooltip content="显示隐藏项"><el-switch v-model="showHide" size="small" /></el-tooltip>
-              </el-space>
+            <div class="list-head">
+              <div class="head-title">
+                <h2>媒体库</h2>
+                <span class="head-count">{{ filteredDatabases.length }}</span>
+              </div>
+              <div class="switch-line">
+                <el-switch v-model="showHide" size="small" />
+                <span>显示已隐藏</span>
+              </div>
             </div>
 
-            <!-- 列表 -->
-            <el-scrollbar class="db-list">
-              <div v-if="filteredDatabases.length === 0" class="empty">
-                <el-empty description="还没有数据库，点击“新建”开始使用" :image-size="100" />
+            <el-scrollbar class="db-scroll">
+              <div v-if="filteredDatabases.length === 0" class="state-center empty">
+                <div class="empty-mark"><el-icon :size="26"><FolderOpened /></el-icon></div>
+                <h3>还没有媒体库</h3>
+                <p>创建第一个库，开始整理你的媒体文件</p>
+                <button type="button" class="btn-primary" @click="showCreate = true">
+                  <el-icon><Plus /></el-icon><span>新建库</span>
+                </button>
               </div>
-              <div v-for="db in filteredDatabases" :key="db.DBId"
-                   class="db-item" :class="{ active: dbStore.currentDbId === db.DBId }"
-                   @click="dbStore.selectDatabase(db.DBId)"
-                   @dblclick="confirmAndEnter(db)">
-                <div class="db-icon"><el-icon :size="24"><FolderOpened /></el-icon></div>
-                <div class="db-info">
-                  <div class="db-name text-ellipsis">
+              <div v-else class="db-grid">
+                <article
+                  v-for="(db, i) in filteredDatabases" :key="db.DBId"
+                  class="db-card ds-enter"
+                  :class="{ active: dbStore.currentDbId === db.DBId }"
+                  :style="{ '--i': i }"
+                  @click="dbStore.selectDatabase(db.DBId)"
+                  @dblclick="confirmAndEnter(db)">
+                  <div class="db-top">
+                    <div class="db-ico" :class="db.DataType === 1 ? 'is-pic' : 'is-vid'">
+                      <el-icon :size="18"><Picture v-if="db.DataType === 1" /><Film v-else /></el-icon>
+                    </div>
+                    <div class="db-menu" @click.stop>
+                      <el-dropdown trigger="click" @command="(cmd:any)=>onDbMenu(cmd,db)">
+                        <button type="button" class="icon-btn sm" aria-label="更多操作">
+                          <el-icon><MoreFilled /></el-icon>
+                        </button>
+                        <template #dropdown>
+                          <el-dropdown-menu>
+                            <el-dropdown-item command="open">打开</el-dropdown-item>
+                            <el-dropdown-item command="rename">重命名</el-dropdown-item>
+                            <el-dropdown-item command="hide">{{ db.Hide===1 ? '取消隐藏' : '隐藏' }}</el-dropdown-item>
+                            <el-dropdown-item command="delete" divided>
+                              <span style="color:var(--el-color-danger)">删除</span>
+                            </el-dropdown-item>
+                          </el-dropdown-menu>
+                        </template>
+                      </el-dropdown>
+                    </div>
+                  </div>
+
+                  <h3 class="db-name text-ellipsis">
                     {{ db.Name }}
-                    <el-tag v-if="db.Hide === 1" size="small" type="info" style="margin-left:6px">已隐藏</el-tag>
+                    <span v-if="db.Hide === 1" class="db-hidden">已隐藏</span>
+                  </h3>
+
+                  <div class="db-count"><b>{{ db.Count }}</b><span>条</span></div>
+
+                  <div class="db-foot">
+                    <span class="db-date">
+                      {{ db.CreateDate?.slice(0, 10) || '—' }}
+                      <span class="db-sep">·</span>{{ db.DataType === 1 ? '图片' : '视频' }}
+                    </span>
+                    <span class="db-hint">双击进入</span>
                   </div>
-                  <div class="db-meta">
-                    <span>共 <b>{{ db.Count }}</b> 条</span>
-                    <span class="sep">·</span>
-                    <span>{{ db.CreateDate?.slice(0, 10) }}</span>
-                    <span class="sep">·</span>
-                    <span>类型：{{ db.DataType === 1 ? '图片' : '视频' }}</span>
-                  </div>
-                </div>
-                <div class="db-actions" @click.stop>
-                  <el-dropdown trigger="click" @command="(cmd:any)=>onDbMenu(cmd,db)">
-                    <el-button text :icon="MoreFilled" />
-                    <template #dropdown>
-                      <el-dropdown-menu>
-                        <el-dropdown-item command="open">打开</el-dropdown-item>
-                        <el-dropdown-item command="rename">重命名</el-dropdown-item>
-                        <el-dropdown-item command="hide">{{ db.Hide===1 ? '取消隐藏' : '隐藏' }}</el-dropdown-item>
-                        <el-dropdown-item command="delete" divided><span style="color:var(--el-color-danger)">删除</span></el-dropdown-item>
-                      </el-dropdown-menu>
-                    </template>
-                  </el-dropdown>
-                </div>
+                </article>
               </div>
             </el-scrollbar>
 
-            <!-- 底部按钮 -->
+            <!-- 底部操作 -->
             <div class="bottom-bar">
-              <el-button @click="openRestore" :icon="RefreshLeft">恢复旧版数据</el-button>
-              <div class="flex-1" />
-              <el-button @click="goSettings">打开设置</el-button>
-              <el-button type="primary" size="large" :disabled="dbStore.currentDbId === 0" @click="enterMain">
-                进入主界面<el-icon style="margin-left:4px"><Right /></el-icon>
-              </el-button>
+              <button type="button" class="btn-ghost" @click="openRestore">
+                <el-icon><RefreshLeft /></el-icon><span>恢复旧版数据</span>
+              </button>
+              <span class="flex-1" />
+              <button type="button" class="btn-ghost" @click="goSettings">设置</button>
+              <button type="button" class="btn-cta" :disabled="dbStore.currentDbId === 0" @click="enterMain">
+                <span>进入主界面</span><el-icon><Right /></el-icon>
+              </button>
             </div>
           </template>
         </div>
 
         <!-- ===== Tab: 加载中 ===== -->
-        <div v-show="activeTab === 'loading'" class="tab-panel loading-panel flex-center flex-col">
-          <div class="loading-line">
-            <div class="loading-line-inner" />
+        <div v-show="activeTab === 'loading'" class="tab-panel loading-panel">
+          <div class="load-ring lg" />
+          <p class="load-phase">{{ loadingPhase < phases.length ? phases[loadingPhase] : '准备完成' }}</p>
+          <div class="load-track">
+            <div class="load-fill" :style="{ width: Math.round((Math.min(loadingPhase, phases.length) / phases.length) * 100) + '%' }" />
           </div>
-          <p class="loading-text" v-if="loadingPhase < phases.length">{{ phases[loadingPhase] }}</p>
-          <p class="loading-text" v-else>准备完成</p>
-          <el-button style="margin-top:30px" @click="activeTab='select'" :disabled="loadingPhase < phases.length">
+          <button type="button" class="btn-ghost" style="margin-top:28px"
+            @click="activeTab='select'" :disabled="loadingPhase < phases.length">
             {{ loadingPhase < phases.length ? '取消' : '返回选择' }}
-          </el-button>
+          </button>
         </div>
       </section>
     </div>
@@ -237,7 +277,7 @@ import { useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import {
   VideoPlay, Film, Picture, FolderOpened, Loading, Search, Refresh,
-  Plus, Grid, MoreFilled, Right, RefreshLeft, Document
+  Plus, Close, MoreFilled, Right, RefreshLeft, Document
 } from '@element-plus/icons-vue';
 import { useAppStore } from '@/stores/app.store';
 import { useDatabaseStore } from '@/stores/database.store';
@@ -543,158 +583,336 @@ watch(activeTab, (v) => {
 </script>
 
 <style scoped>
+/* ============================================================
+   启动页 —— 入口体验
+   排版：品牌字收紧字距、数字加大加粗形成锚点
+   留白：统一 4 的倍数栅格；动效：入场用减速曲线，微交互用回弹曲线
+   ============================================================ */
 .startup-root {
-  /* 关键：改为基于父容器（即 #app flex-col）的 100%，彻底摆脱 vw/vh 缩放偏差 */
-  width: 100%;
-  height: 100%;
-  flex: 1;
-  min-width: 0;
-  min-height: 0;
-  background:
-    radial-gradient(circle at 15% 20%, rgba(64,158,255,0.25), transparent 40%),
-    radial-gradient(circle at 85% 70%, rgba(103,194,58,0.18), transparent 45%),
-    linear-gradient(135deg, #f5f7fa 0%, #e4e7ed 100%);
-  display: flex; flex-direction: column; align-items: stretch; justify-content: flex-start;
+  width: 100%; height: 100%; flex: 1; min-width: 0; min-height: 0;
+  position: relative; overflow: hidden;
+  background: var(--window-bg);
   color: var(--window-fg);
-  overflow: hidden;
+  display: flex; flex-direction: column; align-items: stretch;
 }
 
-html.dark .startup-root {
-  background:
-    radial-gradient(circle at 15% 20%, rgba(64,158,255,0.18), transparent 40%),
-    radial-gradient(circle at 85% 70%, rgba(103,194,58,0.1), transparent 45%),
-    linear-gradient(135deg, #1e1e1e 0%, #2d2d30 100%);
+/* ---------- 环境光：极缓漂移，仅作空间层次，不干扰内容对比 ---------- */
+.ambient { position: absolute; inset: 0; overflow: hidden; pointer-events: none; z-index: 0; }
+.orb { position: absolute; border-radius: 50%; filter: blur(64px); will-change: transform; }
+.orb-a {
+  width: 420px; height: 420px; left: -130px; top: -150px; opacity: .32;
+  background: radial-gradient(circle, var(--el-color-primary), transparent 70%);
+  animation: ds-drift-a var(--dur-ambient) ease-in-out infinite;
 }
+.orb-b {
+  width: 360px; height: 360px; right: -110px; bottom: -170px; opacity: .2;
+  background: radial-gradient(circle, var(--el-color-success), transparent 70%);
+  animation: ds-drift-b calc(var(--dur-ambient) * 1.3) ease-in-out infinite;
+}
+.orb-c {
+  width: 300px; height: 300px; right: 24%; top: -90px; opacity: .13;
+  background: radial-gradient(circle, var(--el-color-warning), transparent 70%);
+  animation: ds-drift-a calc(var(--dur-ambient) * 1.6) ease-in-out infinite reverse;
+}
+html:not(.dark) .orb-a { opacity: .17; }
+html:not(.dark) .orb-b { opacity: .11; }
+html:not(.dark) .orb-c { opacity: .08; }
 
 .startup-window {
-  /* 【修复】此前是「居中卡片 + margin:auto + 圆角阴影」，
-     窗口(1000×720)比卡片(880×560)大，四周就白空出一圈，看起来像内容没铺满窗口。
-     无边框自绘窗口下，启动页内容应当直接铺满标题栏以下的全部区域。 */
-  width: 100%;
-  height: 100%;
-  flex: 1;
-  min-width: 0;
-  min-height: 0;
-  background: var(--window-bg);
-  display: grid;
-  grid-template-columns: 240px 1fr;
+  position: relative; z-index: 1;
+  width: 100%; height: 100%; flex: 1; min-width: 0; min-height: 0;
+  display: grid; grid-template-columns: 272px 1fr;
   overflow: hidden;
 }
 
-/* ===== 左侧 ===== */
+/* ===== 侧栏：品牌面板 ===== */
 .startup-side {
-  background: linear-gradient(160deg, #1f2d3d 0%, #409EFF 100%);
-  color: #fff; padding: 28px 22px; display: flex; flex-direction: column; gap: 26px;
+  position: relative; overflow: hidden;
+  padding: var(--sp-8) var(--sp-6);
+  display: flex; flex-direction: column; gap: var(--sp-7);
+  background: linear-gradient(165deg, #16202e 0%, #1f3a5f 55%, #2b5278 100%);
+  color: #fff;
 }
-html.dark .startup-side {
-  background: linear-gradient(160deg, #1f2d3d 0%, #2B5278 100%);
+.startup-side::after {
+  content: ''; position: absolute; inset: 0; pointer-events: none;
+  background: radial-gradient(120% 60% at 20% 0%, rgba(255,255,255,.13), transparent 60%);
 }
-.brand { display: flex; flex-direction: column; align-items: flex-start; gap: 12px; }
-.logo-icon {
-  width: 56px; height: 56px; border-radius: 14px;
-  background: rgba(255,255,255,0.15); backdrop-filter: blur(4px);
-  display: flex; align-items: center; justify-content: center;
-  border: 1px solid rgba(255,255,255,0.25);
+.brand { position: relative; z-index: 1; display: flex; align-items: center; gap: var(--sp-3); }
+.logo-mark {
+  position: relative; flex-shrink: 0; overflow: hidden;
+  width: 52px; height: 52px; border-radius: var(--r-xl);
+  background: linear-gradient(140deg, var(--el-color-primary), #2b7fd4);
+  display: flex; align-items: center; justify-content: center; color: #fff;
+  box-shadow: 0 8px 22px rgba(64,158,255,.38), inset 0 1px 0 rgba(255,255,255,.35);
 }
-.brand-text h1 { margin: 0; font-size: 34px; letter-spacing: 1.5px; font-weight: 800; }
-.brand-text .ver { margin: 6px 0 0 0; font-size: 12px; opacity: 0.8; }
+.logo-sheen {
+  position: absolute; inset: 0;
+  background: linear-gradient(115deg, transparent 30%, rgba(255,255,255,.5) 50%, transparent 70%);
+  transform: translateX(-120%);
+  animation: sheen 5s var(--ease-smooth) infinite;
+}
+@keyframes sheen { 0%, 62%, 100% { transform: translateX(-120%); } 80% { transform: translateX(120%); } }
+.brand-text { min-width: 0; }
+.wordmark {
+  margin: 0; font-size: var(--fs-3xl); font-weight: var(--fw-extrabold);
+  letter-spacing: var(--ls-tight); line-height: var(--lh-tight); color: #fff;
+}
+.ver { margin: 5px 0 0; font-size: var(--fs-xs); color: rgba(255,255,255,.66); letter-spacing: var(--ls-wide); }
+.ver .dot { margin: 0 5px; opacity: .6; }
 
-.data-type-group .el-radio-button__inner { background: rgba(255,255,255,0.1); color: #fff; border-color: rgba(255,255,255,0.25); }
-.data-type-group .is-active .el-radio-button__inner { background: #fff; color: #409EFF; border-color: #fff; }
-.side-tips { margin-top: auto; }
-.side-tips :deep(.el-alert) { background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.15); color: #fff; --el-alert-info-icon-color: #a0cfff; }
-.side-tips :deep(.el-alert__title), .side-tips :deep(.el-alert__description) { color: #fff; }
+.side-label {
+  position: relative; z-index: 1; margin: 0;
+  font-size: var(--fs-2xs); font-weight: var(--fw-semibold);
+  text-transform: uppercase; letter-spacing: var(--ls-caps);
+  color: rgba(255,255,255,.5);
+}
 
-/* ===== 右侧 ===== */
-.startup-main { display: flex; flex-direction: column; min-width: 0; }
+/* 分段控件（自绘，替代 el-radio-group） */
+.segmented {
+  position: relative; z-index: 1;
+  display: grid; grid-template-columns: 1fr 1fr; padding: 4px;
+  border-radius: var(--r-lg);
+  background: rgba(255,255,255,.10); border: 1px solid rgba(255,255,255,.14);
+}
+.seg-thumb {
+  position: absolute; top: 4px; left: 4px; bottom: 4px; width: calc(50% - 4px);
+  border-radius: var(--r-md); background: #fff;
+  box-shadow: 0 2px 8px rgba(0,0,0,.18);
+  transition: transform var(--dur-base) var(--ease-spring);
+}
+.seg-thumb.right { transform: translateX(100%); }
+.seg-item {
+  position: relative; z-index: 1;
+  display: flex; align-items: center; justify-content: center; gap: 6px;
+  padding: 9px 0; border: none; background: transparent; cursor: pointer;
+  font-size: var(--fs-base); font-weight: var(--fw-semibold); font-family: inherit;
+  color: rgba(255,255,255,.82); border-radius: var(--r-md);
+  transition: color var(--dur-fast) var(--ease-standard);
+}
+.seg-item:hover { color: #fff; }
+.seg-item.active { color: #1b2b3f; }
+
+.side-foot { position: relative; z-index: 1; margin-top: auto; display: flex; flex-direction: column; gap: 9px; }
+.foot-row { display: flex; align-items: center; justify-content: space-between; }
+.foot-row .k { font-size: var(--fs-xs); color: rgba(255,255,255,.55); letter-spacing: var(--ls-wide); }
+.foot-row .v { font-size: var(--fs-md); font-weight: var(--fw-bold); color: #fff; }
+
+/* ===== 主区 ===== */
+.startup-main { position: relative; display: flex; flex-direction: column; min-width: 0; }
 .top-bar {
-  display: flex; align-items: center; justify-content: space-between;
-  padding: 14px 22px; border-bottom: 1px solid var(--divider-color);
+  display: flex; align-items: center; justify-content: space-between; gap: var(--sp-4);
+  padding: var(--sp-4) var(--sp-6);
+  border-bottom: 1px solid var(--divider-color); flex-shrink: 0;
 }
-.tabs { display: flex; gap: 4px; }
+.tabs { position: relative; display: inline-flex; padding: 4px; gap: 2px; background: var(--sidebar-bg); border-radius: var(--r-lg); }
 .tab {
-  padding: 8px 16px; border-radius: 8px; cursor: pointer;
-  color: var(--window-sub-fg); font-size: 14px; display: flex; align-items: center;
-  transition: all .15s ease;
+  position: relative; z-index: 1; width: 116px;
+  padding: 7px 14px; border: none; background: transparent; border-radius: var(--r-md);
+  cursor: pointer; font-size: var(--fs-base); font-weight: var(--fw-semibold); font-family: inherit;
+  color: var(--window-sub-fg);
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  transition: color var(--dur-fast) var(--ease-standard);
 }
-.tab:hover { background: var(--sidebar-hover-bg); color: var(--window-fg); }
-.tab.active { background: var(--sidebar-active-bg); color: var(--sidebar-active-fg); font-weight: 600; }
-.top-actions { display: flex; gap: 10px; align-items: center; }
+.tab:hover { color: var(--window-fg); }
+.tab.active { color: var(--el-color-primary); }
+.tab-ink {
+  position: absolute; z-index: 0; top: 4px; left: 4px; bottom: 4px; width: 116px;
+  border-radius: var(--r-md); background: var(--window-bg); box-shadow: var(--elev-1);
+  transition: transform var(--dur-base) var(--ease-spring);
+}
+.tab-ink.right { transform: translateX(118px); }
 
-.tab-panel { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 0 22px 16px; }
+.top-actions { display: flex; align-items: center; gap: var(--sp-2); }
+.search { position: relative; display: flex; align-items: center; }
+.search-ic { position: absolute; left: 10px; font-size: 14px; color: var(--window-muted-fg); pointer-events: none; }
+.search-input {
+  width: 210px; height: 34px; padding: 0 30px 0 32px;
+  border: 1px solid transparent; border-radius: var(--r-lg);
+  background: var(--sidebar-bg); color: var(--window-fg);
+  font-size: var(--fs-base); font-family: inherit; outline: none;
+  transition: border-color var(--dur-fast) var(--ease-standard), background var(--dur-fast), box-shadow var(--dur-fast);
+}
+.search-input::placeholder { color: var(--window-muted-fg); }
+.search-input:focus {
+  border-color: var(--el-color-primary); background: var(--window-bg);
+  box-shadow: 0 0 0 3px var(--el-color-primary-light-8);
+}
+.search-clear {
+  position: absolute; right: 6px; width: 22px; height: 22px;
+  border: none; border-radius: var(--r-full); cursor: pointer;
+  background: var(--divider-color); color: var(--window-sub-fg);
+  display: flex; align-items: center; justify-content: center; font-size: 12px;
+  transition: all var(--dur-fast) var(--ease-standard);
+}
+.search-clear:hover { background: var(--el-color-danger); color: #fff; }
 
-/* ---- 选择数据库 Tab ---- */
-.select-panel { padding-top: 12px; }
-.stats-bar {
-  display: flex; align-items: center; gap: 16px;
-  padding: 10px 14px; background: var(--sidebar-bg); border-radius: 8px; margin-bottom: 12px;
+.icon-btn {
+  width: 34px; height: 34px; border: 1px solid transparent; border-radius: var(--r-lg);
+  background: var(--sidebar-bg); color: var(--window-sub-fg); cursor: pointer;
+  display: flex; align-items: center; justify-content: center; font-size: 15px;
+  transition: all var(--dur-fast) var(--ease-standard);
 }
-.stat { display: flex; align-items: baseline; gap: 6px; }
-.stat .num { font-size: 20px; font-weight: 700; color: var(--el-color-primary); }
-.stat .lbl { font-size: 12px; color: var(--window-muted-fg); }
+.icon-btn:hover { background: var(--sidebar-hover-bg); color: var(--window-fg); }
+.icon-btn.sm { width: 28px; height: 28px; font-size: 14px; border-radius: var(--r-md); background: transparent; }
 
-.db-list { flex: 1; min-height: 0; }
-.db-item {
-  display: flex; align-items: center; gap: 14px;
-  padding: 12px 14px; border-radius: 10px; cursor: pointer;
-  border: 1px solid transparent; margin-bottom: 8px;
-  transition: all .15s ease;
+.btn-primary {
+  height: 34px; padding: 0 var(--sp-4); border: none; border-radius: var(--r-lg);
+  cursor: pointer; background: var(--el-color-primary); color: #fff;
+  font-size: var(--fs-base); font-weight: var(--fw-semibold); font-family: inherit;
+  display: inline-flex; align-items: center; gap: 6px;
+  box-shadow: 0 4px 12px rgba(64,158,255,.28);
+  transition: transform var(--dur-fast) var(--ease-spring), box-shadow var(--dur-fast), filter var(--dur-fast);
 }
-.db-item:hover { background: var(--sidebar-hover-bg); }
-.db-item.active {
-  background: var(--sidebar-active-bg); border-color: var(--el-color-primary-light-5);
-  box-shadow: 0 0 0 1px var(--el-color-primary-light-6);
-}
-.db-icon {
-  width: 44px; height: 44px; border-radius: 10px;
-  background: linear-gradient(135deg, #ecf5ff, #d9ecff);
-  color: var(--el-color-primary); display: flex; align-items: center; justify-content: center;
-}
-html.dark .db-icon { background: linear-gradient(135deg, #2B5278, #1f2d3d); color:#a0cfff; }
-.db-info { flex: 1; min-width: 0; }
-.db-name { font-size: 15px; font-weight: 600; }
-.db-meta { font-size: 12px; color: var(--window-muted-fg); margin-top: 4px; }
-.db-meta .sep { margin: 0 6px; opacity: .4; }
-.db-actions { opacity: .55; transition: opacity .15s; }
-.db-item:hover .db-actions { opacity: 1; }
+.btn-primary:hover { transform: translateY(-1px); filter: brightness(1.06); box-shadow: 0 6px 16px rgba(64,158,255,.34); }
+.btn-primary:active { transform: translateY(0); }
 
-.empty { padding: 40px 0; }
+.btn-ghost {
+  height: 34px; padding: 0 var(--sp-3); border-radius: var(--r-lg); cursor: pointer;
+  border: 1px solid var(--divider-color); background: transparent; color: var(--window-sub-fg);
+  font-size: var(--fs-base); font-weight: var(--fw-medium); font-family: inherit;
+  display: inline-flex; align-items: center; gap: 6px;
+  transition: all var(--dur-fast) var(--ease-standard);
+}
+.btn-ghost:hover:not(:disabled) { border-color: var(--el-color-primary); color: var(--el-color-primary); background: var(--sidebar-active-bg); }
+.btn-ghost:disabled { opacity: .45; cursor: not-allowed; }
+
+.btn-cta {
+  height: 40px; padding: 0 var(--sp-5); border: none; border-radius: var(--r-lg); cursor: pointer;
+  background: linear-gradient(135deg, var(--el-color-primary), #2b7fd4);
+  color: #fff; font-size: var(--fs-md); font-weight: var(--fw-semibold); font-family: inherit;
+  display: inline-flex; align-items: center; gap: 7px;
+  box-shadow: 0 8px 22px rgba(64,158,255,.32);
+  transition: transform var(--dur-base) var(--ease-spring), box-shadow var(--dur-base), opacity var(--dur-fast);
+}
+.btn-cta:hover:not(:disabled) { transform: translateY(-2px); box-shadow: 0 12px 28px rgba(64,158,255,.42); }
+.btn-cta:active:not(:disabled) { transform: translateY(0); }
+.btn-cta:disabled { opacity: .4; cursor: not-allowed; box-shadow: none; }
+
+.tab-panel { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: var(--sp-5) var(--sp-6); }
+
+.list-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: var(--sp-4); flex-shrink: 0; }
+.head-title { display: flex; align-items: baseline; gap: 8px; }
+.head-title h2 { margin: 0; font-size: var(--fs-lg); font-weight: var(--fw-bold); letter-spacing: var(--ls-snug); color: var(--window-fg); }
+.head-count {
+  min-width: 22px; padding: 1px 7px; border-radius: var(--r-full);
+  background: var(--sidebar-bg); color: var(--window-muted-fg);
+  font-size: var(--fs-xs); font-weight: var(--fw-semibold);
+}
+.switch-line { display: inline-flex; align-items: center; gap: 8px; font-size: var(--fs-sm); color: var(--window-sub-fg); cursor: pointer; }
+
+.db-scroll { flex: 1; min-height: 0; }
+.db-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(232px, 1fr)); gap: var(--sp-3); padding-right: 4px; }
+
+/* ---------- 库卡片 ---------- */
+.db-card {
+  position: relative; overflow: hidden;
+  padding: var(--sp-4); border-radius: var(--r-xl);
+  border: 1px solid var(--divider-color); background: var(--card-bg);
+  cursor: pointer;
+  transition: transform var(--dur-base) var(--ease-smooth), box-shadow var(--dur-base) var(--ease-smooth), border-color var(--dur-base) var(--ease-standard);
+}
+.db-card::before {
+  content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 3px;
+  background: var(--el-color-primary); opacity: 0;
+  transition: opacity var(--dur-base) var(--ease-standard);
+}
+.db-card:hover { transform: translateY(-3px); box-shadow: var(--elev-3); border-color: var(--el-color-primary-light-5); }
+.db-card:hover::before { opacity: .55; }
+.db-card.active { border-color: var(--el-color-primary); box-shadow: 0 0 0 1px var(--el-color-primary), var(--elev-2); }
+.db-card.active::before { opacity: 1; }
+
+.db-top { display: flex; align-items: flex-start; justify-content: space-between; margin-bottom: var(--sp-3); }
+.db-ico {
+  width: 38px; height: 38px; border-radius: var(--r-lg);
+  display: flex; align-items: center; justify-content: center;
+  background: var(--sidebar-bg); color: var(--el-color-primary);
+  border: 1px solid var(--divider-color);
+  transition: transform var(--dur-base) var(--ease-spring);
+}
+.db-card:hover .db-ico { transform: scale(1.06); }
+.db-ico.is-pic { color: var(--el-color-success); }
+.db-menu { opacity: 0; transition: opacity var(--dur-fast) var(--ease-standard); }
+.db-card:hover .db-menu, .db-card.active .db-menu { opacity: 1; }
+
+.db-name {
+  margin: 0 0 6px; font-size: var(--fs-md); font-weight: var(--fw-semibold);
+  color: var(--window-fg); letter-spacing: var(--ls-snug);
+}
+.db-hidden {
+  margin-left: 6px; padding: 1px 6px; border-radius: var(--r-xs);
+  background: var(--chip-info-bg); color: var(--chip-info-fg);
+  font-size: var(--fs-2xs); font-weight: var(--fw-semibold); vertical-align: middle;
+}
+.db-count { display: flex; align-items: baseline; gap: 3px; margin-bottom: var(--sp-3); }
+.db-count b { font-size: var(--fs-2xl); font-weight: var(--fw-extrabold); letter-spacing: var(--ls-tight); line-height: 1; color: var(--window-fg); }
+.db-count span { font-size: var(--fs-xs); color: var(--window-muted-fg); }
+.db-foot { display: flex; align-items: center; justify-content: space-between; }
+.db-date { font-size: var(--fs-xs); color: var(--window-muted-fg); }
+.db-sep { margin: 0 5px; opacity: .45; }
+.db-hint {
+  font-size: var(--fs-2xs); font-weight: var(--fw-semibold); color: var(--el-color-primary);
+  opacity: 0; transform: translateX(-4px);
+  transition: opacity var(--dur-base) var(--ease-decelerate), transform var(--dur-base) var(--ease-decelerate);
+}
+.db-card:hover .db-hint { opacity: 1; transform: none; }
+
+/* ---------- 状态：空 / 加载 ---------- */
+.state-center { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--sp-3); color: var(--window-muted-fg); }
+.state-center p { margin: 0; font-size: var(--fs-base); }
+.empty-mark {
+  width: 64px; height: 64px; border-radius: var(--r-2xl); margin-bottom: var(--sp-2);
+  display: flex; align-items: center; justify-content: center;
+  background: var(--sidebar-bg); color: var(--window-muted-fg);
+}
+.empty h3 { margin: 0; font-size: var(--fs-lg); font-weight: var(--fw-bold); color: var(--window-fg); }
+.empty p { margin: 0; font-size: var(--fs-base); color: var(--window-muted-fg); }
+.empty .btn-primary { margin-top: var(--sp-3); }
+
+/* ---------- 加载环（conic-gradient 圆环，比进度条更克制） ---------- */
+.load-ring {
+  width: 34px; height: 34px; border-radius: 50%;
+  background: conic-gradient(from 0deg, transparent 0deg, var(--el-color-primary) 300deg, transparent 360deg);
+  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 3px));
+  mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 3px));
+  animation: ds-spin .9s linear infinite;
+}
+.load-ring.lg {
+  width: 60px; height: 60px;
+  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 4px), #000 calc(100% - 4px));
+  mask: radial-gradient(farthest-side, transparent calc(100% - 4px), #000 calc(100% - 4px));
+}
+.loading-panel { align-items: center; justify-content: center; gap: var(--sp-4); }
+.load-phase { margin: 0; font-size: var(--fs-md); font-weight: var(--fw-semibold); color: var(--window-fg); letter-spacing: var(--ls-snug); }
+.load-track { width: 260px; height: 4px; border-radius: var(--r-full); background: var(--divider-color); overflow: hidden; }
+.load-fill { height: 100%; border-radius: var(--r-full); background: linear-gradient(90deg, var(--el-color-primary), var(--el-color-success)); transition: width var(--dur-slow) var(--ease-smooth); }
 
 .bottom-bar {
-  display: flex; align-items: center; gap: 10px;
-  padding: 14px 0 0;
-  border-top: 1px solid var(--divider-color);
-  margin-top: 12px;
-  padding-top: 14px;
+  display: flex; align-items: center; gap: var(--sp-3);
+  padding-top: var(--sp-4); margin-top: var(--sp-4);
+  border-top: 1px solid var(--divider-color); flex-shrink: 0;
 }
+.spin { animation: ds-spin .9s linear infinite; }
 
-/* ---- 加载中 Tab ---- */
-.loading-panel { justify-content: center; align-items: center; }
-.loading-line {
-  width: 400px; height: 6px; border-radius: 999px;
-  background: var(--divider-color); overflow: hidden; margin-bottom: 18px;
-}
-.loading-line-inner {
-  width: 40%; height: 100%; border-radius: 999px;
-  background: linear-gradient(90deg, #409EFF, #67C23A);
-  animation: slideLine 1.6s ease-in-out infinite;
-}
-@keyframes slideLine { 0%{transform:translateX(-100%)} 100%{transform:translateX(360%)} }
-.loading-text { color: var(--window-sub-fg); }
-.loading-anim { animation: spin 0.9s linear infinite; display: inline-block; }
-@keyframes spin { to { transform: rotate(360deg); } }
-
-.loading-center { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 40px 0; color: var(--window-muted-fg); }
-
+/* ===== 新建库对话框内：扫描路径编辑 ===== */
 .scan-path-edit { display: flex; flex-wrap: wrap; align-items: center; }
 .path-text {
-  display: inline-block;
-  max-width: 420px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-family: Consolas, monospace;
-  font-size: 12px;
+  display: inline-block; max-width: 420px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-family: Consolas, monospace; font-size: 12px;
   color: var(--el-text-color-primary);
+}
+
+/* ---------- 响应式：窗口可缩放，窄窗口下侧栏转为横向条 ---------- */
+@media (max-width: 900px) {
+  .startup-window { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
+  .startup-side { flex-direction: row; align-items: center; gap: var(--sp-5); padding: var(--sp-4) var(--sp-5); }
+  .side-label, .side-foot { display: none; }
+  .segmented { width: 220px; flex-shrink: 0; }
+  .wordmark { font-size: var(--fs-2xl); }
+}
+@media (max-width: 720px) {
+  .top-bar { flex-wrap: wrap; row-gap: var(--sp-3); }
+  .search-input { width: 150px; }
+  .db-grid { grid-template-columns: 1fr; }
 }
 </style>

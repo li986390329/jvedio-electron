@@ -118,34 +118,38 @@ const filtered = computed(() => {
 .chips {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
-  gap: 10px 12px;
-  padding: 4px;
+  gap: var(--sp-3);
+  padding: var(--sp-1);
 }
 .chip-item {
   background: var(--card-bg, #fff);
   border: 1px solid var(--divider-color, #eee);
-  border-radius: 10px;
-  padding: 10px 12px;
+  border-radius: var(--r-lg);
+  padding: var(--sp-3);
   cursor: pointer;
-  transition: transform .12s, box-shadow .12s, border-color .12s;
+  transition: transform var(--dur-fast) var(--ease-spring),
+              box-shadow var(--dur-fast) var(--ease-standard),
+              border-color var(--dur-fast) var(--ease-standard);
 }
 .chip-item:hover {
-  transform: translateY(-1px);
+  transform: translateY(-2px);
   border-color: var(--el-color-primary-light-5);
-  box-shadow: 0 4px 10px rgba(64,158,255,0.1);
+  box-shadow: var(--elev-2);
 }
 .chip-head {
   display: flex; align-items: center; justify-content: space-between;
-  margin-bottom: 8px; gap: 8px;
+  margin-bottom: var(--sp-2); gap: var(--sp-2);
 }
 .chip-name {
-  font-size: 13.5px; font-weight: 600; color: var(--window-fg);
+  font-size: var(--fs-md); font-weight: var(--fw-semibold);
+  letter-spacing: var(--ls-snug);
+  color: var(--window-fg);
 }
 .chip-count {
-  font-size: 12px; font-weight: 700;
+  font-size: var(--fs-sm); font-weight: var(--fw-bold);
   color: var(--chip-primary-fg);
   background: var(--chip-primary-bg);
-  padding: 1px 8px; border-radius: 999px;
+  padding: 1px var(--sp-2); border-radius: var(--r-full);
 }
 .text-ellipsis { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; min-width:0; }
 .state-tip {
@@ -153,9 +157,9 @@ const filtered = computed(() => {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 10px;
-  padding: 60px 0;
+  gap: var(--sp-3);
+  padding: var(--sp-16) 0;
   color: var(--window-muted-fg, #909399);
-  font-size: 13px;
+  font-size: var(--fs-base);
 }
 </style>

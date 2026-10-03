@@ -509,13 +509,29 @@ function formatDate(d?: number | string): string {
 .video-grid-container {
   width: 100%; height: 100%;
   display: flex; flex-direction: column;
-  padding: 10px;
+  padding: var(--sp-4);
   min-width: 0; min-height: 0;
 }
 .grid-inner {
   flex: 1; min-height: 0; min-width: 0;
   overflow: auto;
-  padding: 4px;
+  padding: 2px;
+  /* 滚动条：细窄圆角、常态低调、悬停才加深，不抢视觉焦点 */
+  scrollbar-width: thin;
+  scrollbar-color: var(--divider-color) transparent;
+}
+.grid-inner::-webkit-scrollbar { width: 10px; height: 10px; }
+.grid-inner::-webkit-scrollbar-track { background: transparent; }
+.grid-inner::-webkit-scrollbar-thumb {
+  background: var(--divider-color);
+  border-radius: var(--r-full);
+  border: 3px solid transparent;
+  background-clip: content-box;
+  transition: background var(--dur-fast) var(--ease-standard);
+}
+.grid-inner::-webkit-scrollbar-thumb:hover {
+  background: var(--window-muted-fg);
+  background-clip: content-box;
 }
 .grid-inner.view-grid {
   display: grid;
@@ -523,13 +539,18 @@ function formatDate(d?: number | string): string {
   /* 关键修复：auto 轨道在容器高度不足时会停在 min-content，导致卡片被压缩成"长条"；
      显式用 max-content 让行高按卡片完整内容（封面+信息区）撑开，溢出交给滚动 */
   grid-auto-rows: max-content;
-  gap: 14px 10px;
+  gap: var(--sp-4) var(--sp-3);
 }
 .grid-inner.compact {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
   grid-auto-rows: max-content;
-  gap: 10px 8px;
+  gap: var(--sp-3) var(--sp-2);
+}
+/* 卡片入场：只做淡入（不动 transform，避免与卡片 hover 抬升的过渡互相打断） */
+.grid-inner.view-grid :deep(.video-card),
+.grid-inner.compact :deep(.video-card) {
+  animation: ds-fade-in var(--dur-base) var(--ease-decelerate) both;
 }
 
 /* 列表视图 */

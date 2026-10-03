@@ -77,7 +77,8 @@ import { useAppStore } from '@/stores/app.store';
 import { useVideoStore } from '@/stores/video.store';
 import type { TabItem, TabType } from '@/types';
 
-const tabHeight = 30;
+/* 30px 对「13px 文字 + 图标 + 关闭钮」过于局促，抬到 34px 换取呼吸感 */
+const tabHeight = 34;
 
 const appStore = useAppStore();
 const videoStore = useVideoStore();
@@ -166,8 +167,8 @@ function onDragEnd(): void { dragIdx.value = -1; dragOverIdx.value = -1; dropHin
   display: flex;
   align-items: flex-end;
   height: 100%;
-  padding: 0 6px;
-  gap: 2px;
+  padding: 0 var(--sp-2);
+  gap: 3px;
   white-space: nowrap;
   min-width: 100%;
 }
@@ -176,97 +177,96 @@ function onDragEnd(): void { dragIdx.value = -1; dragOverIdx.value = -1; dropHin
   display: inline-flex;
   align-items: center;
   height: 100%;
-  padding: 0 6px 0 10px;
-  gap: 6px;
-  min-width: 150px;
+  padding: 0 var(--sp-2) 0 var(--sp-3);
+  gap: 7px;
+  min-width: 148px;
   max-width: 260px;
-  border-radius: 5px 5px 0 0;
+  border-radius: var(--r-md) var(--r-md) 0 0;
   cursor: pointer;
   color: var(--window-sub-fg);
   background: transparent;
   border: 1px solid transparent;
   border-bottom: none;
   position: relative;
-  transition: background .12s, color .12s, border-color .12s;
+  transition:
+    background var(--dur-fast) var(--ease-standard),
+    color var(--dur-fast) var(--ease-standard),
+    border-color var(--dur-fast) var(--ease-standard);
   user-select: none;
 }
-
-.tab:hover {
-  background: var(--sidebar-hover-bg);
-  color: var(--window-fg);
-}
-
+.tab:hover { background: var(--sidebar-hover-bg); color: var(--window-fg); }
 .tab.active {
   background: var(--window-bg);
-  color: var(--sidebar-active-fg);
+  color: var(--el-color-primary);
   border-color: var(--divider-color);
-  box-shadow: 0 -2px 0 var(--el-color-primary) inset;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
+  /* 顶部 2px 强调线：明确"当前页签与内容区连成一体" */
+  box-shadow: inset 0 2px 0 var(--el-color-primary);
 }
+.tab.pinned { min-width: 128px; }
 
 .tab-icon {
-  width: 22px;
-  height: 22px;
+  width: 20px;
+  height: 20px;
   display: flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
+  color: var(--window-muted-fg);
+  transition: color var(--dur-fast) var(--ease-standard);
 }
+.tab.active .tab-icon { color: var(--el-color-primary); }
 
 .tab-name {
   flex: 1;
   min-width: 0;
-  font-size: 13px;
+  font-size: var(--fs-base);
+  letter-spacing: var(--ls-snug);
 }
 
+/* 关闭 / 固定：常态隐藏，悬停或激活时显现，减少常态噪音 */
 .action-btn {
   font-size: 13px;
-  padding: 3px;
-  border-radius: 4px;
-  opacity: 0.6;
-  transition: all .12s;
+  width: 20px;
+  height: 20px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--r-sm);
+  opacity: 0;
+  transform: scale(.85);
   color: inherit;
+  flex-shrink: 0;
+  transition:
+    opacity var(--dur-fast) var(--ease-decelerate),
+    transform var(--dur-base) var(--ease-spring),
+    background var(--dur-fast) var(--ease-standard),
+    color var(--dur-fast) var(--ease-standard);
 }
-
 .tab:hover .action-btn,
-.tab.active .action-btn {
-  opacity: 1;
+.tab.active .action-btn { opacity: .72; transform: none; }
+.action-btn:hover { opacity: 1; }
+.action-btn.close:hover { background: var(--el-color-danger); color: #fff; }
+/* 已固定的页签常驻显示锁图标 */
+.action-btn.pin {
+  opacity: .85;
+  transform: none;
+  color: var(--jvedio-star-color);
 }
-
-.action-btn.close:hover {
-  background: var(--el-color-danger);
-  color: #fff;
-}
-
-.action-btn.pin:hover {
-  background: var(--chip-warning-bg);
-  color: var(--chip-warning-fg);
-}
+.tab:hover .action-btn.pin,
+.tab.active .action-btn.pin { opacity: 1; }
+.action-btn.pin:hover { background: var(--chip-warning-bg); color: var(--chip-warning-fg); }
 
 .loading-anim {
-  animation: spin 0.8s linear infinite;
+  animation: ds-spin .8s linear infinite;
   display: inline-block;
   color: var(--el-color-primary);
 }
 
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-/* 拖拽效果 */
-.tab.dragging {
-  opacity: 0.3;
-}
-
-.tab.drop-before {
-  box-shadow: -2px 0 0 var(--el-color-primary) inset;
-}
-
-.tab.drop-after {
-  box-shadow: 2px 0 0 var(--el-color-primary) inset;
-}
+/* 拖拽反馈：3px 内描边比 2px 更易感知 */
+.tab.dragging { opacity: .35; }
+.tab.drop-before { box-shadow: inset 3px 0 0 var(--el-color-primary); }
+.tab.drop-after { box-shadow: inset -3px 0 0 var(--el-color-primary); }
 
 .empty-tabs {
   height: 100%;
@@ -274,35 +274,39 @@ function onDragEnd(): void { dragIdx.value = -1; dragOverIdx.value = -1; dropHin
   align-items: center;
   justify-content: center;
 }
+.empty-tabs span { font-size: var(--fs-sm); color: var(--window-muted-fg); }
+
+/* 右键菜单：与全局浮层语言一致（圆角/高程/过渡） */
 .context-menu {
   position: fixed;
   z-index: 9999;
-  min-width: 160px;
-  padding: 4px 0;
+  min-width: 168px;
+  padding: var(--sp-1) 0;
   background: var(--el-bg-color);
   border: 1px solid var(--el-border-color-light);
-  border-radius: 4px;
-  box-shadow: var(--el-box-shadow-light);
+  border-radius: var(--r-lg);
+  box-shadow: var(--elev-3);
+  overflow: hidden;
 }
 .context-menu-item {
   display: flex;
   align-items: center;
-  padding: 6px 16px;
-  font-size: 13px;
+  padding: 7px var(--sp-4);
+  font-size: var(--fs-base);
   cursor: pointer;
   color: var(--el-text-color-regular);
-  transition: background .12s;
+  transition:
+    background var(--dur-fast) var(--ease-standard),
+    color var(--dur-fast) var(--ease-standard);
 }
 .context-menu-item:hover:not(.disabled) {
   background: var(--el-fill-color-light);
+  color: var(--el-color-primary);
 }
-.context-menu-item.disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
-}
+.context-menu-item.disabled { opacity: .4; cursor: not-allowed; }
 .context-menu-divider {
   height: 1px;
-  margin: 4px 8px;
+  margin: var(--sp-1) var(--sp-2);
   background: var(--el-border-color-lighter);
 }
 </style>

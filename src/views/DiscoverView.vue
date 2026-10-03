@@ -1,40 +1,59 @@
 <!--
   发现栏目 DiscoverView
-  侧栏「发现」下三个子栏目：演员排行榜 / 高评价 / 新发行
-  三项均已接入，共用 discovery-service（演员排行榜=star_mostfav.php；
-  高评价/新发行=vl_bestrated.php / vl_newrelease.php，经 discovery:videoRanking）
+  侧栏「发现」下四个子栏目：演员排行榜 / 高评价 / 新发行 / JavDB
+  前三项经 discovery-service（演员排行榜=star_mostfav.php；高评价/新发行=
+  vl_bestrated.php / vl_newrelease.php，经 discovery:videoRanking）。
+  【视觉】顶部为分段控件（segmented control）：激活态由一枚滑动指示器承载，
+  切换时不重绘背景而是让指示器位移，比「整块换底色」更有质感也更安静。
 -->
 <template>
   <div class="discover-view">
-    <!-- 子栏目切换 -->
-    <div class="kind-nav">
-      <button
-        v-for="k in KINDS"
-        :key="k.key"
-        class="kind-btn"
-        :class="{ active: active === k.key }"
-        @click="select(k.key)">
-        {{ k.label }}
-      </button>
+    <!-- 子栏目切换：分段控件 -->
+    <div class="disc-head">
+      <div ref="navEl" class="kind-nav" role="tablist" aria-label="发现栏目">
+        <span
+          class="nav-indicator"
+          :class="{ ready: ind.ready }"
+          :style="{ transform: `translateX(${ind.x}px)`, width: `${ind.w}px` }"
+          aria-hidden="true" />
+        <button
+          v-for="(k, i) in KINDS"
+          :key="k.key"
+          type="button"
+          role="tab"
+          class="kind-btn"
+          :class="{ active: active === k.key }"
+          :aria-selected="active === k.key"
+          :ref="el => setBtn(el, i)"
+          @click="select(k.key)">
+          {{ k.label }}
+        </button>
+      </div>
+      <p class="head-hint">{{ currentKind?.hint }}</p>
     </div>
 
     <div class="discover-body">
-      <ActorRankingPanel
-        v-if="active === 'actorRanking'"
-        @search-actor="name => emit('searchActor', name)" />
+      <!-- 面板切换：out-in + 上浮淡入，避免两块内容并排导致跳版 -->
+      <Transition name="disc-swap" mode="out-in">
+        <div :key="active" class="panel-wrap">
+          <ActorRankingPanel
+            v-if="active === 'actorRanking'"
+            @search-actor="name => emit('searchActor', name)" />
 
-      <BestRatedPanel
-        v-else-if="active === 'bestRated' || active === 'newRelease'"
-        :kind="active === 'newRelease' ? 'newRelease' : 'bestRated'"
-        @search-vid="vid => emit('searchVid', vid)" />
+          <BestRatedPanel
+            v-else-if="active === 'bestRated' || active === 'newRelease'"
+            :kind="active === 'newRelease' ? 'newRelease' : 'bestRated'"
+            @search-vid="vid => emit('searchVid', vid)" />
 
-      <JavDbPanel v-else-if="active === 'javdb'" />
+          <JavDbPanel v-else-if="active === 'javdb'" />
+        </div>
+      </Transition>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import ActorRankingPanel from '@/components/discover/ActorRankingPanel.vue';
 import BestRatedPanel from '@/components/discover/BestRatedPanel.vue';
 import JavDbPanel from '@/components/discover/JavDbPanel.vue';
@@ -47,21 +66,53 @@ const emit = defineEmits<{
   change: [kind: DiscoverKind];
 }>();
 
-const KINDS: { key: DiscoverKind; label: string }[] = [
-  { key: 'actorRanking', label: '演员排行榜' },
-  { key: 'bestRated',    label: '高评价' },
-  { key: 'newRelease',   label: '新发行' },
-  { key: 'javdb',        label: 'JavDB' },
+const KINDS: { key: DiscoverKind; label: string; hint: string }[] = [
+  { key: 'actorRanking', label: '演员排行榜', hint: '按人气排序的演员榜单，点击卡片在本地库中检索其作品' },
+  { key: 'bestRated',    label: '高评价',     hint: '站内评分最高的影片，已在库的会标注' },
+  { key: 'newRelease',   label: '新发行',     hint: '最近发行的影片，按时间倒序' },
+  { key: 'javdb',        label: 'JavDB',      hint: '内嵌站点浏览，会话与代理由主进程统一准备' },
 ];
 
 const active = ref<DiscoverKind>(props.kind || 'actorRanking');
 watch(() => props.kind, v => { if (v && v !== active.value) active.value = v; });
+
+const currentKind = computed(() => KINDS.find(k => k.key === active.value));
 
 function select(k: DiscoverKind): void {
   if (active.value === k) return;
   active.value = k;
   emit('change', k);
 }
+
+/* ---------- 滑动指示器：跟随激活项的位置与宽度 ---------- */
+const navEl = ref<HTMLElement | null>(null);
+const ind = reactive({ x: 0, w: 0, ready: false });
+/** 各按钮元素（按下标收集，用于量取 offsetLeft / offsetWidth） */
+const btnEls: (HTMLElement | null)[] = [];
+
+function setBtn(el: unknown, i: number): void {
+  btnEls[i] = (el as HTMLElement | null) ?? null;
+}
+
+function syncIndicator(): void {
+  const i = KINDS.findIndex(k => k.key === active.value);
+  const el = btnEls[i];
+  if (!el || !el.offsetWidth) { ind.ready = false; return; }
+  ind.x = el.offsetLeft;
+  ind.w = el.offsetWidth;
+  ind.ready = true;
+}
+
+// 只在窗口尺寸变化时重量（读 offset* 后写 transform / width，
+// 指示器为绝对定位，不参与布局，因此不会触发重排循环）
+function onResize(): void { syncIndicator(); }
+
+onMounted(() => {
+  nextTick(syncIndicator);
+  window.addEventListener('resize', onResize);
+});
+watch(active, () => nextTick(syncIndicator));
+onBeforeUnmount(() => window.removeEventListener('resize', onResize));
 </script>
 
 <style scoped>
@@ -78,43 +129,120 @@ function select(k: DiscoverKind): void {
   color: var(--window-fg);
 }
 
-.kind-nav {
+/* ===== 头部：分段控件 + 一句栏目说明 ===== */
+.disc-head {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 8px 14px;
+  gap: var(--sp-4);
+  padding: var(--sp-3) var(--sp-4);
   border-bottom: 1px solid var(--divider-color);
-  flex-shrink: 0;
+  background: linear-gradient(180deg, var(--toolbar-bg), transparent);
 }
+
+.kind-nav {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: var(--r-full);
+  background: var(--sidebar-bg);
+  border: 1px solid var(--divider-color);
+  flex-shrink: 0;
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.kind-nav::-webkit-scrollbar { display: none; }
+
+/* 激活指示：位移而非换底，切换更安静 */
+.nav-indicator {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: 0;
+  border-radius: var(--r-full);
+  background: var(--window-bg);
+  box-shadow: var(--elev-1);
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    transform var(--dur-base) var(--ease-smooth),
+    width var(--dur-base) var(--ease-smooth),
+    opacity var(--dur-fast) var(--ease-standard);
+}
+.nav-indicator.ready { opacity: 1; }
+html.dark .nav-indicator {
+  background: var(--sidebar-hover-bg);
+  box-shadow: none;
+}
+
 .kind-btn {
+  position: relative;
+  z-index: 1;
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 5px 12px;
-  font-size: 13px;
-  border-radius: 999px;
-  border: 1px solid var(--divider-color);
+  padding: var(--sp-1) var(--sp-3);
+  height: 26px;
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-medium);
+  letter-spacing: var(--ls-snug);
+  white-space: nowrap;
+  border: none;
+  border-radius: var(--r-full);
   background: transparent;
   color: var(--window-sub-fg);
   cursor: pointer;
-  transition: all .14s;
+  transition: color var(--dur-fast) var(--ease-standard);
 }
-.kind-btn:hover {
-  color: var(--window-fg);
-  border-color: var(--el-color-primary-light-5);
-}
+.kind-btn:hover { color: var(--window-fg); }
 .kind-btn.active {
-  background: var(--sidebar-active-bg);
-  color: var(--sidebar-active-fg);
-  border-color: var(--sidebar-active-fg);
-  font-weight: 600;
+  color: var(--el-color-primary);
+  font-weight: var(--fw-semibold);
 }
 
+.head-hint {
+  margin: 0;
+  min-width: 0;
+  flex: 1;
+  font-size: var(--fs-xs);
+  line-height: var(--lh-normal);
+  color: var(--window-muted-fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ===== 面板区 ===== */
 .discover-body {
   flex: 1 1 auto;
   min-width: 0;
   min-height: 0;
   overflow: hidden;
   display: flex;
+}
+.panel-wrap {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+}
+.panel-wrap > * { flex: 1; min-width: 0; min-height: 0; }
+
+/* 面板切换：上浮淡入 */
+.disc-swap-enter-active { transition: opacity var(--dur-base) var(--ease-decelerate), transform var(--dur-base) var(--ease-decelerate); }
+.disc-swap-leave-active { transition: opacity var(--dur-fast) var(--ease-accelerate), transform var(--dur-fast) var(--ease-accelerate); }
+.disc-swap-enter-from { opacity: 0; transform: translateY(8px); }
+.disc-swap-leave-to   { opacity: 0; transform: translateY(-4px); }
+
+/* ===== 响应式 ===== */
+@media (max-width: 860px) {
+  .head-hint { display: none; }
+}
+@media (max-width: 720px) {
+  .disc-head { padding: var(--sp-2) var(--sp-3); }
+  .kind-nav { flex: 1; }
 }
 </style>

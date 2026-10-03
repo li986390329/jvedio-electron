@@ -345,10 +345,11 @@ onBeforeUnmount(() => {
 .toolbar {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 6px 10px;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
   border-bottom: 1px solid var(--divider-color);
   flex-shrink: 0;
+  background: linear-gradient(180deg, var(--toolbar-bg), transparent);
 }
 .tb-btn {
   display: inline-flex;
@@ -357,16 +358,20 @@ onBeforeUnmount(() => {
   width: 26px;
   height: 26px;
   border: 1px solid transparent;
-  border-radius: 6px;
+  border-radius: var(--r-sm);
   background: transparent;
   color: var(--window-sub-fg);
   cursor: pointer;
-  transition: all .14s;
+  transition: color var(--dur-fast) var(--ease-standard),
+              background var(--dur-fast) var(--ease-standard),
+              transform var(--dur-fast) var(--ease-spring);
 }
 .tb-btn:hover:not(:disabled) {
   color: var(--window-fg);
   background: var(--el-fill-color-light);
+  transform: translateY(-1px);
 }
+.tb-btn:active:not(:disabled) { transform: translateY(0); }
 .tb-btn:disabled { opacity: .38; cursor: not-allowed; }
 
 .addr { flex: 1 1 auto; max-width: 620px; min-width: 120px; }
@@ -374,13 +379,13 @@ onBeforeUnmount(() => {
 .src {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--sp-1);
   margin-left: auto;
   max-width: 240px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
   color: var(--window-muted-fg);
 }
 
