@@ -345,16 +345,16 @@ onMounted(() => void load());
 
 <style scoped>
 .panel { display: flex; flex-direction: column; }
-.panel-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
-.panel-head h3 { margin: 0 0 4px; font-size: 17px; font-weight: 600; }
-.panel-head .desc { margin: 0; font-size: 12px; color: var(--window-muted-fg); line-height: 1.6; }
+.panel-head { display: flex; justify-content: space-between; align-items: flex-start; gap: var(--sp-4); }
+.panel-head h3 { margin: 0 0 4px; font-size: var(--fs-lg); font-weight: var(--fw-semibold); }
+.panel-head .desc { margin: 0; font-size: var(--fs-sm); color: var(--window-muted-fg); line-height: 1.6; }
 .panel-head code { background: var(--el-fill-color-light); padding: 1px 5px; border-radius: 4px; }
-.head-ops { display: flex; gap: 8px; flex-shrink: 0; }
-.mono { font-family: Consolas, Menlo, monospace; font-size: 12px; }
+.head-ops { display: flex; gap: var(--sp-2); flex-shrink: 0; }
+.mono { font-family: Consolas, Menlo, monospace; font-size: var(--fs-sm); }
 .path-text { word-break: break-all; }
-.muted { font-size: 12px; color: var(--window-muted-fg); }
-.conn-cell { display: flex; align-items: center; gap: 8px; }
-.hint { margin-left: 8px; font-size: 12px; color: var(--window-muted-fg); }
-.foot { display: flex; align-items: center; gap: 8px; margin-top: 14px; }
+.muted { font-size: var(--fs-sm); color: var(--window-muted-fg); }
+.conn-cell { display: flex; align-items: center; gap: var(--sp-2); }
+.hint { margin-left: 8px; font-size: var(--fs-sm); color: var(--window-muted-fg); }
+.foot { display: flex; align-items: center; gap: var(--sp-2); margin-top: 14px; }
 .spacer { flex: 1; }
 </style>

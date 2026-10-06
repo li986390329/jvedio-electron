@@ -50,24 +50,23 @@
       </el-autocomplete>
     </div>
 
-    <!-- ===== ② 视图模式 ===== -->
-    <el-radio-group v-model="localViewMode" size="small" class="view-modes" @change="onViewModeChange">
-      <el-tooltip content="网格视图"  ><el-radio-button value="grid">        <el-icon :size="15"><Grid /></el-icon>    </el-radio-button></el-tooltip>
-      <el-tooltip content="紧凑网格"  ><el-radio-button value="compact-grid"><el-icon :size="15"><Menu /></el-icon>    </el-radio-button></el-tooltip>
-      <el-tooltip content="列表视图"  ><el-radio-button value="list">        <el-icon :size="15"><Tickets /></el-icon> </el-radio-button></el-tooltip>
-      <el-tooltip content="时间线"    ><el-radio-button value="timeline">    <el-icon :size="15"><Clock /></el-icon>   </el-radio-button></el-tooltip>
-    </el-radio-group>
+    <!-- ===== ②③④ 视图/排序/筛选：同属「看的方式」，收进一个托盘读成一簇 ===== -->
+    <div class="ctl-group">
+      <el-radio-group v-model="localViewMode" size="small" class="view-modes" @change="onViewModeChange">
+        <el-tooltip content="网格视图"  ><el-radio-button value="grid">        <el-icon :size="15"><Grid /></el-icon>    </el-radio-button></el-tooltip>
+        <el-tooltip content="紧凑网格"  ><el-radio-button value="compact-grid"><el-icon :size="15"><Menu /></el-icon>    </el-radio-button></el-tooltip>
+        <el-tooltip content="列表视图"  ><el-radio-button value="list">        <el-icon :size="15"><Tickets /></el-icon> </el-radio-button></el-tooltip>
+        <el-tooltip content="时间线"    ><el-radio-button value="timeline">    <el-icon :size="15"><Clock /></el-icon>   </el-radio-button></el-tooltip>
+      </el-radio-group>
 
-    <!-- ===== ③ 排序 ===== -->
-    <el-select v-model="localSort" size="small" class="sort-sel" @change="onSortChange">
-      <el-option v-for="s in sortFields" :key="s.key" :label="s.label" :value="s.key" />
-    </el-select>
-    <el-tooltip :content="localAsc ? '当前升序，点击切降序' : '当前降序，点击切升序'">
-      <el-button size="small" circle text :icon="localAsc ? Top : Bottom" @click="toggleAsc" />
-    </el-tooltip>
+      <el-select v-model="localSort" size="small" class="sort-sel" @change="onSortChange">
+        <el-option v-for="s in sortFields" :key="s.key" :label="s.label" :value="s.key" />
+      </el-select>
+      <el-tooltip :content="localAsc ? '当前升序，点击切降序' : '当前降序，点击切升序'">
+        <el-button size="small" circle text class="asc-btn" :icon="localAsc ? Top : Bottom" @click="toggleAsc" />
+      </el-tooltip>
 
-    <!-- ===== ④ 筛选（聚合） ===== -->
-    <el-dropdown trigger="click" :hide-on-click="false" placement="bottom-start">
+      <el-dropdown trigger="click" :hide-on-click="false" placement="bottom-start">
       <el-button size="small" plain :type="activeFilterCount ? 'primary' : 'default'">
         <el-icon style="margin-right:4px"><Filter /></el-icon>
         筛选<template v-if="activeFilterCount"> · {{ activeFilterCount }}</template>
@@ -197,14 +196,16 @@
         </div>
       </template>
     </el-dropdown>
+    </div>
 
     <div class="spacer" />
 
-    <!-- ===== ⑤ 右侧操作 ===== -->
+    <!-- ===== ⑤ 右侧操作（primary 动作永远最右，形成稳定的视线终点） ===== -->
     <!--
       【修复】批量操作（同步/收藏/打标/删除）统一下沉到 VideoGrid 的 edit-banner，
       工具栏只保留「批量选择」入口，避免进入选择模式后出现上下两排重复按钮。
     -->
+    <div class="act-group">
     <el-tooltip :content="isEdit ? '退出批量选择模式' : '进入批量选择（Ctrl+E；Ctrl/Shift+点击卡片可快捷多选）'">
       <el-badge
         :value="selectedCount"
@@ -228,13 +229,11 @@
       <el-icon style="margin-right:4px"><Upload /></el-icon>扫描新增
     </el-button>
     </div>
+    </div>
 
     <!-- 编辑态：搜索栏下方新增一行的批量选择操作条（常规工具栏保留，避免上下两排重复） -->
     <div v-if="isEdit" class="sel-bar">
-        <el-button size="small" type="primary" @click="$emit('toggle-edit')">
-          <el-icon style="margin-right:4px"><EditPen /></el-icon>退出选择
-        </el-button>
-        <span class="sel-count">已选 <b>{{ selectedCount }}</b> 项</span>
+        <span class="sel-count ds-num">已选 <b>{{ selectedCount }}</b> 项</span>
         <!-- 选择类操作：用「描边按钮 + 分组容器」替代 text 按钮，避免看不出是可点的 -->
         <div class="sel-group">
           <el-button size="small" plain @click="$emit('selection-cmd','select-all')">
@@ -244,7 +243,7 @@
             <el-icon style="margin-right:3px"><Refresh /></el-icon>反选
           </el-button>
           <el-button size="small" plain @click="$emit('selection-cmd','select-unsynced')">
-            <el-icon style="margin-right:3px"><Top /></el-icon>选未同步
+            <el-icon style="margin-right:3px"><Top /></el-icon>选未同步<template v-if="unsyncedCount"> · {{ unsyncedCount }}</template>
           </el-button>
           <el-button size="small" plain @click="$emit('selection-cmd','clear')">
             <el-icon style="margin-right:3px"><Close /></el-icon>清空
@@ -528,12 +527,58 @@ function fetchSug(q: string, cb: (items: any[]) => void): void {
 
 .spacer { flex: 1 1 auto; min-width: 0; }
 
-/* 工具栏外层：第一行常规工具栏，第二行（选择模式）批量操作条 */
+/* 工具栏外层：第一行常规工具栏，第二行（选择模式）批量操作条。
+   同时是 itoolbar 容器：内部 @container 反映**内容区真实可用宽度**，
+   侧栏拖宽导致内容区变窄时也能正确降级（详见 design-system.css）。 */
 .toolbar-wrap {
   display: flex;
   flex-direction: column;
   flex-shrink: 0;
   min-width: 0;
+  container: itoolbar / inline-size;
+}
+
+/* 分组托盘：把「看的方式」（视图/排序/筛选）与「做的事」（选择/刷新/扫描）
+   各自收进一个浅托盘，让工具栏从「一串等距控件」变成「三个语义区块」。
+   托盘底色用中性灰而非阴影：桌面工具栏不该有 Web 卡片式的投影堆叠感。 */
+.ctl-group,
+.act-group {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  flex-shrink: 0;
+  padding: 3px;
+  border-radius: var(--r-lg);
+  background: rgba(127, 127, 127, .06);
+  border: 1px solid transparent;
+  transition: border-color var(--dur-fast) var(--ease-standard);
+}
+/* 控件本身已自带背景（--window-bg），托盘与控件之间的中性灰留白就是分组边界；
+   描边只在 hover/聚焦时暗示可交互，常态保持无边框以免噪音 */
+.ctl-group:hover,
+.act-group:hover { border-color: var(--divider-color); }
+.ctl-group :deep(.el-button),
+.act-group :deep(.el-button) {
+  --el-button-bg-color: var(--window-bg);
+  font-weight: var(--fw-medium);
+}
+/* 升/降序按钮：紧贴排序下拉，形成"排序"这一个语义单元 */
+.asc-btn { margin-left: -2px; }
+
+/* 极挤时的降级顺序（内容区真实宽度）：
+   ① 900px 收紧字号控件宽度；② 720px 让搜索独占一行，控件整排落到第二行
+   —— 刻意做成"可预测的两行"，而不是让 flex-wrap 随机折出三行四行。 */
+@container itoolbar (max-width: 900px) {
+  .toolbar { gap: var(--sp-1); padding: var(--sp-2); }
+  .field-sel { width: 100px; }
+  .sort-sel  { width: 96px; }
+  .search-group { max-width: none; }
+}
+@container itoolbar (max-width: 720px) {
+  .toolbar { row-gap: var(--sp-2); }
+  .search-group { flex: 1 1 100%; min-width: 0; }
+  .spacer { display: none; }
+  .toolbar > .ctl-group { flex: 1 1 auto; justify-content: flex-start; }
 }
 
 /* 批量选择徽标：作为「选择中」按钮右上角的标准角标（不再用空 span 占位） */

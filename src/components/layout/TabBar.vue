@@ -165,10 +165,14 @@ function onDragEnd(): void { dragIdx.value = -1; dragOverIdx.value = -1; dropHin
 
 .tabs-wrap {
   display: flex;
-  align-items: flex-end;
+  /* 居中而非贴底：页签现在是条内的胶囊，上下各留等量呼吸；
+     原来的 align-items:flex-end + 只圆上方两角是在模仿"文件夹页签"，
+     但页签条与内容区之间还隔着工具栏，"页签与内容连成一体"这个隐喻
+     在结构上根本不成立 —— 不如做成诚实的胶囊。 */
+  align-items: center;
   height: 100%;
   padding: 0 var(--sp-2);
-  gap: 3px;
+  gap: var(--sp-1);
   white-space: nowrap;
   min-width: 100%;
 }
@@ -176,34 +180,32 @@ function onDragEnd(): void { dragIdx.value = -1; dragOverIdx.value = -1; dropHin
 .tab {
   display: inline-flex;
   align-items: center;
-  height: 100%;
+  height: 27px;
   padding: 0 var(--sp-2) 0 var(--sp-3);
-  gap: 7px;
-  min-width: 148px;
-  max-width: 260px;
-  border-radius: var(--r-md) var(--r-md) 0 0;
+  gap: 6px;
+  min-width: 132px;
+  max-width: 248px;
+  border-radius: var(--r-md);
   cursor: pointer;
   color: var(--window-sub-fg);
   background: transparent;
   border: 1px solid transparent;
-  border-bottom: none;
   position: relative;
   transition:
     background var(--dur-fast) var(--ease-standard),
     color var(--dur-fast) var(--ease-standard),
-    border-color var(--dur-fast) var(--ease-standard);
+    box-shadow var(--dur-fast) var(--ease-standard);
   user-select: none;
 }
 .tab:hover { background: var(--sidebar-hover-bg); color: var(--window-fg); }
 .tab.active {
   background: var(--window-bg);
   color: var(--el-color-primary);
-  border-color: var(--divider-color);
   font-weight: var(--fw-semibold);
-  /* 顶部 2px 强调线：明确"当前页签与内容区连成一体" */
-  box-shadow: inset 0 2px 0 var(--el-color-primary);
+  /* 抬起 + 极细描边：在沉一档的页签条上，"当前"靠体积差而不是靠一条色线 */
+  box-shadow: var(--elev-1), inset 0 0 0 1px var(--el-border-color-lighter);
 }
-.tab.pinned { min-width: 128px; }
+.tab.pinned { min-width: 118px; }
 
 .tab-icon {
   width: 20px;
@@ -267,6 +269,13 @@ function onDragEnd(): void { dragIdx.value = -1; dragOverIdx.value = -1; dropHin
 .tab.dragging { opacity: .35; }
 .tab.drop-before { box-shadow: inset 3px 0 0 var(--el-color-primary); }
 .tab.drop-after { box-shadow: inset -3px 0 0 var(--el-color-primary); }
+
+/* 暗色下"抬起"不能用变白来表达（内容区本来就更深），改用一层白纱 + 发丝描边：
+   亮色靠明度差、暗色靠覆盖差，两种主题都让当前页签从条里被托起来。 */
+html.dark .tab.active {
+  background: rgba(255, 255, 255, .07);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .10);
+}
 
 .empty-tabs {
   height: 100%;

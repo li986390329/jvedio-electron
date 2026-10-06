@@ -902,17 +902,24 @@ html:not(.dark) .orb-c { opacity: .08; }
   color: var(--el-text-color-primary);
 }
 
-/* ---------- 响应式：窗口可缩放，窄窗口下侧栏转为横向条 ---------- */
-@media (max-width: 900px) {
+/* ---------- 响应式：窗口可缩放，窄窗口下侧栏转为横向条 ----------
+   【修复】断点原来是 900px，而启动窗口的内容尺寸正是 900 —— 默认打开就直接命中
+   「窄窗口」分支，272px 的品牌侧栏（这一页最有力的视觉锚点）用户根本看不到。
+   阈值下调到 820：默认尺寸走竖版侧栏，真窄了才退化成横向条。 */
+@media (max-width: 820px) {
   .startup-window { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
   .startup-side { flex-direction: row; align-items: center; gap: var(--sp-5); padding: var(--sp-4) var(--sp-5); }
   .side-label, .side-foot { display: none; }
   .segmented { width: 220px; flex-shrink: 0; }
   .wordmark { font-size: var(--fs-2xl); }
 }
-@media (max-width: 720px) {
+@media (max-width: 560px) {
   .top-bar { flex-wrap: wrap; row-gap: var(--sp-3); }
   .search-input { width: 150px; }
   .db-grid { grid-template-columns: 1fr; }
+}
+/* 侧栏转横条后主区反而变宽，此时把库卡片列下限放宽，避免一屏只摆两列显得空旷 */
+@media (min-width: 821px) and (max-width: 1000px) {
+  .db-grid { grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); }
 }
 </style>

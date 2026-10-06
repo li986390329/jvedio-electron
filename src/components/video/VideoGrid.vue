@@ -5,8 +5,19 @@
 -->
 <template>
   <div class="video-grid-container" :class="['view-' + viewMode]">
+    <!-- 加载骨架：首个结果回来之前先给出版位，避免「白闪一下 → 整片弹出」的割裂感。
+         骨架沿用真实网格的列宽与封面比例，数据到达时不会有版式位移。 -->
+    <div v-if="loading && !list.length" class="grid-inner view-grid skeleton-grid" aria-busy="true">
+      <div v-for="n in SKELETON_COUNT" :key="'sk' + n" class="sk-card">
+        <div class="sk-cover ds-skeleton" />
+        <div class="sk-line ds-skeleton" style="width:52%" />
+        <div class="sk-line ds-skeleton sm" />
+        <div class="sk-line ds-skeleton" style="width:78%" />
+      </div>
+    </div>
+
     <!-- 主体：网格/紧凑/列表 -->
-    <div v-if="list.length"
+    <div v-else-if="list.length"
       ref="gridInnerRef"
       class="grid-inner"
       :class="{
@@ -65,6 +76,9 @@
           <div v-for="(it, idx) in renderedList" :key="it.Id"
             class="list-row"
             :class="{ checked: selection.isSelected(it.Id) }"
+            tabindex="0"
+            :aria-label="`${it.Code} ${titleOf(it)}`"
+            @keydown.enter.prevent="$emit('open-detail', it)"
             @click="onCardClick(it)"
             @dblclick="$emit('open-detail', it)">
             <!-- col-check 上的 @click.stop 用于阻止原生 click 冒泡到 .list-row（避免同时触发行选中）；
@@ -122,16 +136,20 @@
       </div>
     </div>
 
-    <!-- 空状态 -->
+    <!-- 空状态（按钮全部真实接通，不再出现"点了没反应"） -->
     <EmptyState v-else
       :mode="isSearching ? 'search' : 'empty'"
       :keyword="keyword"
-      :classify-key="classifyKey" />
+      :classify-key="classifyKey"
+      @scan-new="emit('scan-new')"
+      @goto-startup="emit('goto-startup')"
+      @clear-search="emit('clear-search')"
+      @advanced-search="emit('advanced-search')" />
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { useApi } from '@/composables/use-api';
 import { EditPen, VideoCamera, Star, Select, MagicStick, Refresh, PriceTag, Delete, Camera } from '@element-plus/icons-vue';
@@ -153,15 +171,21 @@ const props = withDefaults(defineProps<{
   isSearching?: boolean;
   keyword?: string;
   classifyKey?: string;
+  /** 首屏/换筛选时列表正在取数：数据未到且当前无内容，渲染骨架而不是空状态 */
+  loading?: boolean;
 }>(), {
   viewMode: 'grid',
   isEdit: false,
   blurNude: false,
   cardRadius: 10,
-  aspect: '3 / 4',
+  /* 卡片封面宽高比（宽/高）：单一来源，VideoCard 直接用它，CSS 里不再写第二套值。
+     取 16/10（横构图）：库里绝大多数封面是 16:9 / 3:2 的横屏大图，竖海报是少数 ——
+     让多数派贴合、少数派靠模糊延展层补两侧，比让多数派挤在竖框里合理。 */
+  aspect: '16 / 10',
   isSearching: false,
   keyword: '',
   classifyKey: '',
+  loading: false,
 });
 
 const emit = defineEmits<{
@@ -175,7 +199,15 @@ const emit = defineEmits<{
   scraped: [dataId: number];
   /** 未同步条数变化（供工具栏徽标） */
   'unsynced-count': [n: number];
+  /* ---- 空状态里的四个出口，此前声明了却没有向上转发，点了没反应 ---- */
+  'scan-new': [];
+  'goto-startup': [];
+  'clear-search': [];
+  'advanced-search': [];
 }>();
+
+/** 骨架占位数量：够铺满一屏又不至于在切换时刷出一堆无用的 DOM */
+const SKELETON_COUNT = 12;
 
 /* ---------- 增量挂载（大库性能） ----------
  * 一次挂载上千张卡片会让首屏卡死、图片并发解码把内存吃满。
@@ -212,9 +244,27 @@ function setupObserver(): void {
   io.observe(el);
 }
 
-// 列表变化（换页/筛选/换 Tab）→ 回到首批并重建观察
+/**
+ * 把滚动位置归位。
+ * 网格模式的滚动容器就是 .grid-inner；列表模式的滚动发生在 el-scrollbar 的
+ * 内部 .el-scrollbar__wrap 上（scroll 不冒泡），必须单独归零 —— 否则翻页后
+ * 视口仍停在上页的偏移处，新一页的前十几条被挡在可视区外。
+ */
+function resetScroll(): void {
+  const root = gridInnerRef.value;
+  if (!root) return;
+  if (root.scrollTop > 0) root.scrollTop = 0;
+  root.querySelectorAll<HTMLElement>('.el-scrollbar__wrap').forEach(el => {
+    if (el.scrollTop > 0) el.scrollTop = 0;
+  });
+}
+
+// 列表变化（换页/筛选/换 Tab）→ 回到首批、滚动归位并重建观察
 watch(() => props.list, () => {
   renderLimit.value = CHUNK;
+  // 归位要在新内容渲染出来之后：内容为空时 scrollTop 会被浏览器夹回 0，
+  // 等列表填上后浏览器又会按滚动锚定把它拉回旧位置。
+  void nextTick(resetScroll);
   // 等哨兵渲染出来再观察
   void Promise.resolve().then(setupObserver);
 }, { immediate: true });
@@ -535,7 +585,9 @@ function formatDate(d?: number | string): string {
 }
 .grid-inner.view-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  /* 列下限 224px：封面改横构图后卡片矮了约四成，列宽可以放开一些 ——
+     画面更有分量，同时一屏能看到的卡片数反而比竖框时期更多。 */
+  grid-template-columns: repeat(auto-fill, minmax(224px, 1fr));
   /* 关键修复：auto 轨道在容器高度不足时会停在 min-content，导致卡片被压缩成"长条"；
      显式用 max-content 让行高按卡片完整内容（封面+信息区）撑开，溢出交给滚动 */
   grid-auto-rows: max-content;
@@ -543,15 +595,14 @@ function formatDate(d?: number | string): string {
 }
 .grid-inner.compact {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(184px, 1fr));
   grid-auto-rows: max-content;
   gap: var(--sp-3) var(--sp-2);
 }
-/* 卡片入场：只做淡入（不动 transform，避免与卡片 hover 抬升的过渡互相打断） */
-.grid-inner.view-grid :deep(.video-card),
-.grid-inner.compact :deep(.video-card) {
-  animation: ds-fade-in var(--dur-base) var(--ease-decelerate) both;
-}
+/* 卡片入场：交给卡片自身的 .ds-enter（按 index 错峰，见 VideoCard）。
+   这里不再统一声明 animation —— 同选择器优先级更高会整条覆盖 .ds-enter，
+   且原先的 both 填充会长期锁定终值，悄悄吃掉卡片的 hover 抬升。
+   一个元素的入场动画只在它自己身上定义一次。 */
 
 /* 列表视图 */
 /* 增量挂载哨兵：滚动到它附近时再挂载下一批卡片 */
@@ -565,19 +616,21 @@ function formatDate(d?: number | string): string {
   height: 100%;
   display: flex; flex-direction: column;
   border: 1px solid var(--divider-color);
-  border-radius: 8px;
+  border-radius: var(--r-lg);
   background: var(--window-bg);
+  overflow: hidden;
 }
 .list-header, .list-row {
   display: grid;
-  grid-template-columns: 40px 72px 100px 1fr 1.2fr 130px 110px 50px 50px;
+  grid-template-columns: 40px 72px 104px 1fr 1.2fr 132px 108px 48px 48px;
   align-items: center;
-  gap: 8px;
-  padding: 8px 12px;
-  font-size: 12.5px;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+  font-size: var(--fs-sm);
 }
 .list-header {
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
+  letter-spacing: var(--ls-snug);
   color: var(--window-sub-fg);
   background: var(--tabbar-bg);
   border-bottom: 1px solid var(--divider-color);
@@ -587,40 +640,79 @@ function formatDate(d?: number | string): string {
 .list-row {
   border-bottom: 1px solid var(--divider-color);
   cursor: pointer;
-  transition: background .12s;
+  position: relative;
+  transition: background var(--dur-fast) var(--ease-standard);
+}
+/* 悬停/选中强调：左侧 2px 锚点比单纯换背景色更容易在密集表格里定位当前行，
+   且与侧栏导航、TabBar 用的是同一种「左锚点」语言。 */
+.list-row::before {
+  content: '';
+  position: absolute;
+  left: 0; top: 0; bottom: 0;
+  width: 2px;
+  background: var(--el-color-primary);
+  opacity: 0;
+  transition: opacity var(--dur-fast) var(--ease-decelerate);
 }
 .list-row:hover { background: var(--sidebar-hover-bg); }
+.list-row:hover::before,
+.list-row.checked::before { opacity: 1; }
 .list-row.checked { background: var(--el-color-primary-light-8); }
 .mini-cover {
   width: 52px; height: 70px; object-fit: cover;
-  border-radius: 4px;
+  border-radius: var(--r-xs);
 }
 .mini-cover.tl { width: 80px; height: 110px; }
 .vid-cell {
   display: inline-block;
   background: var(--chip-primary-bg);
   color: var(--chip-primary-fg);
-  font-weight: 700;
-  padding: 2px 8px;
-  border-radius: 4px;
-  font-size: 11px;
+  font-weight: var(--fw-bold);
+  padding: 2px var(--sp-2);
+  border-radius: var(--r-xs);
+  font-size: var(--fs-xs);
+  letter-spacing: var(--ls-wide);
 }
 
+/* ---------- 首屏骨架 ----------
+   结构与真实卡片对齐：封面 + 三行文本，用同一套列宽 ratio，
+   数据到达时用真实卡片替换，不会发生版式位移。 */
+.skeleton-grid { pointer-events: none; }
+.sk-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding: var(--sp-3);
+  border: 1px solid var(--divider-color);
+  border-radius: var(--card-radius, 12px);
+  background: var(--card-bg);
+}
+.sk-cover {
+  /* 与真实封面同比例（默认 16/10），数据到达时零位移 */
+  aspect-ratio: 16 / 10;
+  border-radius: var(--r-sm);
+}
+.sk-line { height: 11px; border-radius: var(--r-xs); }
+.sk-line.sm { height: 9px; width: 40%; }
+
 /* 时间线 */
-.timeline { padding: 10px 6px; }
+.timeline { padding: var(--sp-3) var(--sp-2); }
 .tl-row {
   display: flex; align-items: flex-start;
-  gap: 14px;
+  gap: var(--sp-3);
 }
 .tl-meta { flex: 1; min-width: 0; }
 .tl-title {
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   color: var(--window-fg);
+  font-size: var(--fs-base);
+  letter-spacing: var(--ls-snug);
   display: flex; align-items: center;
-  margin-bottom: 4px;
+  margin-bottom: var(--sp-1);
 }
 .tl-sub {
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--window-muted-fg);
+  line-height: var(--lh-normal);
 }
 </style>

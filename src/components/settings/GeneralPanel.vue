@@ -143,14 +143,14 @@ async function onPickPlayer(): Promise<void> {
 
 <style scoped>
 .panel-head { margin-bottom: 12px; }
-.panel-head h3 { margin: 0 0 4px; font-size: 17px; font-weight: 600; }
-.panel-head .desc { margin: 0; font-size: 12px; color: var(--window-muted-fg); }
+.panel-head h3 { margin: 0 0 4px; font-size: var(--fs-lg); font-weight: var(--fw-semibold); }
+.panel-head .desc { margin: 0; font-size: var(--fs-sm); color: var(--window-muted-fg); }
 .form { max-width: 760px; }
 
 /* 设置项右侧的补充说明 */
 .hint {
   margin-left: 10px;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--window-muted-fg);
   line-height: 1.5;
 }
@@ -173,5 +173,5 @@ async function onPickPlayer(): Promise<void> {
   outline: 2px solid var(--dot-color);
   outline-offset: 2px;
 }
-.accent-name { font-size: 12px; color: var(--window-muted-fg); }
+.accent-name { font-size: var(--fs-sm); color: var(--window-muted-fg); }
 </style>

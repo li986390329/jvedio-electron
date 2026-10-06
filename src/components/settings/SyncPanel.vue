@@ -52,17 +52,17 @@ function applyLive(): void {
 
 <style scoped>
 .panel { display: flex; flex-direction: column; }
-.panel-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
-.panel-head h3 { margin: 0 0 4px; font-size: 17px; font-weight: 600; }
-.panel-head .desc { margin: 0; font-size: 12px; color: var(--window-muted-fg); line-height: 1.6; }
+.panel-head { display: flex; justify-content: space-between; align-items: flex-start; gap: var(--sp-4); }
+.panel-head h3 { margin: 0 0 4px; font-size: var(--fs-lg); font-weight: var(--fw-semibold); }
+.panel-head .desc { margin: 0; font-size: var(--fs-sm); color: var(--window-muted-fg); line-height: 1.6; }
 .panel-head .desc b { color: var(--window-fg); }
 .blk { border: 1px solid var(--divider-color); border-radius: 10px; padding: 10px 12px; margin-top: 14px; }
 .blk-hd { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
-.blk-title { font-size: 13px; font-weight: 600; color: var(--window-fg); }
+.blk-title { font-size: var(--fs-base); font-weight: var(--fw-semibold); color: var(--window-fg); }
 .opt-grid { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px; }
-.opt-unit { font-size: 12.5px; color: var(--window-muted-fg); }
+.opt-unit { font-size: var(--fs-sm); color: var(--window-muted-fg); }
 .sync-tip {
   display: flex; align-items: flex-start; gap: 6px;
-  margin-top: 10px; font-size: 12px; color: var(--window-muted-fg); line-height: 1.5;
+  margin-top: 10px; font-size: var(--fs-sm); color: var(--window-muted-fg); line-height: 1.5;
 }
 </style>

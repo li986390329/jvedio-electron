@@ -196,10 +196,10 @@ async function onLookup(): Promise<void> {
 .tip { margin-bottom: 16px; }
 .form { margin-top: 4px; }
 .full { width: 100%; }
-.hint { margin-left: 10px; color: var(--el-text-color-secondary); font-size: 12px; }
+.hint { margin-left: 10px; color: var(--el-text-color-secondary); font-size: var(--fs-sm); }
 .actions { display: flex; align-items: center; gap: 10px; margin: 8px 0 16px; flex-wrap: wrap; }
 .spacer { flex: 1; }
 .probe-input { width: 220px; }
 .result { margin-bottom: 12px; }
-.result-body { font-size: 13px; line-height: 1.7; }
+.result-body { font-size: var(--fs-base); line-height: 1.7; }
 </style>

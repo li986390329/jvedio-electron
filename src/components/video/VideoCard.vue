@@ -15,14 +15,18 @@
 -->
 <template>
   <div
-    class="video-card"
+    class="video-card ds-enter"
     :class="{
       'is-le': blurNude,
       'is-favorite': !!video.IsFavorite,
       'is-edit': isEdit,
       'checked': _checked,
     }"
-    :style="{ '--card-radius': radius + 'px' }"
+    :style="{ '--card-radius': radius + 'px', '--i': enterIndex, '--cover-aspect': aspect }"
+    tabindex="0"
+    :aria-label="`${fullTitle}（${video.Code || video.VID || '无番号'}），回车打开详情`"
+    @keydown.enter.prevent="onKeyOpenDetail"
+    @keydown.space.prevent="emit('click', video)"
     @click="onCardBodyClick($event)"
     @dblclick="onCardDblClick"
     @contextmenu.prevent="onCtxMenu($event)">
@@ -30,8 +34,14 @@
     <!-- ====== 1. 图片区（顶部） ====== -->
     <div
       class="card-cover-wrap"
+      :class="{ 'has-backdrop': showBackdrop }"
+      :style="coverStyle"
       title="单击打开视频详情"
       @click.stop="onCoverClick">
+      <!-- 同图模糊延展：横构图封面在竖框里完整显示（contain）时上下会空出一大片，
+           用「自身放大 + 大半径模糊」铺满，既保留完整画面，又不会出现黑/灰底。
+           只在留白明显时才画这一层 —— 竖构图海报几乎不留白，不必多付一次合成开销。 -->
+      <div v-if="showBackdrop" class="cover-backdrop" aria-hidden="true" />
       <img
         v-if="coverUrl"
         :src="coverUrl"
@@ -39,6 +49,7 @@
         class="card-cover"
         loading="lazy"
         decoding="async"
+        @load="onCoverLoad"
         @error="onCoverError" />
       <div v-else class="card-cover placeholder">
         <el-icon :size="56" color="var(--window-muted-fg)"><VideoCamera /></el-icon>
@@ -78,12 +89,16 @@
         <span v-if="hasSubtitle" class="stamp subtitle">中字</span>
       </div>
 
-      <!-- 续播进度条：内置播放器记录过进度时显示（看完 / 几乎没看的不显示） -->
+      <!-- 续播进度条：贴在封面底部，提示「上次播到哪儿」。
+           刻意只占封面内的 5px、不新增信息行 —— 若把进度单独放成卡片底部一行，
+           有进度的卡片会比没进度的卡片高出一截，网格会参差不齐。
+           百分比只在悬停时显形，常态只留一道细线作为轻量状态提示。 -->
       <div
-        v-if="resumeRatio !== null"
+        v-if="shownResume !== null"
         class="card-resume"
         :title="resumeTip">
         <div class="resume-fill" :style="{ width: resumePct + '%' }" />
+        <span class="resume-pct ds-num">{{ resumePct }}%</span>
       </div>
     </div>
 
@@ -103,17 +118,17 @@
       <!-- 行 2：VID + 数值评分 -->
       <div class="meta-row">
         <span class="code-chip" :title="video.Code || video.VID || ''">{{ video.Code || video.VID || '未标识' }}</span>
-        <span v-if="(video.Rating ?? 0) > 0" class="meta-rating">
+        <span v-if="(video.Rating ?? 0) > 0" class="meta-rating ds-num">
           <el-icon :size="12"><StarFilled /></el-icon>{{ formatRating(video.Rating) }}
         </span>
       </div>
 
       <!-- 行 3：发行日期 + 时长 -->
       <div class="meta-row">
-        <span class="meta-date">
+        <span class="meta-date ds-num">
           <el-icon :size="12"><Calendar /></el-icon>{{ formatDate(video.ReleaseDate) || '未知日期' }}
         </span>
-        <span v-if="durationText" class="meta-duration">
+        <span v-if="durationText" class="meta-duration ds-num">
           <el-icon :size="12"><Clock /></el-icon>{{ durationText }}
         </span>
       </div>
@@ -128,13 +143,8 @@
       </div>
     </div>
 
-    <!-- 播放进度条：以内置播放器记录的续播进度为数据源，显示在信息卡片底部 -->
-    <div v-if="resumeRatio !== null" class="progress-bar" :title="resumeTip">
-      <div class="progress-track">
-        <div class="progress-fill" :style="{ width: resumePct + '%' }" />
-      </div>
-      <span class="progress-text">{{ resumePct }}%</span>
-    </div>
+    <!-- 播放进度已并入封面底部那条 card-resume（含百分比），此处不再重复渲染一条：
+         同一数据在卡片上出现两次不仅冗余，还会让卡片多出一行、破坏网格行高一致性。 -->
 
     <!-- 右键菜单 -->
     <VideoContextMenu
@@ -168,7 +178,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import {
@@ -180,7 +190,10 @@ import { useApi } from '@/composables/use-api';
 import { usePlayer } from '@/composables/use-player';
 import { useVideoStore } from '@/stores/video.store';
 import { useSelectionStore } from '@/stores/selection.store';
-import { coverUrl as bigCoverUrl, thumbUrl, toFileUrl, parseImageUrls } from '@/utils/image.utils';
+import {
+  coverUrl as bigCoverUrl, thumbUrl, toFileUrl, parseImageUrls,
+  cachedRatio, measureRatio, rememberRatio,
+} from '@/utils/image.utils';
 import VideoContextMenu from './VideoContextMenu.vue';
 
 const props = withDefaults(defineProps<{
@@ -195,7 +208,10 @@ const props = withDefaults(defineProps<{
 }>(), {
   blurNude: false,
   radius: 12,
-  aspect: '3 / 4',
+  // 横构图优先：库里绝大多数封面是 16:9 / 3:2 的横屏大图（截帧与官方预览图），
+  // 竖海报是少数。框取 16:10 —— 比 16:9 略高一点，横图只留极小上下边（由模糊延展层补满），
+  // 同时卡片不至于矮成一条。少数竖海报靠延展层铺满两侧，同样不留空。
+  aspect: '16 / 10',
   isEdit: false,
   checked: false,
 });
@@ -235,7 +251,33 @@ const resumeRatio = computed<number | null>(() => {
   const r = rec.PositionSec / rec.DurationSec;
   return r > 0 && r < 0.98 ? r : null;
 });
-const resumePct = computed(() => Math.round((resumeRatio.value ?? 0) * 100));
+/**
+ * 真正渲染用的进度（带「消失确认」）。
+ *
+ * 背景：列表每刷新一次就会重新拉一次续播进度，两次拉取之间若出现
+ * 「旧响应覆盖新响应」「库未就绪返回空」之类的瞬时空档，进度条就会
+ * 出现 → 消失 → 出现地抖几下，最后停在消失（用户反馈的「闪烁多次后消失」）。
+ * 进度只是一条状态提示，抖动比短暂陈旧更伤眼，因此：
+ *   - 有值 → 立刻显示（不让新进度迟到）；
+ *   - 变空 → 连续 800ms 都为空才真的隐藏（瞬时空档被吃掉）。
+ * 真正清除进度（播放器里「从头播放」）时最晚 800ms 后消失，感知不到延迟。
+ */
+const RESUME_HIDE_GRACE = 800;
+const shownResume = ref<number | null>(resumeRatio.value);
+let resumeHideTimer: ReturnType<typeof setTimeout> | null = null;
+watch(resumeRatio, v => {
+  if (resumeHideTimer) { clearTimeout(resumeHideTimer); resumeHideTimer = null; }
+  if (v !== null) { shownResume.value = v; return; }
+  resumeHideTimer = setTimeout(() => {
+    resumeHideTimer = null;
+    shownResume.value = null;
+  }, RESUME_HIDE_GRACE);
+}, { immediate: true });
+onBeforeUnmount(() => {
+  if (resumeHideTimer) { clearTimeout(resumeHideTimer); resumeHideTimer = null; }
+});
+
+const resumePct = computed(() => Math.round((shownResume.value ?? 0) * 100));
 const resumeTip = computed(() => {
   const p = String(props.video?.Path || '');
   const rec = videoStore.playbackProgress?.[p];
@@ -264,11 +306,68 @@ function computeCover(v: any): string | undefined {
   return v?.SmallPicUrl || v?.BigPicUrl || undefined
 }
 const coverUrl = ref<string | undefined>(computeCover(props.video));
+
+/* ---------- 封面构图（真实比例 → 决定要不要补延展层） ---------- */
+/**
+ * 封面框比例（宽/高）：从 aspect prop 解析，保证「CSS 里的 aspect-ratio」与
+ * 「下面判断留白用的 frameRatio」是同一个来源，不会各写一套值悄悄跑偏。
+ */
+const frameRatio = computed(() => {
+  const [a, b] = String(props.aspect || '').split('/').map(s => Number(String(s).trim()));
+  return a > 0 && b > 0 ? a / b : 1.6;   // 兜底与 aspect 默认值（16:10）保持一致
+});
+/** 图片真实比例（宽/高）：先取缓存（命中则首帧就已知），否则等 load 事件 */
+const coverRatio = ref<number | null>(cachedRatio(coverUrl.value || ''));
+/** 缓存未命中：趁图片还在路上先量一次，量到就写回缓存（跨卡片复用） */
+function measureCover(url: string): void {
+  measureRatio(url, r => { if (coverUrl.value === url) coverRatio.value = r; });
+}
+measureCover(coverUrl.value || '');
+function onCoverLoad(e: Event): void {
+  const img = e.target as HTMLImageElement | null;
+  const w = img?.naturalWidth || 0;
+  const h = img?.naturalHeight || 0;
+  if (w <= 0 || h <= 0) return;
+  const r = w / h;
+  coverRatio.value = r;
+  rememberRatio(coverUrl.value || '', r);
+}
+/** contain 之后图片占框的比例（短边贴合后另一边的占比）；1 = 严丝合缝 */
+const coverFill = computed(() => {
+  const r = coverRatio.value;
+  if (!r || !frameRatio.value) return 1;
+  const f = frameRatio.value;
+  return r >= f ? f / r : r / f;
+});
+/**
+ * 是否铺模糊延展层。
+ * 阈值 0.95（留白 >5%）：横屏框下，16:9 大图的覆盖率是 0.90，仍会露出上下各 5% 的
+ * 空档 —— 那两道细边比大面积留白还刺眼，所以这里把阈值抬高，凡是不完全贴合的都补层。
+ * 只有比例正好等于框的图（覆盖率 1.0）才省掉这一层合成。
+ */
+const showBackdrop = computed(() => {
+  if (props.blurNude) return false;      // 马赛克态：延展层比图本身清晰，会泄密
+  if (!coverUrl.value || !coverRatio.value) return false;
+  return coverFill.value < 0.95;
+});
+/** 把图片地址交给 CSS 变量（延展层用 background-image 复用同一份已解码的位图） */
+const coverStyle = computed(() => {
+  const u = coverUrl.value;
+  if (!u) return {} as Record<string, string>;
+  const safe = String(u).replace(/["\\]/g, m => encodeURIComponent(m));
+  return { '--cover-src': `url("${safe}")` };
+});
+
 watch(
   () => [(props.video as any).ImageUrls, props.video.BigPicUrl, props.video.SmallPicUrl] as const,
-  () => { coverUrl.value = computeCover(props.video); },
+  () => {
+    coverUrl.value = computeCover(props.video);
+    coverRatio.value = cachedRatio(coverUrl.value || '');
+    measureCover(coverUrl.value || '');   // 没量过就补量一次
+  },
 );
 function onCoverError(): void {
+  coverRatio.value = null;
   // 大图加载失败就降级小图；再失败留占位
   if (coverUrl.value && props.video.SmallPicUrl && coverUrl.value !== props.video.SmallPicUrl) {
     coverUrl.value = props.video.SmallPicUrl;
@@ -278,6 +377,14 @@ function onCoverError(): void {
 }
 
 /* ---------- 状态 ---------- */
+/**
+ * 入场错峰序号（喂给 .ds-enter 的 --i）。
+ * 按 12 一组循环而不是直接用 index：列表是增量挂载的，第 80 张之后若用真实
+ * index，全部落到 min(--i,12) 的封顶值上，表现为「最后一批一起停顿一下再整片出现」。
+ * 取模让每一批都从头重新起波浪，观感一致且永不超过 12 档（约 0.5s）。
+ */
+const enterIndex = computed(() => (props.index ?? 0) % 12);
+
 const _checked = ref(props.checked);
 watch(() => props.checked, v => _checked.value = v);
 
@@ -357,6 +464,11 @@ function onCardBodyClick(e: MouseEvent): void {
 }
 function onCardDblClick(): void {
   if (props.isEdit) return;
+  emit('open-detail', props.video);
+}
+/** 键盘等价操作：卡片可聚焦（tabindex），回车等同双击 = 打开详情 */
+function onKeyOpenDetail(): void {
+  if (props.isEdit) { toggleChecked(); return; }
   emit('open-detail', props.video);
 }
 function onCoverClick(e: MouseEvent): void {
@@ -771,22 +883,60 @@ async function ctxDeleteFile(): Promise<void> {
 }
 .video-card.is-edit { cursor: default; }
 
-/* ========== 1. 封面区 ========== */
+/* ========== 1. 封面区 ==========
+   框的比例由 VideoGrid 的 aspect 单一驱动（默认 16:10，见 props 默认值），
+   CSS 里不再写死第二套值，避免两边悄悄跑偏。
+   之所以取横构图：库里绝大多数封面是 16:9 / 3:2 的横屏大图，竖海报是少数；
+   用竖框装横图会上下空掉近六成，用横框装竖海报只空两侧，再由模糊延展层铺满 ——
+   少数派付出一层合成的代价，多数派得到「几乎零留白」的画面。 */
 .card-cover-wrap {
   position: relative;
   width: 100%;
-  min-height: 154px;
-  height: 200px;
+  aspect-ratio: var(--cover-aspect, 16 / 10);
+  /* 极窄列（把侧栏拖到底）时的兜底：再矮封面就没有识别价值了 */
+  min-height: 96px;
   background: linear-gradient(135deg, var(--el-color-info-light-9, #f4f4f5), var(--el-color-primary-light-9, #ecf5ff));
   overflow: hidden;
-  cursor: zoom-in;
+  /* 点击封面是「打开详情窗口」而不是放大看图，zoom-in 会给出错误的行为暗示 */
+  cursor: pointer;
   flex-shrink: 0;
 }
+
+/* ---------- 同图模糊延展 ----------
+   框是统一的横构图，库里的图却是混合的：多数横屏大图（16:9 / 3:2）基本贴合，
+   少数竖海报（约 2:3）两侧会空掉一半。contain 完整展示后，空档用「自身放大 + 大半径
+   模糊」铺满 —— 画面完整、不裁切，也不会露出卡片底色（暗色主题下就是一条黑）。
+   注意：`object-position` 必须保持居中。曾经为了「让图贴住信息区」写过
+   `center bottom`，结果横图被压到下半部、上方露出底色，正是「下半部分才有图、
+   上面是黑的」的来源。 */
+.cover-backdrop {
+  position: absolute;
+  /* 外扩一圈再模糊：blur 会在边缘采样到框外，不外扩会露出一圈透明边 */
+  inset: -14%;
+  /* background-image: var(--cover-src); */
+  /* background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+  filter: blur(26px) saturate(1.35) brightness(.72);
+  transform: scale(1.06);
+  pointer-events: none;
+  z-index: 0; */
+}
+/* 延展区与清晰图之间压一层柔和暗化：边界不再生硬，也把角标/文字的对比度托起来 */
+.card-cover-wrap.has-backdrop::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  background: radial-gradient(115% 85% at 50% 50%, rgba(0, 0, 0, .18), rgba(0, 0, 0, .52));
+}
+
 /* 电影感压暗蒙层：仅悬停浮现，为播放键与角标提供对比度 */
 .card-cover-wrap::after {
   content: '';
   position: absolute;
-  z-index: 1;
+  z-index: 3;
   inset: 0;
   pointer-events: none;
   background: linear-gradient(to top, rgba(0, 0, 0, .58) 0%, rgba(0, 0, 0, .12) 38%, transparent 62%);
@@ -796,15 +946,18 @@ async function ctxDeleteFile(): Promise<void> {
 .video-card:hover .card-cover-wrap::after { opacity: 1; }
 
 .card-cover {
+  position: relative;
+  z-index: 2;
   width: 100%;
   height: 100%;
-  object-fit: contain; /* 【修复】完整展示海报，不再被 cover 裁切 */
-  /* 贴底对齐：contain 居中时横图会在「图片下方」留出大片空白，紧邻信息区，
-     视觉上就像封面与信息之间隔了一条黑色带；贴底后留白移到顶部，不再割裂 */
-  object-position: center bottom;
+  object-fit: contain; /* 完整展示海报，不做 cover 裁切（番号/演员信息常压在图上） */
+  /* 居中：横构图上下均分留白，由模糊延展层补齐，不再把图压向某一侧 */
+  object-position: center;
   display: block;
-  /* contain 留白区底色跟随卡片本体：暗色下若用近黑色，会与卡片形成明显色差 */
-  background: var(--card-bg, var(--el-color-info-light-9, #f4f4f5));
+  /* 背景必须透明：contain 的留白区在 <img> 元素自己的盒子里，若给它底色，
+     就会把下面那层模糊延展整片盖住（留白处又变回「一片底色」，白做）。
+     留白改由卡片框的渐变底 / 模糊延展层承担。 */
+  background: transparent;
   transition: transform var(--dur-slower) var(--ease-smooth);
 }
 .video-card:hover .card-cover { transform: scale(1.055); }
@@ -830,7 +983,7 @@ async function ctxDeleteFile(): Promise<void> {
    减少视觉噪音的同时形成明确的悬停反馈 */
 .corner-btn {
   position: absolute;
-  z-index: 3;
+  z-index: 5;
   width: 30px;
   height: 30px;
   border: none;
@@ -868,7 +1021,7 @@ async function ctxDeleteFile(): Promise<void> {
 /* 播放按钮：悬停回弹入场 */
 .play-btn {
   position: absolute;
-  z-index: 3;
+  z-index: 5;
   left: 50%;
   top: 50%;
   transform: translate(-50%, -50%) scale(.78);
@@ -896,7 +1049,7 @@ async function ctxDeleteFile(): Promise<void> {
 /* 编辑态勾选框 */
 .corner-check {
   position: absolute;
-  z-index: 3;
+  z-index: 5;
   top: 10px;
   right: 10px;
   width: 30px;
@@ -909,15 +1062,17 @@ async function ctxDeleteFile(): Promise<void> {
   box-shadow: var(--elev-2);
 }
 
-/* 续播进度条：贴在封面底部，提示「上次播到哪儿」（需在压暗蒙层之上） */
+/* 续播进度条：贴在封面底部，提示「上次播到哪儿」（需在压暗蒙层之上）。
+   高度从 4px 抬到 5px：4px 在 200px 高的封面上几乎看不见，5px 才够建立"这是一条状态"的认知。 */
 .card-resume {
   position: absolute;
-  z-index: 2;
+  z-index: 4;   /* 在图片与悬停蒙层之上、角标按钮之下 */
   left: 0;
   right: 0;
   bottom: 0;
-  height: 4px;
-  background: rgba(0, 0, 0, .5);
+  height: 5px;
+  /* 轨道改成中性灰半透明而非纯黑：亮/暗两种卡片底都能压住，又不会像一道黑边那么抢 */
+  background: rgba(127, 127, 127, .5);
   pointer-events: none;
 }
 .card-resume .resume-fill {
@@ -926,10 +1081,32 @@ async function ctxDeleteFile(): Promise<void> {
   box-shadow: 0 0 8px rgba(64, 158, 255, .55);
   transition: width var(--dur-base) var(--ease-standard);
 }
+/* 百分比：常态隐藏，悬停时从右侧滑出 —— 精确数值属于「需要时才看」的信息，
+   常驻会让封面底部永久多一个跟元数据抢注意力的元素。 */
+.resume-pct {
+  position: absolute;
+  right: 6px;
+  bottom: 7px;
+  padding: 1px 6px;
+  border-radius: var(--r-full);
+  background: rgba(15, 23, 42, .72);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  color: #fff;
+  font-size: var(--fs-2xs);
+  font-weight: var(--fw-semibold);
+  line-height: 1.5;
+  opacity: 0;
+  transform: translateX(6px);
+  transition:
+    opacity var(--dur-fast) var(--ease-decelerate),
+    transform var(--dur-base) var(--ease-spring);
+}
+.video-card:hover .resume-pct { opacity: 1; transform: none; }
 
 .card-stamps {
   position: absolute;
-  z-index: 2;
+  z-index: 4;
   left: 10px;
   top: 10px;
   display: flex;
@@ -1068,38 +1245,6 @@ async function ctxDeleteFile(): Promise<void> {
   word-break: break-word;
 }
 
-/* ========== 播放进度条 ========== */
-.progress-bar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 7px var(--sp-3);
-  border-top: 1px solid var(--divider-color, #eaecef);
-  background: var(--card-bg, #ffffff);
-  flex-shrink: 0;
-}
-.progress-track {
-  flex: 1 1 auto;
-  height: 4px;
-  border-radius: var(--r-full);
-  background: var(--divider-color, #eaecef);
-  overflow: hidden;
-}
-.progress-fill {
-  height: 100%;
-  border-radius: var(--r-full);
-  background: linear-gradient(90deg, var(--el-color-primary, #409eff), var(--el-color-success, #67c23a));
-  transition: width var(--dur-slow) var(--ease-smooth);
-}
-.progress-text {
-  flex: 0 0 auto;
-  font-size: var(--fs-2xs);
-  font-weight: var(--fw-semibold);
-  color: var(--window-muted-fg, #909399);
-  min-width: 28px;
-  text-align: right;
-}
-
 /* ========== 暗色主题适配 ========== */
 html.dark .video-card {
   background: var(--card-bg);
@@ -1114,7 +1259,7 @@ html.dark .video-card:hover {
 html.dark .card-cover-wrap {
   background: linear-gradient(135deg, #2A2A2E, #212127);
 }
-html.dark .card-cover { background: var(--card-bg, #1C1C1F); }
+/* 封面图本身保持透明底（留白交给框底/延展层），暗色下不再单独给一层卡片色 */
 /* 编辑态勾选框容器：亮色用的白色底在暗色里太突兀 */
 html.dark .corner-check { background: rgba(45, 45, 48, 0.95); }
 /* 番号胶囊：暗色下用半透明蓝底 + 亮蓝字，保证可读 */

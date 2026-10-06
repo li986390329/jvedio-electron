@@ -517,7 +517,7 @@ onBeforeUnmount(() => {
   min-width: 900px;
   box-sizing: border-box;
   padding: 0 10px;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--window-fg);
   border-bottom: 1px solid var(--divider-color, rgba(127, 127, 127, 0.14));
 }
@@ -556,7 +556,7 @@ html.dark .vt-head.is-stuck { box-shadow: 0 4px 10px rgba(0, 0, 0, .35); }
 /* 状态标签：原生 span + CSS，替代每行的 el-tag 组件 */
 .tp-tag {
   display: inline-block; padding: 1px 8px;
-  border-radius: 10px; font-size: 11px; line-height: 16px;
+  border-radius: 10px; font-size: var(--fs-xs); line-height: 16px;
 }
 .tp-tag.is-info    { color: var(--el-color-info);    background: var(--el-color-info-light-9,    #f4f4f5); }
 .tp-tag.is-primary { color: var(--el-color-primary); background: var(--el-color-primary-light-9, #ecf5ff); }
@@ -609,7 +609,7 @@ html.dark .vt-head.is-stuck { box-shadow: 0 4px 10px rgba(0, 0, 0, .35); }
   flex-shrink: 0;
   width: 36px;
   text-align: right;
-  font-size: 11px;
+  font-size: var(--fs-xs);
   color: var(--window-muted-fg);
 }
 

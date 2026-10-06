@@ -6,6 +6,7 @@
   <div
     class="side-nav-item"
     :class="{ active, hover: isHover }"
+    :style="{ '--accent': accent }"
     @mouseenter="isHover = true"
     @mouseleave="isHover = false"
     @click="$emit('click')">
@@ -13,7 +14,7 @@
       <el-icon :size="17"><component :is="iconComp" /></el-icon>
     </div>
     <div class="label text-ellipsis">{{ item.label }}</div>
-    <div v-if="(count ?? 0) > 0" class="badge">{{ (count ?? 0) > 9999 ? ((count ?? 0)/10000).toFixed(1) + '万' : (count ?? 0) }}</div>
+    <div v-if="(count ?? 0) > 0" class="badge ds-num">{{ (count ?? 0) > 9999 ? ((count ?? 0)/10000).toFixed(1) + '万' : (count ?? 0) }}</div>
   </div>
 </template>
 
@@ -26,6 +27,8 @@ const props = defineProps<{
   item: SNItem;
   count?: number;
   active?: boolean;
+  /** 该条目的强调色（由侧栏按语义分配），用于图标底衬与选中锚点 */
+  accent?: string;
 }>();
 defineEmits<{ click: [] }>();
 
@@ -60,24 +63,34 @@ const iconComp = computed<any>(() => {
   color: var(--sidebar-active-fg);
   font-weight: var(--fw-semibold);
 }
-/* 左侧强调条：选中项与侧栏边界之间建立锚点，比单纯背景色更好定位 */
+/* 左侧强调条：选中项与侧栏边界之间建立锚点，比单纯背景色更好定位。
+   颜色跟随该条目的语义色而不是固定蓝 —— 选中的是"哪一项"这件事本身带着颜色信息 */
 .side-nav-item.active::before {
   content: '';
   position: absolute;
   left: -6px; top: 8px; bottom: 8px;
   width: 3px; border-radius: var(--r-full);
-  background: var(--sidebar-active-fg);
+  background: var(--accent, var(--el-color-primary));
 }
+/* 图标：常态就用语义色的一层淡底衬，让整个侧栏在不用读文字的情况下可被"色"定位。
+   color-mix 保证深浅主题下都自动从语义色派生，不必再手写两套 rgba。 */
 .icon {
   width: 26px; height: 26px; flex-shrink: 0;
   display: flex; align-items: center; justify-content: center;
   border-radius: var(--r-sm);
+  color: var(--accent, var(--window-muted-fg));
+  background: color-mix(in srgb, var(--accent, var(--el-color-info)) 12%, transparent);
   transition:
     background var(--dur-fast) var(--ease-standard),
     transform var(--dur-base) var(--ease-spring);
 }
-.side-nav-item.hover .icon { transform: scale(1.06); }
-.side-nav-item.active .icon { background: rgba(64,158,255,0.12); }
+.side-nav-item.hover .icon {
+  transform: scale(1.06);
+  background: color-mix(in srgb, var(--accent, var(--el-color-info)) 20%, transparent);
+}
+.side-nav-item.active .icon {
+  background: color-mix(in srgb, var(--accent, var(--el-color-info)) 26%, transparent);
+}
 .label { flex: 1; min-width: 0; font-size: var(--fs-base); letter-spacing: var(--ls-snug); }
 .badge {
   font-size: var(--fs-2xs);

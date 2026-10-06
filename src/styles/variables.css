@@ -44,7 +44,11 @@
 
   /* 顶部与底部 */
   --tabbar-height:        34px;
-  --tabbar-bg:            #FFFFFF;
+  /* 亮色下标签栏底色刻意比内容区（纯白）沉一档：
+     原来的 #FFFFFF 让「未选中页签 / 选中页签 / 内容区」三者同为纯白，
+     页签之间没有任何边界，只有悬停才看得出那里有个可点的东西。
+     沉一档之后，选中页签用内容区的白"浮"出来，形成标准的文件夹页签隐喻。 */
+  --tabbar-bg:            #FAFBFC;
   --tabbar-active-bg:     #ECF5FF;
   --statusbar-height:     34px;
   --statusbar-bg:         #F5F7FA;

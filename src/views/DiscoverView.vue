@@ -103,16 +103,30 @@ function syncIndicator(): void {
   ind.ready = true;
 }
 
-// 只在窗口尺寸变化时重量（读 offset* 后写 transform / width，
-// 指示器为绝对定位，不参与布局，因此不会触发重排循环）
+// 读 offset* 后写 transform / width：指示器是绝对定位、不参与布局，不会触发重排循环
 function onResize(): void { syncIndicator(); }
+
+/**
+ * 只监听 window.resize 是不够的：本页位于主窗口「侧栏 | 内容区」的右侧，
+ * 拖动侧栏分隔条时内容区宽度变了、窗口尺寸却没变，指示器会停在旧位置。
+ * 用 ResizeObserver 盯住导航条自身，任何来源的宽度变化都能跟上。
+ */
+let ro: ResizeObserver | null = null;
 
 onMounted(() => {
   nextTick(syncIndicator);
   window.addEventListener('resize', onResize);
+  if (typeof ResizeObserver !== 'undefined' && navEl.value) {
+    ro = new ResizeObserver(onResize);
+    ro.observe(navEl.value);
+  }
 });
 watch(active, () => nextTick(syncIndicator));
-onBeforeUnmount(() => window.removeEventListener('resize', onResize));
+onBeforeUnmount(() => {
+  window.removeEventListener('resize', onResize);
+  try { ro?.disconnect(); } catch { /* ignore */ }
+  ro = null;
+});
 </script>
 
 <style scoped>
@@ -127,6 +141,8 @@ onBeforeUnmount(() => window.removeEventListener('resize', onResize));
   flex-direction: column;
   background: var(--window-bg);
   color: var(--window-fg);
+  /* 与演员页同理：真实可用宽由「窗口 − 侧栏」决定，断点必须查容器而不是视口 */
+  container: discover / inline-size;
 }
 
 /* ===== 头部：分段控件 + 一句栏目说明 ===== */
@@ -237,11 +253,11 @@ html.dark .nav-indicator {
 .disc-swap-enter-from { opacity: 0; transform: translateY(8px); }
 .disc-swap-leave-to   { opacity: 0; transform: translateY(-4px); }
 
-/* ===== 响应式 ===== */
-@media (max-width: 860px) {
+/* ===== 响应式（容器查询：阈值按内容区实际宽度定） ===== */
+@container discover (max-width: 860px) {
   .head-hint { display: none; }
 }
-@media (max-width: 720px) {
+@container discover (max-width: 720px) {
   .disc-head { padding: var(--sp-2) var(--sp-3); }
   .kind-nav { flex: 1; }
 }

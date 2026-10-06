@@ -6,10 +6,13 @@
           「运行中」「版本号」无信息量，一并移除，只留有用的计数与资源占用。
 -->
 <template>
+  <!-- 容器宿主：状态栏的响应式要按**自身可用宽度**判断，而不是窗口宽度。
+       侧栏可从 140 拖到 500px，窗口不变时内容区已窄了一半，用窗口宽做断点会漏判。 -->
+  <div class="statusbar-host">
   <div class="statusbar" :style="{ minHeight: height + 'px' }">
     <!-- 左：计数（库名在标题栏/侧栏已有，此处不再重复展示） -->
     <div class="seg seg-left">
-      <span class="seg-txt muted">共 <b>{{ totalCount }}</b> 项，当前 <b>{{ filteredCount }}</b></span>
+      <span class="seg-txt muted ds-num">共 <b>{{ totalCount }}</b> 项，当前 <b>{{ filteredCount }}</b></span>
       <!-- 外接磁盘离线提示：点击立即重测（刚插回盘时不想等轮询） -->
       <span
         v-if="offlineDisks.length"
@@ -35,11 +38,11 @@
 
     <!-- 右：资源占用 + 主题切换 -->
     <div class="seg seg-right">
-      <span v-if="cpuPct!=null" class="seg-txt muted cpu-mem">
+      <span v-if="cpuPct!=null" class="seg-txt muted cpu-mem ds-num">
         <el-icon :size="13" :color="cpuColor"><Cpu /></el-icon>
         CPU {{ cpuPct }}%
       </span>
-      <span v-if="memMb!=null" class="seg-txt muted cpu-mem">
+      <span v-if="memMb!=null" class="seg-txt muted cpu-mem ds-num">
         <el-icon :size="13"><Monitor /></el-icon>
         {{ memMb }}MB
       </span>
@@ -51,6 +54,7 @@
           @click="appStore.toggleTheme()" />
       </el-tooltip>
     </div>
+  </div>
   </div>
 </template>
 
@@ -126,6 +130,12 @@ const driveTitle = computed(() => {
 </script>
 
 <style scoped>
+.statusbar-host {
+  flex-shrink: 0;
+  width: 100%;
+  /* 自身即容器：内部所有 @container 规则按状态栏可用宽度判定（见 design-system.css 说明） */
+  container: statusbar / inline-size;
+}
 .statusbar {
   width: 100%; flex-shrink: 0;
   /* 34px：与标签栏同高，为 12px 文字与 chip 留出上下呼吸空间 */
@@ -179,20 +189,24 @@ const driveTitle = computed(() => {
 }
 .drive-chip-txt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-/* ========== 窗口放大/缩小的响应式适配 ========== */
-/* 中栏任务计数较多，窗口偏窄时收紧间距，避免溢出被裁切 */
-@media (max-width: 1180px) {
+/* ========== 响应式：按状态栏自身宽度收缩（而非窗口宽度） ==========
+   三档阈值 980 / 760 / 620 对应「内容区真实可用宽度」，见 design-system.css。
+   降级顺序刻意从"信息量最低"的一侧开始：先松间距 → 再砍辅助文案 → 最后才把
+   chip 压成纯图标，保证最重要的 Task 计数在任何宽度下都不会破版。 */
+
+/* 980px：中栏任务计数较多，收紧间距避免溢出被裁切 */
+@container statusbar (max-width: 980px) {
   .seg { gap: var(--sp-2); }
   .seg-center { gap: 2px; }
 }
-/* 更小窗口：隐藏 CPU/内存 占用与「任务面板」文字，把空间让给磁盘提示与计数 */
-@media (max-width: 920px) {
+/* 760px：让出空间给磁盘提示与计数，隐藏 CPU/内存与「任务面板」文字 */
+@container statusbar (max-width: 760px) {
   .cpu-mem { display: none; }
   .tpb-label { display: none; }
   .statusbar { column-gap: var(--sp-2); }
 }
-/* 极窄窗口：状态栏 chip 只保留图标+数字，避免中部与左右覆盖 */
-@media (max-width: 720px) {
+/* 620px：chip 只保留图标 + 数字 */
+@container statusbar (max-width: 620px) {
   .statusbar { padding: 0 var(--sp-2); column-gap: var(--sp-2); }
   .seg { gap: var(--sp-1); }
   .seg-center :deep(.chip-label) { display: none; }

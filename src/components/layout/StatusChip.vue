@@ -5,7 +5,7 @@
   <div class="chip" :class="'theme-' + (color || 'default')" @click="$emit('click')">
     <el-icon :size="13"><component :is="iconComp" /></el-icon>
     <span class="chip-label">{{ label }}</span>
-    <span v-if="count > 0" class="chip-badge" :class="'badge-' + (color || 'default')">{{ count > 99 ? '99+' : count }}</span>
+    <span v-if="count > 0" class="chip-badge ds-num" :class="'badge-' + (color || 'default')">{{ count > 99 ? '99+' : count }}</span>
   </div>
 </template>
 

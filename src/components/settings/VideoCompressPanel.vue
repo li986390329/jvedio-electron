@@ -388,21 +388,21 @@ onMounted(() => { void checkEnv(); });
 <style scoped>
 .vcp { display: flex; flex-direction: column; gap: 18px; }
 .block { display: flex; flex-direction: column; }
-.block-head { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
-.block-title { font-size: 14px; font-weight: 600; }
+.block-head { display: flex; align-items: center; gap: var(--sp-2); margin-bottom: 10px; }
+.block-title { font-size: var(--fs-md); font-weight: var(--fw-semibold); }
 .spacer { flex: 1; }
-.row { display: flex; align-items: center; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
-.lbl { width: 110px; flex-shrink: 0; font-size: 13px; color: var(--window-muted-fg); }
+.row { display: flex; align-items: center; gap: var(--sp-2); margin-top: 8px; flex-wrap: wrap; }
+.lbl { width: 110px; flex-shrink: 0; font-size: var(--fs-base); color: var(--window-muted-fg); }
 .grow { flex: 1; min-width: 200px; }
-.hint { font-size: 12px; color: var(--window-muted-fg); }
+.hint { font-size: var(--fs-sm); color: var(--window-muted-fg); }
 .mt8 { margin-top: 8px; }
 .gap { margin-left: 6px; }
-.mono { font-family: Consolas, monospace; font-size: 12px; word-break: break-all; }
-.ver { font-size: 12px; color: var(--window-muted-fg); }
-.src-tag { font-size: 12px; color: var(--window-muted-fg); margin-left: 6px; }
+.mono { font-family: Consolas, monospace; font-size: var(--fs-sm); word-break: break-all; }
+.ver { font-size: var(--fs-sm); color: var(--window-muted-fg); }
+.src-tag { font-size: var(--fs-sm); color: var(--window-muted-fg); margin-left: 6px; }
 .presets { display: flex; flex-direction: column; gap: 6px; flex: 1; min-width: 0; }
 .preset-group { margin-top: 4px; }
-.preset-group-title { font-size: 12px; font-weight: 600; color: var(--window-muted-fg); }
+.preset-group-title { font-size: var(--fs-sm); font-weight: var(--fw-semibold); color: var(--window-muted-fg); }
 .preset-item {
   padding: 8px 10px; border: 1px solid var(--divider-color); border-radius: 8px;
   cursor: pointer; transition: border-color .15s, background .15s;
@@ -411,8 +411,8 @@ onMounted(() => { void checkEnv(); });
 .preset-item.active { border-color: var(--el-color-primary); background: var(--el-color-primary-light-9); }
 .preset-item.disabled { opacity: .5; cursor: not-allowed; }
 .preset-head { display: flex; align-items: center; gap: 6px; }
-.preset-name { font-size: 13px; font-weight: 600; }
-.preset-desc { font-size: 12px; color: var(--window-muted-fg); margin-top: 3px; line-height: 1.5; }
-.path-text { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
-.tip { margin-top: 10px; font-size: 12px; color: var(--window-muted-fg); line-height: 1.6; }
+.preset-name { font-size: var(--fs-base); font-weight: var(--fw-semibold); }
+.preset-desc { font-size: var(--fs-sm); color: var(--window-muted-fg); margin-top: 3px; line-height: 1.5; }
+.path-text { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-sm); }
+.tip { margin-top: 10px; font-size: var(--fs-sm); color: var(--window-muted-fg); line-height: 1.6; }
 </style>

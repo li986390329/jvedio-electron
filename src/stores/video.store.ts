@@ -293,17 +293,43 @@ export const useVideoStore = defineStore('video', () => {
    * 拉取当前页影片的播放进度（内置播放器写入的续播位置），供卡片显示进度条。
    * 批量查询、失败静默 —— 进度只是锦上添花，不能影响列表本身。
    */
+  /**
+   * 并发令牌：连续换页 / 筛选时会有多个 loadPlaybackProgress 同时在飞，
+   * 先发后到的旧响应会把新列表的进度覆盖回去，表现为进度条「闪一下又变」。
+   */
+  let progressToken = 0;
+
   async function loadPlaybackProgress(): Promise<void> {
-    playbackProgress.value = {};
+    // 【修复】此前第一行就把 playbackProgress 清空，再异步取数：
+    //   - 每次 loadList 都会让所有进度条先消失再出现 → 肉眼可见的闪烁；
+    //   - 若此时 hasApi 尚未就绪（首屏竞态），清空后直接 return，
+    //     进度条就再也不回来了（用户反馈「闪烁多次后消失」）。
+    // 现在只在**拿到结果**后才替换，且取数失败/环境不可用时保留上一次的值。
     if (!hasApi || !api?.player?.progressMap) return;
     const paths = (videoList.value || [])
       .map((v: any) => String(v.Path || ''))
       .filter(Boolean);
+    // 列表瞬时空档（换页/换库的第一帧）不是「没有进度」，不能据此清空
     if (!paths.length) return;
+    const token = ++progressToken;
     try {
       const r: any = await api.player.progressMap(paths);
-      if (r?.ok && r.data) playbackProgress.value = r.data;
-    } catch { /* 忽略：列表照常显示 */ }
+      if (token !== progressToken) return;      // 已有更新的请求在飞，丢弃本次结果
+      if (!r?.ok || !r.data) return;            // 失败保留旧值，不闪烁
+      // 只保留本次查询命中的路径：上一页残留的进度不会串到新列表上
+      const wanted = new Set(paths);
+      const next: Record<string, { PositionSec: number; DurationSec: number; Finished: boolean }> = {};
+      for (const [k, v] of Object.entries(r.data as Record<string, any>)) {
+        if (wanted.has(k) && v) next[k] = v;
+      }
+      // 【关键】空结果不可信：进度库偶发读不到（配置库尚未就绪 / 正在重开）时，
+      // 一纸空响应会把已经显示的进度条整片抹掉，下一次刷新又回来 —— 就是肉眼看到的
+      // 「闪几下然后消失」。只有当「上一份进度里本来就没有本次这些路径」时，
+      // 空结果才是真的空，才允许清空。
+      const hadAny = Object.keys(playbackProgress.value).some(k => wanted.has(k));
+      if (!Object.keys(next).length && hadAny) return;
+      playbackProgress.value = next;
+    } catch { /* 忽略：列表照常显示，进度保留上一次的值 */ }
   }
 
   /**

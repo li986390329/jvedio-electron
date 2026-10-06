@@ -190,13 +190,13 @@ async function doApply(): Promise<void> {
 <style scoped>
 .panel { display: flex; flex-direction: column; }
 .panel-head { margin-bottom: 12px; }
-.panel-head h3 { margin: 0 0 4px; font-size: 17px; font-weight: 600; }
-.panel-head .desc { margin: 0; font-size: 12px; color: var(--window-muted-fg); line-height: 1.6; }
-.toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+.panel-head h3 { margin: 0 0 4px; font-size: var(--fs-lg); font-weight: var(--fw-semibold); }
+.panel-head .desc { margin: 0; font-size: var(--fs-sm); color: var(--window-muted-fg); line-height: 1.6; }
+.toolbar { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; margin-bottom: 10px; }
 .spacer { flex: 1; }
-.stat { display: flex; gap: 8px; margin-bottom: 10px; flex-wrap: wrap; }
+.stat { display: flex; gap: var(--sp-2); margin-bottom: 10px; flex-wrap: wrap; }
 .old { color: var(--window-muted-fg); }
-.new { color: var(--el-color-primary); font-weight: 600; }
-.path { font-size: 11px; color: var(--window-muted-fg); opacity: .8; }
-.empty { text-align: center; padding: 24px; font-size: 13px; color: var(--window-muted-fg); }
+.new { color: var(--el-color-primary); font-weight: var(--fw-semibold); }
+.path { font-size: var(--fs-xs); color: var(--window-muted-fg); opacity: .8; }
+.empty { text-align: center; padding: 24px; font-size: var(--fs-base); color: var(--window-muted-fg); }
 </style>

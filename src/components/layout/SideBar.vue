@@ -44,6 +44,7 @@
         <SideNavItem
           v-for="it in defaultItems" :key="it.tag"
           :item="it" :count="getCountFor(it.tag)" :active="activeTag===it.tag"
+          :accent="accentOf(it.tag)"
           @click="onNavClick(it)" />
       </div>
 
@@ -53,6 +54,7 @@
         <SideNavItem
           v-for="it in classifyItems" :key="it.tag"
           :item="it" :count="getCountFor(it.tag)" :active="activeTag===it.tag"
+          :accent="accentOf(it.tag)"
           @click="onNavClick(it)" />
       </div>
 
@@ -62,6 +64,7 @@
         <SideNavItem
           v-for="it in discoverItems" :key="it.tag"
           :item="it" :count="0" :active="activeTag===it.tag"
+          :accent="accentOf(it.tag)"
           @click="onNavClick(it)" />
       </div>
     </el-scrollbar>
@@ -174,6 +177,35 @@ const classifyItems: SNItem[] = [
   { tag: 'Studio',   label: '工作室', icon: 'OfficeBuilding', countKey: 'AllStudioCount', group: 'classify', openTab: 'GeoLabel', tabPayload: { classify: 'Studio' } },
   { tag: 'Director', label: '导演',   icon: 'EditPen', countKey: 'AllDirectorCount',  group: 'classify', openTab: 'GeoLabel', tabPayload: { classify: 'Director' } },
 ];
+
+/**
+ * 各导航项的强调色。
+ * 侧栏原本清一色中性灰，十三个条目只能靠读文字区分 —— 扫视成本高。
+ * 现在给每项的图标底衬一个语义色：靠色彩而不是靠阅读来建立位置记忆。
+ * 分寸：同一族（自动分类四项）共用同一个中性色，发展的一组共用暖色，
+ * 避免 13 种颜色糊成一根彩虹；主决策项（全部/收藏/最近/演员/标签）才给独立色相。
+ */
+const ACCENTS: Record<string, string> = {
+  All: 'var(--el-color-primary)',
+  Favorite: 'var(--el-color-warning)',
+  RecentWatch: 'var(--el-color-success)',
+  Actor: '#8B5CF6',
+  Label: '#0EA5A5',
+  // 自动分类：四项同属「元数据维度」，统一用中性 info 灰蓝
+  Genre: 'var(--el-color-info)',
+  Series: 'var(--el-color-info)',
+  Studio: 'var(--el-color-info)',
+  Director: 'var(--el-color-info)',
+  // 发现：在线数据源，统一暖橙
+  ActorRank: '#F4803C',
+  BestRated: '#F4803C',
+  NewRelease: '#F4803C',
+  JavDb: '#F4803C',
+};
+/** 取强调色；未登记的项回落到中性灰（而不是主色，避免默认项被误读为「推荐」） */
+function accentOf(tag: string): string {
+  return ACCENTS[tag] || 'var(--el-color-info)';
+}
 
 /** 发现组：JavLibrary 在线榜单（数据由主进程 discovery-service 抓取） */
 const discoverItems: SNItem[] = [
@@ -509,14 +541,26 @@ async function onSettingsMenu(cmd: string): Promise<void> {
   min-height: 0;
   padding: var(--sp-2);
 }
-.nav-group { margin-bottom: var(--sp-3); }
+.nav-group { margin-bottom: var(--sp-4); }
+/* 分组标签：此前套用了 text-transform:uppercase + 0.14em 字距，
+   那是给拉丁全大写小标题用的语言 —— 对中文两者都失效（没有大小写之分，
+   0.14em 只会把「默认」拉成一盘散沙）。改为：小字号 + 一条向右延伸的分组细线，
+   让标题成为该组真正的起跑线，而不是浮在条目上方的一行孤立文字。 */
 .nav-group-title {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
   font-size: var(--fs-2xs);
   color: var(--sidebar-group-title-fg);
   padding: var(--sp-2) var(--sp-2) var(--sp-1);
   font-weight: var(--fw-semibold);
-  letter-spacing: var(--ls-caps);
-  text-transform: uppercase;
+  letter-spacing: var(--ls-wide);
+}
+.nav-group-title::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--divider-color);
 }
 
 /* 底部行：与右侧状态栏同高同基线，内容水平撑满 + 垂直居中 */

@@ -117,11 +117,16 @@
             :blur-nude="appStore.setting.blurThumbnail"
             :is-searching="!!videoStore.filters.keyword"
             :keyword="videoStore.filters.keyword"
+            :loading="videoStore.loading"
             @select="onCardSelect"
             @open-detail="onOpenDetail"
             @play="onPlayVideo"
             @favorite="onFavChange"
             @edit-action="onEditAction"
+            @scan-new="onScanNew"
+            @goto-startup="router.push('/startup')"
+            @clear-search="onClearSearch"
+            @advanced-search="onAdvancedSearch"
             @unsynced-count="unsyncedCount = $event"
             @scraped="onScraped" />
 
@@ -153,8 +158,13 @@
               :key="currentTab?.id"
               :filter-kind="(currentTab?.payload?.filterKind as string) || ''" />
 
-            <!-- 无Tab空状态 -->
-            <EmptyTabHint v-else />
+            <!-- 无Tab空状态（四个引导入口此前只 emit、这里没接，点了没反应） -->
+            <EmptyTabHint
+              v-else
+              @open-all="onEmptyTabOpen('all')"
+              @open-fav="onEmptyTabOpen('fav')"
+              @open-actor="onEmptyTabOpen('actor')"
+              @open-label="onEmptyTabOpen('label')" />
             </Transition>
           </div>
 
@@ -229,7 +239,7 @@ import { useTaskStore } from '@/stores/task.store';
 import { useSelectionStore } from '@/stores/selection.store';
 // 统一播放入口（内置/外部自动选择 + 降级）
 import { usePlayer } from '@/composables/use-player';
-import type { VideoViewMode, VideoItemDetail, ShowImageMode, DiscoverKind } from '@/types';
+import type { VideoViewMode, VideoItemDetail, ShowImageMode, DiscoverKind, TabType } from '@/types';
 import type { BatchSyncScope } from '@/components/dialog/BatchSyncDialog.vue';
 const router = useRouter();
 const appStore = useAppStore();
@@ -419,6 +429,24 @@ watch(() => appStore.tabItems.map(t => t.id + '_' + t.selected).join('|'),
   }, { immediate: true });
 
 /**
+ * 无 Tab 时的引导入口（EmptyTabHint 的四个按钮）。
+ * 入口定义与侧栏保持一致：视频列表型要先 applyTabFilters 清掉残留筛选，
+ * 否则会把「我的收藏」变成「收藏 ∩ 上一次关键字」而几乎为空。
+ */
+function onEmptyTabOpen(kind: 'all' | 'fav' | 'actor' | 'label'): void {
+  const map = {
+    all:   { type: 'GeoVideo', label: '全部视频', payload: { scope: 'AllVideos' } },
+    fav:   { type: 'GeoStar',  label: '我的收藏', payload: { scope: 'Favorite', favoriteOnly: true } },
+    actor: { type: 'GeoActor', label: '演员列表', payload: {} },
+    label: { type: 'GeoLabel', label: '我的标签', payload: { classify: 'Label' } },
+  } as const;
+  const t = map[kind];
+  if (!t) return;
+  if (t.type === 'GeoVideo' || t.type === 'GeoStar') videoStore.applyTabFilters(t.payload);
+  appStore.addTab(t.type as TabType, t.label, t.payload);
+}
+
+/**
  * 【问题 F】把 Tab.payload 的筛选条件同步到 videoStore.filters
  * 支持的 payload 字段：scope='Favorite/RecentPlay/AllVideos' / actorId / classify / value
  *
@@ -448,6 +476,12 @@ function onSearch(field: string, kw: string): void {
   if (kw && !searchHistory.value.includes(kw)) {
     searchHistory.value = [kw, ...searchHistory.value].slice(0, 12);
   }
+  void videoStore.loadList();
+}
+/** 空状态「清除搜索条件」：清掉关键词回到全集并重取第一页 */
+function onClearSearch(): void {
+  videoStore.filters.keyword = '';
+  videoStore.filters.page = 1;
   void videoStore.loadList();
 }
 /** 打开高级搜索窗口：组合多个条件后一次性应用 */
@@ -1025,7 +1059,7 @@ function onKey(e: KeyboardEvent): void {
 }
 
 onMounted(async () => {
-  // 进入主界面：确保窗口尺寸是主界面规格（1200×670）
+  // 进入主界面：确保窗口尺寸是主界面规格（1280×760）
   // 【性能修复】改为后台执行不阻塞首屏；正常流程下 StartUpView 切换时已并行发起过一次调整。
   if (hasApi) void api.window.resizeMain().catch(() => {});
   if (!appStore.currentDbId) {

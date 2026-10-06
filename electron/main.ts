@@ -339,8 +339,10 @@ function createWindow(): void {
   const isMac = process.platform === 'darwin';
 
   win = new BrowserWindow({
-    width: 1200,
-    height: 700,
+    // 1280×760：卡片封面改为按比例取高后，1200×670 的画布只能容下约 1.2 行，
+    // 抬高到 760 后常态可见 2 行，滚动频率显著下降（无边框窗口 size == 内容尺寸）
+    width: 1280,
+    height: 760,
     minWidth: 800,
     minHeight: 500,
     // 【修复】打包后 process.env.PUBLIC 不存在，直接 path.join(undefined) 会抛错；
@@ -830,12 +832,16 @@ function createWindow(): void {
     }
     return true;
   });
+  /**
+   * 切到主界面：窗口恢复到主界面规格（1280×760）。
+   * 与 createWindow 的初始尺寸保持一致，避免「首次进入是 1280、切回来变 1200」的跳版。
+   */
   ipcMain.handle('window:resizeMain', (_e) => {
     const w = BrowserWindow.fromWebContents(_e.sender) || getMainWindow();
     if (w) {
       w.setMinimumSize(800, 500);
       if (w.isMaximized()) w.unmaximize();
-      w.setContentSize(1200, 670);
+      w.setContentSize(1280, 760);
       w.center();
     }
     return true;

@@ -9,11 +9,11 @@
     <!-- <TitleBar title="演员管理" /> -->
     <div class="actor-body">
       <div class="toolbar">
-        <el-input v-model="keyword" placeholder="搜索演员名..." clearable style="width:240px" @input="onSearch">
+        <el-input v-model="keyword" placeholder="搜索演员名..." clearable class="tb-search" @input="onSearch">
           <template #prefix><el-icon><Search /></el-icon></template>
         </el-input>
         <el-button type="primary" :icon="Plus" @click="openCreate">新增</el-button>
-        <el-button style="margin-left:12px;" :icon="Refresh" @click="reload">刷新</el-button>  
+        <el-button class="tb-gap" :icon="Refresh" @click="reload">刷新</el-button>
         <el-button
           :type="editMode ? 'warning' : 'default'"
           :plain="editMode"
@@ -29,8 +29,8 @@
         <!-- <el-button :icon="PictureFilled" :loading="repairing" title="把磁盘上已存在、但库里没记录的图片路径补写进库" @click="onRepairLocalPaths">
           修复本地图片
         </el-button> -->
-        <div style="flex:1" />
-        <el-select v-model="sortBy" size="small" style="width:150px" title="排序方式">
+        <div class="tb-spacer" />
+        <el-select v-model="sortBy" size="small" class="tb-sort" title="排序方式">
           <el-option label="作品数量（多→少）" value="works_desc" />
           <el-option label="作品数量（少→多）" value="works_asc" />
           <el-option label="按名称" value="name" />
@@ -53,12 +53,23 @@
       <div class="actor-content">
         <!-- 左：列表/网格 -->
         <div class="actor-list-pane" @scroll.capture="onListScroll">
-          <el-empty v-if="loading" description="加载中..." />
+          <!-- 首屏骨架：与真实卡片同列宽/同头像尺寸，数据到达时零位移 -->
+          <div v-if="loading && !list.length" class="actor-grid" aria-busy="true">
+            <div v-for="n in 12" :key="'sk' + n" class="actor-card sk-actor">
+              <div class="sk-avatar ds-skeleton" />
+              <div class="sk-line ds-skeleton" style="width:64%" />
+              <div class="sk-line ds-skeleton sm" />
+            </div>
+          </div>
           <el-empty v-else-if="list.length === 0" :description="keyword ? '未找到该演员' : '暂无演员'" />
           <div v-else-if="viewMode === 'grid'" class="actor-grid">
-            <div v-for="a in visibleList" :key="a.ActorID"
-                 class="actor-card"
+            <div v-for="(a, i) in visibleList" :key="a.ActorID"
+                 class="actor-card ds-enter"
                  :class="{ active: current?.ActorID === a.ActorID }"
+                 :style="{ '--i': i % 12 }"
+                 tabindex="0"
+                 :aria-label="`${a.Name}，作品 ${a.VideoCount || 0} 部，回车查看详情`"
+                 @keydown.enter.prevent="onCardClick(a)"
                  @click="onCardClick(a)"
                  @contextmenu.prevent="onCardCtx(a, $event)">
               <label v-if="editMode" class="pick" @click.stop>
@@ -75,7 +86,7 @@
                 <el-icon><RefreshRight /></el-icon>
               </button>
               <div class="name text-ellipsis" :title="a.Name" @click.stop="onNameClick(a)">{{ a.Name }}</div>
-              <div class="sub" @click.stop="onNameClick(a)">作品：{{ a.VideoCount || 0 }}</div>
+              <div class="sub ds-num" @click.stop="onNameClick(a)">作品：{{ a.VideoCount || 0 }}</div>
             </div>
           </div>
           <el-table v-else :data="visibleList" stripe highlight-current-row height="100%"
@@ -112,10 +123,10 @@
             </el-table-column>
           </el-table>
 
-          <div v-if="visibleList.length < list.length" class="more-hint">
+          <div v-if="visibleList.length < list.length" class="more-hint ds-num">
             已显示 {{ visibleList.length }} / {{ list.length }} 位，继续下滑加载更多
           </div>
-          <div v-else-if="total > list.length" class="more-hint">仅显示前 {{ list.length }} 位（共 {{ total }}），同步「全部/未同步」将覆盖库内所有匹配演员</div>
+          <div v-else-if="total > list.length" class="more-hint ds-num">仅显示前 {{ list.length }} 位（共 {{ total }}），同步「全部/未同步」将覆盖库内所有匹配演员</div>
         </div>
 
         <!-- 右：详情 -->
@@ -138,11 +149,15 @@
               </div>
               <div class="detail-meta">
                 <h2 class="name">{{ current.Name }}</h2>
-                <el-tag style="margin-right:8px">{{ current.Gender === 2 ? '男' : (current.Gender === 1 ? '女' : '未知') }}</el-tag>
-                <el-tag type="primary" effect="plain">作品：{{ current.VideoCount || 0 }} 部</el-tag>
+                <div class="meta-tags">
+                  <el-tag :type="current.Gender === 1 ? 'danger' : (current.Gender === 2 ? 'primary' : 'info')" effect="light">
+                    {{ current.Gender === 2 ? '男' : (current.Gender === 1 ? '女' : '未知') }}
+                  </el-tag>
+                  <el-tag type="primary" effect="plain"><span class="ds-num">{{ current.VideoCount || 0 }}</span> 部作品</el-tag>
+                </div>
               </div>
             </div>
-            <el-divider style="margin: 14px 0;" />
+            <el-divider class="sec-divider" />
             <div class="detail-info-grid">
               <InfoRow label="生日" :value="current.Birthday" />
               <InfoRow label="年龄" :value="current.Age" />
@@ -161,8 +176,8 @@
             </div>
             <!-- 多源聚合新增：Wikidata/Wikipedia 简介 -->
             <template v-if="extraOf(current).overview || extraOf(current).tagline">
-              <el-divider content-position="left" style="margin: 14px 0 8px;">
-                <span style="font-size:13px;color:var(--window-muted-fg)">简介</span>
+              <el-divider content-position="left" class="sec-divider">
+                <span class="sec-title">简介</span>
               </el-divider>
               <p v-if="extraOf(current).tagline" class="actor-tagline">{{ extraOf(current).tagline }}</p>
               <p v-if="extraOf(current).overview" class="actor-overview">{{ extraOf(current).overview }}</p>
@@ -171,14 +186,14 @@
               <span class="source-label">数据来源</span>
               <el-tag v-for="s in sourceTags" :key="s" size="small" effect="plain" type="info">{{ s }}</el-tag>
             </div>
-            <div style="margin-top:10px;">
+            <div class="detail-actions">
               <el-button :icon="EditPen" type="primary" size="small" @click="openEdit(current)">编辑信息</el-button>
               <el-button :icon="RefreshRight" size="small" :disabled="syncing" @click="syncOne(current)">同步资料</el-button>
               <el-button :icon="VideoPlay" size="small" @click="onShowSameActor">筛选同演员作品</el-button>
             </div>
 
-            <el-divider content-position="left" style="margin: 16px 0 8px;">
-              <span style="font-size:13px;color:var(--window-muted-fg)">参演作品（{{ videoTotal }}）</span>
+            <el-divider content-position="left" class="sec-divider">
+              <span class="sec-title">参演作品（<span class="ds-num">{{ videoTotal }}</span>）</span>
             </el-divider>
             <div v-if="videos.length" class="work-list">
               <div v-for="v in videos" :key="v.DataID" class="work-item" :title="v.Title || v.VID" @click="onOpenVideo(v)">
@@ -719,9 +734,19 @@ onBeforeUnmount(() => { if (syncUnsub) { try { syncUnsub() } catch { /* ignore *
 </script>
 
 <style scoped>
-.actor-root { width:100%; height:100%; flex:1; min-width:0; min-height:0; display:flex; flex-direction:column; background:var(--window-bg); color:var(--window-fg); overflow:hidden; }
+.actor-root {
+  width:100%; height:100%; flex:1; min-width:0; min-height:0;
+  display:flex; flex-direction:column; background:var(--window-bg); color:var(--window-fg); overflow:hidden;
+  /* 演员页是主页内容区里的一个 Tab，真实可用宽 = 窗口 − 侧栏(140~500 可拖) − 分隔条。
+     用视口断点会出现「侧栏拖宽、右栏已被挤扁，断点却不触发」，因此这里自建容器查询。 */
+  container: actorview / inline-size;
+}
 .actor-body { flex:1; min-width:0; min-height:0; overflow:hidden; display:flex; flex-direction:column; padding: var(--sp-4); }
 .toolbar { display:flex; align-items:center; gap:var(--sp-2); margin-bottom: var(--sp-3); flex-wrap: wrap; }
+.tb-search { width: 240px; }
+.tb-gap { margin-left: var(--sp-3); }
+.tb-spacer { flex: 1 1 auto; }
+.tb-sort { width: 150px; }
 .batch-bar {
   display:flex; align-items:center; gap:var(--sp-3); margin-bottom: var(--sp-2);
   padding: var(--sp-2) var(--sp-3);
@@ -738,7 +763,8 @@ onBeforeUnmount(() => { if (syncUnsub) { try { syncUnsub() } catch { /* ignore *
   padding: var(--sp-3) var(--sp-2);
   border-radius: var(--r-xl); border:1px solid var(--divider-color); background: var(--sidebar-bg);
   cursor:pointer; box-shadow: var(--elev-1);
-  animation: ds-fade-in var(--dur-base) var(--ease-decelerate) both;
+  /* 入场交给 .ds-enter（按 --i 错峰，backwards 填充不锁 transform，
+     不会吃掉下面的 hover 抬升）；这里不再单独声明 animation。 */
   transition:
     transform var(--dur-base) var(--ease-smooth),
     box-shadow var(--dur-base) var(--ease-smooth),
@@ -751,10 +777,29 @@ onBeforeUnmount(() => { if (syncUnsub) { try { syncUnsub() } catch { /* ignore *
   border-color: var(--el-color-primary);
   background: var(--sidebar-hover-bg);
 }
+.actor-card:focus-visible {
+  outline: none;
+  border-color: var(--el-color-primary);
+  box-shadow: 0 0 0 2px var(--el-color-primary-light-5, #a0cfff), var(--elev-2);
+}
 .actor-card.active {
   border-color: var(--el-color-primary); background: var(--sidebar-active-bg);
   box-shadow: 0 0 0 1px var(--el-color-primary), var(--elev-2);
 }
+/* 选中态再补一道顶部细条：与主页侧栏/TabBar 用同一种「当前项」语言 */
+.actor-card.active::after {
+  content: '';
+  position: absolute;
+  left: 50%; transform: translateX(-50%);
+  top: -1px; width: 28px; height: 2px;
+  border-radius: var(--r-full);
+  background: var(--el-color-primary);
+}
+/* 首屏骨架 */
+.sk-actor { pointer-events: none; cursor: default; }
+.sk-avatar { width: 72px; height: 72px; border-radius: 50%; flex-shrink: 0; }
+.sk-line { height: 11px; width: 64%; border-radius: var(--r-xs); }
+.sk-line.sm { height: 9px; width: 40%; }
 .actor-card .avatar {
   width:72px; height:72px; border-radius:50%; overflow:hidden; background: var(--window-bg);
   border:2px solid var(--divider-color); display:flex; align-items:center; justify-content:center;
@@ -815,6 +860,12 @@ onBeforeUnmount(() => { if (syncUnsub) { try { syncUnsub() } catch { /* ignore *
   font-size: var(--fs-2xl); margin: 0 0 var(--sp-2);
   font-weight: var(--fw-bold); letter-spacing: var(--ls-tight); line-height: var(--lh-tight);
 }
+/* 性别/作品数徽标：与姓名之间留出比姓名行高更大的呼吸，避免挤成一团 */
+.meta-tags { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; }
+/* 分区标题：小字号 + 弱化色，靠位置而不是加粗建立层级 */
+.sec-divider { margin: var(--sp-4) 0 var(--sp-2); }
+.sec-title { font-size: var(--fs-sm); color: var(--window-muted-fg); letter-spacing: var(--ls-wide); }
+.detail-actions { margin-top: var(--sp-3); display: flex; gap: var(--sp-2); flex-wrap: wrap; }
 .detail-info-grid { display:flex; flex-direction:column; gap:2px; }
 
 .work-list { display:grid; grid-template-columns: repeat(auto-fill, minmax(96px,1fr)); gap: var(--sp-3); }
@@ -824,10 +875,17 @@ onBeforeUnmount(() => { if (syncUnsub) { try { syncUnsub() } catch { /* ignore *
   transition: transform var(--dur-base) var(--ease-smooth), box-shadow var(--dur-base) var(--ease-smooth);
 }
 .work-item:hover { transform: translateY(-3px); box-shadow: var(--elev-2); }
-.work-item img { width:100%; height:116px; object-fit:cover; display:block; background:#000; transition: transform var(--dur-slower) var(--ease-smooth); }
+/* 作品封面按比例取高，不再写死 116px：列宽随面板伸缩时高度跟着走，
+   也不会出现「图比框扁 → 上下露出纯黑底」。cover 裁切对 96px 的小图格是可接受的，
+   但底色必须跟随卡片，不能用写死的 #000。 */
+.work-item img {
+  width:100%; aspect-ratio: 3 / 4; object-fit: cover; object-position: center top;
+  display:block; background: var(--window-bg);
+  transition: transform var(--dur-slower) var(--ease-smooth);
+}
 .work-item:hover img { transform: scale(1.05); }
 .work-item .no-cover {
-  width:100%; height:116px; display:flex; align-items:center; justify-content:center;
+  width:100%; aspect-ratio: 3 / 4; display:flex; align-items:center; justify-content:center;
   color: var(--window-muted-fg); background: var(--window-bg);
 }
 .work-title { font-size: var(--fs-sm); padding: 4px 6px; color: var(--window-fg); }
@@ -850,9 +908,15 @@ onBeforeUnmount(() => { if (syncUnsub) { try { syncUnsub() } catch { /* ignore *
 .ctx-item.danger:hover { background: var(--chip-danger-bg); color: var(--chip-danger-fg); }
 .ctx-sep { height:1px; background: var(--divider-color); margin: var(--sp-1); }
 
-/* 响应式：窗口偏窄时详情面板落到下方（原固定 380px 右栏会被挤到不可读） */
-@media (max-width: 1080px) {
-  .actor-content { grid-template-columns: 1fr; grid-template-rows: 1fr auto; overflow: auto; }
+/* 响应式：内容区（不是窗口）偏窄时详情面板落到下方 —— 固定 380px 的右栏会被挤到不可读。
+   阈值按「左栏至少三列（3×140）+ 右栏 380 + 间距」反推，约 860px。 */
+@container actorview (max-width: 860px) {
+  .actor-content { grid-template-columns: 1fr; grid-template-rows: minmax(200px, 1fr) minmax(0, auto); overflow: auto; }
   .actor-detail-pane { max-height: 46%; }
+}
+/* 更窄：头像列收一列，避免每张卡片被压成一条 */
+@container actorview (max-width: 620px) {
+  .actor-grid { grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); }
+  .actor-card .avatar { width: 60px; height: 60px; }
 }
 </style>

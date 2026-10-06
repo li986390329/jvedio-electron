@@ -1,7 +1,7 @@
 <!-- 视频分页条：页码 + 每页条目数 + 跳转 -->
 <template>
   <div class="pager-wrap">
-    <span class="total text-muted">共 <b>{{ total }}</b> 条</span>
+    <span class="total ds-num">共 <b>{{ total }}</b> 条</span>
     <el-pagination
       v-model:current-page="localPage"
       v-model:page-size="localSize"
@@ -48,12 +48,27 @@ function onChange(v: number): void {
 <style scoped>
 .pager-wrap {
   display: flex; align-items: center; justify-content: flex-end;
-  gap: 14px;
-  padding: 8px 14px;
+  gap: var(--sp-3);
+  padding: var(--sp-2) var(--sp-3);
   border-top: 1px solid var(--divider-color);
   background: var(--window-bg);
   flex-shrink: 0;
+  /* 分页条同样按自身宽度降级，而不是窗口宽度 */
+  container: pager / inline-size;
 }
-.text-muted { font-size: 12.5px; color: var(--window-muted-fg); }
-.text-muted b { color: var(--window-fg); margin: 0 2px; }
+.total {
+  font-size: var(--fs-sm);
+  color: var(--window-muted-fg);
+  white-space: nowrap;
+}
+.total b {
+  color: var(--window-fg);
+  font-weight: var(--fw-semibold);
+  margin: 0 2px;
+}
+/* 极窄：jumper 输入框与 size 下拉比"共 N 条"更值得保住空间 */
+@container pager (max-width: 520px) {
+  .pager-wrap { gap: var(--sp-2); padding: var(--sp-2); }
+  .total { display: none; }
+}
 </style>

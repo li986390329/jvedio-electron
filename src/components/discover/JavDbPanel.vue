@@ -429,15 +429,15 @@ onBeforeUnmount(() => {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 8px;
-  font-size: 12.5px;
+  gap: var(--sp-2);
+  font-size: var(--fs-sm);
   color: var(--window-muted-fg);
   pointer-events: none;
 }
 .ph .ph-warn {
   max-width: 70%;
   text-align: center;
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
   color: var(--el-color-warning);
 }
 
@@ -451,9 +451,9 @@ onBeforeUnmount(() => {
   right: 0;
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 5px 10px;
-  font-size: 11.5px;
+  gap: var(--sp-2);
+  padding: var(--sp-1) var(--sp-3);
+  font-size: var(--fs-xs);
   color: var(--el-color-warning);
   background: var(--window-bg);
   border-bottom: 1px solid var(--el-color-warning-light-7, rgba(230, 162, 60, .3));
@@ -470,16 +470,16 @@ onBeforeUnmount(() => {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  padding: 20px;
+  gap: var(--sp-2);
+  padding: var(--sp-5);
   text-align: center;
   background: var(--window-bg);
   color: var(--window-muted-fg);
 }
-.err .t { margin: 0; font-size: 14px; font-weight: 600; color: var(--window-fg); }
-.err .d { margin: 0; font-size: 12px; color: var(--el-color-danger); word-break: break-all; }
-.err .ops { display: flex; gap: 8px; margin-top: 6px; }
-.err .hint { margin: 4px 0 0; font-size: 11.5px; opacity: .8; }
+.err .t { margin: 0; font-size: var(--fs-md); font-weight: var(--fw-semibold); color: var(--window-fg); }
+.err .d { margin: 0; font-size: var(--fs-sm); color: var(--el-color-danger); word-break: break-all; }
+.err .ops { display: flex; gap: var(--sp-2); margin-top: 6px; }
+.err .hint { margin: 4px 0 0; font-size: var(--fs-xs); opacity: .8; }
 
 .diag {
   position: absolute;
@@ -498,18 +498,18 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 4px 10px;
-  font-size: 12px;
+  padding: var(--sp-1) var(--sp-3);
+  font-size: var(--fs-sm);
   font-weight: 600;
   border-bottom: 1px solid var(--divider-color);
 }
 .diag-list {
   margin: 0;
-  padding: 6px 12px;
+  padding: var(--sp-2) var(--sp-3);
   overflow: auto;
   list-style: none;
   font-family: Consolas, Menlo, monospace;
-  font-size: 11px;
+  font-size: var(--fs-xs);
   line-height: 1.7;
   color: var(--window-muted-fg);
 }

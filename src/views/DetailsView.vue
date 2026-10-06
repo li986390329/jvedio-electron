@@ -86,7 +86,18 @@
       <!-- ===== 左侧：媒体舞台 + 缩略图带 ===== -->
       <section class="stage-pane">
         <div class="stage" @dblclick="onOpenImageViewer">
-          <img v-if="stageUrl" :src="stageUrl" class="stage-img" alt="" @error="stageUrl = ''" />
+          <!-- :key 让换源时重建 <img>：否则浏览器会一直挂着上一张的位图直到新图解码完成，
+               看起来就是「先显示旧的再跳一下」。重建后配合淡入，切换是干净的。 -->
+          <img
+            v-if="stageUrl"
+            :key="stageUrl"
+            :src="stageUrl"
+            class="stage-img"
+            alt=""
+            @error="stageUrl = ''" />
+          <!-- 清单未到位：既不放图也不放占位 —— 放任何一张都会被下一帧换掉，
+               看起来就是「闪一下」。这段时间只保留舞台底色（下面是 loading 遮罩）。 -->
+          <div v-else-if="!imagesReady" class="stage-pending" aria-busy="true" />
           <div v-else class="stage-empty">
             <el-icon :size="64"><VideoCamera /></el-icon>
             <p>暂无图片</p>
@@ -461,6 +472,14 @@ const curThumbIdx = ref(0);
 /** 加载失败的图（URL 失效/文件被删）不再占位 */
 const brokenThumbs = ref<Set<string>>(new Set());
 const stageUrl = ref('');
+/**
+ * 图片清单是否已就绪。
+ * 【修复】默认展示是「有预览图就先看预览图」，但清单是异步来的：
+ * 在此之前 imageMode 停在 0（封面）→ 大图区先把封面渲染出来，清单到达后再换成预览图。
+ * 浏览器在新图解码完成前会继续显示旧位图，于是用户看到「闪一下封面」。
+ * 有了这道闸门，清单到位前大图区根本不渲染图片，切换也就无从闪起。
+ */
+const imagesReady = ref(false);
 
 /**
  * 封面可用地址：本地大图 → 本地小图 → 库内记录的大图（本地优先）→ 小图。
@@ -659,6 +678,7 @@ async function loadDetail(): Promise<void> {
   // 图片来源也先回到封面，等清单到位后再按「有预览图先看预览图」重新选
   images.value = { big: '', small: '', extra: [], screenshot: [], gif: '' };
   imageMode.value = 0;
+  imagesReady.value = false;   // 清单未到位前不渲染大图，避免先闪一张封面
   // 换影片：上一部影片还在跑的截图/GIF 轮询必须停掉，否则进度会串到新影片上
   stopFfPoll();
   ffBusy.value = '';
@@ -690,7 +710,8 @@ async function loadDetail(): Promise<void> {
     imageMode.value = images.value.extra.length ? 1 : 0;
     curThumbIdx.value = 0;
   } finally {
-    if (token === loadToken) loading.value = false;
+    // 与上面的 imageMode 同处一帧提交：闸门一开，大图区直接就是最终要显示的那张
+    if (token === loadToken) { imagesReady.value = true; loading.value = false; }
   }
 }
 
@@ -1241,8 +1262,10 @@ watch(() => route.params.id, (v) => {
 });
 // 当前影片变化 → 重新加载详情（翻页按钮 / ← → 键 / 序号跳转 / 跨窗口指令都汇聚到这里）
 watch(dataId, (n, o) => { if (n && n !== o) void loadDetail(); });
-// 大图区跟随模式/选中项
-watch([computedStage, imageMode], ([v]) => { stageUrl.value = v || ''; }, { immediate: true });
+// 大图区跟随模式/选中项（清单未就绪时保持空白，不再先渲染封面再换源）
+watch([computedStage, imageMode, imagesReady], ([v]) => {
+  stageUrl.value = imagesReady.value ? (v || '') : '';
+}, { immediate: true });
 // 切换图片类别回到第一张，避免从「第 7 张截图」切到封面时索引越界显示错图
 watch(imageMode, () => { curThumbIdx.value = 0; });
 // 进入编辑态后自动聚焦，少一次点击
@@ -1353,7 +1376,16 @@ watch(plotEditing, async (v) => {
   /* 中心极淡提亮，让封面像被照亮，避免纯黑背景的平板感 */
   background: radial-gradient(circle at 50% 42%, #151515 0%, #050505 100%);
 }
-.stage-img { max-width: 100%; max-height: 100%; object-fit: contain; }
+.stage-img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  /* 换源淡入：本地图解码极快，这一下几乎只起「确认换了」的作用，
+     但能盖掉解码完成那一帧的硬切，观感上是一次换片而不是一次跳动 */
+  animation: ds-fade-in var(--dur-base) var(--ease-decelerate) backwards;
+}
+/* 待加载：占据整块但不可见（不画图标、不画骨架 —— 任何可见内容都会变成一次闪烁） */
+.stage-pending { position: absolute; inset: 0; }
 .stage-empty { color: var(--window-muted-fg); text-align: center; }
 .stage-empty p { margin: var(--sp-3) 0 0; font-size: var(--fs-base); }
 
