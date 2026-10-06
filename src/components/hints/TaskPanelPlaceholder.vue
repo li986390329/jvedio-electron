@@ -18,12 +18,13 @@
     <div class="tp-head">
       <div class="tp-title">
         <span class="tp-title-text">任务中心</span>
+        <!-- 这些数字随事件流实时跳动，必须等宽（9→10 时整行不抖） -->
         <span class="tp-overview">
-          <em v-if="overview.running" class="ov ov-run">进行中 {{ overview.running }}</em>
-          <em v-if="overview.pending" class="ov ov-wait">等待 {{ overview.pending }}</em>
-          <em v-if="overview.failed" class="ov ov-fail">失败 {{ overview.failed }}</em>
+          <em v-if="overview.running" class="ov ov-run ds-num">进行中 {{ overview.running }}</em>
+          <em v-if="overview.pending" class="ov ov-wait ds-num">等待 {{ overview.pending }}</em>
+          <em v-if="overview.failed" class="ov ov-fail ds-num">失败 {{ overview.failed }}</em>
           <em v-else-if="!overview.total" class="ov">暂无任务</em>
-          <em v-else class="ov">共 {{ overview.total }} 条</em>
+          <em v-else class="ov ds-num">共 {{ overview.total }} 条</em>
         </span>
       </div>
       <div class="tp-actions">
@@ -43,7 +44,7 @@
         type="button"
         @click="kind = f.key">
         <span class="tp-chip-label">{{ f.label }}</span>
-        <span class="tp-chip-count">{{ chipTotal(f.key) }}</span>
+        <span class="tp-chip-count ds-num">{{ chipTotal(f.key) }}</span>
         <span v-if="chipActive(f.key)" class="tp-dot tp-dot-run" :title="`${chipActive(f.key)} 个进行中`" />
         <span v-if="chipFailed(f.key)" class="tp-chip-badge tp-chip-badge-err" :title="`${chipFailed(f.key)} 个失败`">{{ chipFailed(f.key) }}</span>
       </button>
@@ -52,7 +53,7 @@
     <!-- ③ 批量操作条：仅当选中时浮现，与全局操作分离 -->
     <Transition name="bulk">
       <div v-if="selectedCount" class="tp-bulk">
-      <span class="tp-bulk-info">已选 <b>{{ selectedCount }}</b> 项</span>
+      <span class="tp-bulk-info">已选 <b class="ds-num">{{ selectedCount }}</b> 项</span>
       <span class="tp-bulk-spacer" />
       <el-button size="small" text type="success" :icon="RefreshRight" :disabled="!failedSelected.length" @click="onRecoverSelected">
         恢复失败<el-badge v-if="failedSelected.length" :value="failedSelected.length" class="tp-badge" type="success" />
@@ -115,11 +116,11 @@
                     <div class="mini-prog-track">
                       <div class="mini-prog-bar" :style="{ width: clampPct(row.progress) + '%' }" />
                     </div>
-                    <span class="mini-prog-num">{{ clampPct(row.progress) }}%</span>
+                    <span class="mini-prog-num ds-num">{{ clampPct(row.progress) }}%</span>
                   </div>
                 </div>
                 <div class="vt-cell vt-msg" :title="row.message || ''">{{ row.message || '—' }}</div>
-                <div class="vt-cell vt-num">{{ fmtElapsed(row.elapsedMs) }}</div>
+                <div class="vt-cell vt-num ds-num">{{ fmtElapsed(row.elapsedMs) }}</div>
                 <div class="vt-cell vt-ops">
                   <button v-if="canCancel(row)" class="lnk is-warn" @click.stop="onCancel(row)">取消</button>
                   <button v-if="canResume(row)" class="lnk is-pri" @click.stop="onResume(row)">继续</button>

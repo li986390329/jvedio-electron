@@ -316,23 +316,23 @@ async function onSubmit(): Promise<void> {
 
 <style scoped>
 .sec { margin-bottom: 14px; }
-.sec-title { font-size: 13px; font-weight: 600; margin-bottom: 8px; color: var(--window-fg); }
-.preset-row { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.sec-title { font-size: var(--fs-base); font-weight: var(--fw-semibold); margin-bottom: 8px; color: var(--window-fg); }
+.preset-row { display: flex; flex-wrap: wrap; gap: var(--sp-2); margin-bottom: 8px; }
 .preset-tag { cursor: pointer; user-select: none; }
-.custom-row, .sub-row { display: flex; align-items: center; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
-.lbl { font-size: 12px; color: var(--window-muted-fg); width: 52px; flex-shrink: 0; }
-.tip { font-size: 12px; color: var(--window-muted-fg); }
-.hint { margin-top: 8px; font-size: 12px; color: var(--window-muted-fg); line-height: 1.6; }
+.custom-row, .sub-row { display: flex; align-items: center; gap: var(--sp-2); margin-top: 8px; flex-wrap: wrap; }
+.lbl { font-size: var(--fs-sm); color: var(--window-muted-fg); width: 52px; flex-shrink: 0; }
+.tip { font-size: var(--fs-sm); color: var(--window-muted-fg); }
+.hint { margin-top: 8px; font-size: var(--fs-sm); color: var(--window-muted-fg); line-height: 1.6; }
 .hint b { color: var(--el-color-primary); }
 .preview {
-  margin-top: 8px; padding: 8px 10px; max-height: 140px; overflow: auto;
+  margin-top: 8px; padding: var(--sp-2) var(--sp-3); max-height: 140px; overflow: auto;
   border: 1px solid var(--divider-color, #ebeef5); border-radius: 6px;
   background: var(--tabbar-bg, rgba(127, 127, 127, 0.06));
 }
-.pv-row { display: flex; align-items: center; gap: 6px; font-size: 12px; padding: 2px 0; }
+.pv-row { display: flex; align-items: center; gap: var(--sp-2); font-size: var(--fs-sm); padding: 2px 0; }
 .pv-src { color: var(--window-muted-fg); max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pv-dst { color: var(--el-color-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pv-arrow { flex-shrink: 0; color: var(--window-muted-fg); }
-.pv-more { font-size: 12px; color: var(--window-muted-fg); padding-top: 4px; }
+.pv-more { font-size: var(--fs-sm); color: var(--window-muted-fg); padding-top: 4px; }
 .empty { padding: 20px; text-align: center; color: var(--window-muted-fg); }
 </style>

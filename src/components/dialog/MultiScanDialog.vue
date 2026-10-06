@@ -154,44 +154,44 @@ defineExpose({ open });
 </script>
 
 <style scoped>
-.multi-scan-dialog { display: flex; flex-direction: column; gap: 14px; }
+.multi-scan-dialog { display: flex; flex-direction: column; gap: var(--sp-4); }
 .lib-tip {
-  display: flex; align-items: center; gap: 6px;
-  font-size: 12.5px; color: var(--window-muted-fg);
-  background: var(--sidebar-bg); border-radius: 8px; padding: 8px 12px;
+  display: flex; align-items: center; gap: var(--sp-2);
+  font-size: var(--fs-sm); color: var(--window-muted-fg);
+  background: var(--sidebar-bg); border-radius: 8px; padding: var(--sp-2) var(--sp-3);
 }
 .lib-tip b { color: var(--window-fg); }
-.blk { border: 1px solid var(--divider-color); border-radius: 10px; padding: 10px 12px; }
+.blk { border: 1px solid var(--divider-color); border-radius: 10px; padding: var(--sp-3) var(--sp-3); }
 .blk-hd { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
-.blk-title { font-size: 13px; font-weight: 600; color: var(--window-fg); }
-.hd-actions { display: flex; align-items: center; gap: 6px; }
+.blk-title { font-size: var(--fs-base); font-weight: var(--fw-semibold); color: var(--window-fg); }
+.hd-actions { display: flex; align-items: center; gap: var(--sp-2); }
 
 .path-list {
-  display: flex; flex-direction: column; gap: 6px;
+  display: flex; flex-direction: column; gap: var(--sp-2);
   max-height: 220px; overflow-y: auto;
 }
 .path-row {
-  display: flex; align-items: center; gap: 8px;
-  padding: 6px 8px; border-radius: 8px;
+  display: flex; align-items: center; gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-2); border-radius: 8px;
   background: var(--sidebar-bg);
 }
 .path-ico { color: var(--window-muted-fg); flex-shrink: 0; }
 .path-text {
-  flex: 1; min-width: 0; font-size: 12.5px; color: var(--window-fg);
+  flex: 1; min-width: 0; font-size: var(--fs-sm); color: var(--window-fg);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .path-empty {
-  font-size: 12.5px; color: var(--window-muted-fg);
-  padding: 14px 8px; text-align: center;
+  font-size: var(--fs-sm); color: var(--window-muted-fg);
+  padding: var(--sp-4) var(--sp-2); text-align: center;
 }
 
 .opt-grid { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px; }
 /* 复选框在亮/暗色主题下的可见性由全局 .el-dialog .el-checkbox 规则统一保证（见 main.css） */
-.opt-inline { display: flex; align-items: center; gap: 6px; }
-.opt-lbl { font-size: 12.5px; color: var(--window-muted-fg); }
+.opt-inline { display: flex; align-items: center; gap: var(--sp-2); }
+.opt-lbl { font-size: var(--fs-sm); color: var(--window-muted-fg); }
 .site-sel { width: 140px; }
 .sync-tip {
-  display: flex; align-items: flex-start; gap: 6px;
-  margin-top: 10px; font-size: 12px; color: var(--window-muted-fg); line-height: 1.5;
+  display: flex; align-items: flex-start; gap: var(--sp-2);
+  margin-top: 10px; font-size: var(--fs-sm); color: var(--window-muted-fg); line-height: 1.5;
 }
 </style>

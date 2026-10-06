@@ -321,19 +321,19 @@ watch(() => props.visible, (v) => { if (v && !presets.value.length) void loadEnv
 </script>
 
 <style scoped>
-.cd-root { display: flex; flex-direction: column; gap: 12px; }
-.cd-line { display: flex; align-items: flex-start; gap: 10px; flex-wrap: wrap; }
-.cd-lbl { width: 76px; flex-shrink: 0; font-size: 13px; color: var(--window-muted-fg); line-height: 24px; }
-.cd-val { font-size: 13px; line-height: 24px; }
-.cd-hint { font-size: 12px; color: var(--window-muted-fg); line-height: 24px; }
-.cd-empty { font-size: 12px; color: var(--window-muted-fg); }
-.cd-presets { display: flex; flex-direction: column; gap: 6px; flex: 1; min-width: 0; }
-.preset-group { display: flex; align-items: center; gap: 8px; margin-top: 4px; }
-.preset-group-title { font-size: 12px; font-weight: 600; color: var(--window-muted-fg); }
-.preset-group-sub { font-size: 12px; color: var(--el-color-success); }
+.cd-root { display: flex; flex-direction: column; gap: var(--sp-3); }
+.cd-line { display: flex; align-items: flex-start; gap: var(--sp-3); flex-wrap: wrap; }
+.cd-lbl { width: 76px; flex-shrink: 0; font-size: var(--fs-base); color: var(--window-muted-fg); line-height: 24px; }
+.cd-val { font-size: var(--fs-base); line-height: 24px; }
+.cd-hint { font-size: var(--fs-sm); color: var(--window-muted-fg); line-height: 24px; }
+.cd-empty { font-size: var(--fs-sm); color: var(--window-muted-fg); }
+.cd-presets { display: flex; flex-direction: column; gap: var(--sp-2); flex: 1; min-width: 0; }
+.preset-group { display: flex; align-items: center; gap: var(--sp-2); margin-top: 4px; }
+.preset-group-title { font-size: var(--fs-sm); font-weight: var(--fw-semibold); color: var(--window-muted-fg); }
+.preset-group-sub { font-size: var(--fs-sm); color: var(--el-color-success); }
 .preset-group-sub.warn { color: var(--el-color-warning); }
 .preset-item {
-  padding: 8px 10px; border: 1px solid var(--divider-color); border-radius: 8px;
+  padding: var(--sp-2) var(--sp-3); border: 1px solid var(--divider-color); border-radius: 8px;
   cursor: pointer; transition: border-color .15s, background .15s;
 }
 .preset-item:hover { border-color: var(--el-color-primary-light-5); }
@@ -342,10 +342,10 @@ watch(() => props.visible, (v) => { if (v && !presets.value.length) void loadEnv
   background: var(--el-color-primary-light-9);
 }
 .preset-item.disabled { opacity: .5; cursor: not-allowed; }
-.preset-head { display: flex; align-items: center; gap: 6px; }
-.preset-name { font-size: 13px; font-weight: 600; }
-.preset-desc { font-size: 12px; color: var(--window-muted-fg); margin-top: 3px; line-height: 1.5; }
-.preset-warn { font-size: 12px; color: var(--el-color-warning); margin-top: 3px; }
+.preset-head { display: flex; align-items: center; gap: var(--sp-2); }
+.preset-name { font-size: var(--fs-base); font-weight: var(--fw-semibold); }
+.preset-desc { font-size: var(--fs-sm); color: var(--window-muted-fg); margin-top: 3px; line-height: 1.5; }
+.preset-warn { font-size: var(--fs-sm); color: var(--el-color-warning); margin-top: 3px; }
 .cd-alert { margin-top: 2px; }
-.cd-tip { font-size: 12px; color: var(--window-muted-fg); line-height: 1.6; }
+.cd-tip { font-size: var(--fs-sm); color: var(--window-muted-fg); line-height: 1.6; }
 </style>

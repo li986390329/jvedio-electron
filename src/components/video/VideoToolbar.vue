@@ -607,7 +607,7 @@ function fetchSug(q: string, cb: (items: any[]) => void): void {
   color: var(--window-fg);
   white-space: nowrap;
   flex-shrink: 0;
-  padding: 3px 10px;
+  padding: 3px var(--sp-3);
   border-radius: var(--r-sm);
   background: var(--el-color-primary-light-9, rgba(64, 158, 255, 0.1));
   border: 1px solid var(--el-color-primary-light-7, rgba(64, 158, 255, 0.25));

@@ -422,9 +422,9 @@ defineExpose({ open, close });
 .ctx-item {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 8px 16px;
-  font-size: 13px;
+  gap: var(--sp-3);
+  padding: var(--sp-2) var(--sp-4);
+  font-size: var(--fs-base);
   color: var(--window-fg, #333);
   cursor: pointer;
   position: relative;
@@ -444,7 +444,7 @@ defineExpose({ open, close });
   white-space: nowrap;
 }
 .ctx-shortcut {
-  font-size: 11px;
+  font-size: var(--fs-xs);
   color: var(--window-muted-fg, #909399);
   min-width: 16px;
   text-align: right;
@@ -453,7 +453,7 @@ defineExpose({ open, close });
   color: var(--el-color-danger, #f56c6c);
 }
 .ctx-arrow {
-  font-size: 10px;
+  font-size: var(--fs-2xs);
   color: var(--window-muted-fg, #909399);
 }
 .ctx-divider {

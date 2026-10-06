@@ -148,22 +148,22 @@ function onBeforeClose(close: () => void): void {
 </script>
 
 <style scoped>
-.progress-box { display: flex; flex-direction: column; gap: 12px; }
-.bar-row { display: flex; align-items: center; gap: 12px; }
+.progress-box { display: flex; flex-direction: column; gap: var(--sp-3); }
+.bar-row { display: flex; align-items: center; gap: var(--sp-3); }
 .bar-row .el-progress { flex: 1; }
-.count { font-size: 13px; color: var(--el-text-color-secondary); min-width: 48px; text-align: right; }
-.current { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--el-color-primary); }
+.count { font-size: var(--fs-base); color: var(--el-text-color-secondary); min-width: 48px; text-align: right; }
+.current { display: flex; align-items: center; gap: var(--sp-2); font-size: var(--fs-base); color: var(--el-color-primary); }
 .spin { animation: spin 1s linear infinite; }
 @keyframes spin { from { transform: rotate(0); } to { transform: rotate(360deg); } }
 .log {
   max-height: 240px; overflow: auto; border: 1px solid var(--el-border-color-lighter);
-  border-radius: 8px; padding: 8px 10px; background: var(--el-fill-color-light);
+  border-radius: 8px; padding: var(--sp-2) var(--sp-3); background: var(--el-fill-color-light);
 }
-.log-item { display: flex; align-items: center; gap: 8px; font-size: 12px; line-height: 1.9; }
+.log-item { display: flex; align-items: center; gap: var(--sp-2); font-size: var(--fs-sm); line-height: 1.9; }
 .log-item .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--el-color-info); flex-shrink: 0; }
 .log-item.ok .dot { background: var(--el-color-success); }
 .log-item.fail .dot { background: var(--el-color-danger); }
-.log-item .name { font-weight: 600; color: var(--el-text-color-primary); }
+.log-item .name { font-weight: var(--fw-semibold); color: var(--el-text-color-primary); }
 .log-item .msg { color: var(--el-text-color-secondary); }
 .log-item.ok .msg { color: var(--el-color-success); }
 .log-item.fail .msg { color: var(--el-color-danger); }

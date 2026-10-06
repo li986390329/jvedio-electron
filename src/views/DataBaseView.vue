@@ -9,7 +9,7 @@
         <el-button type="primary" :icon="Plus" @click="onCreate">新建数据库</el-button>
         <el-button :icon="Refresh" @click="reload">刷新</el-button>
         <el-button :icon="Upload" @click="showImport = true">导入旧版数据</el-button>
-        <div style="flex:1" />
+        <div class="db-spacer" />
         <el-input v-model="keyword" placeholder="搜索库名称..." clearable class="kw-input">
           <template #prefix><el-icon><Search /></el-icon></template>
         </el-input>
@@ -22,8 +22,8 @@
         <el-table-column type="index" label="#" width="60" align="center" />
         <el-table-column prop="Name" label="名称" min-width="200">
           <template #default="{ row }">
-            <span style="font-weight:600">{{ row.Name }}</span>
-            <el-tag v-if="row.Hide===1" size="small" type="info" style="margin-left:8px">已隐藏</el-tag>
+            <span class="cell-name">{{ row.Name }}</span>
+            <el-tag v-if="row.Hide===1" size="small" type="info" class="tag-hidden">已隐藏</el-tag>
           </template>
         </el-table-column>
         <el-table-column label="类型" width="90" align="center">
@@ -33,8 +33,8 @@
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="Count" label="数据量" width="100" align="right" />
-        <el-table-column prop="ViewCount" label="总浏览" width="100" align="right" />
+        <el-table-column prop="Count" label="数据量" width="100" align="right" class-name="num-cell" />
+        <el-table-column prop="ViewCount" label="总浏览" width="100" align="right" class-name="num-cell" />
         <el-table-column prop="CreateDate" label="创建时间" width="180" />
         <el-table-column prop="UpdateDate" label="更新时间" width="180" />
         <el-table-column label="操作" width="260" fixed="right" align="center">
@@ -62,10 +62,10 @@
           </el-radio-group>
         </el-form-item>
         <el-form-item label="扫描目录">
-          <div style="display:flex; flex-wrap:wrap; gap:6px; align-items:center;">
+          <div class="path-row">
             <el-tag v-for="(p, i) in createForm.ScanPathList" :key="i" closable
               @close="createForm.ScanPathList.splice(i,1)">{{ p }}</el-tag>
-            <el-input v-if="editingPath !== null" v-model="editingPath" size="small" style="width:260px"
+            <el-input v-if="editingPath !== null" v-model="editingPath" size="small" class="path-input"
               @keyup.enter="submitEditingPath" @blur="submitEditingPath" placeholder="输入路径后回车" />
             <el-button v-else text type="primary" size="small" :icon="Plus" @click="editingPath=''">添加路径</el-button>
           </div>
@@ -78,10 +78,10 @@
     </el-dialog>
 
     <el-dialog v-model="showImport" title="导入旧版 Jvedio 数据" width="560px">
-      <el-alert type="info" show-icon :closable="false" style="margin-bottom:12px"
+      <el-alert type="info" show-icon :closable="false" class="dlg-block"
         title="自动查找旧版默认目录中的 app_datas.sqlite 与 app_configs.sqlite"
         description="导入方式：复制（不会修改旧版文件）。" />
-      <el-space style="margin-bottom:12px;">
+      <el-space class="dlg-block">
         <el-button :icon="Search" @click="onAutoDetect">自动检测</el-button>
         <el-button :icon="FolderOpened">选择数据库文件...</el-button>
       </el-space>
@@ -194,7 +194,20 @@ onMounted(async () => {
   display: flex; align-items: center; gap: var(--sp-2);
   flex-shrink: 0; flex-wrap: wrap;
 }
+.db-spacer { flex: 1 1 auto; }
 .kw-input { width: 260px; }
+
+/* 名称列：加粗是表内唯一的层级手段（其余列都是等权元数据） */
+.cell-name { font-weight: var(--fw-semibold); }
+.tag-hidden { margin-left: var(--sp-2); }
+/* 数字列用等宽数字：数据量/总浏览会实时变化，9→10 时整列会左右抖一下 */
+.table-card :deep(.num-cell) {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: 'tnum' 1;
+}
+.path-row { display: flex; flex-wrap: wrap; gap: var(--sp-2); align-items: center; }
+.path-input { width: 260px; }
+.dlg-block { margin-bottom: var(--sp-3); }
 
 .table-card {
   flex: 1; min-height: 0;

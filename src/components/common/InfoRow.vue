@@ -48,10 +48,10 @@ function onCopy() {
 </script>
 
 <style scoped>
-.info-row { display:grid; grid-template-columns: 80px 1fr; gap:10px; padding:6px 0; align-items:center; }
-.info-label { color: var(--window-muted-fg); font-size:13px; text-align:right; padding-right:6px; }
+.info-row { display:grid; grid-template-columns: 80px 1fr; gap: var(--sp-3); padding:6px 0; align-items:center; }
+.info-label { color: var(--window-muted-fg); font-size: var(--fs-base); text-align:right; padding-right:6px; }
 .info-label .req { color:var(--el-color-danger); margin-left:2px; }
-.info-value { color: var(--window-fg); font-size:13px; min-width:0; }
+.info-value { color: var(--window-fg); font-size: var(--fs-base); min-width:0; }
 .info-value .val { user-select:text; word-break:break-all; }
 .info-value.slot { padding-top: 0; }
 </style>

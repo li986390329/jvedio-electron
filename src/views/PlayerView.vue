@@ -4,7 +4,9 @@
   路由：#/player?path=<视频绝对路径>&dataId=<库内ID>
   - 通过 player:mediaUrl 拿到可播放地址后交给 VideoPlayer（主进程协议支持 Range）
   - 不设二级工具栏：文件名在标题栏，「用外部播放器打开」等入口在窗口右键菜单
-  - 「播放记录」：右侧贴边窄条开关（‹/›），hover 展开、移开 3s 自动收起，点击固定
+  - 「播放记录」：右侧贴边开关。悬停即展开；点击 = 一次开合（展开时顺带固定）；
+    鼠标移出窗口 / 按 Esc / 点画面即自动收起，不必再点一次。面板内带搜索（片名/番号）
+    与按时间分组（今天 / 昨天 / 最近 7 天 / 月份）
   - 窗口复用时通过 player:open 事件切换片源，不整页重载
 -->
 <template>
@@ -20,7 +22,7 @@
 
     <div class="pv-body">
       <!-- 画面 -->
-      <div class="pv-stage">
+      <div class="pv-stage" @click="onStageClick">
         <VideoPlayer
           v-if="path"
           ref="playerRef"
@@ -40,55 +42,154 @@
         </div>
       </div>
 
-      <!-- 播放记录贴边开关：‹ 展开 / › 收起（全屏时随下方功能栏一起隐藏/展示） -->
+      <!-- 播放记录贴边开关：悬停即展开；点击 = 开/关（打开时顺带固定）；
+           鼠标移出整个窗口会自动收起，不需要再点一次。 -->
       <button
         class="pv-edge"
         :class="{ open: showHistory, 'is-hidden': isFullscreen && !controlsVisible }"
-        :title="showHistory ? '收起播放记录' : '展开播放记录'"
+        :title="showHistory ? '收起播放记录 (Esc)' : '播放记录'"
+        :aria-expanded="showHistory"
+        aria-label="播放记录"
         @mouseenter="openHistoryHover"
         @mouseleave="scheduleHideHistory"
-        @click="toggleHistoryPin">
-        <span>{{ showHistory ? '›' : '‹' }}</span>
+        @click="toggleHistory">
+        <svg class="pv-edge-ico" viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
+          <circle cx="12" cy="12" r="8.4" fill="none" stroke="currentColor" stroke-width="1.7" />
+          <path d="M12 7.4V12l3.1 1.9" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+        <span v-if="history.length" class="pv-edge-num ds-num">{{ history.length }}</span>
+        <span class="pv-edge-caret" :class="{ flip: showHistory }" aria-hidden="true">
+          <svg viewBox="0 0 16 16" width="10" height="10">
+            <path d="M10.6 3.6 5.2 8l5.4 4.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+        </span>
       </button>
 
-      <!-- 播放记录抽屉：hover 展开，移开 3s 自动收起（点击开关可固定） -->
+      <!-- 播放记录抽屉 -->
       <aside
         v-if="showHistory"
         class="pv-history"
         @mouseenter="openHistoryHover"
         @mouseleave="scheduleHideHistory">
-        <div class="ph-head">
-          <span>最近播放</span>
-          <span class="pv-gap" />
-          <button class="ph-mini" :disabled="!history.length" @click="onClearHistory">清空</button>
+        <header class="ph-head">
+          <div class="ph-head-row">
+            <span class="ph-lead">播放记录</span>
+            <span class="pv-gap" />
+            <!-- 固定：固定后鼠标移开抽屉也不收起（但仍会随「移出窗口」关闭） -->
+            <button
+              class="ph-icon-btn"
+              :class="{ on: historyPinned }"
+              :title="historyPinned ? '取消固定：移开鼠标即收起' : '固定：移开鼠标不收起'"
+              :aria-pressed="historyPinned"
+              @click="togglePin">
+              <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
+                <path d="M6.2 2.2h3.6l-.7 4.1 2.7 2.5H4.2l2.7-2.5z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" />
+                <path d="M8 8.8v5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
+              </svg>
+            </button>
+            <button class="ph-icon-btn" title="收起 (Esc)" aria-label="收起播放记录" @click="closeHistory">
+              <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
+                <path d="M4.4 4.4l7.2 7.2M11.6 4.4l-7.2 7.2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none" />
+              </svg>
+            </button>
+          </div>
+
+          <!-- 搜索：标题 / 文件名 / 番号 全字段匹配（记录一多，翻找比滚动快得多） -->
+          <div class="ph-search" :class="{ filled: !!kw }">
+            <svg class="ph-search-ico" viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
+              <circle cx="7" cy="7" r="4.4" fill="none" stroke="currentColor" stroke-width="1.5" />
+              <path d="M10.4 10.4 14 14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" fill="none" />
+            </svg>
+            <input
+              ref="searchRef"
+              v-model="kw"
+              class="ph-search-input"
+              type="text"
+              placeholder="搜索片名 / 番号"
+              spellcheck="false"
+              @keydown.esc.prevent="onSearchEsc" />
+            <button v-if="kw" class="ph-search-clear" title="清空搜索" aria-label="清空搜索" @click="kw = ''">
+              <svg viewBox="0 0 16 16" width="11" height="11" aria-hidden="true">
+                <path d="M4.5 4.5l7 7M11.5 4.5l-7 7" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" fill="none" />
+              </svg>
+            </button>
+          </div>
+        </header>
+
+        <!-- 三态：无记录 / 搜索无命中 / 有记录。空态之间文案不同，
+             否则「搜不到」会被误读成「记录丢了」。 -->
+        <div v-if="!history.length" class="ph-empty">
+          <svg class="ph-empty-ico" viewBox="0 0 48 48" width="40" height="40" aria-hidden="true">
+            <circle cx="24" cy="24" r="17" fill="none" stroke="currentColor" stroke-width="1.6" opacity=".55" />
+            <path d="M24 14.5V24l6.5 3.9" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" opacity=".8" />
+          </svg>
+          <p class="ph-empty-t">还没有播放记录</p>
+          <p class="ph-empty-s">在这里播放过的影片会按时间倒序出现</p>
+        </div>
+        <div v-else-if="!groups.length" class="ph-empty">
+          <p class="ph-empty-t">没有匹配「{{ kw }}」的记录</p>
+          <p class="ph-empty-s">试试番号或文件名里的关键词</p>
         </div>
 
-        <div v-if="!history.length" class="ph-empty">还没有播放记录</div>
+        <div v-else class="ph-scroll">
+          <section v-for="g in groups" :key="g.key" class="ph-group">
+            <!-- 分组标签：中文不做 uppercase + 大字距（中文没有大小写，只会散架），
+                 用小字号 + 一条向右延伸的细线建立层级 -->
+            <div class="ph-group-label"><span>{{ g.key }}</span><i /></div>
+            <ul class="ph-list">
+              <li
+                v-for="(h, i) in g.items"
+                :key="h.Id"
+                class="ph-item ds-enter"
+                :class="{ active: h.Path === path }"
+                :style="{ '--i': Math.min(i, 8) }"
+                tabindex="0"
+                @click="playHistory(h)"
+                @keydown.enter.prevent="playHistory(h)">
+                <!-- 序号 / 悬停换播放符：常态给位置感，悬停给出「点了会播」的确认 -->
+                <span class="ph-lead-slot">
+                  <span class="ph-idx ds-num">{{ i + 1 }}</span>
+                  <svg class="ph-play" viewBox="0 0 16 16" width="11" height="11" aria-hidden="true">
+                    <path d="M5 3.5 12 8l-7 4.5z" fill="currentColor" />
+                  </svg>
+                </span>
+                <div class="ph-main">
+                  <span class="ph-title" :title="titleOf(h)">{{ titleOf(h) }}</span>
+                  <span class="ph-sub ds-num">
+                    {{ timeOf(h.PlayDate) }}
+                    <template v-if="h.DurationSec"> · {{ dur(h.DurationSec) }}</template>
+                  </span>
+                  <span v-if="progPct(h.Path)" class="ph-bar" :title="progText(h.Path)">
+                    <i :style="{ width: progPct(h.Path) + '%' }" />
+                  </span>
+                </div>
+                <div class="ph-side">
+                  <span v-if="progText(h.Path)" class="ph-prog ds-num">{{ progText(h.Path) }}</span>
+                  <button class="ph-del" title="删除这条记录" aria-label="删除这条记录" @click.stop="onRemoveHistory(h.Id)">
+                    <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
+                      <path d="M3.4 3.4l9.2 9.2M12.6 3.4l-9.2 9.2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none" />
+                    </svg>
+                  </button>
+                </div>
+              </li>
+            </ul>
+          </section>
+        </div>
 
-        <ul v-else class="ph-list">
-          <li
-            v-for="h in history"
-            :key="h.Id"
-            class="ph-item"
-            :class="{ active: h.Path === path }"
-            @click="playHistory(h)">
-            <div class="ph-main">
-              <span class="ph-title" :title="h.Title || fileNameOf(h.Path)">{{ h.Title || fileNameOf(h.Path) }}</span>
-              <span class="ph-sub">
-                {{ h.PlayDate }}
-                <template v-if="h.DurationSec"> · {{ dur(h.DurationSec) }}</template>
-              </span>
-            </div>
-            <div class="ph-side">
-              <span v-if="progOf(h.Path)" class="ph-prog">{{ progOf(h.Path) }}</span>
-              <button class="ph-mini danger" title="删除这条记录" @click.stop="onRemoveHistory(h.Id)">×</button>
-            </div>
-          </li>
-        </ul>
+        <footer class="ph-foot">
+          <span class="ph-foot-info ds-num">
+            <template v-if="kw">{{ filtered.length }} / {{ history.length }} 条</template>
+            <template v-else>共 {{ history.length }} 条</template>
+          </span>
+          <span class="pv-gap" />
+          <button class="ph-mini is-danger" :disabled="!history.length" @click="onClearHistory">清空</button>
+        </footer>
       </aside>
     </div>
 
-    <!-- 窗口右键菜单：外播 / 播放记录 / 截断 等入口集中在这里 -->
+    <!-- 窗口右键菜单：外播 / 播放记录 / 截断 等入口集中在这里
+         【注意】菜单 Teleport 到 body，拿不到 .pv-root 上的局部变量 ——
+         所以色板挂在 :root（见上面全局 style），这里不能引用 .pv-root 定义的变量。 -->
     <Teleport to="body">
       <div
         v-if="ctxMenu"
@@ -98,20 +199,67 @@
         <div
           ref="ctxRef"
           class="pv-ctx"
+          role="menu"
           :style="{ left: ctxMenu.x + 'px', top: ctxMenu.y + 'px' }"
           @click.stop>
-          <div class="pv-ctx-item" @click="ctxAct('external')">用外部播放器打开</div>
-          <div class="pv-ctx-item" @click="ctxAct('history')">
+          <div class="pv-ctx-item" role="menuitem" @click="ctxAct('external')">
+            <svg class="pv-ctx-ico" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+              <path d="M9.5 2.5h4v4M13.5 2.5 7.5 8.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+              <path d="M12.5 9.5v3a1.5 1.5 0 0 1-1.5 1.5H4a1.5 1.5 0 0 1-1.5-1.5V5A1.5 1.5 0 0 1 4 3.5h3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+            </svg>
+            用外部播放器打开
+          </div>
+          <div class="pv-ctx-item" role="menuitem" @click="ctxAct('history')">
+            <svg class="pv-ctx-ico" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+              <circle cx="8" cy="8" r="5.6" fill="none" stroke="currentColor" stroke-width="1.5" />
+              <path d="M8 4.8V8l2.1 1.3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
             {{ showHistory ? '收起播放记录' : '播放记录' }}
           </div>
           <div class="pv-ctx-divider" />
-          <div class="pv-ctx-item" @click="ctxAct('subtitle')">字幕设置…</div>
-          <div class="pv-ctx-item" @click="ctxAct('trim')">截断片头…</div>
+          <div class="pv-ctx-item" role="menuitem" :class="{ disabled: !hasPrev }" @click="ctxAct('prev')">
+            <svg class="pv-ctx-ico" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+              <path d="M4 4h1.6v8H4zM12 4v8L6.6 8z" fill="currentColor" />
+            </svg>
+            上一部
+          </div>
+          <div class="pv-ctx-item" role="menuitem" :class="{ disabled: !hasNext }" @click="ctxAct('next')">
+            <svg class="pv-ctx-ico" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+              <path d="M10.4 4H12v8h-1.6zM4 4v8L9.4 8z" fill="currentColor" />
+            </svg>
+            下一部
+          </div>
           <div class="pv-ctx-divider" />
-          <div class="pv-ctx-item" :class="{ disabled: !path }" @click="ctxAct('clearProgress')">
+          <div class="pv-ctx-item" role="menuitem" @click="ctxAct('subtitle')">
+            <svg class="pv-ctx-ico" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+              <rect x="2" y="3.2" width="12" height="9.6" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.4" />
+              <path d="M4.4 10.2h3.2M9 10.2h2.6M4.4 8h7.2" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" fill="none" />
+            </svg>
+            字幕设置…
+          </div>
+          <div class="pv-ctx-item" role="menuitem" :class="{ disabled: !path }" @click="ctxAct('trim')">
+            <svg class="pv-ctx-ico" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+              <circle cx="4.4" cy="11.6" r="1.9" fill="none" stroke="currentColor" stroke-width="1.4" />
+              <circle cx="11.6" cy="11.6" r="1.9" fill="none" stroke="currentColor" stroke-width="1.4" />
+              <path d="M5.9 10.2 9.9 4.6M10.1 10.2 6.1 4.6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" fill="none" />
+            </svg>
+            截断片头…
+          </div>
+          <div class="pv-ctx-divider" />
+          <!-- 破坏性操作单独一档：常态就是警示色，不再等到悬停才变红 -->
+          <div class="pv-ctx-item is-danger" role="menuitem" :class="{ disabled: !path }" @click="ctxAct('clearProgress')">
+            <svg class="pv-ctx-ico" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+              <path d="M3 4.6h10M6.4 4.6V3.2h3.2v1.4M4.6 4.6l.6 8.2h5.6l.6-8.2" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
             清空本片续播进度
           </div>
-          <div class="pv-ctx-item" @click="ctxAct('fullscreen')">进入 / 退出全屏</div>
+          <div class="pv-ctx-item" role="menuitem" @click="ctxAct('fullscreen')">
+            <svg class="pv-ctx-ico" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+              <path d="M6 2.6H2.6V6M10 2.6h3.4V6M6 13.4H2.6V10M10 13.4h3.4V10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+            进入 / 退出全屏
+            <kbd class="pv-kbd">F</kbd>
+          </div>
         </div>
       </div>
     </Teleport>
@@ -189,7 +337,9 @@ async function ctxAct(action: string): Promise<void> {
   // 让菜单关闭动画先走一步再执行（避免弹窗打断视觉）
   switch (action) {
     case 'external': await openExternal(); break;
-    case 'history': await toggleHistoryPin(); break;
+    case 'history': toggleHistory(); break;
+    case 'prev': if (hasPrev.value) navHistory(-1); break;
+    case 'next': if (hasNext.value) navHistory(1); break;
     case 'subtitle': playerRef.value?.openSubtitleSettings?.(); break;
     case 'trim': void onTrim(); break;
     case 'fullscreen': playerRef.value?.toggleFullscreen?.(); break;
@@ -206,12 +356,24 @@ async function ctxAct(action: string): Promise<void> {
 /* ---------- 播放记录 ---------- */
 const showHistory = ref(false);
 const history = ref<HistoryItem[]>([]);
-/** 路径 → 续播进度文本（如 "12:30 / 45:00"） */
-const progressMap = ref<Record<string, string>>({});
+/** 搜索关键词（标题 / 文件名 / 番号 全字段匹配） */
+const kw = ref('');
+const searchRef = ref<HTMLInputElement | null>(null);
+/** 路径 → 续播进度（位置 / 总长 / 是否已看完） */
+const progressMap = ref<Record<string, { pos: number; total: number; finished: boolean }>>({});
 
 const fileName = computed(() => (path.value || '').split(/[\\/]/).pop() || '');
 function fileNameOf(p: string): string {
   return (p || '').split(/[\\/]/).pop() || '';
+}
+/** 列表标题：优先库内标题，没有就退回文件名（未刮削的片子也有可读的一行） */
+function titleOf(h: HistoryItem): string {
+  return (h.Title || '').trim() || fileNameOf(h.Path);
+}
+/** 播放时间只取「MM-DD HH:mm」：日期部分已由分组标签承担，行内不必重复 */
+function timeOf(d: string): string {
+  const s = String(d || '');
+  return s.length >= 16 ? s.slice(5, 16) : s;
 }
 
 function dur(sec: number): string {
@@ -223,8 +385,24 @@ function dur(sec: number): string {
   return h > 0 ? `${h}:${pad(m)}:${pad(ss)}` : `${pad(m)}:${pad(ss)}`;
 }
 
-function progOf(p: string): string {
-  return progressMap.value[p] || '';
+function progOf(p: string): { pos: number; total: number; finished: boolean } | null {
+  return progressMap.value[p] || null;
+}
+/** 进度条百分比（0 = 无进度不画）；未看完时至少给 4%，避免一条几乎看不见的线 */
+function progPct(p: string): number {
+  const r = progOf(p);
+  if (!r) return 0;
+  if (r.finished) return 100;
+  if (!(r.total > 0) || r.pos <= 0) return 0;
+  return Math.min(100, Math.max(4, (r.pos / r.total) * 100));
+}
+/** 进度文案：已看完 / 12:30 / 45:00 / 续播 12:30 */
+function progText(p: string): string {
+  const r = progOf(p);
+  if (!r) return '';
+  if (r.finished) return '已看完';
+  if (!(r.total > 0)) return r.pos > 0 ? `续播 ${dur(r.pos)}` : '';
+  return `${dur(r.pos)} / ${dur(r.total)}`;
 }
 
 async function loadHistory(): Promise<void> {
@@ -240,33 +418,96 @@ async function loadHistory(): Promise<void> {
           try {
             const pr: any = await api.player.getProgress(h.Path);
             const p = pr?.data;
-            if (!p || !p.PositionSec) return [h.Path, ''] as const;
-            const pos = Number(p.PositionSec) || 0;
-            const total = Number(p.DurationSec) || h.DurationSec || 0;
-            const text = p.Finished
-              ? '已看完'
-              : (total > 0 ? `${dur(pos)} / ${dur(total)}` : `续播 ${dur(pos)}`);
-            return [h.Path, text] as const;
+            if (!p || !p.PositionSec) return [h.Path, null] as const;
+            return [h.Path, {
+              pos: Number(p.PositionSec) || 0,
+              total: Number(p.DurationSec) || h.DurationSec || 0,
+              finished: !!p.Finished,
+            }] as const;
           } catch {
-            return [h.Path, ''] as const;
+            return [h.Path, null] as const;
           }
         })
       );
-      progressMap.value = Object.fromEntries(entries);
+      // 过滤掉空值：留着 null 会让「无进度」被当成一条记录渲染
+      progressMap.value = Object.fromEntries(entries.filter(e => e[1]) as Array<[string, any]>);
     }
   } catch (e: any) {
     ElMessage.error('读取播放记录失败：' + String(e?.message || e));
   }
 }
 
-/** 是否由点击「固定」展开（固定后不参与自动收起，直到再次点击取消） */
+/* ---------- 搜索 + 分组 ---------- */
+/** 命中范围：标题、文件名、番号 —— 记录里找片通常只记得其中一个 */
+function haystack(h: HistoryItem): string {
+  return `${h.Title || ''} ${fileNameOf(h.Path)} ${h.VID || ''}`.toLowerCase();
+}
+const filtered = computed(() => {
+  const q = kw.value.trim().toLowerCase();
+  if (!q) return history.value;
+  return history.value.filter(h => haystack(h).includes(q));
+});
+
+/** 分组标签：今天 / 昨天 / 最近 7 天 / M 月 / YYYY 年（按记录本身的时间倒序展开） */
+function dayLabel(d: string): string {
+  const day = String(d || '').slice(0, 10);
+  if (!day) return '未知时间';
+  const pad2 = (n: number) => String(n).padStart(2, '0');
+  const ymd = (dt: Date) => `${dt.getFullYear()}-${pad2(dt.getMonth() + 1)}-${pad2(dt.getDate())}`;
+  const now = new Date();
+  if (day === ymd(now)) return '今天';
+  const y = new Date(now.getTime() - 86400000);
+  if (day === ymd(y)) return '昨天';
+  const w = new Date(now.getTime() - 7 * 86400000);
+  if (day > ymd(w)) return '最近 7 天';
+  if (day.slice(0, 4) === String(now.getFullYear())) return `${Number(day.slice(5, 7))} 月`;
+  return `${day.slice(0, 4)} 年`;
+}
+/** 分组结果（保持原顺序：history 本身已按时间倒序） */
+const groups = computed(() => {
+  const out: Array<{ key: string; items: HistoryItem[] }> = [];
+  for (const h of filtered.value) {
+    const key = dayLabel(h.PlayDate);
+    const last = out[out.length - 1];
+    if (last && last.key === key) last.items.push(h);
+    else out.push({ key, items: [h] });
+  }
+  return out;
+});
+
+/* ---------- 展开 / 收起 ---------- */
+/** 是否由点击「固定」展开：固定后鼠标移开抽屉不收起，但移出窗口仍然关 */
 const historyPinned = ref(false);
 
-async function toggleHistoryPin(): Promise<void> {
+function closeHistory(): void {
   clearTimeout(hideTimer);
+  historyPinned.value = false;
+  showHistory.value = false;
+  kw.value = '';
+}
+
+/**
+ * 贴边开关：一次点击 = 一次开合。
+ * 旧行为是「点击 = 切换固定态」，悬停已经展开时再点一下什么都看不到、
+ * 必须点第二次才收起 —— 看着像按钮失灵。现在：
+ *   关闭态点击 → 展开并固定；展开态点击 → 直接收起。
+ */
+function toggleHistory(): void {
+  clearTimeout(hideTimer);
+  if (showHistory.value) { closeHistory(); return; }
+  historyPinned.value = true;
+  showHistory.value = true;
+  void loadHistory();
+  void nextTick(() => searchRef.value?.focus());
+}
+
+/**
+ * 固定开关。取消固定时**不要**立刻启动收起倒计时 —— 点这个按钮时鼠标多半还在
+ * 抽屉上，一取消就自己关掉会显得莫名其妙；交给 mouseleave / 全局 mousemove 兜底去收。
+ */
+function togglePin(): void {
   historyPinned.value = !historyPinned.value;
-  showHistory.value = historyPinned.value;
-  if (showHistory.value) await loadHistory();
+  if (!historyPinned.value) clearTimeout(hideTimer);
 }
 
 /** hover 展开；鼠标移开后自动收起 */
@@ -279,9 +520,9 @@ function openHistoryHover(): void {
 }
 function scheduleHideHistory(): void {
   clearTimeout(hideTimer);
-  // 点击固定的情况下不自动收起（由用户再次点击收起）
+  // 固定态不参与「移开即收」，但仍会被「移出窗口 / Esc / 点击画面」关掉
   if (historyPinned.value) return;
-  hideTimer = window.setTimeout(() => { showHistory.value = false; }, 2000);
+  hideTimer = window.setTimeout(() => { showHistory.value = false; kw.value = ''; }, 1600);
 }
 /**
  * 兜底自动收起：抽屉是"凭空出现在鼠标下方"的，这种情况下 mouseenter/mouseleave
@@ -293,6 +534,37 @@ function onRootMouseMove(e: MouseEvent): void {
   const t = e.target as HTMLElement | null;
   if (t?.closest?.('.pv-history') || t?.closest?.('.pv-edge')) return;
   scheduleHideHistory();
+}
+
+/**
+ * 鼠标移出整个窗口 → 无条件收起（含固定态）。
+ * mouseout 的 relatedTarget 为 null 表示指针已经跨出文档边界；
+ * 再补一个 window blur（切到别的应用 / 点到别的窗口）兜住拿不到 mouseout 的情况。
+ */
+function onPointerOut(e: MouseEvent): void {
+  if (!showHistory.value) return;
+  if (e.relatedTarget) return;
+  closeHistory();
+}
+function onWindowBlur(): void {
+  // 固定态不随失焦收起（切走再回来还想继续看这份列表）；
+  // 「移出窗口」那个信号（mouseout）才是无条件收起的那一档。
+  if (showHistory.value && !historyPinned.value) closeHistory();
+}
+/** 点击画面（抽屉之外）收起未固定的抽屉：看片时不想再手动关面板 */
+function onStageClick(): void {
+  if (showHistory.value && !historyPinned.value) closeHistory();
+}
+/** Esc：先收菜单，再收抽屉；并阻止冒泡，避免同时把全屏也退掉 */
+function onEsc(e: KeyboardEvent): void {
+  if (e.key !== 'Escape') return;
+  if (ctxMenu.value) { closeCtx(); e.stopPropagation(); return; }
+  if (showHistory.value) { closeHistory(); e.stopPropagation(); }
+}
+/** 搜索框内按 Esc：先清关键词，已经空了才收起整个抽屉 */
+function onSearchEsc(): void {
+  if (kw.value) { kw.value = ''; return; }
+  closeHistory();
 }
 
 /** 上一个 / 下一个：在播放记录中循环导航（列表按时间倒序，「下一个」= 更早看的） */
@@ -489,6 +761,11 @@ onMounted(() => {
   void loadSrc();
   // 播放记录提前加载：供「上一个/下一个」导航与计数徽标
   void loadHistory();
+  // 收起抽屉的三个外部信号：鼠标移出窗口 / 窗口失焦 / Esc
+  document.addEventListener('mouseout', onPointerOut);
+  window.addEventListener('blur', onWindowBlur);
+  // 用捕获阶段抢在播放器（Space/Esc 快捷键）之前处理，避免一次 Esc 又收面板又退全屏
+  window.addEventListener('keydown', onEsc, true);
   // 全屏状态：标题栏需要与功能栏同步隐藏/展示
   try {
     stopState = (api as any)?.window?.onStateChange?.((s: any) => {
@@ -513,6 +790,9 @@ onBeforeUnmount(() => {
   try { stopPlayerOpen?.(); } catch { /* ignore */ }
   try { stopState?.(); } catch { /* ignore */ }
   clearTimeout(hideTimer);
+  document.removeEventListener('mouseout', onPointerOut);
+  window.removeEventListener('blur', onWindowBlur);
+  window.removeEventListener('keydown', onEsc, true);
 });
 </script>
 
@@ -524,10 +804,35 @@ onBeforeUnmount(() => {
 html, body, #app {
   background: transparent !important;
 }
+
+/* 【色板必须挂在 :root 上】右键菜单用 Teleport 挂到 body，
+   已经跑到 .pv-root 之外 —— 写在那上面的 --pv-* 变量一个都继承不到，
+   var(--pv-panel-solid) 直接解析失败 → 菜单背景 transparent，
+   叠在亮色画面上就是「完全透明、看不清内容」。
+   播放器窗口是恒暗界面（底下就是视频画面），整套色板自建、不引用 --window-*。 */
+:root {
+  --pv-panel:       rgba(20, 20, 24, .94);
+  --pv-panel-solid: #141418;
+  --pv-elev:        #1d1d22;
+  --pv-line:        rgba(255, 255, 255, .10);
+  --pv-line-soft:   rgba(255, 255, 255, .06);
+  --pv-fg:          #e8e8ea;
+  --pv-fg-dim:      #a1a1a8;
+  --pv-fg-mute:     #74747c;
+  --pv-hover:       rgba(255, 255, 255, .07);
+  --pv-active:      rgba(64, 158, 255, .16);
+  --pv-danger:      #f56c6c;
+  /* 抽屉宽度：贴边开关的位移与抽屉本身共用同一个来源，改一处即可 */
+  --pv-drawer-w:    clamp(268px, 30%, 372px);
+}
 </style>
 
 <style scoped>
 .pv-root {
+  /* 播放器窗口是恒暗界面（底下就是视频画面）：浮层一律用自建暗色板 --pv-*，
+     绝不引用 --window-* —— 亮色主题下它们是白的，浮在画面上会突兀地白成一片。
+     色板定义在上面全局 :root，不在本元素上：右键菜单被 Teleport 到 body，
+     挂在这里的变量它一个都继承不到（表现为菜单完全透明）。 */
   width: 100%;
   height: 100%;
   display: flex;
@@ -535,7 +840,7 @@ html, body, #app {
   min-height: 0;
   /* 【mpv 架构】本页面是透明控制层：mpv 画在下面，这里必须全透明 */
   background: transparent;
-  color: var(--window-fg);
+  color: var(--pv-fg);
 }
 /* 标题栏改半透明，透出下面的画面（拖拽/控制钮照常可用） */
 .pv-root :deep(.title-bar) {
@@ -556,46 +861,60 @@ html, body, #app {
 }
 
 .pv-gap { flex: 1 1 auto; }
+/* 加载失败时的兜底按钮：同样不能引用 --window-*（亮色主题下会是深字 + 透明底，
+   浮在视频画面上直接看不见） */
 .pv-act {
   flex: 0 0 auto;
-  padding: 5px 12px;
-  font-size: 12px;
-  border-radius: 6px;
-  border: 1px solid var(--divider-color);
-  background: transparent;
-  color: var(--window-fg);
+  padding: 6px var(--sp-4);
+  font-size: var(--fs-sm);
+  border-radius: var(--r-md);
+  border: 1px solid var(--pv-line);
+  background: rgba(20, 20, 24, .82);
+  color: var(--pv-fg);
   cursor: pointer;
-  transition: all .15s;
+  transition:
+    border-color var(--dur-fast) var(--ease-standard),
+    color var(--dur-fast) var(--ease-standard),
+    background var(--dur-fast) var(--ease-standard);
 }
 .pv-act:hover {
-  border-color: var(--el-color-primary-light-5, #79bbff);
-  color: var(--el-color-primary, #409eff);
+  border-color: var(--el-color-primary, #409eff);
+  color: var(--el-color-primary-light-3, #79bbff);
+  background: rgba(20, 20, 24, .95);
 }
 
 /* 播放记录贴边开关：浮在画面右侧。
    【注意】原来是 flex 项（占 16px + 左右 margin），会把画面区连同底部功能栏
    一起挤窄 20px —— 表现为"功能栏右侧缺一块"。改成绝对定位浮层，
-   不参与布局，功能栏才能铺满整个窗口宽度。 */
+   不参与布局，功能栏才能铺满整个窗口宽度。
+   位移量与抽屉宽度共用 --pv-drawer-w 这一个来源：两者都以 .pv-body 为包含块，
+   clamp 里的百分比基准一致，不会一个 268 一个 300 而对不齐。 */
 .pv-edge {
   position: absolute;
-  right: 4px;
+  right: 6px;
   top: 50%;
   transform: translateY(-50%);
-  width: 16px;
-  height: 64px;
-  border: 1px solid var(--divider-color);
-  border-radius: 8px;
-  background: rgba(30, 30, 34, .82);
-  color: var(--window-muted-fg, #999);
-  font-size: 13px;
-  line-height: 1;
+  width: 26px;
+  height: 80px;
+  padding: 0;
+  border: 1px solid var(--pv-line);
+  border-radius: var(--r-md);
+  background: rgba(20, 20, 24, .74);
+  color: var(--pv-fg-dim);
   cursor: pointer;
-  display: inline-flex;
+  display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
-  padding: 0;
-  transition: right .15s, color .15s, border-color .15s, background .15s, opacity .25s ease;
+  gap: 5px;
   z-index: 12;
+  transition:
+    right var(--dur-base) var(--ease-decelerate),
+    color var(--dur-fast) var(--ease-standard),
+    border-color var(--dur-fast) var(--ease-standard),
+    background var(--dur-fast) var(--ease-standard),
+    box-shadow var(--dur-fast) var(--ease-standard),
+    opacity var(--dur-base) var(--ease-standard);
 }
 /* 全屏时与功能栏同步隐藏（移回画面边缘才显示） */
 .pv-edge.is-hidden {
@@ -603,11 +922,35 @@ html, body, #app {
   pointer-events: none;
 }
 .pv-edge:hover {
-  color: var(--el-color-primary, #409eff);
-  border-color: var(--el-color-primary, #409eff);
-  background: rgba(30, 30, 34, .95);
+  color: var(--el-color-primary-light-3, #79bbff);
+  border-color: rgba(64, 158, 255, .45);
+  background: rgba(24, 24, 29, .95);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, .45);
 }
-.pv-edge.open { color: var(--el-color-primary, #409eff); right: 304px; }
+.pv-edge:focus-visible {
+  outline: 2px solid var(--el-color-primary, #409eff);
+  outline-offset: 2px;
+}
+.pv-edge.open {
+  right: calc(var(--pv-drawer-w) + 6px);
+  color: var(--el-color-primary, #409eff);
+  border-color: rgba(64, 158, 255, .42);
+}
+.pv-edge-ico { flex: 0 0 auto; }
+/* 记录条数：常态就告诉用户里面有多少东西，比"先点开才知道"省一次操作 */
+.pv-edge-num {
+  font-size: var(--fs-2xs);
+  font-weight: var(--fw-bold);
+  line-height: 1;
+  opacity: .85;
+}
+.pv-edge-caret {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform var(--dur-base) var(--ease-standard);
+}
+.pv-edge-caret.flip { transform: rotate(180deg); }
 
 .pv-body {
   flex: 1 1 auto;
@@ -629,115 +972,396 @@ html, body, #app {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 12px;
-  color: var(--window-muted-fg);
-  font-size: 13px;
+  gap: var(--sp-3);
+  color: var(--pv-fg-dim);
+  font-size: var(--fs-base);
 }
 .pv-empty p { margin: 0; }
 
-/* ---- 播放记录抽屉：浮层，不挤压画面与功能栏宽度 ---- */
+/* ============================================================
+   播放记录抽屉：浮层，不挤压画面与功能栏宽度
+   层级：头部（标题 + 固定/收起 + 搜索）→ 按时间分组的列表 → 底栏（计数 + 清空）
+   ============================================================ */
 .pv-history {
   position: absolute;
   right: 0;
   top: 0;
   bottom: 0;
-  width: 300px;
-  overflow-x: hidden;
+  width: var(--pv-drawer-w);
+  overflow: hidden;
   display: flex;
   flex-direction: column;
   min-height: 0;
-  border-left: 1px solid var(--divider-color);
-  background: var(--window-bg);
+  border-left: 1px solid var(--pv-line);
+  /* 抽屉压在视频画面上：用近乎不透明的暗色而不是 backdrop-filter ——
+     毛玻璃在浮层出现/消失时 Chromium 有概率先合成一帧高亮，看着就是「闪一下」。 */
+  background: var(--pv-panel);
+  box-shadow: -24px 0 52px rgba(0, 0, 0, .46);
   z-index: 11;
+  /* 贴边滑出：抽屉是「从画面右缘长出来」的，直接出现会显得硬 */
+  animation: pv-drawer-in var(--dur-base) var(--ease-decelerate);
+  /* 抽屉自己就是容器：窄抽屉（小窗口 / 侧边被压缩）时收掉次要信息 */
+  container: ph / inline-size;
 }
+@keyframes pv-drawer-in {
+  from { transform: translateX(14px); opacity: 0; }
+  to   { transform: none; opacity: 1; }
+}
+
+/* ---- 头部 ---- */
 .ph-head {
   flex: 0 0 auto;
   display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding: var(--sp-3) var(--sp-3) var(--sp-2);
+  border-bottom: 1px solid var(--pv-line-soft);
+  /* 极淡的顶部提亮：让头部与列表区有一点分隔，而不只是靠一条线 */
+  background: linear-gradient(to bottom, rgba(255, 255, 255, .035), transparent);
+}
+.ph-head-row {
+  display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 8px 10px;
-  font-size: 13px;
-  font-weight: 600;
-  border-bottom: 1px solid var(--divider-color);
+  gap: var(--sp-1);
+  min-width: 0;
 }
-.ph-mini {
-  padding: 2px 7px;
-  font-size: 12px;
-  border-radius: 4px;
-  border: 1px solid var(--divider-color);
+.ph-lead {
+  font-size: var(--fs-md);
+  font-weight: var(--fw-semibold);
+  color: var(--pv-fg);
+  letter-spacing: var(--ls-snug);
+  flex: 0 0 auto;
+}
+/* 头部图标按钮：常态克制（几乎看不见），悬停才浮出 ——
+   标题行里「固定」和「收起」都是次要动作，不该和标题抢注意力 */
+.ph-icon-btn {
+  flex: 0 0 auto;
+  width: 26px;
+  height: 26px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid transparent;
+  border-radius: var(--r-sm);
   background: transparent;
-  color: var(--window-muted-fg);
+  color: var(--pv-fg-mute);
   cursor: pointer;
+  transition:
+    color var(--dur-fast) var(--ease-standard),
+    background var(--dur-fast) var(--ease-standard),
+    border-color var(--dur-fast) var(--ease-standard);
 }
-.ph-mini:hover:not(:disabled) { color: var(--el-color-primary, #409eff); }
-.ph-mini:disabled { opacity: .45; cursor: default; }
-.ph-mini.danger:hover { color: #f56c6c; border-color: #f56c6c; }
+.ph-icon-btn:hover {
+  color: var(--pv-fg);
+  background: var(--pv-hover);
+  border-color: var(--pv-line);
+}
+.ph-icon-btn:focus-visible {
+  outline: 2px solid var(--el-color-primary, #409eff);
+  outline-offset: 1px;
+}
+/* 固定态：主色实心底 —— 「当前是锁定状态」必须一眼看得出来，不能只靠颜色深浅 */
+.ph-icon-btn.on {
+  color: var(--el-color-primary-light-3, #79bbff);
+  background: var(--pv-active);
+  border-color: rgba(64, 158, 255, .38);
+}
 
+/* ---- 搜索 ---- */
+.ph-search {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  height: 30px;
+  padding: 0 var(--sp-2);
+  border: 1px solid var(--pv-line);
+  border-radius: var(--r-md);
+  background: rgba(0, 0, 0, .28);
+  color: var(--pv-fg-mute);
+  transition:
+    border-color var(--dur-fast) var(--ease-standard),
+    background var(--dur-fast) var(--ease-standard),
+    box-shadow var(--dur-fast) var(--ease-standard);
+}
+.ph-search:hover { border-color: rgba(255, 255, 255, .18); }
+/* 有关键词时描边略亮一档：把「正在过滤」这件事说清楚，
+   否则滚动列表时很容易忘记自己是看着筛选结果 */
+.ph-search.filled { border-color: rgba(255, 255, 255, .2); }
+/* 聚焦：主色描边 + 一圈极淡光环。只动 border/box-shadow，不改尺寸，
+   避免行高变化把下面的列表顶一下。 */
+.ph-search:focus-within {
+  border-color: var(--el-color-primary, #409eff);
+  background: rgba(0, 0, 0, .42);
+  box-shadow: 0 0 0 3px rgba(64, 158, 255, .14);
+  color: var(--pv-fg-dim);
+}
+.ph-search-ico { flex: 0 0 auto; }
+.ph-search-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--pv-fg);
+  font-family: inherit;
+  font-size: var(--fs-sm);
+  line-height: 1;
+}
+.ph-search-input::placeholder { color: var(--pv-fg-mute); }
+.ph-search-clear {
+  flex: 0 0 auto;
+  width: 18px;
+  height: 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: var(--r-full);
+  background: transparent;
+  color: var(--pv-fg-mute);
+  cursor: pointer;
+  transition: color var(--dur-fast) var(--ease-standard), background var(--dur-fast) var(--ease-standard);
+}
+.ph-search-clear:hover { color: var(--pv-fg); background: var(--pv-hover); }
+
+/* ---- 空态 ----
+   两种空态分开：库里真的没有记录 vs 搜索没命中。
+   共用一句「还没有播放记录」会把「搜不到」误读成「记录丢了」。 */
 .ph-empty {
   flex: 1 1 auto;
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
-  font-size: 12px;
-  color: var(--window-muted-fg);
+  gap: var(--sp-2);
+  padding: var(--sp-5) var(--sp-4);
+  text-align: center;
+}
+.ph-empty-ico { color: var(--pv-fg-mute); opacity: .75; }
+.ph-empty-t {
+  margin: 0;
+  font-size: var(--fs-sm);
+  color: var(--pv-fg-dim);
+  font-weight: var(--fw-semibold);
+}
+.ph-empty-s {
+  margin: 0;
+  font-size: var(--fs-xs);
+  color: var(--pv-fg-mute);
+  line-height: var(--lh-normal);
 }
 
-.ph-list {
+/* ---- 列表 ---- */
+.ph-scroll {
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
-  margin: 0;
-  padding: 4px;
-  list-style: none;
+  padding: var(--sp-2) var(--sp-2) var(--sp-3);
 }
+.ph-group + .ph-group { margin-top: var(--sp-3); }
+/* 分组标签：中文不做 uppercase + 大字距（中文没有大小写，0.14em 只会把字拉散），
+   改用小字号 + 一条向右延伸的细线来建立层级。 */
+.ph-group-label {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: 0 var(--sp-1) var(--sp-1);
+  font-size: var(--fs-2xs);
+  font-weight: var(--fw-semibold);
+  color: var(--pv-fg-mute);
+}
+.ph-group-label i {
+  flex: 1 1 auto;
+  height: 1px;
+  background: var(--pv-line-soft);
+}
+.ph-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
 .ph-item {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 7px 8px;
-  border-radius: 6px;
+  gap: var(--sp-2);
+  padding: var(--sp-2);
+  border-radius: var(--r-md);
   cursor: pointer;
-  transition: background .15s;
+  color: var(--pv-fg-dim);
+  transition:
+    background var(--dur-fast) var(--ease-standard),
+    color var(--dur-fast) var(--ease-standard);
 }
-.ph-item:hover { background: var(--hover-bg, rgba(255, 255, 255, .06)); }
-.ph-item.active { background: var(--sidebar-active-bg, rgba(64, 158, 255, .14)); }
+.ph-item:hover { background: var(--pv-hover); color: var(--pv-fg); }
+/* 当前正在播的那条：主色浅底 + 左侧锚点，和侧栏导航/列表行同一种语言 */
+.ph-item.active {
+  background: var(--pv-active);
+  color: var(--pv-fg);
+  box-shadow: inset 2px 0 0 var(--el-color-primary, #409eff);
+}
+.ph-item:focus-visible {
+  outline: 2px solid var(--el-color-primary, #409eff);
+  outline-offset: -2px;
+}
+
+/* 序号 / 播放符互斥切换：常态给「第几条」的位置感，悬停换成播放符给出
+   「点下去会播」的确认。两个元素叠在同一个 16px 格里，只动 opacity。 */
+.ph-lead-slot {
+  position: relative;
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.ph-idx {
+  font-size: var(--fs-2xs);
+  color: var(--pv-fg-mute);
+  transition: opacity var(--dur-fast) var(--ease-standard);
+}
+.ph-play {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  color: var(--el-color-primary-light-3, #79bbff);
+  opacity: 0;
+  transition: opacity var(--dur-fast) var(--ease-standard);
+}
+.ph-item:hover .ph-idx,
+.ph-item.active .ph-idx { opacity: 0; }
+.ph-item:hover .ph-play { opacity: 1; }
 
 .ph-main {
   flex: 1 1 auto;
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
 }
 .ph-title {
-  flex: 1 1 auto;
-  min-width: 0;
-  max-width: 100%;
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
+  line-height: var(--lh-snug);
+  color: var(--pv-fg);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.ph-item.active .ph-title { color: var(--el-color-primary-light-3, #79bbff); }
 .ph-sub {
-  font-size: 11px;
-  color: var(--window-muted-fg);
+  font-size: var(--fs-2xs);
+  color: var(--pv-fg-mute);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
+/* 续播进度条：贴在条目内的 2px 细轨。
+   比一行文字更早被扫到，且不占额外高度（在 flex 列里自然展开）。 */
+.ph-bar {
+  display: block;
+  height: 2px;
+  border-radius: var(--r-full);
+  background: rgba(255, 255, 255, .12);
+  overflow: hidden;
+}
+.ph-bar i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--el-color-primary, #409eff);
+  transition: width var(--dur-base) var(--ease-standard);
+}
+
 .ph-side {
   flex: 0 0 auto;
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--sp-1);
 }
 .ph-prog {
-  font-size: 11px;
+  font-size: var(--fs-2xs);
   padding: 1px 6px;
-  border-radius: 999px;
-  background: var(--chip-info-bg, rgba(64, 158, 255, .12));
-  color: var(--chip-info-fg, var(--el-color-primary, #409eff));
+  border-radius: var(--r-full);
+  background: rgba(255, 255, 255, .06);
+  color: var(--pv-fg-dim);
   white-space: nowrap;
 }
+/* 删除单条记录：常态隐形，悬停该行才浮出 —— 破坏性操作不该常驻抢注意力 */
+.ph-del {
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: var(--r-full);
+  background: transparent;
+  color: var(--pv-fg-mute);
+  cursor: pointer;
+  opacity: 0;
+  transition:
+    opacity var(--dur-fast) var(--ease-standard),
+    background var(--dur-fast) var(--ease-standard),
+    color var(--dur-fast) var(--ease-standard);
+}
+.ph-item:hover .ph-del,
+.ph-item.active .ph-del { opacity: 1; }
+.ph-del:hover { background: rgba(245, 108, 108, .18); color: var(--pv-danger); }
+.ph-del:focus-visible { opacity: 1; outline: 2px solid var(--pv-danger); outline-offset: 1px; }
 
-/* ====== 窗口右键菜单 ====== */
+/* ---- 底栏：计数 + 清空 ----
+   「清空」从头部移到底栏：头部已经有标题 / 固定 / 收起 / 搜索四个元素，
+   再塞一个破坏性按钮会让标题行的重心彻底散掉。 */
+.ph-foot {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+  border-top: 1px solid var(--pv-line-soft);
+}
+.ph-foot-info {
+  font-size: var(--fs-2xs);
+  color: var(--pv-fg-mute);
+}
+.ph-mini {
+  padding: 3px 9px;
+  font-size: var(--fs-xs);
+  border-radius: var(--r-sm);
+  border: 1px solid var(--pv-line);
+  background: transparent;
+  color: var(--pv-fg-dim);
+  cursor: pointer;
+  transition:
+    color var(--dur-fast) var(--ease-standard),
+    border-color var(--dur-fast) var(--ease-standard),
+    background var(--dur-fast) var(--ease-standard);
+}
+.ph-mini:hover:not(:disabled) {
+  color: var(--el-color-primary-light-3, #79bbff);
+  border-color: rgba(64, 158, 255, .45);
+}
+.ph-mini:disabled { opacity: .4; cursor: default; }
+.ph-mini.is-danger { color: #f79a9a; border-color: rgba(245, 108, 108, .34); }
+.ph-mini.is-danger:hover:not(:disabled) {
+  color: #ffb4b4;
+  background: rgba(245, 108, 108, .16);
+  border-color: rgba(245, 108, 108, .55);
+}
+
+/* 窄抽屉：精确进度文案先让位（图形进度条仍在），保证标题不被挤成两三字符 */
+@container ph (max-width: 300px) {
+  .ph-prog { display: none; }
+}
+
+/* ============================================================
+   窗口右键菜单
+   ============================================================ */
 .pv-ctx-overlay {
   position: fixed;
   inset: 0;
@@ -745,22 +1369,65 @@ html, body, #app {
 }
 .pv-ctx {
   position: fixed;
-  min-width: 180px;
-  padding: 5px;
-  border-radius: 8px;
-  background: #232327;
-  border: 1px solid #3f3f46;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, .5);
+  min-width: 208px;
+  padding: var(--sp-1);
+  border-radius: var(--r-md);
+  /* 实色：菜单浮在视频画面上，半透明会被亮画面吃掉（表现为"完全透明看不清"） */
+  background: var(--pv-panel-solid);
+  border: 1px solid var(--pv-line);
+  box-shadow: 0 14px 38px rgba(0, 0, 0, .58);
+  color: var(--pv-fg);
+  /* 从点击点长出来：菜单出现得太生硬会让人怀疑自己点错了 */
+  animation: pv-ctx-in var(--dur-fast) var(--ease-decelerate);
+  transform-origin: top left;
+}
+@keyframes pv-ctx-in {
+  from { opacity: 0; transform: scale(.96); }
+  to   { opacity: 1; transform: none; }
 }
 .pv-ctx-item {
-  padding: 7px 14px;
-  font-size: 13px;
-  border-radius: 6px;
-  color: #e2e2e2;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+  font-size: var(--fs-sm);
+  border-radius: var(--r-sm);
+  color: var(--pv-fg);
   cursor: pointer;
   white-space: nowrap;
+  transition: background var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard);
 }
-.pv-ctx-item:hover { background: rgba(255, 255, 255, .1); }
-.pv-ctx-item.disabled { opacity: .4; cursor: default; }
-.pv-ctx-divider { height: 1px; margin: 4px 8px; background: #3a3a40; }
+.pv-ctx-item:hover { background: var(--pv-hover); }
+/* 图标统一 14px 一格：文字左缘对齐，扫描时是一列而不是锯齿 */
+.pv-ctx-ico {
+  flex: 0 0 auto;
+  width: 14px;
+  height: 14px;
+  color: var(--pv-fg-mute);
+  transition: color var(--dur-fast) var(--ease-standard);
+}
+.pv-ctx-item:hover .pv-ctx-ico { color: var(--pv-fg-dim); }
+.pv-ctx-item.disabled { opacity: .38; cursor: default; pointer-events: none; }
+/* 破坏性操作：常态就是警示色，悬停加重 —— 不靠「悬停才变红」来提示风险 */
+.pv-ctx-item.is-danger { color: #f79a9a; }
+.pv-ctx-item.is-danger .pv-ctx-ico { color: #f79a9a; }
+.pv-ctx-item.is-danger:hover { background: rgba(245, 108, 108, .16); color: #ffb4b4; }
+.pv-ctx-divider { height: 1px; margin: var(--sp-1) var(--sp-2); background: var(--pv-line-soft); }
+/* 快捷键提示：放在行尾、与文字基线对齐，不参与点击 */
+.pv-kbd {
+  margin-left: auto;
+  padding: 0 5px;
+  min-width: 18px;
+  height: 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--pv-line);
+  border-radius: var(--r-xs);
+  background: rgba(255, 255, 255, .05);
+  color: var(--pv-fg-mute);
+  font-size: var(--fs-2xs);
+  font-family: inherit;
+  line-height: 1;
+}
 </style>

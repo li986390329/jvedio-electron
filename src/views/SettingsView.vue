@@ -494,7 +494,7 @@ onBeforeUnmount(() => { if (skTimer) window.clearTimeout(skTimer); });
 .head-right { display: flex; align-items: center; gap: var(--sp-2); flex-shrink: 0; }
 
 .dirty-dot {
-  display: inline-flex; align-items: center; gap: 6px;
+  display: inline-flex; align-items: center; gap: var(--sp-2);
   font-size: var(--fs-xs); color: var(--el-color-warning);
   font-weight: var(--fw-medium);
 }

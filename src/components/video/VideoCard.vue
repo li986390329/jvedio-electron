@@ -34,14 +34,8 @@
     <!-- ====== 1. 图片区（顶部） ====== -->
     <div
       class="card-cover-wrap"
-      :class="{ 'has-backdrop': showBackdrop }"
-      :style="coverStyle"
       title="单击打开视频详情"
       @click.stop="onCoverClick">
-      <!-- 同图模糊延展：横构图封面在竖框里完整显示（contain）时上下会空出一大片，
-           用「自身放大 + 大半径模糊」铺满，既保留完整画面，又不会出现黑/灰底。
-           只在留白明显时才画这一层 —— 竖构图海报几乎不留白，不必多付一次合成开销。 -->
-      <div v-if="showBackdrop" class="cover-backdrop" aria-hidden="true" />
       <img
         v-if="coverUrl"
         :src="coverUrl"
@@ -49,12 +43,14 @@
         class="card-cover"
         loading="lazy"
         decoding="async"
-        @load="onCoverLoad"
         @error="onCoverError" />
       <div v-else class="card-cover placeholder">
         <el-icon :size="56" color="var(--window-muted-fg)"><VideoCamera /></el-icon>
         <div class="ph-hint">{{ video.Code || '无封面' }}</div>
       </div>
+
+      <!-- 悬停蒙层：整块画面统一压暗。纯色 + 只过渡 opacity，不留任何局部明暗差。 -->
+      <div class="cover-scrim" aria-hidden="true" />
 
       <!-- 收藏角标 -->
       <button
@@ -89,17 +85,18 @@
         <span v-if="hasSubtitle" class="stamp subtitle">中字</span>
       </div>
 
-      <!-- 续播进度条：贴在封面底部，提示「上次播到哪儿」。
-           刻意只占封面内的 5px、不新增信息行 —— 若把进度单独放成卡片底部一行，
+      <!-- 续播进度：贴在封面底部的一条内缩短轨。
+           刻意不新增信息行 —— 若把进度单独放成卡片底部一行，
            有进度的卡片会比没进度的卡片高出一截，网格会参差不齐。
-           百分比只在悬停时显形，常态只留一道细线作为轻量状态提示。 -->
+           常态与悬停是同一套渲染（悬停只额外浮出百分比），
+           因此不存在「出现 → 消失」的闪烁。 -->
       <div
         v-if="shownResume !== null"
-        class="card-resume"
+        class="resume-rail"
         :title="resumeTip">
         <div class="resume-fill" :style="{ width: resumePct + '%' }" />
-        <span class="resume-pct ds-num">{{ resumePct }}%</span>
       </div>
+      <span v-if="shownResume !== null" class="resume-pct ds-num">{{ resumePct }}%</span>
     </div>
 
     <!-- ====== 信息区（星级 / VID+评分 / 日期+时长 / 名称 / 自定义标签） ====== -->
@@ -143,7 +140,7 @@
       </div>
     </div>
 
-    <!-- 播放进度已并入封面底部那条 card-resume（含百分比），此处不再重复渲染一条：
+    <!-- 播放进度已并入封面底部那条 resume-rail（含悬停浮出的百分比），此处不再重复渲染一条：
          同一数据在卡片上出现两次不仅冗余，还会让卡片多出一行、破坏网格行高一致性。 -->
 
     <!-- 右键菜单 -->
@@ -192,7 +189,6 @@ import { useVideoStore } from '@/stores/video.store';
 import { useSelectionStore } from '@/stores/selection.store';
 import {
   coverUrl as bigCoverUrl, thumbUrl, toFileUrl, parseImageUrls,
-  cachedRatio, measureRatio, rememberRatio,
 } from '@/utils/image.utils';
 import VideoContextMenu from './VideoContextMenu.vue';
 
@@ -292,82 +288,36 @@ const resumeTip = computed(() => {
 const selection = useSelectionStore();
 const ctxMenuRef = ref<InstanceType<typeof VideoContextMenu> | null>(null);
 
-/* ---------- 封面 URL（本地缩略图优先 → 本地海报 → 远程小图/大图兜底） ---------- */
+/* ---------- 封面 URL（本地大图 → 本地缩略图 → 远程大图/小图兜底） ---------- */
 function computeCover(v: any): string | undefined {
   const o = parseImageUrls(v?.ImageUrls)
-  // 网格展示尺寸小（默认 ~300px），优先用更小的本地缩略图可显著降低图片解码与内存开销；
+  // 大图优先：封面现在会按真实比例裁切填充（cover），小缩略图放大后细节不够，
+  // 而缩略图只是尺寸小、解码开销省得有限 —— 画质优先。
   // 本地优先保证不退化成远程请求（仅当本地两者都缺失才回退远程）。
-  if (o.smallimage_local) return toFileUrl(o.smallimage_local)
   if (o.bigimage_local) return toFileUrl(o.bigimage_local)
+  if (o.smallimage_local) return toFileUrl(o.smallimage_local)
   const thumb = thumbUrl(o)
   if (thumb) return thumb
   const cover = bigCoverUrl(o)
   if (cover) return cover
-  return v?.SmallPicUrl || v?.BigPicUrl || undefined
+  return v?.BigPicUrl || v?.SmallPicUrl ||undefined
 }
 const coverUrl = ref<string | undefined>(computeCover(props.video));
 
-/* ---------- 封面构图（真实比例 → 决定要不要补延展层） ---------- */
-/**
- * 封面框比例（宽/高）：从 aspect prop 解析，保证「CSS 里的 aspect-ratio」与
- * 「下面判断留白用的 frameRatio」是同一个来源，不会各写一套值悄悄跑偏。
- */
-const frameRatio = computed(() => {
-  const [a, b] = String(props.aspect || '').split('/').map(s => Number(String(s).trim()));
-  return a > 0 && b > 0 ? a / b : 1.6;   // 兜底与 aspect 默认值（16:10）保持一致
-});
-/** 图片真实比例（宽/高）：先取缓存（命中则首帧就已知），否则等 load 事件 */
-const coverRatio = ref<number | null>(cachedRatio(coverUrl.value || ''));
-/** 缓存未命中：趁图片还在路上先量一次，量到就写回缓存（跨卡片复用） */
-function measureCover(url: string): void {
-  measureRatio(url, r => { if (coverUrl.value === url) coverRatio.value = r; });
-}
-measureCover(coverUrl.value || '');
-function onCoverLoad(e: Event): void {
-  const img = e.target as HTMLImageElement | null;
-  const w = img?.naturalWidth || 0;
-  const h = img?.naturalHeight || 0;
-  if (w <= 0 || h <= 0) return;
-  const r = w / h;
-  coverRatio.value = r;
-  rememberRatio(coverUrl.value || '', r);
-}
-/** contain 之后图片占框的比例（短边贴合后另一边的占比）；1 = 严丝合缝 */
-const coverFill = computed(() => {
-  const r = coverRatio.value;
-  if (!r || !frameRatio.value) return 1;
-  const f = frameRatio.value;
-  return r >= f ? f / r : r / f;
-});
-/**
- * 是否铺模糊延展层。
- * 阈值 0.95（留白 >5%）：横屏框下，16:9 大图的覆盖率是 0.90，仍会露出上下各 5% 的
- * 空档 —— 那两道细边比大面积留白还刺眼，所以这里把阈值抬高，凡是不完全贴合的都补层。
- * 只有比例正好等于框的图（覆盖率 1.0）才省掉这一层合成。
- */
-const showBackdrop = computed(() => {
-  if (props.blurNude) return false;      // 马赛克态：延展层比图本身清晰，会泄密
-  if (!coverUrl.value || !coverRatio.value) return false;
-  return coverFill.value < 0.95;
-});
-/** 把图片地址交给 CSS 变量（延展层用 background-image 复用同一份已解码的位图） */
-const coverStyle = computed(() => {
-  const u = coverUrl.value;
-  if (!u) return {} as Record<string, string>;
-  const safe = String(u).replace(/["\\]/g, m => encodeURIComponent(m));
-  return { '--cover-src': `url("${safe}")` };
-});
-
+/* ---------- 封面构图 ----------
+ * 一律 cover 满铺：图片等比放大到「短边贴合框」后居中，多出来的部分由框的
+ * overflow:hidden 裁掉 —— 视觉上只有圆角把四个角挡掉一点，四边不会被压出黑边。
+ * 之前走 contain + 同图模糊延展的版本是错的：留白靠一层糊图补，整屏看下来
+ * 每张两边/上下都挂着两块不同质感的底色，比裁掉 10% 的画面难看得多。
+ * object-position 必须保持居中：曾经写过 `center bottom`，横图被压到下半部、
+ * 上方露出框底，就是「下半才有图、上面是黑的」的来源。 */
 watch(
   () => [(props.video as any).ImageUrls, props.video.BigPicUrl, props.video.SmallPicUrl] as const,
   () => {
     coverUrl.value = computeCover(props.video);
-    coverRatio.value = cachedRatio(coverUrl.value || '');
-    measureCover(coverUrl.value || '');   // 没量过就补量一次
   },
 );
 function onCoverError(): void {
-  coverRatio.value = null;
   // 大图加载失败就降级小图；再失败留占位
   if (coverUrl.value && props.video.SmallPicUrl && coverUrl.value !== props.video.SmallPicUrl) {
     coverUrl.value = props.video.SmallPicUrl;
@@ -886,9 +836,9 @@ async function ctxDeleteFile(): Promise<void> {
 /* ========== 1. 封面区 ==========
    框的比例由 VideoGrid 的 aspect 单一驱动（默认 16:10，见 props 默认值），
    CSS 里不再写死第二套值，避免两边悄悄跑偏。
-   之所以取横构图：库里绝大多数封面是 16:9 / 3:2 的横屏大图，竖海报是少数；
-   用竖框装横图会上下空掉近六成，用横框装竖海报只空两侧，再由模糊延展层铺满 ——
-   少数派付出一层合成的代价，多数派得到「几乎零留白」的画面。 */
+   之所以取横构图：库里绝大多数封面是 16:9 / 3:2 的横屏大图，竖海报是少数。
+   图片一律 cover 满铺（见 .card-cover）：框内永远没有留白，也就永远不需要
+   再垫一层模糊延展去补底色。 */
 .card-cover-wrap {
   position: relative;
   width: 100%;
@@ -902,71 +852,49 @@ async function ctxDeleteFile(): Promise<void> {
   flex-shrink: 0;
 }
 
-/* ---------- 同图模糊延展 ----------
-   框是统一的横构图，库里的图却是混合的：多数横屏大图（16:9 / 3:2）基本贴合，
-   少数竖海报（约 2:3）两侧会空掉一半。contain 完整展示后，空档用「自身放大 + 大半径
-   模糊」铺满 —— 画面完整、不裁切，也不会露出卡片底色（暗色主题下就是一条黑）。
-   注意：`object-position` 必须保持居中。曾经为了「让图贴住信息区」写过
-   `center bottom`，结果横图被压到下半部、上方露出底色，正是「下半部分才有图、
-   上面是黑的」的来源。 */
-.cover-backdrop {
-  position: absolute;
-  /* 外扩一圈再模糊：blur 会在边缘采样到框外，不外扩会露出一圈透明边 */
-  inset: -14%;
-  /* background-image: var(--cover-src); */
-  /* background-size: cover;
-  background-position: center;
-  background-repeat: no-repeat;
-  filter: blur(26px) saturate(1.35) brightness(.72);
-  transform: scale(1.06);
-  pointer-events: none;
-  z-index: 0; */
-}
-/* 延展区与清晰图之间压一层柔和暗化：边界不再生硬，也把角标/文字的对比度托起来 */
-.card-cover-wrap.has-backdrop::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  z-index: 1;
-  pointer-events: none;
-  background: radial-gradient(115% 85% at 50% 50%, rgba(0, 0, 0, .18), rgba(0, 0, 0, .52));
-}
-
-/* 电影感压暗蒙层：仅悬停浮现，为播放键与角标提供对比度 */
-.card-cover-wrap::after {
-  content: '';
+/* ---------- 悬停蒙层 ----------
+   一整块纯色、只有 opacity 在动。
+   之前用 ::after 画了一条「下重上轻」的渐变（底部 58% 黑）：底部恰好是进度条所在处，
+   而进度条比蒙层高一层、压不到它 —— 于是周围被压暗、唯独那条没被压，就成了
+   「亮色的一条」；渐变本身在悬停进出时明暗幅度最大的位置也在底部，看着就是在闪。
+   改成单一纯色层之后，画面与画面上的一切同步明暗，不存在任何一处单独变亮。 */
+.cover-scrim {
   position: absolute;
   z-index: 3;
   inset: 0;
   pointer-events: none;
-  background: linear-gradient(to top, rgba(0, 0, 0, .58) 0%, rgba(0, 0, 0, .12) 38%, transparent 62%);
+  background: rgba(12, 15, 20, .32);
   opacity: 0;
-  transition: opacity var(--dur-base) var(--ease-decelerate);
+  transition: opacity var(--dur-base) var(--ease-standard);
 }
-.video-card:hover .card-cover-wrap::after { opacity: 1; }
+.video-card:hover .cover-scrim,
+.video-card:focus-visible .cover-scrim { opacity: 1; }
 
 .card-cover {
   position: relative;
   z-index: 2;
   width: 100%;
   height: 100%;
-  object-fit: contain; /* 完整展示海报，不做 cover 裁切（番号/演员信息常压在图上） */
-  /* 居中：横构图上下均分留白，由模糊延展层补齐，不再把图压向某一侧 */
+  /* 一律 cover：等比放大到短边贴合框、居中，多出的部分由 overflow:hidden 吃掉。
+     正常比例（16:9 左右）的图几乎满铺，视觉上只有圆角挡住四个角。
+     object-position 恒为 center —— 一旦偏移（曾经的 center bottom），
+     画面就会被推到一边、另一侧露出框底，暗色下就是一条黑边。 */
+  object-fit: cover;
   object-position: center;
   display: block;
-  /* 背景必须透明：contain 的留白区在 <img> 元素自己的盒子里，若给它底色，
-     就会把下面那层模糊延展整片盖住（留白处又变回「一片底色」，白做）。
-     留白改由卡片框的渐变底 / 模糊延展层承担。 */
   background: transparent;
   transition: transform var(--dur-slower) var(--ease-smooth);
 }
-.video-card:hover .card-cover { transform: scale(1.055); }
+/* 刻意不做悬停缩放：cover 之后图本来就≥框，再 scale 会额外裁掉一圈，
+   悬停时偷偷裁图是自找麻烦；且大图在 transform 过渡期间会被重新栅格化，
+   Chromium 常先画一帧低清纹理再补清晰，看着就是「闪一下」。
+   悬停反馈改由蒙层 + 播放键 + 角标承担。 */
 .card-cover.placeholder {
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 8px;
+  gap: var(--sp-2);
 }
 .ph-hint {
   font-size: var(--fs-xs);
@@ -987,9 +915,10 @@ async function ctxDeleteFile(): Promise<void> {
   width: 30px;
   height: 30px;
   border: none;
-  background: rgba(15, 23, 42, 0.38);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
+  /* 不用 backdrop-filter：它会在悬停出现时强制重建 backdrop root，
+     Chromium 有概率先合成一帧高亮再收敛 —— 就是「闪一下」的来源。
+     实心半透明底在视觉上没有损失（底下本来就是被压暗的画面）。 */
+  background: rgba(15, 23, 42, 0.58);
   color: #ffffff;
   border-radius: var(--r-full);
   cursor: pointer;
@@ -1062,47 +991,65 @@ async function ctxDeleteFile(): Promise<void> {
   box-shadow: var(--elev-2);
 }
 
-/* 续播进度条：贴在封面底部，提示「上次播到哪儿」（需在压暗蒙层之上）。
-   高度从 4px 抬到 5px：4px 在 200px 高的封面上几乎看不见，5px 才够建立"这是一条状态"的认知。 */
-.card-resume {
+/* 续播进度：封面底部一条内缩的短轨。
+   ① 轨道用深色半透明：无论底下的画面是亮是暗，它都只会比周围更暗一点，
+      绝不会像早前的中性灰 rgba(127,127,127,.5) 那样，在压暗的画面上反弹出一条亮线。
+   ② 内缩 10px、两端收圆：读起来像设计元素，而不是贴在边框上的一条贴纸。
+   ③ 悬停与否是同一套渲染（悬停只额外浮出百分比），所以不存在出现/消失的闪烁。 */
+.resume-rail {
   position: absolute;
-  z-index: 4;   /* 在图片与悬停蒙层之上、角标按钮之下 */
-  left: 0;
-  right: 0;
-  bottom: 0;
-  height: 5px;
-  /* 轨道改成中性灰半透明而非纯黑：亮/暗两种卡片底都能压住，又不会像一道黑边那么抢 */
-  background: rgba(127, 127, 127, .5);
-  pointer-events: none;
+  z-index: 4;
+  left: 10px;
+  right: 10px;
+  bottom: 8px;
+  height: 4px;
+  border-radius: var(--r-full);
+  background: rgba(0, 0, 0, .45);
+  /* 不能加 pointer-events: none —— 这条轨带着 title（上次播到 mm:ss / mm:ss），
+     设了就没有悬停事件，原生提示永远不会弹出来。点击落在它上面会冒泡到封面，
+     行为与点封面一致（打开详情），没有副作用。 */
 }
-.card-resume .resume-fill {
+.resume-rail .resume-fill {
+  position: relative;
   height: 100%;
-  background: linear-gradient(90deg, var(--el-color-primary, #409eff), var(--el-color-success, #67c23a));
-  box-shadow: 0 0 8px rgba(64, 158, 255, .55);
+  border-radius: var(--r-full);
+  background: var(--el-color-primary, #409eff);
   transition: width var(--dur-base) var(--ease-standard);
 }
-/* 百分比：常态隐藏，悬停时从右侧滑出 —— 精确数值属于「需要时才看」的信息，
-   常驻会让封面底部永久多一个跟元数据抢注意力的元素。 */
+/* 端点小圆头：把「播到这儿」说成一个位置，而不只是一段长度 */
+.resume-rail .resume-fill::after {
+  content: '';
+  position: absolute;
+  right: -3px;
+  top: 50%;
+  width: 7px;
+  height: 7px;
+  transform: translateY(-50%);
+  border-radius: var(--r-full);
+  background: #fff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, .55);
+}
+/* 百分比：常态隐藏，悬停时淡出 —— 精确数值属于「需要时才看」的信息。
+   只过渡 opacity（不再同时动 transform / backdrop-filter）：
+   多属性同步过渡时 Chromium 有概率先画一帧高亮再收敛，看着就是「闪一下」。 */
 .resume-pct {
   position: absolute;
-  right: 6px;
-  bottom: 7px;
-  padding: 1px 6px;
+  z-index: 5;
+  right: 10px;
+  bottom: 16px;
+  padding: 1px var(--sp-2);
   border-radius: var(--r-full);
-  background: rgba(15, 23, 42, .72);
-  backdrop-filter: blur(6px);
-  -webkit-backdrop-filter: blur(6px);
+  background: rgba(12, 15, 20, .82);
   color: #fff;
   font-size: var(--fs-2xs);
   font-weight: var(--fw-semibold);
-  line-height: 1.5;
+  line-height: 1.6;
   opacity: 0;
-  transform: translateX(6px);
-  transition:
-    opacity var(--dur-fast) var(--ease-decelerate),
-    transform var(--dur-base) var(--ease-spring);
+  pointer-events: none;
+  transition: opacity var(--dur-fast) var(--ease-decelerate);
 }
-.video-card:hover .resume-pct { opacity: 1; transform: none; }
+.video-card:hover .resume-pct,
+.video-card:focus-visible .resume-pct { opacity: 1; }
 
 .card-stamps {
   position: absolute;
@@ -1124,8 +1071,8 @@ async function ctxDeleteFile(): Promise<void> {
   color: #fff;
   letter-spacing: var(--ls-wide);
   line-height: 1.5;
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
+  /* 底色已经接近不透明，backdrop-filter 既没有视觉效果，又会强制重建 backdrop root
+     （悬停合成时是已知的闪烁源），去掉。 */
   border: 1px solid rgba(255, 255, 255, .22);
   box-shadow: 0 1px 4px rgba(0, 0, 0, .18);
 }
@@ -1139,7 +1086,7 @@ async function ctxDeleteFile(): Promise<void> {
   padding: var(--sp-3);
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: var(--sp-2);
   flex: 1;
   min-width: 0;
 }
@@ -1148,14 +1095,14 @@ async function ctxDeleteFile(): Promise<void> {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: var(--sp-2);
   min-width: 0;
 }
 .meta-row + .meta-row { margin-top: 2px; }
 .meta-rate-row { min-height: 20px; justify-content: end; }
 .meta-rate-empty { font-size: var(--fs-xs); color: var(--window-muted-fg, #909399); }
 .mini-rate { flex-shrink: 0; height: 18px; line-height: 1; }
-.mini-rate :deep(.el-rate__icon) { font-size: 13px; margin-right: 2px; }
+.mini-rate :deep(.el-rate__icon) { font-size: var(--fs-base); margin-right: 2px; }
 
 /* 番号胶囊：卡片内最强的识别锚点 */
 .code-chip {
@@ -1188,7 +1135,7 @@ async function ctxDeleteFile(): Promise<void> {
 .meta-date {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--sp-1);
   color: var(--window-muted-fg, #909399);
   font-size: var(--fs-xs);
   overflow: hidden;
@@ -1215,7 +1162,7 @@ async function ctxDeleteFile(): Promise<void> {
 .meta-labels {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
+  gap: var(--sp-1);
   min-width: 0;
 }
 .meta-label {

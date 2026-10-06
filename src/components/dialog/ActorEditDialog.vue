@@ -231,10 +231,10 @@ async function onSave(): Promise<void> {
 </script>
 
 <style scoped>
-.three { display: flex; gap: 6px; width: 100%; }
+.three { display: flex; gap: var(--sp-2); width: 100%; }
 .three :deep(.el-input-number) { flex: 1; }
 .local-path {
-  font-size: 12px; color: var(--window-muted-fg); word-break: break-all;
-  background: var(--sidebar-bg); padding: 4px 8px; border-radius: 6px; width: 100%;
+  font-size: var(--fs-sm); color: var(--window-muted-fg); word-break: break-all;
+  background: var(--sidebar-bg); padding: var(--sp-1) var(--sp-2); border-radius: 6px; width: 100%;
 }
 </style>

@@ -125,6 +125,6 @@ function onConfirm(): void {
 </script>
 
 <style scoped>
-.tip { margin: 0 0 14px; color: var(--el-text-color-secondary); font-size: 12px; line-height: 1.6; }
-.hint { margin-left: 8px; color: var(--el-text-color-secondary); font-size: 12px; }
+.tip { margin: 0 0 14px; color: var(--el-text-color-secondary); font-size: var(--fs-sm); line-height: 1.6; }
+.hint { margin-left: 8px; color: var(--el-text-color-secondary); font-size: var(--fs-sm); }
 </style>

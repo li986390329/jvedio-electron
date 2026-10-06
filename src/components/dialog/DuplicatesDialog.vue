@@ -35,13 +35,14 @@
       </div>
 
       <el-scrollbar v-if="!loading && groups.length" class="dup-body">
-        <div v-for="(g, gi) in groups" :key="g.key + gi" class="dup-group">
+        <!-- 错峰入场：一组一组地落下，比整片弹出更容易看清「共几组」 -->
+        <div v-for="(g, gi) in groups" :key="g.key + gi" class="dup-group ds-enter" :style="{ '--i': gi % 12 }">
           <div class="dg-head">
             <el-tag size="small" :type="g.reason === 'vid' ? 'primary' : 'warning'">
               {{ g.reason === 'vid' ? '同番号' : '同文件' }}
             </el-tag>
             <span class="dg-key">{{ g.reason === 'vid' ? g.key : 'Hash ' + g.key.slice(0, 10) }}</span>
-            <span class="dg-count">{{ g.items.length }} 条 · {{ formatBytes(g.totalSize) }}</span>
+            <span class="dg-count ds-num">{{ g.items.length }} 条 · {{ formatBytes(g.totalSize) }}</span>
             <span class="dup-gap" />
             <el-button size="small" type="danger" plain @click="resolveGroup(g)">
               保留选中，移除其余
@@ -215,38 +216,52 @@ watch(() => props.modelValue, (v) => { if (v) void reload(); });
 </script>
 
 <style scoped>
-.dup-wrap { display: flex; flex-direction: column; gap: 10px; min-height: 320px; }
-.dup-head { display: flex; align-items: center; gap: 8px; }
+.dup-wrap { display: flex; flex-direction: column; gap: var(--sp-3); min-height: 320px; }
+.dup-head { display: flex; align-items: center; gap: var(--sp-2); }
 .dup-gap { flex: 1 1 auto; }
-.dup-tip { padding: 30px 0; text-align: center; color: var(--window-muted-fg, #999); font-size: 13px; }
+.dup-tip { padding: 30px 0; text-align: center; color: var(--window-muted-fg, #999); font-size: var(--fs-base); }
 .dup-tip.ok { color: var(--el-color-success); }
-.dup-sum { font-size: 12.5px; color: var(--window-muted-fg, #999); }
+.dup-sum { font-size: var(--fs-sm); color: var(--window-muted-fg, #999); }
 
 .dup-body { max-height: 46vh; }
 .dup-group {
   border: 1px solid var(--divider-color, #3a3a40);
   border-radius: 8px;
-  padding: 8px 10px;
+  padding: var(--sp-2) var(--sp-3);
   margin-bottom: 10px;
 }
-.dg-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
-.dg-key { font-size: 13px; font-weight: 600; }
-.dg-count { font-size: 12px; color: var(--window-muted-fg, #999); }
+.dg-head { display: flex; align-items: center; gap: var(--sp-2); margin-bottom: 6px; }
+.dg-key { font-size: var(--fs-base); font-weight: var(--fw-semibold); }
+.dg-count { font-size: var(--fs-sm); color: var(--window-muted-fg, #999); }
 
 .dg-item {
-  display: flex; align-items: center; gap: 10px;
-  padding: 6px 8px; border-radius: 6px; cursor: pointer;
+  position: relative;
+  display: flex; align-items: center; gap: var(--sp-3);
+  padding: var(--sp-2); border-radius: var(--r-sm); cursor: pointer;
+  transition: background var(--dur-fast) var(--ease-standard);
+}
+/* 悬停锚点：左侧 2px 细条，与侧栏/列表行/TabBar 用同一种语言 */
+.dg-item::before {
+  content: '';
+  position: absolute;
+  left: 0; top: 4px; bottom: 4px;
+  width: 2px; border-radius: var(--r-full);
+  background: var(--el-color-primary);
+  opacity: 0;
+  transition: opacity var(--dur-fast) var(--ease-standard);
 }
 .dg-item:hover { background: var(--hover-bg, rgba(255, 255, 255, .05)); }
+.dg-item:hover::before { opacity: .55; }
 .dg-item.keep { background: var(--el-color-primary-light-9, rgba(64, 158, 255, .12)); }
-.di-radio { font-size: 12px; margin-left: 4px; }
+.dg-item.keep::before { opacity: 1; }
+.di-radio { font-size: var(--fs-sm); margin-left: 4px; }
 .di-main { flex: 1 1 auto; min-width: 0; }
-.di-title { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.di-title { font-size: var(--fs-base); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .di-path {
-  font-size: 11.5px; color: var(--window-muted-fg, #999);
+  font-size: var(--fs-xs); color: var(--window-muted-fg, #999);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.di-size { font-size: 12px; flex: 0 0 auto; font-variant-numeric: tabular-nums; }
+.di-size { font-size: var(--fs-sm); flex: 0 0 auto; font-variant-numeric: tabular-nums; }
 
-.dup-foot { font-size: 12.5px; color: var(--window-muted-fg, #999); }
+.dup-foot { font-size: var(--fs-sm); color: var(--window-muted-fg, #999); }
 </style>

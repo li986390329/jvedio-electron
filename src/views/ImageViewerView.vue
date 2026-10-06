@@ -40,7 +40,15 @@
       <div class="iv-strip" v-if="list.length > 1">
         <el-scrollbar>
           <div class="thumbs">
-            <div v-for="(s, i) in list" :key="i" class="thumb" :class="{ active: i === curIdx }" @click="curIdx = i">
+            <div
+              v-for="(s, i) in list"
+              :key="i"
+              class="thumb"
+              :class="{ active: i === curIdx }"
+              tabindex="0"
+              :aria-label="`第 ${i + 1} 张`"
+              @click="curIdx = i"
+              @keydown.enter.prevent="curIdx = i">
               <img :src="s" />
             </div>
           </div>
@@ -227,25 +235,30 @@ onMounted(() => {
               transform var(--dur-fast) var(--ease-spring);
 }
 .iv-strip .thumb:hover { opacity: 1; transform: translateY(-2px); }
+.iv-strip .thumb:focus-visible { outline: 2px solid var(--el-color-primary, #409eff); outline-offset: 2px; }
 .iv-strip .thumb.active {
   border-color: var(--el-color-primary);
   opacity: 1;
+  box-shadow: 0 0 0 3px rgba(64, 158, 255, .22);
 }
 .iv-strip .thumb img { width: 100%; height: 100%; object-fit: cover; }
 
 .nav-btn {
   position: absolute; top: 50%; transform: translateY(-50%);
   width: 48px; height: 48px; border-radius: var(--r-full);
-  background: rgba(255, 255, 255, .10);
+  /* 实心半透明底而不是 backdrop-filter：这两个按钮会随 curIdx 变化出现/消失，
+     毛玻璃在浮层出现的那一帧有概率先合成一片高亮，看着就是「闪一下」。 */
+  background: rgba(18, 18, 22, .58);
   border: none; color: #fff; cursor: pointer;
   display: flex; align-items: center; justify-content: center;
-  backdrop-filter: blur(6px);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, .35);
   transition: background var(--dur-fast) var(--ease-standard),
               transform var(--dur-fast) var(--ease-spring),
               opacity var(--dur-fast) var(--ease-standard);
 }
-.nav-btn:hover { background: rgba(64, 158, 255, .45); transform: translateY(-50%) scale(1.06); }
+.nav-btn:hover { background: rgba(64, 158, 255, .58); transform: translateY(-50%) scale(1.06); }
 .nav-btn:active { transform: translateY(-50%) scale(.94); }
+.nav-btn:focus-visible { outline: 2px solid var(--el-color-primary, #409eff); outline-offset: 2px; }
 .nav-btn.prev { left: 24px; }
 .nav-btn.next { right: 24px; }
 

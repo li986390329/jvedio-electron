@@ -162,25 +162,25 @@ defineExpose({ open });
 </script>
 
 <style scoped>
-.scan-dialog { display: flex; flex-direction: column; gap: 14px; }
+.scan-dialog { display: flex; flex-direction: column; gap: var(--sp-4); }
 .lib-tip {
-  display: flex; align-items: center; gap: 6px;
-  font-size: 12.5px; color: var(--window-muted-fg);
-  background: var(--sidebar-bg); border-radius: 8px; padding: 8px 12px;
+  display: flex; align-items: center; gap: var(--sp-2);
+  font-size: var(--fs-sm); color: var(--window-muted-fg);
+  background: var(--sidebar-bg); border-radius: 8px; padding: var(--sp-2) var(--sp-3);
 }
 .lib-tip b { color: var(--window-fg); }
-.intro :deep(.el-alert__title) { font-weight: 600; }
+.intro :deep(.el-alert__title) { font-weight: var(--fw-semibold); }
 .intro { border-radius: 10px; }
-.blk { border: 1px solid var(--divider-color); border-radius: 10px; padding: 10px 12px; }
+.blk { border: 1px solid var(--divider-color); border-radius: 10px; padding: var(--sp-3) var(--sp-3); }
 .blk-hd { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
-.blk-title { font-size: 13px; font-weight: 600; color: var(--window-fg); }
+.blk-title { font-size: var(--fs-base); font-weight: var(--fw-semibold); color: var(--window-fg); }
 .opt-grid { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 18px; }
-.opt-inline { display: flex; align-items: center; gap: 6px; }
-.opt-lbl { font-size: 12.5px; color: var(--window-muted-fg); }
-.opt-unit { font-size: 12px; color: var(--window-muted-fg); }
+.opt-inline { display: flex; align-items: center; gap: var(--sp-2); }
+.opt-lbl { font-size: var(--fs-sm); color: var(--window-muted-fg); }
+.opt-unit { font-size: var(--fs-sm); color: var(--window-muted-fg); }
 .site-sel { width: 140px; }
 .sync-tip {
-  display: flex; align-items: flex-start; gap: 6px;
-  margin-top: 10px; font-size: 12px; color: var(--window-muted-fg); line-height: 1.5;
+  display: flex; align-items: flex-start; gap: var(--sp-2);
+  margin-top: 10px; font-size: var(--fs-sm); color: var(--window-muted-fg); line-height: 1.5;
 }
 </style>

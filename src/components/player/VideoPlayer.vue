@@ -169,6 +169,7 @@
       v-model="showSubSettings"
       title="字幕设置"
       width="480px"
+      class="vp-sub-dialog"
       append-to-body
       :close-on-click-modal="true">
       <div class="sub-form">
@@ -750,6 +751,18 @@ defineExpose({
 
 <style scoped>
 .vp-root {
+  /* 播放器是恒暗界面（底下就是视频画面），亮色主题也不该跟着翻白，
+     因此这里自建一套局部色板，而不是引用 --window-* 主题变量。
+     收在这里而不是散在各处写死十六进制：改一处即可整体调色。 */
+  --vp-fg:        #eaeaea;
+  --vp-fg-dim:    #d2d2d6;
+  --vp-fg-mute:   #a1a1a8;
+  --vp-surface:   #161618;
+  --vp-line:      #2c2c30;
+  --vp-track:     #3a3a40;
+  --vp-pop-bg:    #232327;
+  --vp-pop-line:  #3f3f46;
+
   display: flex;
   flex-direction: column;
   width: 100%;
@@ -758,8 +771,10 @@ defineExpose({
   /* 【mpv 架构】本组件运行在透明控制层窗口里：背景必须全透明，
      否则会挡住下面 mpv 渲染的画面 */
   background: transparent;
-  color: #eaeaea;
+  color: var(--vp-fg);
   user-select: none;
+  /* 控制条要按播放器窗口自身的宽度收缩，而不是视口宽度（独立窗口 ≠ 浏览器视口） */
+  container: vp / inline-size;
 }
 .vp-root.is-fullscreen { background: transparent; }
 
@@ -789,14 +804,14 @@ defineExpose({
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 10px;
+  gap: var(--sp-3);
   background: rgba(0, 0, 0, .55);
-  font-size: 13px;
+  font-size: var(--fs-base);
   z-index: 6;
 }
 .vp-mask p { margin: 0; }
-.vp-mask.is-error .err-t { font-size: 14px; font-weight: 600; }
-.vp-mask.is-error .err-s { font-size: 12px; color: #aaa; }
+.vp-mask.is-error .err-t { font-size: var(--fs-md); font-weight: var(--fw-semibold); }
+.vp-mask.is-error .err-s { font-size: var(--fs-sm); color: var(--vp-fg-mute); }
 
 .vp-spinner {
   width: 26px; height: 26px;
@@ -816,32 +831,48 @@ defineExpose({
   color: #fff;
   display: flex; align-items: center; justify-content: center;
   cursor: pointer;
-  transition: background .15s, transform .15s;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, .35);
+  transition:
+    background var(--dur-fast) var(--ease-standard),
+    transform var(--dur-base) var(--ease-spring);
   z-index: 7;
 }
-.vp-center:hover { background: rgba(0, 0, 0, .72); transform: scale(1.05); }
+.vp-center:hover { background: rgba(0, 0, 0, .72); transform: scale(1.06); }
+.vp-center:active { transform: scale(.94); }
+.vp-center:focus-visible {
+  outline: 2px solid var(--el-color-primary, #409eff);
+  outline-offset: 3px;
+}
 
 .vp-flash {
   position: absolute;
   top: 18px; left: 50%;
   transform: translateX(-50%);
-  padding: 5px 14px;
-  border-radius: 6px;
+  padding: 5px var(--sp-4);
+  border-radius: var(--r-md);
   background: rgba(0, 0, 0, .6);
-  font-size: 13px;
+  font-size: var(--fs-base);
   pointer-events: none;
   z-index: 8;
+  /* 提示条是「出现 → 停留 → 消失」的短生命周期元素，入场不做动画会显得硬弹出来。
+     注意 translateX(-50%) 必须写进关键帧：animation 的 transform 会整条覆盖元素上的
+     transform，漏写会让提示条瞬间跳到左边再弹回中间。 */
+  animation: vp-flash-in var(--dur-base) var(--ease-decelerate);
+}
+@keyframes vp-flash-in {
+  from { opacity: 0; transform: translateX(-50%) translateY(-8px); }
+  to   { opacity: 1; transform: translateX(-50%) translateY(0); }
 }
 
 /* ====== 控制条：进度条置顶 + 三段式按钮行（左时间｜中传输+音量｜右功能） ====== */
 .vp-bar {
   flex: 0 0 auto;
-  padding: 12px 16px;
-  background: #161618;            /* 实色底：控件不与画面混色，倍速弹窗清晰 */
-  border-top: 1px solid #2c2c30;
+  padding: var(--sp-3) var(--sp-4);
+  background: var(--vp-surface);            /* 实色底：控件不与画面混色，倍速弹窗清晰 */
+  border-top: 1px solid var(--vp-line);
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--sp-2);
 }
 /* 全屏：控制栏悬浮在画面上（渐变半透明底），3s 无操作自动滑出隐藏 */
 .vp-root.is-fullscreen .vp-bar {
@@ -866,7 +897,7 @@ defineExpose({
 .vp-row {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--sp-2);
 }
 .vp-ops { gap: 5px; }
 .vp-gap { flex: 1 1 auto; }
@@ -882,17 +913,22 @@ defineExpose({
   --seek-pct: 0%;
   width: 100%;
   height: 5px;
-  border-radius: 3px;
+  border-radius: var(--r-full);
   -webkit-appearance: none;
   appearance: none;
   background: linear-gradient(to right,
     var(--el-color-primary, #409eff) 0%,
     var(--el-color-primary, #409eff) var(--seek-pct),
-    #3a3a40 var(--seek-pct),
-    #3a3a40 100%);
+    var(--vp-track) var(--seek-pct),
+    var(--vp-track) 100%);
   outline: none;
   cursor: pointer;
+  /* 悬停时轨道变粗：把「这条可以拖」说得更清楚，同时给拖拽一个更宽的命中区。
+     只动 height，range 的 thumb 会自行居中，不需要额外校正。 */
+  transition: height var(--dur-fast) var(--ease-standard);
 }
+.vp-seek:hover,
+.vp-seek:focus-visible { height: 8px; }
 .vp-seek::-webkit-slider-thumb { width: 14px; height: 14px; }
 .vp-seek::-moz-range-track {
   height: 5px;
@@ -900,8 +936,8 @@ defineExpose({
   background: linear-gradient(to right,
     var(--el-color-primary, #409eff) 0%,
     var(--el-color-primary, #409eff) var(--seek-pct),
-    #3a3a40 var(--seek-pct),
-    #3a3a40 100%);
+    var(--vp-track) var(--seek-pct),
+    var(--vp-track) 100%);
 }
 .vp-seek::-moz-range-thumb { width: 14px; height: 14px; }
 
@@ -911,14 +947,14 @@ defineExpose({
   align-items: center;
   min-width: 0;
 }
-.vp-seg-left { flex: 1 1 0; gap: 10px; justify-content: flex-start; }
-.vp-seg-center { flex: 0 0 auto; gap: 4px; }
-.vp-seg-right { flex: 1 1 0; gap: 4px; justify-content: flex-end; }
+.vp-seg-left { flex: 1 1 0; gap: var(--sp-3); justify-content: flex-start; }
+.vp-seg-center { flex: 0 0 auto; gap: var(--sp-1); }
+.vp-seg-right { flex: 1 1 0; gap: var(--sp-1); justify-content: flex-end; }
 
 .vp-time {
-  font-size: 13px;
+  font-size: var(--fs-base);
   font-variant-numeric: tabular-nums;
-  color: #ddd;
+  color: var(--vp-fg-dim);
   white-space: nowrap;
   flex: 0 0 auto;
 }
@@ -931,7 +967,7 @@ defineExpose({
   -webkit-appearance: none;
   appearance: none;
   border-radius: 3px;
-  background: #3a3a40;
+  background: var(--vp-track);
   outline: none;
   cursor: pointer;
 }
@@ -942,13 +978,26 @@ defineExpose({
   border-radius: 50%;
   background: var(--el-color-primary, #409eff);
   cursor: pointer;
+  /* 常态只露出实心圆点；悬停/拖拽时长出一圈主色光环，手指/光标的位置一眼可见。
+     slider thumb 上不做 transform（各内核支持不一），只用 box-shadow —— 它不参与布局。 */
+  box-shadow: 0 0 0 0 rgba(64, 158, 255, 0);
+  transition: box-shadow var(--dur-fast) var(--ease-standard);
+}
+.vp-seek:hover::-webkit-slider-thumb,
+.vp-seek:focus-visible::-webkit-slider-thumb,
+.vp-vol:hover::-webkit-slider-thumb {
+  box-shadow: 0 0 0 5px rgba(64, 158, 255, .24);
 }
 .vp-seek::-moz-range-thumb, .vp-vol::-moz-range-thumb {
   width: 14px; height: 14px; border: none;
   border-radius: 50%;
   background: var(--el-color-primary, #409eff);
   cursor: pointer;
+  box-shadow: 0 0 0 0 rgba(64, 158, 255, 0);
+  transition: box-shadow var(--dur-fast) var(--ease-standard);
 }
+.vp-seek:hover::-moz-range-thumb,
+.vp-vol:hover::-moz-range-thumb { box-shadow: 0 0 0 5px rgba(64, 158, 255, .24); }
 
 .vp-btn {
   display: inline-flex;
@@ -956,24 +1005,33 @@ defineExpose({
   justify-content: center;
   width: 42px; height: 42px;
   border: none;
-  border-radius: 8px;
+  border-radius: var(--r-md);
   background: transparent;
-  color: #e6e6e6;
+  color: var(--vp-fg);
   cursor: pointer;
-  transition: background .15s;
+  /* 按下时轻缩一下：看不见画面的纯图标按钮，按压反馈是唯一的「我按到了」确认 */
+  transition:
+    background var(--dur-fast) var(--ease-standard),
+    color var(--dur-fast) var(--ease-standard),
+    transform var(--dur-fast) var(--ease-accelerate);
   flex: 0 0 auto;
 }
 /* 播放/暂停是主操作，稍大一圈便于定位 */
 .vp-btn.is-main { width: 48px; height: 48px; }
 .vp-btn:hover:not(:disabled) { background: rgba(255, 255, 255, .14); }
+.vp-btn:active:not(:disabled) { transform: scale(.9); }
 .vp-btn:disabled { opacity: .35; cursor: default; }
 .vp-btn.on { color: var(--el-color-primary, #409eff); }
+.vp-btn:focus-visible {
+  outline: 2px solid var(--el-color-primary, #409eff);
+  outline-offset: -3px;
+}
 .vp-btn.primary {
   width: auto;
-  padding: 8px 18px;
+  padding: var(--sp-2) var(--sp-5);
   background: var(--el-color-primary, #409eff);
   color: #fff;
-  font-size: 13px;
+  font-size: var(--fs-base);
 }
 
 /* 倍速：胶囊 + hover 弹出（实色底） */
@@ -982,10 +1040,10 @@ defineExpose({
   height: 34px;
   padding: 0 14px;
   border-radius: 999px;
-  border: 1px solid #3f3f46;
-  background: #232327;
-  color: #e6e6e6;
-  font-size: 13px;
+  border: 1px solid var(--vp-pop-line);
+  background: var(--vp-pop-bg);
+  color: var(--vp-fg);
+  font-size: var(--fs-base);
   cursor: pointer;
   white-space: nowrap;
 }
@@ -999,8 +1057,8 @@ defineExpose({
   flex-direction: column;
   padding: 4px;
   border-radius: 8px;
-  background: #232327;           /* 实色：修复倍速弹窗看不清 */
-  border: 1px solid #3f3f46;
+  background: var(--vp-pop-bg);           /* 实色：修复倍速弹窗看不清 */
+  border: 1px solid var(--vp-pop-line);
   box-shadow: 0 6px 20px rgba(0, 0, 0, .5);
   z-index: 20;
   min-width: 72px;
@@ -1008,71 +1066,110 @@ defineExpose({
 .vp-pop-item {
   border: none;
   background: transparent;
-  color: #ddd;
-  font-size: 12.5px;
-  padding: 6px 18px;
+  color: var(--vp-fg-dim);
+  font-size: var(--fs-sm);
+  padding: var(--sp-2) var(--sp-5);
   border-radius: 6px;
   cursor: pointer;
   white-space: nowrap;
 }
 .vp-pop-item:hover { background: rgba(255, 255, 255, .1); }
-.vp-pop-item.active { color: var(--el-color-primary, #409eff); font-weight: 700; }
+.vp-pop-item.active { color: var(--el-color-primary, #409eff); font-weight: var(--fw-bold); }
 .vp-pop-enter-active, .vp-pop-leave-active { transition: opacity .12s, transform .12s; }
 .vp-pop-enter-from, .vp-pop-leave-to { opacity: 0; transform: translateX(-50%) translateY(4px); }
 
-/* ====== 字幕设置面板 ====== */
-.sub-form { display: flex; flex-direction: column; gap: 16px; padding: 2px 4px; }
-.sub-sec { display: flex; flex-direction: column; gap: 8px; }
-.sub-sec-t { font-size: 13px; font-weight: 700; color: var(--window-sub-fg, #ccc); }
-.sub-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+/* ====== 字幕设置面板 ======
+   弹窗 append-to-body 后挂在 body 上，但它仍然是「播放器的一部分」——
+   播放器是恒暗界面，这里一律用 --vp-* 而不是 --window-*，
+   否则亮色主题下会在视频画面上弹出一块白面板，非常跳。 */
+.vp-sub-dialog {
+  background: #1a1a1f;
+  border: 1px solid var(--vp-line, #2c2c30);
+  border-radius: var(--r-lg, 12px);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, .6);
+}
+/* el-dialog 自己的内部节点不在本组件模板里，拿不到 scoped 属性 → 必须 :deep */
+.vp-sub-dialog :deep(.el-dialog__title) { color: var(--vp-fg, #eaeaea); font-size: var(--fs-md); }
+.vp-sub-dialog :deep(.el-dialog__headerbtn .el-dialog__close) { color: var(--vp-fg-mute, #a1a1a8); }
+.vp-sub-dialog :deep(.el-dialog__headerbtn:hover .el-dialog__close) { color: var(--vp-fg, #eaeaea); }
+
+.sub-form { display: flex; flex-direction: column; gap: var(--sp-4); padding: 2px var(--sp-1); }
+.sub-sec { display: flex; flex-direction: column; gap: var(--sp-2); }
+.sub-sec-t { font-size: var(--fs-sm); font-weight: var(--fw-bold); color: var(--vp-fg-dim, #d2d2d6); letter-spacing: var(--ls-wide); }
+.sub-row { display: flex; align-items: center; gap: var(--sp-3); flex-wrap: wrap; }
 .sub-file {
   flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 12.5px;
-  color: var(--window-muted-fg, #999);
-  padding: 5px 10px;
-  border: 1px dashed var(--divider-color, #444);
-  border-radius: 6px;
+  font-size: var(--fs-sm);
+  color: var(--vp-fg-mute, #a1a1a8);
+  padding: 5px var(--sp-3);
+  border: 1px dashed var(--vp-line, #2c2c30);
+  border-radius: var(--r-md);
 }
 .sub-btn {
-  padding: 5px 12px;
-  font-size: 12.5px;
-  border-radius: 6px;
-  border: 1px solid var(--divider-color, #444);
+  padding: 5px var(--sp-3);
+  font-size: var(--fs-sm);
+  border-radius: var(--r-md);
+  border: 1px solid var(--vp-line, #2c2c30);
   background: transparent;
-  color: var(--window-fg, #eee);
+  color: var(--vp-fg-dim, #d2d2d6);
   cursor: pointer;
+  transition:
+    border-color var(--dur-fast) var(--ease-standard),
+    color var(--dur-fast) var(--ease-standard),
+    background var(--dur-fast) var(--ease-standard);
 }
-.sub-btn:hover:not(:disabled) { border-color: var(--el-color-primary, #409eff); color: var(--el-color-primary, #409eff); }
+.sub-btn:hover:not(:disabled) {
+  border-color: var(--el-color-primary, #409eff);
+  color: var(--el-color-primary-light-3, #79bbff);
+  background: rgba(64, 158, 255, .10);
+}
 .sub-btn:disabled { opacity: .45; cursor: default; }
 .sub-btn.primary {
   background: var(--el-color-primary, #409eff);
   border-color: var(--el-color-primary, #409eff);
   color: #fff;
 }
-.sub-check { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; cursor: pointer; }
-.sub-delay { min-width: 52px; text-align: center; font-variant-numeric: tabular-nums; font-size: 13px; }
-.sub-hint { font-size: 11.5px; color: var(--window-muted-fg, #999); }
+.sub-btn.primary:hover:not(:disabled) { color: #fff; filter: brightness(1.08); background: var(--el-color-primary, #409eff); }
+.sub-check { display: inline-flex; align-items: center; gap: var(--sp-2); font-size: var(--fs-sm); color: var(--vp-fg-dim, #d2d2d6); cursor: pointer; }
+.sub-delay { min-width: 52px; text-align: center; font-variant-numeric: tabular-nums; font-size: var(--fs-base); color: var(--vp-fg, #eaeaea); }
+.sub-hint { font-size: var(--fs-xs); color: var(--vp-fg-mute, #a1a1a8); }
 .sub-slider { flex: 1 1 auto; }
 .sub-select {
-  height: 28px;
-  border-radius: 6px;
-  border: 1px solid var(--divider-color, #444);
-  background: var(--window-bg, #1f1f23);
-  color: var(--window-fg, #eee);
-  font-size: 12.5px;
+  height: 30px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--vp-line, #2c2c30);
+  background: #232328;
+  color: var(--vp-fg, #eaeaea);
+  font-size: var(--fs-sm);
   padding: 0 6px;
 }
+.sub-select:focus-visible { outline: 2px solid var(--el-color-primary, #409eff); outline-offset: 1px; }
 .sub-color {
-  width: 42px; height: 28px;
+  width: 42px; height: 30px;
   padding: 2px;
-  border: 1px solid var(--divider-color, #444);
-  border-radius: 6px;
+  border: 1px solid var(--vp-line, #2c2c30);
+  border-radius: var(--r-md);
   background: transparent;
   cursor: pointer;
 }
 .sub-foot { display: flex; justify-content: flex-end; }
+
+/* ====== 窄窗口：控制条按播放器窗口自身宽度收缩 ======
+   用容器查询而不是 @media：虽然这是独立窗口，但全屏时控制条会变成 absolute 悬浮层、
+   宽度跟着画面走，此时再按视口宽判断就会失准。 */
+@container vp (max-width: 680px) {
+  .vp-btn { width: 36px; height: 36px; }
+  .vp-btn.is-main { width: 42px; height: 42px; }
+  /* 音量轨是可牺牲的：静音按钮仍在，功能不丢 */
+  .vp-vol { display: none; }
+}
+@container vp (max-width: 540px) {
+  .vp-bar { padding: var(--sp-2) var(--sp-3); }
+  .vp-time { font-size: var(--fs-sm); }
+  .vp-pill { height: 30px; padding: 0 var(--sp-3); }
+}
 </style>

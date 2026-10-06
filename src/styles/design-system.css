@@ -181,6 +181,14 @@ html.dark {
   font-variant-numeric: tabular-nums;
   font-feature-settings: 'tnum' 1, 'lnum' 1;
 }
+/* Element Plus 里两处「天然会跳字」的数字，全局兜底：
+   进度百分比（9% → 10%）与角标计数（9 → 10 → 99+）在比例字形下整行会左右抽搐，
+   而这两个组件散落在十几个对话框里，逐个加 class 不如在根上解决。 */
+.el-progress__text,
+.el-badge__content {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: 'tnum' 1, 'lnum' 1;
+}
 
 /* ============================================================
    容器查询基线（桌面窗口 ≠ 浏览器视口）
@@ -286,13 +294,17 @@ html.dark {
 /* ============================================================
    全局焦点可见性：仅键盘聚焦时显示焦点环
    ============================================================ */
+/* 用 outline 而不是 box-shadow + border-radius：
+   后者会顺手把元素的 border-radius 改成 6px —— 圆角为 12px 的卡片一聚焦就"变形"，
+   而且 box-shadow 会被 overflow:hidden 的父级裁掉。outline 不参与布局、
+   自动跟随元素自身圆角，也不会被裁剪。 */
 :focus-visible {
-  outline: none;
-  box-shadow: var(--focus-ring);
-  border-radius: var(--r-sm);
+  outline: 2px solid var(--el-color-primary);
+  outline-offset: 2px;
 }
 
-/* 标题栏内的按钮由自绘样式接管焦点环，避免双层描边 */
+/* 标题栏内的按钮由自绘样式接管焦点环：不关掉 outline 会变成「外圈 + 内描边」双层 */
 .title-bar .tb-btn:focus-visible {
+  outline: none;
   box-shadow: inset 0 0 0 1px var(--el-color-primary);
 }

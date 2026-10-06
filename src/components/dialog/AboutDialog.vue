@@ -202,29 +202,29 @@ defineExpose({ checkUpdate, open: () => { innerVisible.value = true; } });
 </script>
 
 <style scoped>
-.ab-wrap { display: flex; flex-direction: column; gap: 14px; }
-.ab-brand { display: flex; align-items: center; gap: 12px; }
+.ab-wrap { display: flex; flex-direction: column; gap: var(--sp-4); }
+.ab-brand { display: flex; align-items: center; gap: var(--sp-3); }
 .ab-logo { width: 44px; height: 44px; }
-.ab-name { font-size: 17px; font-weight: 700; }
-.ab-ver { font-size: 12.5px; color: var(--window-muted-fg, #999); margin-top: 2px; }
+.ab-name { font-size: var(--fs-lg); font-weight: var(--fw-bold); }
+.ab-ver { font-size: var(--fs-sm); color: var(--window-muted-fg, #999); margin-top: 2px; }
 .ab-desc { margin-top: 2px; }
 
 .ab-update {
-  display: flex; flex-direction: column; gap: 8px;
-  padding: 10px 12px;
+  display: flex; flex-direction: column; gap: var(--sp-2);
+  padding: var(--sp-3) var(--sp-3);
   border-radius: 8px;
   background: var(--hover-bg, rgba(255, 255, 255, .05));
-  font-size: 13px;
+  font-size: var(--fs-base);
 }
 .ab-update .ok { color: var(--el-color-success); }
 .ab-update .err { color: var(--el-color-danger); }
 
-.ab-notes { font-size: 12.5px; }
-.ab-notes-t { font-weight: 600; margin-bottom: 4px; }
+.ab-notes { font-size: var(--fs-sm); }
+.ab-notes-t { font-weight: var(--fw-semibold); margin-bottom: 4px; }
 .ab-notes-b {
   max-height: 120px; overflow: auto;
   color: var(--window-muted-fg, #999);
   white-space: pre-wrap; line-height: 1.6;
 }
-.ab-hint { font-size: 12px; color: var(--el-color-warning); }
+.ab-hint { font-size: var(--fs-sm); color: var(--el-color-warning); }
 </style>

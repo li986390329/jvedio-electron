@@ -105,18 +105,18 @@ defineExpose({ open });
 </script>
 
 <style scoped>
-.sync-dialog { display: flex; flex-direction: column; gap: 14px; }
+.sync-dialog { display: flex; flex-direction: column; gap: var(--sp-4); }
 .scope-row {
-  display: flex; align-items: center; gap: 8px; font-size: 13.5px; color: var(--window-fg);
+  display: flex; align-items: center; gap: var(--sp-2); font-size: 13.5px; color: var(--window-fg);
 }
-.scope-row b { color: var(--el-color-primary); font-size: 15px; margin: 0 2px; }
+.scope-row b { color: var(--el-color-primary); font-size: var(--fs-md); margin: 0 2px; }
 .opt-grid { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px; }
-.opt-inline { display: flex; align-items: center; gap: 6px; }
-.opt-lbl { font-size: 12.5px; color: var(--window-muted-fg); }
-.opt-unit { font-size: 12px; color: var(--window-muted-fg); }
+.opt-inline { display: flex; align-items: center; gap: var(--sp-2); }
+.opt-lbl { font-size: var(--fs-sm); color: var(--window-muted-fg); }
+.opt-unit { font-size: var(--fs-sm); color: var(--window-muted-fg); }
 .site-sel { width: 140px; }
 .tip-row {
-  display: flex; align-items: flex-start; gap: 6px;
-  font-size: 12px; color: var(--window-muted-fg); line-height: 1.6;
+  display: flex; align-items: flex-start; gap: var(--sp-2);
+  font-size: var(--fs-sm); color: var(--window-muted-fg); line-height: 1.6;
 }
 </style>
