@@ -59,6 +59,21 @@ export const useVideoStore = defineStore('video', () => {
   const loading = ref(false);
   const error = ref<string | null>(null);
 
+  /**
+   * 侧栏统计的失效信号。
+   *
+   * 【背景】SideBar 的计数（收藏数 / 标签数 / 类型数…）只在
+   * 「切库」与「totalCount 变化」时才重取。而收藏、打标签、加清单这类操作
+   * 只改单条记录的字段，totalCount 一动不动 —— 侧栏数字因此永远停在旧值，
+   * 只有切到「我的收藏」触发一次 loadList 才顺带更新（用户反馈
+   * 「点了收藏，左侧数量不变，只有点我的收藏才刷新」）。
+   *
+   * 这里给一个单调递增的版本号：任何会改变统计口径的写库操作都 bump 一次，
+   * SideBar 监听它去重取 stats:side。比到处手动调 loadSideStats 更不容易漏。
+   */
+  const statsVersion = ref(0);
+  function bumpStats(): void { statsVersion.value++; }
+
   /* ---------- filters：面向 UI 层的结构化筛选（VideoToolbar / SearchBar / MainView / Pagination 绑定） ---------- */
   const filters = reactive<VideoFilterState>({
     keyword: '',
@@ -79,6 +94,7 @@ export const useVideoStore = defineStore('video', () => {
     sizeTo: null,
     classify: null,
     classifyValue: null,
+    listName: null,
     scraped: 'all',
     page: 1,
     pageSize: 48,
@@ -102,6 +118,7 @@ export const useVideoStore = defineStore('video', () => {
     sizeTo: null,
     classify: null,
     classifyValue: null,
+    listName: null,
     scraped: 'all',
   };
 
@@ -138,6 +155,8 @@ export const useVideoStore = defineStore('video', () => {
     if (payload.classify && typeof payload.value === 'string' && payload.value) {
       filters.classify = payload.classify;
       filters.classifyValue = payload.value;
+    } else if (typeof payload.listName === 'string' && payload.listName) {
+      filters.listName = payload.listName;
     } else if (typeof payload.value === 'string' && payload.value) {
       // 兼容旧 payload：退化为番号模糊搜索
       filters.keyword = payload.value;
@@ -267,6 +286,7 @@ export const useVideoStore = defineStore('video', () => {
       actorId: filters.actorId || undefined,
       classify: filters.classify || undefined,
       classifyValue: filters.classifyValue || undefined,
+      listName: filters.listName || undefined,
       actorName: isActorSearch ? (kw || undefined) : undefined,
       videoType: filters.videoType ?? undefined,
       releaseYearFrom: num(filters.yearFrom),
@@ -374,10 +394,20 @@ export const useVideoStore = defineStore('video', () => {
     } catch { /* 同步失败不影响列表本身，翻页会回退到入库顺序 */ }
   }
 
+  /**
+   * loadList 并发令牌。
+   * 【坑】连续换 Tab / 改筛选会同时发出多个请求，而「查全库 2000 条」比
+   * 「查某个标签 1 条」慢得多 —— 慢的那个后到就会把快的正确结果盖掉，
+   * 表现为「点了标签，出来的却是上一个 Tab 的内容」，甚至被一个空结果盖成空白。
+   * 每次发起自增，回来时token 对不上就整包丢弃。
+   */
+  let listToken = 0;
+
   /** 加载列表（真实IPC调用，失败则回退demo数据） */
   async function loadList(): Promise<void> {
     loading.value = true;
     error.value = null;
+    const token = ++listToken;
     try {
       if (!hasApi || !api?.video) {
         // Demo 模式
@@ -387,6 +417,7 @@ export const useVideoStore = defineStore('video', () => {
       }
       const q = buildQuery();
       const resp: any = await api.video.list(q);
+      if (token !== listToken) return;   // 已被更新的请求取代，丢弃这次结果
       if (resp?.ok) {
         videoList.value = resp.data?.list || [];
         totalCount.value = resp.data?.total || 0;
@@ -394,12 +425,18 @@ export const useVideoStore = defineStore('video', () => {
         syncDetailScope(q);
         void loadPlaybackProgress();
       } else {
+        // 【注意】接口返回 ok:false 时**没有弹窗**（只有异常分支才弹）——
+        // 此前这条路径会把列表清空、界面变成一片空，却不给任何原因，
+        // 用户只能看到「点了分类页面就白了」。这里必须同时暴露到控制台与 error 状态，
+        // 让 VideoGrid 的错误态能显示出真实原因。
         error.value = resp?.error || '加载失败';
+        console.error('[video.store] video:list 返回失败：', error.value, 'query=', JSON.stringify(q));
         videoList.value = [];
         totalCount.value = 0;
       }
     } catch (e: any) {
       error.value = e?.message || String(e);
+      console.error('[video.store] video:list 抛出异常：', error.value, 'filters=', JSON.stringify(filters));
       ElMessage.error(`加载视频列表失败：${error.value}`);
       videoList.value = [];
       totalCount.value = 0;
@@ -478,13 +515,13 @@ export const useVideoStore = defineStore('video', () => {
     showFilter, showActorGrid, favoriteOnly,
     searchText, searchField, searchHistory,
     loading, error, currentId,
-    filters, playbackProgress,
+    filters, playbackProgress, statsVersion,
     // computed
     list,
     // actions
     loadList, setPage, setPageSize, setSort,
     setViewMode, setImageWidth, doSearch, clearSearch, toggleFavoriteOnly,
     resetFilters, applyTabFilters, loadPlaybackProgress, applyProgressUpdate,
-    buildQuery, syncDetailScope,
+    buildQuery, syncDetailScope, bumpStats,
   };
 });

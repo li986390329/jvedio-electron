@@ -275,6 +275,24 @@ html.dark {
   border-radius: var(--r-lg) !important;
   box-shadow: var(--elev-3) !important;
 }
+/**
+ * 【坑】无边框窗口的自定义标题栏 z-index 是 3000，而 el-message 走 EP 的
+ * useZIndex（起始 2000）—— 数字更高的标题栏压在提示之上，再叠加它默认的
+ * top:16px 正好落在标题栏那 30px 里，提示就被切掉上半截（用户反馈
+ * 「未找到对应文件的弹窗被窗口上方遮挡住，没有完全展示」）。
+ *
+ * 做法：
+ *  ① z-index 抬到标题栏之上（仍低于右键菜单 99999 / TabBar 9999）；
+ *  ② 用 margin-top 而不是 top 下移 —— top 是每条消息的内联样式（按堆叠
+ *     序号递增），用 !important 覆盖会把多条消息叠成一条；margin-top 是
+ *     统一的位移，堆叠关系原样保留。
+ */
+.el-message {
+  z-index: 3200 !important;
+  margin-top: calc(var(--titlebar-height, 30px) + var(--sp-2, 8px));
+}
+/* 通知（右下角）不受标题栏影响，但同样要压过它 */
+.el-notification { z-index: 3200 !important; }
 .el-notification__title { font-size: var(--fs-md); font-weight: var(--fw-semibold); }
 .el-notification__content { font-size: var(--fs-sm); line-height: var(--lh-normal); }
 

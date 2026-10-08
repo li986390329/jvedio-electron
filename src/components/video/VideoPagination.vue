@@ -1,17 +1,23 @@
 <!-- 视频分页条：页码 + 每页条目数 + 跳转 -->
 <template>
-  <div class="pager-wrap">
-    <span class="total ds-num">共 <b>{{ total }}</b> 条</span>
-    <el-pagination
-      v-model:current-page="localPage"
-      v-model:page-size="localSize"
-      :page-sizes="[24, 48, 72, 96, 144, 240, 480]"
-      :total="total"
-      layout="sizes, prev, pager, next, jumper"
-      background
-      small
-      @size-change="onChange"
-      @current-change="onChange" />
+  <!-- 外层只做容器：容器查询命中的是**祖先**容器，容器自己的规则不会匹配自己。
+       曾经把 container 直接挂在 .pager-wrap 上，于是 @container 里改
+       .pager-wrap 的 gap/padding 一条都不生效（只有子元素 .total 生效），
+       窄侧栏下分页条始终按宽屏间距撑着。 -->
+  <div class="pager-host">
+    <div class="pager-wrap">
+      <span class="total ds-num">共 <b>{{ total }}</b> 条</span>
+      <el-pagination
+        v-model:current-page="localPage"
+        v-model:page-size="localSize"
+        :page-sizes="[24, 48, 72, 96, 144, 240, 480]"
+        :total="total"
+        layout="sizes, prev, pager, next, jumper"
+        background
+        small
+        @size-change="onChange"
+        @current-change="onChange" />
+    </div>
   </div>
 </template>
 
@@ -46,15 +52,18 @@ function onChange(v: number): void {
 </script>
 
 <style scoped>
+.pager-host {
+  flex-shrink: 0;
+  /* 按自身可用宽度降级，而不是窗口宽度：侧栏可拖（140~500），
+     窗口宽度不变时内容区也会变窄，@media 完全感知不到 */
+  container: pager / inline-size;
+}
 .pager-wrap {
   display: flex; align-items: center; justify-content: flex-end;
   gap: var(--sp-3);
   padding: var(--sp-2) var(--sp-3);
   border-top: 1px solid var(--divider-color);
   background: var(--window-bg);
-  flex-shrink: 0;
-  /* 分页条同样按自身宽度降级，而不是窗口宽度 */
-  container: pager / inline-size;
 }
 .total {
   font-size: var(--fs-sm);

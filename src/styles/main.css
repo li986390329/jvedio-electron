@@ -4,6 +4,9 @@
 @import './theme.css';
 /* 设计基础层：排版/间距/圆角/高程/动效/焦点环，须在主题色之后 */
 @import './design-system.css';
+/* 设置页共享外壳（.set-*：面板头 / 分组卡片 / 表单标签宽度 / 控件宽度档位），
+   须在 element-plus 之后，其中的变量覆盖才会生效 */
+@import './settings.css';
 
 /* 原版 + Element 色板 */
 :root {

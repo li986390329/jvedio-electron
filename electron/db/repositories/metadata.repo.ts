@@ -1,7 +1,7 @@
 // metadata.repo：主查询仓储（对应 VideoMapper + MetaDataMapper），负责视频列表/详情/增删改
 // 来源：Mapper/Common/VideoMapper.cs + Mapper/Common/MetaDataMapper.cs
 import type Database from 'better-sqlite3'
-import { HAS_PATH_SQL, NOT_OFFLINE_SQL, INCOMPLETE_INFO_SQL } from '../video-scope'
+import { HAS_PATH_SQL, NOT_OFFLINE_SQL, INCOMPLETE_INFO_SQL, GENRE_EXACT_SQL } from '../video-scope'
 import type { Video, MetaData, MetadataVideo, VideoListQuery, VideoListResult } from '../../../src/types/video'
 
 // 列清单（避免 SELECT *）
@@ -51,6 +51,13 @@ const SEARCH_FIELD_SQL: Record<string, string> = {
   actorname: 'EXISTS (SELECT 1 FROM metadata_to_actor sf_a INNER JOIN actor_info sf_ai ON sf_ai.ActorID=sf_a.ActorID WHERE sf_a.DataID=m.DataID AND LOWER(sf_ai.ActorName) LIKE LOWER(@fv))',
 }
 
+/**
+ * 类型（Genre）整段匹配已下沉到 video-scope.ts 的 GENRE_EXACT_SQL，
+ * 与 splitMultiValue 放在一处 —— 分开放就一定会走样（此前这里只替换 5 个分隔符，
+ * 那边按 `[,，、;；/\s]+` 切，库里一旦出现 `；` 或制表/全角空格分隔的类型串，
+ * 就是「分类页列得出、点进去一条没有」）。
+ */
+
 export class MetadataRepo {
   constructor(private db: Database.Database) {}
 
@@ -99,13 +106,23 @@ export class MetadataRepo {
       where.push('EXISTS (SELECT 1 FROM metadata_to_label l2m WHERE l2m.DataID=m.DataID AND l2m.LabelName=@labelName)')
       args.labelName = q.labelName
     }
+    // 自定义清单（custom_list）：侧栏「我的清单」点进来时的筛选
+    if (q.listName) {
+      where.push('EXISTS (SELECT 1 FROM custom_list cl WHERE cl.DataID=m.DataID AND cl.ListName=@listName)')
+      args.listName = q.listName
+    }
     // 分类筛选（类型/系列/工作室/导演/标签/出版商）
     if (q.classify && q.classifyValue) {
-      const cv = `%${q.classifyValue}%`
       switch (q.classify) {
         case 'Genre':
-          // 类型以空格分隔存储，用 LIKE 模糊匹配
-          where.push('m.Genre LIKE @cv'); args.cv = cv; break
+          // 【坑】类型是多值字段（'单体作品 中出 巨乳'），曾经直接
+          //   `m.Genre LIKE '%中出%'`，子串命中会把「中出し」「中出×」
+          //   这类名字里含该词的无关影片一起捞出来 —— 点一个类型看到别的类型。
+          // 现在做**按分隔符的整段匹配**：先把各种分隔符统一成空格、首尾各补一个空格，
+          // 再按「空格 + 值 + 空格」精确夹住，同义词不会被子串带进来。
+          where.push(GENRE_EXACT_SQL('m', '@cv'))
+          args.cv = `% ${String(q.classifyValue).trim()} %`
+          break
         case 'Label':
           where.push('EXISTS (SELECT 1 FROM metadata_to_label l2m WHERE l2m.DataID=m.DataID AND l2m.LabelName=@cvExact)')
           args.cvExact = q.classifyValue; break

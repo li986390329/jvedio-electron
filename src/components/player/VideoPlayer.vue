@@ -33,10 +33,19 @@
         <button class="vp-btn primary" @click="emit('requestExternal')">用外部播放器打开</button>
       </div>
 
-      <!-- 停止后的提示层 -->
+      <!-- 停止后的提示层：文件句柄已释放，可执行截断 / 移动 / 删除 -->
       <div v-if="stopped" class="vp-mask is-stopped">
-        <p>已停止播放（视频文件已释放，可执行截断/移动等操作）</p>
-        <button class="vp-btn primary" @click="togglePlay">重新播放</button>
+        <div class="vp-stop-card">
+          <svg class="vp-stop-ico" viewBox="0 0 48 48" width="30" height="30" aria-hidden="true">
+            <rect x="15" y="15" width="18" height="18" rx="2.6" fill="currentColor" />
+          </svg>
+          <p class="vp-stop-t">已停止播放</p>
+          <p class="vp-stop-s">视频文件已释放，可执行截断 / 移动 / 删除等操作</p>
+          <div class="vp-stop-ops">
+            <button class="vp-btn primary" @click="togglePlay">重新播放</button>
+            <button class="vp-btn" @click="emit('close')">关闭窗口</button>
+          </div>
+        </div>
       </div>
 
       <!-- 暂停时中央大播放键 -->
@@ -274,6 +283,8 @@ const emit = defineEmits<{
   trim: [];
   /** 控制栏显隐变化（全屏时父级据此同步隐藏/展示标题栏） */
   controlsChange: [visible: boolean];
+  /** 请求关闭播放器窗口（停止态提示层上的「关闭窗口」） */
+  close: [];
 }>();
 
 const { api, hasApi } = useApi();
@@ -469,6 +480,25 @@ function stop(): void {
   showFlash('已停止');
 }
 
+/**
+ * 清掉上一部片子的「终态」：已停止蒙层 / 错误提示 / 旧进度。
+ * ------------------------------------------------------------------
+ * 【坑】stopped 只在 stop() 里置 true、在 togglePlay()→reload() 里复位，
+ * 而「从主窗口再点一次播放」走的是父级 loadSrc() → mpv.load，两个函数都不经过 ——
+ * 于是新片子已经在播了，画面上还挂着「已停止播放」那层（提示一直不消失）。
+ * 所以复位必须挂在「换片」和「mpv 真的加载了文件」这两个信号上，而不是某个按钮。
+ */
+function resetPlaybackState(): void {
+  stopped.value = false;
+  errorMsg.value = '';
+  ready.value = false;
+  playing.value = false;
+  current.value = 0;
+  duration.value = 0;
+}
+// 换片即复位（父级 path 变化：点播放记录 / player:open / 自动接下一段）
+watch(() => props.path, resetPlaybackState);
+
 function seekBy(delta: number): void {
   if (!hasApi || !api?.mpv || !duration.value || stopped.value) return;
   void api.mpv.seek(delta, 'relative');
@@ -605,6 +635,8 @@ onMounted(() => {
           break;
         case 'pause':
           playing.value = !value;
+          //  resumed：mpv 明确在播了，停止态/错误态必须让位（兜住 resetPlaybackState 漏掉的路径）
+          if (!value) { stopped.value = false; errorMsg.value = ''; }
           bumpControls();
           break;
         case 'volume':
@@ -637,6 +669,9 @@ onMounted(() => {
     unsubEvent = api.mpv.onEvent((ev: any) => {
       const n = String(ev?.event || '');
       if (n === 'file-loaded' || n === 'start-file') {
+        // mpv 真的把文件打开了：上一部片子留下的「已停止 / 加载失败」在这里一并清掉
+        stopped.value = false;
+        errorMsg.value = '';
         ready.value = true;
         void pullState();
         updateVideoMargin();
@@ -696,7 +731,10 @@ onBeforeUnmount(() => {
 
 /** 全屏下任何鼠标移动都唤醒控制栏（监听在 window 上，画面外移动也生效） */
 function onWindowMouseMove(): void {
-  if (isFullscreen.value && !controlsVisible.value) bumpControls();
+  // 【坑】只在「已隐藏」时才唤醒，会漏掉「还没隐藏但鼠标一直在动」的情况：
+  // 那期间 idleTimer 从不被重置，3s 一到照常隐藏，刚显示又立刻收起来回跳。
+  // 改成只要在全屏里动鼠标就重置计时，隐藏只发生在「真的不动」之后。
+  if (isFullscreen.value) bumpControls();
 }
 
 /* ---------- 视频区域避让控制栏 ----------
@@ -739,6 +777,10 @@ defineExpose({
   stop,
   togglePlay,
   toggleFullscreen,
+  /** 父级重新 mpv.load 前调用：清掉「已停止」等上一部片子留下的终态 */
+  resetPlaybackState,
+  /** 父级浮层（播放记录抽屉）上鼠标活动时调用：全屏下别让控制栏/抽屉自己收掉 */
+  bumpControls,
   openSubtitleSettings: () => { showSubSettings.value = true; },
   get currentTime(): number {
     return current.value;
@@ -812,6 +854,34 @@ defineExpose({
 .vp-mask p { margin: 0; }
 .vp-mask.is-error .err-t { font-size: var(--fs-md); font-weight: var(--fw-semibold); }
 .vp-mask.is-error .err-s { font-size: var(--fs-sm); color: var(--vp-fg-mute); }
+
+/* 停止态：提示做成一张卡片，并给出「重新播放 / 关闭窗口」两个出口。
+   原来只有一行文字 + 一个按钮，用户停在画面上既不知道还能干什么、
+   也没有体面的退出方式（只能去点系统关闭）。 */
+.vp-mask.is-stopped { background: rgba(0, 0, 0, .58); }
+.vp-stop-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--sp-2);
+  max-width: 380px;
+  padding: var(--sp-5) var(--sp-6);
+  border: 1px solid rgba(255, 255, 255, .10);
+  border-radius: var(--r-lg);
+  /* 实色：卡片压在视频画面上，半透明会被亮画面吃掉 */
+  background: rgba(20, 20, 24, .93);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, .52);
+  text-align: center;
+  animation: vp-stop-in var(--dur-base) var(--ease-decelerate);
+}
+@keyframes vp-stop-in {
+  from { opacity: 0; transform: translateY(10px) scale(.98); }
+  to   { opacity: 1; transform: none; }
+}
+.vp-stop-ico { color: var(--vp-fg-mute); opacity: .85; }
+.vp-stop-t { font-size: var(--fs-md); font-weight: var(--fw-semibold); }
+.vp-stop-s { font-size: var(--fs-sm); color: var(--vp-fg-mute); line-height: var(--lh-normal); }
+.vp-stop-ops { display: flex; gap: var(--sp-2); margin-top: var(--sp-2); }
 
 .vp-spinner {
   width: 26px; height: 26px;

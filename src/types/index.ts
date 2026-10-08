@@ -43,11 +43,13 @@ export interface TabItem {
 export interface SideNavItem {
   tag: 'All' | 'Favorite' | 'RecentWatch' | 'Actor' | 'Label'
      | 'Genre' | 'Series' | 'Studio' | 'Director'
-     | 'ActorRank' | 'BestRated' | 'NewRelease' | 'JavDb';
+     | 'ActorRank' | 'BestRated' | 'NewRelease' | 'JavDb'
+     /** 自定义清单：tag 形如 List:{清单名}（清单是用户随时增删的动态分组） */
+     | (string & {});
   label: string;         // 显示文本（AllVideo/Favorites/...）
   icon: string;          // element-plus 图标名（VideoStar/Star/Clock/User/CollectionTag等）
   countKey?: string;     // 计数绑定（AllVideoCount/FavoriteVideoCount...）
-  group: 'default' | 'classify' | 'discover';
+  group: 'default' | 'classify' | 'discover' | 'list';
   /** 点击后打开的 Tab 类型 */
   openTab: TabType;
   /** 额外Tab payload */
@@ -231,6 +233,8 @@ export interface VideoFilterState {
   // 分类筛选（类型/系列/工作室/导演/标签）
   classify: string | null;
   classifyValue: string | null;
+  /** 自定义清单名（custom_list.ListName）：侧栏「我的清单」点进来时的筛选 */
+  listName: string | null;
   // 刮削信息筛选：'scraped'=有刮削信息 / 'unscraped'=无刮削信息 / 'all' 或 null=全部
   scraped: 'all' | 'scraped' | 'unscraped' | null;
   page: number;

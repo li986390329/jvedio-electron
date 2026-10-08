@@ -379,6 +379,37 @@ function createWindow(): void {
     transparent: false
   });
 
+  // 【渲染层诊断桥】渲染进程的 console / 崩溃不会出现在 electron-log 里 ——
+  // 此前「点分类后整页空白」这类问题只能靠用户口述，无法定位。
+  // 现在把渲染层的 error 级 console、崩溃、无响应、加载失败全部落进日志文件。
+  const wireRendererDiagnostics = (wc: Electron.WebContents, tag: string): void => {
+    try {
+      wc.on('console-message', (...args: any[]) => {
+        try {
+          // Electron 旧签名 (e, level, message, line, sourceId) / 新签名 (e, {level,message,...})
+          const d = args[1] && typeof args[1] === 'object' ? args[1] : { level: args[1], message: args[2], lineNumber: args[3], sourceId: args[4] };
+          const lv = Number(d.level ?? 0);
+          const text = String(d.message ?? '');
+          if (lv >= 3 || /error|exception|failed/i.test(text)) {
+            logService.error(tag, `[console] ${text}  @${d.sourceId || ''}:${d.lineNumber ?? ''}`);
+          }
+        } catch { /* 忽略解析失败 */ }
+      });
+      wc.on('render-process-gone', (_e, details) => {
+        logService.error(tag, `渲染进程崩溃: ${JSON.stringify(details)}`);
+      });
+      wc.on('unresponsive', () => logService.error(tag, '渲染进程无响应（疑似死循环/长阻塞）'));
+      wc.on('responsive', () => logService.warn(tag, '渲染进程恢复响应'));
+      wc.on('did-fail-load', (_e, code, desc, url) => {
+        logService.error(tag, `页面加载失败 ${code} ${desc} ${url}`);
+      });
+      wc.on('preload-error', (_e, p, err) => {
+        logService.error(tag, `preload 执行失败: ${p} ${err?.message || err}`);
+      });
+    } catch { /* 诊断失败不影响主流程 */ }
+  };
+  wireRendererDiagnostics(win.webContents, 'Renderer');
+
   // 窗口控制 IPC（必须在创建窗口后注册前准备）
   // —— 全部作用于"消息来源窗口"（senderWin）：详情窗口点击最小化/最大化/开始拖拽只影响自己，不影响主窗口
   // 【mpv 架构】控制层（透明 overlay 子窗口）发来的窗口操作要落到播放器主窗口：

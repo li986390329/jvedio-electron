@@ -5,7 +5,7 @@
 //       这里改为从数据库真实聚合。
 import type { IpcMain } from 'electron'
 import { DBConnection } from '../db/connection'
-import { VALID_VIDEO_SQL } from '../db/video-scope'
+import { VALID_VIDEO_SQL, splitMultiValue } from '../db/video-scope'
 import { logService } from '../services/log-service'
 import { imagePathService } from '../services/image-path-service'
 
@@ -92,9 +92,7 @@ function distinctFromJoined(db: any, column: string, dbId: number): number {
        WHERE m.DBId=? AND ${VALID_VIDEO_SQL('m')} AND m.${column} IS NOT NULL AND m.${column}<>''`
     ).all(dbId) as { v: string }[]
     const set = new Set<string>()
-    for (const r of rows) {
-      String(r.v).split(/[,，、;；\/\s]+/).map(s => s.trim()).filter(Boolean).forEach(s => set.add(s))
-    }
+    for (const r of rows) splitMultiValue(r.v).forEach(s => set.add(s))
     return set.size
   } catch (e: any) {
     logService.warn('StatsIPC', `去重统计失败(${column})：${e?.message || e}`)

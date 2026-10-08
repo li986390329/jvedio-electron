@@ -1,0 +1,136 @@
+/* ============================================================
+   设置页共享外壳（全局，供 src/components/settings/*.vue 使用）
+   ------------------------------------------------------------
+   为什么抽出来：11 个设置面板各自复制了一份 `.panel-head`，间距/字号/行高
+   逐份走样（有的 margin-bottom:12px，有的 14px；有的 desc 有 line-height
+   有的没有），同一页里来回切面板时能明显感到「不是一个模板印出来的」。
+   这里统一成 `.set-*` 一套类，面板只写自己的特殊样式。
+
+   为什么不能用 `.panel-head` 这个名字：发现页的 ActorRankingPanel /
+   BestRatedPanel 也在用同名类（语义完全不同），全局规则会打到它们身上。
+   ============================================================ */
+
+/* ---------- 面板根 ----------
+   `container` 给面板内部的容器查询用：设置窗口没有可拖的侧栏，
+   但内容区宽度随窗口变化，用 @container 而不是 @media 才能对上真实可用宽度。 */
+.set-panel {
+  container: set / inline-size;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-5);
+  /* 表单行不是越长越好读：超过 ~880px 后，眼睛要在「标签→控件」之间横跨
+     太远。限宽让留白落在右侧，而不是把控件拉散。 */
+  max-width: 880px;
+}
+
+/* ---------- 面板头（标题 + 说明 + 可选操作区） ---------- */
+.set-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--sp-4);
+}
+.set-head-t {
+  margin: 0;
+  font-size: var(--fs-lg);
+  font-weight: var(--fw-semibold);
+  letter-spacing: var(--ls-tight);
+  line-height: var(--lh-tight);
+}
+.set-head-d {
+  margin: var(--sp-1) 0 0;
+  max-width: 66ch;
+  font-size: var(--fs-sm);
+  color: var(--window-muted-fg);
+  line-height: var(--lh-normal);
+}
+.set-head-ops { flex: 0 0 auto; display: flex; gap: var(--sp-2); }
+
+/* ---------- 分组卡片 ----------
+   取代原来一排 `<el-divider content-position="left">`：
+   分隔线只能切出顺序，切不出层级；卡片把「这一坨是一组」说得更清楚。 */
+.set-card {
+  border: 1px solid var(--divider-color);
+  border-radius: var(--r-lg);
+  /* 极淡的填充：卡片与页面底要有区别，但不能重到像弹窗 */
+  background: color-mix(in srgb, var(--el-fill-color-light) 46%, transparent);
+  overflow: hidden;
+}
+.set-card-hd {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-3) var(--sp-4);
+  border-bottom: 1px solid var(--divider-color);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--window-fg) 4%, transparent),
+    transparent
+  );
+}
+.set-card-t {
+  font-size: var(--fs-base);
+  font-weight: var(--fw-semibold);
+  color: var(--window-fg);
+  letter-spacing: var(--ls-snug);
+}
+.set-card-d {
+  font-size: var(--fs-xs);
+  color: var(--window-muted-fg);
+}
+.set-card-ops { margin-left: auto; display: flex; gap: var(--sp-2); flex: 0 0 auto; }
+.set-card-bd { padding: var(--sp-4); }
+
+/* ---------- 表单 ----------
+   【响应式标签宽度】标签宽度走 CSS 变量而不是写死在模板里：
+   Element Plus 会把 label-width 原样写成 `width: <值>`，
+   于是 `label-width="var(--set-label-w)"` 能被容器查询改掉 ——
+   写死 180px 的话，窗口一窄标签就把控件挤成一条缝。 */
+.set-form { --set-label-w: 172px; }
+.set-form .el-form-item { margin-bottom: var(--sp-3); }
+.set-form .el-form-item:last-child { margin-bottom: 0; }
+/* 表单里的补充说明：跟控件基线对齐，颜色退一档，不与标签抢读 */
+.set-form .el-form-item__content { gap: var(--sp-2); }
+@container set (max-width: 640px) { .set-form { --set-label-w: 132px; } }
+@container set (max-width: 460px) { .set-form { --set-label-w: 104px; } }
+
+/* ---------- 控件宽度 ----------
+   原来模板里散着 width:120/160/180/200/280/360/420px 七种数字，
+   同类控件宽度不一致，整页扫下来是锯齿。收敛成四档并按容器缩放。 */
+.set-w-xs  { width: 120px; }
+.set-w-num { width: 168px; }                  /* 数字输入 */
+.set-w-md  { width: 260px; }                  /* 短文本 */
+.set-w-lg  { width: 360px; }                  /* 地址 / 账号 */
+.set-w-path { width: min(420px, 100%); }      /* 文件路径（可缩） */
+@container set (max-width: 640px) {
+  .set-w-lg { width: min(360px, 100%); }
+  .set-w-path { width: 100%; }
+}
+
+/* ---------- 行 / 提示 ---------- */
+.set-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+}
+/* 行内提示（跟在某个控件后面） */
+.set-hint-inline {
+  font-size: var(--fs-sm);
+  color: var(--window-muted-fg);
+  line-height: var(--lh-normal);
+}
+/* 块级提示（独占一行，带图标） */
+.set-hint {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-2);
+  font-size: var(--fs-sm);
+  color: var(--window-muted-fg);
+  line-height: var(--lh-normal);
+}
+.set-hint .el-icon { flex: 0 0 auto; margin-top: 2px; }
+
+/* el-alert 的落位：默认贴着上一条元素，这里统一节奏 */
+.set-alert { --el-alert-padding: var(--sp-3) var(--sp-4); }
+.set-alert .el-alert__content { line-height: var(--lh-normal); }

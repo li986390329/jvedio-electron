@@ -167,10 +167,13 @@
       @ff-trim="ctxFfTrim"
       @ff-screenshot="ctxFfScreenshot"
       @ff-gif="ctxFfGif"
-      @ff-media-info="ctxFfMediaInfo"
-      @play="ctxPlay"
-      @play-external="ctxPlayExternal"
-      :hide-sync="!!video.HideSync" />
+  @ff-media-info="ctxFfMediaInfo"
+  @play="ctxPlay"
+  @play-external="ctxPlayExternal"
+  :hide-sync="!!video.HideSync" />
+
+    <!-- 清单管理（右键「加入清单」）：勾选已有 / 新建 / 移出 -->
+    <CustomListDialog ref="listDlgRef" @done="onListDone" />
   </div>
 </template>
 
@@ -191,6 +194,7 @@ import {
   coverUrl as bigCoverUrl, thumbUrl, toFileUrl, parseImageUrls,
 } from '@/utils/image.utils';
 import VideoContextMenu from './VideoContextMenu.vue';
+import CustomListDialog from '@/components/dialog/CustomListDialog.vue';
 
 const props = withDefaults(defineProps<{
   video: VideoItemDetail;
@@ -287,6 +291,8 @@ const resumeTip = computed(() => {
 });
 const selection = useSelectionStore();
 const ctxMenuRef = ref<InstanceType<typeof VideoContextMenu> | null>(null);
+/** 清单管理对话框 */
+const listDlgRef = ref<InstanceType<typeof CustomListDialog> | null>(null);
 
 /* ---------- 封面 URL（本地大图 → 本地缩略图 → 远程大图/小图兜底） ---------- */
 function computeCover(v: any): string | undefined {
@@ -582,23 +588,18 @@ async function ctxSync(opts?: { downloadPreview?: boolean; force?: boolean }): P
   }
 }
 function ctxEdit(): void { emit('open-detail', props.video); }
-/** 加入清单：弹出输入框 → 持久化到 custom_list（video:addToList） */
-async function ctxAddToList(): Promise<void> {
-  try {
-    const { value } = await ElMessageBox.prompt('输入清单名称（如：想看、已下载）', '加入清单', {
-      confirmButtonText: '加入', cancelButtonText: '取消',
-      inputPattern: /\S+/, inputErrorMessage: '名称不能为空',
-    });
-    const name = (value || '').trim();
-    if (!name) return;
-    if (hasApi && api?.video?.addToList) {
-      const r: any = await api.video.addToList(String(dataId.value), name);
-      if (r?.ok) { ElMessage.success(`已加入清单「${name}」`); return; }
-      ElMessage.error('加入清单失败：' + (r?.error || '未知错误'));
-      return;
-    }
-    ElMessage.info(`加入清单「${name}」（演示）`);
-  } catch { /* 取消 */ }
+/**
+ * 右键「加入清单」：打开清单管理面板（可勾选已有清单 / 新建 / 移出）。
+ * 【为什么不是一行输入框】此前写完库就再也找不到入口 —— 侧栏没有清单项、
+ * 列表也没有按清单筛选的条件，用户根本不知道加进了哪个清单。
+ * 面板里勾选态直接来自 video:listsOf，所见即真实归属。
+ */
+function ctxAddToList(): void {
+  listDlgRef.value?.open({ dataId: dataId.value, title: fullTitle.value });
+}
+/** 清单面板保存后：刷新侧栏「我的清单」分组与计数 */
+function onListDone(): void {
+  videoStore.bumpStats();
 }
 /** 标签管理：逗号分隔 → 全量覆盖 metadata_to_label（video:setLabels） */
 async function ctxTagManage(): Promise<void> {
@@ -611,7 +612,13 @@ async function ctxTagManage(): Promise<void> {
       .split(/[，,、]/).map(s => s.trim()).filter(Boolean);
     if (hasApi && api?.video?.setLabels) {
       const r: any = await api.video.setLabels(String(dataId.value), tags);
-      if (r?.ok) { ElMessage.success('标签已更新'); emit('scraped', dataId.value); return; }
+      if (r?.ok) {
+        ElMessage.success('标签已更新');
+        // 就地更新卡片数据（不整表重取，避免列表重算把滚动位置弹回顶部）
+        (props.video as any).LabelList = tags;
+        videoStore.bumpStats();
+        return;
+      }
       ElMessage.error('标签保存失败：' + (r?.error || '未知错误'));
       return;
     }
@@ -635,7 +642,15 @@ async function ctxOpenLocation(type: string): Promise<void> {
     if (ok) {
       ElMessage.success(type === 'image' ? '已打开图片所在文件夹' : '已在资源管理器中定位视频');
     } else {
-      ElMessage.warning('未找到对应文件，可能尚未下载图片或视频已被移动');
+      // 分开说清楚「缺的是哪一样」：一句含糊的「未找到对应文件」既不能
+      // 告诉用户该去补刮削还是该重新关联文件，也让人怀疑是程序坏了
+      ElMessage({
+        type: 'warning',
+        duration: 3200,
+        message: type === 'image'
+          ? '没有找到这部影片的本地图片（可能尚未下载封面，或图片存到了别的目录）'
+          : '没有找到视频文件（可能已被移动/删除，可在「影片管理」里重新扫描关联）',
+      });
     }
   } catch {
     ElMessage.error('打开位置失败');
@@ -670,8 +685,9 @@ function ctxToggleHideSync(): void {
         if (r?.ok) {
           props.video.HideSync = target
           ElMessage.success(target ? '已标记为不需要同步（扫描新增将跳过）' : '已取消「不需要同步」标记')
-          // 触发列表刷新，让卡片立即反映最新状态
-          emit('scraped', myDataId)
+          // 就地更新即可：HideSync 不影响当前列表的排序与筛选，
+          // 整表重取会把滚动位置弹回顶部（用户明确反馈过这个问题）
+          videoStore.bumpStats()
         } else {
           ElMessage.error('标记失败：' + (r?.error || '未知错误'))
         }
@@ -680,7 +696,7 @@ function ctxToggleHideSync(): void {
   } else {
     ElMessage.info(target ? '已标记为不需要同步（演示）' : '已取消标记（演示）')
     props.video.HideSync = target
-    emit('scraped', myDataId)
+    videoStore.bumpStats()
   }
 }
 function ctxClearInfo(): void {

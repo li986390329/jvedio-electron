@@ -70,6 +70,8 @@ export interface VideoListQuery {
   filterValue?: string | number
   actorId?: number
   labelName?: string
+  /** 自定义清单名（custom_list.ListName）精确匹配 */
+  listName?: string
   tagId?: number
   favoriteOnly?: boolean
   videoType?: number

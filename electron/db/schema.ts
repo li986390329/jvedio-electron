@@ -280,6 +280,20 @@ export const APP_DATAS_TABLES: Record<string, string> = {
       UNIQUE(ActorID,DataID)
     )`,
 
+  /**
+   * 用户自定义「清单」（想看 / 已下载 / 待整理 …）。
+   * 此前只在 video:addToList 里临时 CREATE TABLE IF NOT EXISTS，
+   * schema 初始化时并不建表 —— 「列出所有清单」的查询在这张表上直接 no such table，
+   * 于是加入清单后永远找不到查看入口。这里纳入统一建表。
+   */
+  custom_list: `
+    CREATE TABLE IF NOT EXISTS custom_list (
+      DataID INTEGER NOT NULL,
+      ListName TEXT NOT NULL,
+      AddDate TEXT,
+      PRIMARY KEY (DataID, ListName)
+    )`,
+
   // ---- 演员表 ----
   actor_info: `
     CREATE TABLE IF NOT EXISTS actor_info (
@@ -346,6 +360,8 @@ export const INDEXES: string[] = [
   "CREATE INDEX IF NOT EXISTS metadata_picture_idx_DataID_PID ON metadata_picture (DataID,PID)",
   "CREATE INDEX IF NOT EXISTS metadata_comic_idx_DataID_CID ON metadata_comic (DataID,CID)",
   "CREATE INDEX IF NOT EXISTS metadata_game_idx_DataID_GID ON metadata_game (DataID,GID)",
+  // 自定义清单：按清单名筛选影片（侧栏「我的清单」）
+  "CREATE INDEX IF NOT EXISTS custom_list_idx_ListName ON custom_list (ListName)",
   // metadata_to_*
   "CREATE INDEX IF NOT EXISTS metadata_to_translation_idx_DataID_FieldType ON metadata_to_translation (DataID,FieldType)",
   "CREATE INDEX IF NOT EXISTS metadata_to_tagstamp_idx_DataID ON metadata_to_tagstamp (DataID)",
@@ -377,6 +393,14 @@ import type Database from 'better-sqlite3'
  * 保证老版本升级上来的数据库也有新字段。
  */
 export const EXTRA_COLUMNS: Record<string, Record<string, string>> = {
+  custom_list: {
+    // 加入清单的时间：清单内按此排序（后加入的在前）。
+    // 【坑】这一列是后加的，而老库里 custom_list 早已以两列形式存在 ——
+    //       CREATE TABLE IF NOT EXISTS 对已存在的表什么都不做，于是写入时
+    //       「no column named AddDate」直接炸掉整个「加入清单」。
+    //       凡是给既有表加列，都必须经由这里做幂等 ALTER。
+    AddDate: 'TEXT',
+  },
   actor_info: {
     // 头像的本地落盘路径（展示优先用本地，没有再回落到远程 ImageUrl）
     ImagePath: 'TEXT',

@@ -3,7 +3,7 @@ import type { IpcMain } from 'electron'
 import * as fs from 'fs'
 import * as path from 'path'
 import { DBConnection } from '../db/connection'
-import { VALID_VIDEO_SQL } from '../db/video-scope'
+import { VALID_VIDEO_SQL, splitMultiValue } from '../db/video-scope'
 import { findDuplicates } from '../services/duplicate-service'
 import { MetadataRepo as _MetadataRepoCls } from '../db/repositories/metadata.repo'
 import { MetadataVideoRepo as _MetadataVideoRepoCls } from '../db/repositories/metadata-video.repo'
@@ -83,7 +83,15 @@ export function registerVideoIpc(ipcMain: IpcMain): void {
         filterValue: params.filterValue,
         classify: params.classify,
         classifyValue: params.classifyValue,
+        // 自定义清单（custom_list.ListName）：侧栏「我的清单」点进来时的筛选。
+        // 【坑】此前这里逐字段重建 q，漏掉 listName —— 前端 filters 里有值、
+        // 后端永远收不到，表现为「点了清单却显示整库」。凡是新增筛选项都必须
+        // 同步补进这个字面量，否则前端有、后端无。
+        listName: params.listName,
         actorName: params.actorName,
+        // 文件大小区间（字节）：前端以 MB 输入并已换算，repo 直接比 m.Size
+        sizeFrom: params.sizeFrom,
+        sizeTo: params.sizeTo,
         // 默认隐藏无本地路径记录（迁移脏数据），显式 hideNoPath=false 才展示全部
         hideNoPath: params.hideNoPath !== false,
         // 刮削信息筛选：scraped=有刮削信息 / unscraped=无刮削信息（残缺）
@@ -399,6 +407,26 @@ export function registerVideoIpc(ipcMain: IpcMain): void {
     }
   })
 
+  /**
+   * 自定义清单表：建表 + 补列。
+   * 【坑】老库里 custom_list 是两列版本（DataID, ListName），而
+   *       CREATE TABLE IF NOT EXISTS 对已存在的表什么都不做 —— 只建不补的话，
+   *       带 AddDate 的 INSERT 会抛 no column named AddDate，整个「加入清单」静默失效。
+   *       所以建完必须再按 PRAGMA table_info 幂等补列（schema 的 EXTRA_COLUMNS
+   *       只覆盖启动时那一次，这里是 IPC 路径上的即时兜底）。
+   */
+  function ensureCustomList(db: any): void {
+    db.prepare(`CREATE TABLE IF NOT EXISTS custom_list (
+      DataID INTEGER NOT NULL, ListName TEXT NOT NULL, AddDate TEXT,
+      PRIMARY KEY (DataID, ListName)
+    )`).run()
+    try {
+      const cols = (db.prepare('PRAGMA table_info(custom_list)').all() as { name: string }[])
+        .map(r => r.name)
+      if (!cols.includes('AddDate')) db.exec('ALTER TABLE custom_list ADD COLUMN AddDate TEXT')
+    } catch { /* 补列失败不阻塞：没有 AddDate 也能存，只是少一个排序依据 */ }
+  }
+
   /** 加入自定义「清单」（基于 datas 库自定义表 custom_list 持久化） */
   ipcMain.handle('video:addToList', async (_e, id: string | number, listName: string) => {
     try {
@@ -407,9 +435,118 @@ export function registerVideoIpc(ipcMain: IpcMain): void {
       if (isNaN(dataId)) return { ok: false, error: 'invalid id' }
       if (!name) return { ok: false, error: 'listName required' }
       const db = DBConnection.getDatasDB()
-      db.prepare('CREATE TABLE IF NOT EXISTS custom_list (DataID INTEGER NOT NULL, ListName TEXT NOT NULL, PRIMARY KEY (DataID, ListName))').run()
-      db.prepare('INSERT OR IGNORE INTO custom_list (DataID, ListName) VALUES (?,?)').run(dataId, name)
+      ensureCustomList(db)
+      db.prepare('INSERT OR IGNORE INTO custom_list (DataID, ListName, AddDate) VALUES (?,?,?)')
+        .run(dataId, name, new Date().toISOString().slice(0, 19).replace('T', ' '))
       return { ok: true }
+    } catch (e: any) {
+      return { ok: false, error: e?.message || String(e) }
+    }
+  })
+
+  /** 移出自定义清单（取消勾选） */
+  ipcMain.handle('video:removeFromList', async (_e, id: string | number, listName: string) => {
+    try {
+      const dataId = typeof id === 'string' ? parseInt(id, 10) : id
+      const name = (listName || '').trim()
+      if (isNaN(dataId)) return { ok: false, error: 'invalid id' }
+      if (!name) return { ok: false, error: 'listName required' }
+      const db = DBConnection.getDatasDB()
+      ensureCustomList(db)
+      db.prepare('DELETE FROM custom_list WHERE DataID=? AND ListName=?').run(dataId, name)
+      return { ok: true }
+    } catch (e: any) {
+      return { ok: false, error: e?.message || String(e) }
+    }
+  })
+
+  /**
+   * 列出库内所有自定义清单（名称 + 影片数）。
+   * 【背景】此前只有 addToList 一条写入通路，没有任何读取/查询入口 ——
+   *        用户把影片加进清单后，界面上再也找不到它在哪个清单、也看不回来。
+   *        这里给出清单总览，侧栏据此渲染「我的清单」导航组。
+   */
+  ipcMain.handle('video:listLists', async (_e, params?: { dbId?: number }) => {
+    try {
+      const dbId = Number(params?.dbId) || 0
+      const db = DBConnection.getDatasDB()
+      ensureCustomList(db)
+      // LEFT JOIN：允许「空清单」（建了还没装片，占一条 DataID=0 的哨兵行）也出现在侧栏。
+      // 用 INNER JOIN 会让空清单直接消失，用户刚建完就找不到。
+      // 计数只算有效影片（有本地路径 / 磁盘在线），与列表口径一致。
+      const rows = db.prepare(`
+        SELECT cl.ListName AS name, COUNT(m.DataID) AS count
+        FROM custom_list cl
+        LEFT JOIN metadata m ON m.DataID=cl.DataID
+          AND ${VALID_VIDEO_SQL('m')} AND (?=0 OR m.DBId=?)
+        GROUP BY cl.ListName
+        ORDER BY count DESC, name ASC
+      `).all(dbId, dbId) as { name: string; count: number }[]
+      return { ok: true, data: rows.map(r => ({ name: String(r.name), count: Number(r.count) })) }
+    } catch (e: any) {
+      return { ok: false, data: [], error: e?.message || String(e) }
+    }
+  })
+
+  /**
+   * 新建一个（空的）清单。
+   * custom_list 的主键是 (DataID, ListName)，没有独立清单表，
+   * 因此「空清单」用一条 DataID=0 的哨兵行占位 —— DataID 从 1 起自增，
+   * 0 永远不会撞上真实影片，计数时自然为 0。
+   */
+  ipcMain.handle('video:createList', async (_e, name: string) => {
+    try {
+      const n = (name || '').trim()
+      if (!n) return { ok: false, error: 'name required' }
+      const db = DBConnection.getDatasDB()
+      ensureCustomList(db)
+      db.prepare('INSERT OR IGNORE INTO custom_list (DataID, ListName, AddDate) VALUES (0,?,?)')
+        .run(n, new Date().toISOString().slice(0, 19).replace('T', ' '))
+      return { ok: true }
+    } catch (e: any) {
+      return { ok: false, error: e?.message || String(e) }
+    }
+  })
+
+  /** 某部影片当前所在的全部清单名（供「管理清单」对话框回显勾选） */
+  ipcMain.handle('video:listsOf', async (_e, id: string | number) => {
+    try {
+      const dataId = typeof id === 'string' ? parseInt(id, 10) : id
+      if (isNaN(dataId)) return { ok: false, data: [], error: 'invalid id' }
+      const db = DBConnection.getDatasDB()
+      ensureCustomList(db)
+      const rows = db.prepare('SELECT ListName FROM custom_list WHERE DataID=? ORDER BY ListName')
+        .all(dataId) as { ListName: string }[]
+      return { ok: true, data: rows.map(r => String(r.ListName)) }
+    } catch (e: any) {
+      return { ok: false, data: [], error: e?.message || String(e) }
+    }
+  })
+
+  /** 重命名清单（批量改 ListName） */
+  ipcMain.handle('video:renameList', async (_e, oldName: string, newName: string) => {
+    try {
+      const from = (oldName || '').trim()
+      const to = (newName || '').trim()
+      if (!from || !to) return { ok: false, error: 'name required' }
+      const db = DBConnection.getDatasDB()
+      ensureCustomList(db)
+      const r = db.prepare('UPDATE OR IGNORE custom_list SET ListName=? WHERE ListName=?').run(to, from)
+      return { ok: true, data: { changed: Number(r?.changes || 0) } }
+    } catch (e: any) {
+      return { ok: false, error: e?.message || String(e) }
+    }
+  })
+
+  /** 删除整个清单（只解除关联，不动影片本身） */
+  ipcMain.handle('video:deleteList', async (_e, name: string) => {
+    try {
+      const n = (name || '').trim()
+      if (!n) return { ok: false, error: 'name required' }
+      const db = DBConnection.getDatasDB()
+      ensureCustomList(db)
+      const r = db.prepare('DELETE FROM custom_list WHERE ListName=?').run(n)
+      return { ok: true, data: { removed: Number(r?.changes || 0) } }
     } catch (e: any) {
       return { ok: false, error: e?.message || String(e) }
     }
@@ -492,9 +629,9 @@ export function registerVideoIpc(ipcMain: IpcMain): void {
         const rows = db.prepare(`SELECT Genre FROM metadata WHERE DBId=? AND ${VALID_VIDEO_SQL('')} AND Genre<>''`).all(dbId) as { Genre: string }[]
         const map = new Map<string, number>()
         for (const r of rows) {
-          for (const g of (r.Genre || '').split(/\s+/).map(s => s.trim()).filter(Boolean)) {
-            map.set(g, (map.get(g) || 0) + 1)
-          }
+          // 必须与侧栏计数（stats:side 的 AllGenreCount）用同一份拆分规则，
+          // 否则「侧栏写 193 个、点进来只有 189 项」这种对不上账的问题还会再犯
+          for (const g of splitMultiValue(r.Genre)) map.set(g, (map.get(g) || 0) + 1)
         }
         for (const [name, count] of map) out.push({ name, count })
       } else if (classify === 'Label') {

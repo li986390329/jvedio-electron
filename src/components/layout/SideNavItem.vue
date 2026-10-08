@@ -14,23 +14,35 @@
       <el-icon :size="17"><component :is="iconComp" /></el-icon>
     </div>
     <div class="label text-ellipsis">{{ item.label }}</div>
+    <!-- 删除：常态藏起来，悬停才浮出。
+         破坏性操作不能和条目主体同等显眼，否则一屏清单项全是叉号。 -->
+    <button
+      v-if="removable"
+      class="item-del"
+      title="删除这一项"
+      @click.stop="$emit('remove')">
+      <el-icon :size="12"><Close /></el-icon>
+    </button>
     <div v-if="(count ?? 0) > 0" class="badge ds-num">{{ (count ?? 0) > 9999 ? ((count ?? 0)/10000).toFixed(1) + '万' : (count ?? 0) }}</div>
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, ref, shallowRef } from 'vue';
+import { Close } from '@element-plus/icons-vue';
 import * as ICONS from '@element-plus/icons-vue';
 import type { SideNavItem as SNItem } from '@/types';
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   item: SNItem;
   count?: number;
   active?: boolean;
   /** 该条目的强调色（由侧栏按语义分配），用于图标底衬与选中锚点 */
   accent?: string;
-}>();
-defineEmits<{ click: [] }>();
+  /** 可删除（用户自建清单用）：悬停时右侧浮出删除按钮 */
+  removable?: boolean;
+}>(), { removable: false });
+defineEmits<{ click: []; remove: [] }>();
 
 const isHover = ref(false);
 
@@ -92,6 +104,23 @@ const iconComp = computed<any>(() => {
   background: color-mix(in srgb, var(--accent, var(--el-color-info)) 26%, transparent);
 }
 .label { flex: 1; min-width: 0; font-size: var(--fs-base); letter-spacing: var(--ls-snug); }
+.item-del {
+  flex-shrink: 0;
+  width: 18px; height: 18px;
+  display: flex; align-items: center; justify-content: center;
+  border: none; border-radius: var(--r-full);
+  background: transparent;
+  color: var(--window-muted-fg);
+  cursor: pointer;
+  opacity: 0;
+  transition:
+    opacity var(--dur-fast) var(--ease-decelerate),
+    background var(--dur-fast) var(--ease-standard),
+    color var(--dur-fast) var(--ease-standard);
+}
+.side-nav-item:hover .item-del,
+.item-del:focus-visible { opacity: 1; }
+.item-del:hover { background: var(--el-color-danger-light-8); color: var(--el-color-danger); }
 .badge {
   font-size: var(--fs-2xs);
   padding: 1px 7px;

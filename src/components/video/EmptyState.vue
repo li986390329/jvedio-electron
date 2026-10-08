@@ -3,14 +3,16 @@
 -->
 <template>
   <div class="empty-state">
-    <div class="empty-card">
+    <div class="empty-card" :class="{ 'is-error': mode === 'error' }">
       <div class="empty-icon">
         <el-icon v-if="mode==='search'" :size="56"><Search /></el-icon>
         <el-icon v-else-if="mode==='classify'" :size="56"><CollectionTag /></el-icon>
+        <el-icon v-else-if="mode==='error'" :size="56" color="var(--el-color-danger)"><WarningFilled /></el-icon>
         <el-icon v-else :size="56"><FolderOpened /></el-icon>
       </div>
       <h3 class="empty-title">{{ title }}</h3>
       <p class="empty-desc">{{ desc }}</p>
+      <p v-if="mode==='error'" class="empty-err">{{ error }}</p>
       <div v-if="mode==='empty'" class="empty-actions">
         <el-button type="primary" @click="$emit('scan-new')">
           <el-icon style="margin-right:4px"><Upload /></el-icon>扫描新增
@@ -26,28 +28,36 @@
       <div v-if="mode==='classify'" class="empty-actions">
         <el-tag type="info" size="large">{{ classifyKey }}：暂无条目</el-tag>
       </div>
+      <div v-if="mode==='error'" class="empty-actions">
+        <el-button type="primary" @click="$emit('retry')">
+          <el-icon style="margin-right:4px"><Refresh /></el-icon>重试
+        </el-button>
+      </div>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed } from 'vue';
-import { Search, CollectionTag, FolderOpened, Upload, Plus } from '@element-plus/icons-vue';
+import { Search, CollectionTag, FolderOpened, Upload, Plus, WarningFilled, Refresh } from '@element-plus/icons-vue';
 
 const props = withDefaults(defineProps<{
-  mode?: 'empty' | 'search' | 'classify';
+  mode?: 'empty' | 'search' | 'classify' | 'error';
   keyword?: string;
   classifyKey?: string;
-}>(), { mode: 'empty', keyword: '', classifyKey: '' });
+  /** mode='error' 时的失败原因（列表接口返回的错误文本） */
+  error?: string;
+}>(), { mode: 'empty', keyword: '', classifyKey: '', error: '' });
 
 defineEmits<{
-  'scan-new': []; 'goto-startup': []; 'clear-search': []; 'advanced-search': [];
+  'scan-new': []; 'goto-startup': []; 'clear-search': []; 'advanced-search': []; 'retry': [];
 }>();
 
 const title = computed(() => {
   switch (props.mode) {
     case 'search':   return `"${props.keyword}" 没有匹配结果`;
     case 'classify': return `${props.classifyKey || '分类'}下暂无内容`;
+    case 'error':    return '列表加载失败';
     default:         return '数据库是空的';
   }
 });
@@ -55,6 +65,7 @@ const desc = computed(() => {
   switch (props.mode) {
     case 'search':   return '试试换个关键词，或者缩小筛选条件';
     case 'classify': return '去"全部视频"选中影片后，给它打上分类标签吧';
+    case 'error':    return '读取影片列表时出错，具体原因见下方信息（也会写入日志文件）';
     default:         return '从"扫描新增"开始，或新建一个数据库导入旧版 Jvedio 数据';
   }
 });
@@ -73,6 +84,19 @@ const desc = computed(() => {
   border: 1px dashed var(--divider-color);
   border-radius: var(--r-xl);
   animation: ds-fade-up var(--dur-slower) var(--ease-decelerate) both;
+}
+.empty-card.is-error { border-style: solid; border-color: var(--el-color-danger-light-5); }
+.empty-err {
+  margin: 0 0 var(--sp-4);
+  padding: var(--sp-2) var(--sp-3);
+  font-size: var(--fs-xs);
+  font-family: Consolas, Menlo, monospace;
+  line-height: var(--lh-normal);
+  color: var(--el-color-danger);
+  background: var(--el-color-danger-light-9, rgba(255, 0, 0, .06));
+  border-radius: var(--r-md);
+  word-break: break-all;
+  text-align: left;
 }
 .empty-icon {
   color: var(--el-color-primary-light-5);

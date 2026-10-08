@@ -217,8 +217,20 @@ interface ApiWindow {
     insert: (d: any) => Promise<IpcResult<any>>;
     /** 设置影片的标签（全量覆盖 metadata_to_label） */
     setLabels: (i: string, labels: string[]) => Promise<IpcResult<any>>;
-    /** 加入/移出「清单」（基于 config 持久化的自定义清单） */
+    /** 加入「清单」（custom_list 表持久化） */
     addToList: (i: string, listName: string) => Promise<IpcResult<any>>;
+    /** 移出「清单」 */
+    removeFromList: (i: string, listName: string) => Promise<IpcResult<any>>;
+    /** 库内所有清单：{ name, count }[] */
+    listLists: (p?: { dbId?: number }) => Promise<IpcResult<{ name: string; count: number }[]>>;
+    /** 新建空清单（占一条 DataID=0 的哨兵行） */
+    createList: (name: string) => Promise<IpcResult<any>>;
+    /** 某部影片所在的全部清单名 */
+    listsOf: (i: string) => Promise<IpcResult<string[]>>;
+    /** 重命名清单 */
+    renameList: (oldName: string, newName: string) => Promise<IpcResult<{ changed: number }>>;
+    /** 删除清单（只解除关联，不删影片） */
+    deleteList: (name: string) => Promise<IpcResult<{ removed: number }>>;
     /** 标记已观看（写入 ViewDate，供「最近观看」使用） */
     markWatched: (i: string | number) => Promise<IpcResult<any>>;
     /** 收藏 / 取消收藏（写库，FavoriteCount 作 0/1 标记） */

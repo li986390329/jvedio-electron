@@ -48,7 +48,7 @@
           @click="onNavClick(it)" />
       </div>
 
-      <!-- 自动分类组 -->
+      <!-- 自动分类组：四项元数据维度 + 用户自建清单（清单挂在组内，不另起一组） -->
       <div class="nav-group">
         <div class="nav-group-title">自动分类</div>
         <SideNavItem
@@ -56,6 +56,23 @@
           :item="it" :count="getCountFor(it.tag)" :active="activeTag===it.tag"
           :accent="accentOf(it.tag)"
           @click="onNavClick(it)" />
+
+        <!-- 我的清单：动态增删，没有清单时整块不占位（避免永远挂一条空标题） -->
+        <template v-if="listItems.length">
+          <div class="nav-sub-title">
+            <span>我的清单</span>
+            <button class="group-act" title="新建清单" @click="onCreateList">
+              <el-icon :size="12"><Plus /></el-icon>
+            </button>
+          </div>
+          <SideNavItem
+            v-for="it in listItems" :key="it.tag"
+            :item="it" :count="listCountOf(it.tag)" :active="activeTag===it.tag"
+            :accent="accentOf('CustomList')"
+            removable
+            @click="onNavClick(it)"
+            @remove="onDeleteList(it)" />
+        </template>
       </div>
 
       <!-- 发现组（在线榜单：演员排行榜 / 高评价 / 新发行） -->
@@ -115,7 +132,7 @@
 import { computed, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
-import { ArrowLeft, FolderOpened, Setting } from '@element-plus/icons-vue';
+import { ArrowLeft, FolderOpened, Plus, Setting } from '@element-plus/icons-vue';
 import type { SideNavItem as SNItem, TabType } from '@/types';
 import { useAppStore } from '@/stores/app.store';
 import { useDatabaseStore } from '@/stores/database.store';
@@ -196,6 +213,8 @@ const ACCENTS: Record<string, string> = {
   Series: 'var(--el-color-info)',
   Studio: 'var(--el-color-info)',
   Director: 'var(--el-color-info)',
+  // 我的清单：用户自建的一组，给一个不属于任何预设语义的独立色（青）
+  CustomList: '#14B8A6',
   // 发现：在线数据源，统一暖橙
   ActorRank: '#F4803C',
   BestRated: '#F4803C',
@@ -205,6 +224,92 @@ const ACCENTS: Record<string, string> = {
 /** 取强调色；未登记的项回落到中性灰（而不是主色，避免默认项被误读为「推荐」） */
 function accentOf(tag: string): string {
   return ACCENTS[tag] || 'var(--el-color-info)';
+}
+
+/* ---------- 我的清单（用户自建，动态增删） ---------- */
+/**
+ * 【背景】此前「加入清单」只有一条写库通路，没有任何读取入口 ——
+ * 加入之后侧栏没有清单项、列表也没有按清单筛选的条件，
+ * 用户根本不知道加进了哪个清单、也看不回来。
+ * 这里把清单做成一组动态导航项：点进去就是按该清单筛选的视频列表。
+ */
+const customLists = ref<{ name: string; count: number }[]>([]);
+
+const listItems = computed<SNItem[]>(() => customLists.value.map(l => ({
+  tag: `List:${l.name}`,
+  label: l.name,
+  icon: 'Collection',
+  group: 'list' as const,
+  openTab: 'GeoVideo' as const,
+  tabPayload: { listName: l.name },
+})));
+
+function listCountOf(tag: string): number {
+  const name = String(tag || '').replace(/^List:/, '');
+  const hit = customLists.value.find(l => l.name === name);
+  return Number(hit?.count || 0);
+}
+
+async function loadCustomLists(): Promise<void> {
+  const dbId = appStore.currentDbId || dbStore.currentDbId;
+  if (!dbId || !hasApi || !(api as any)?.video?.listLists) { customLists.value = []; return; }
+  try {
+    const r: any = await (api as any).video.listLists({ dbId });
+    customLists.value = Array.isArray(r?.data) ? r.data : [];
+  } catch {
+    customLists.value = [];   // 读取失败就当没有清单，不打断侧栏
+  }
+}
+
+/** 删除清单：只解除清单与影片的关联，影片本身不动 */
+async function onDeleteList(it: SNItem): Promise<void> {
+  const name = String(it.tag || '').replace(/^List:/, '');
+  if (!name) return;
+  try {
+    await ElMessageBox.confirm(
+      `删除清单「${name}」？\n只移除清单归属，清单里的影片不会被删除。`,
+      '删除清单', { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' },
+    );
+  } catch { return; }
+  if (!hasApi || !(api as any)?.video?.deleteList) { ElMessage.info('当前环境不支持'); return; }
+  try {
+    const r: any = await (api as any).video.deleteList(name);
+    if (!r?.ok) { ElMessage.error('删除失败：' + (r?.error || '未知错误')); return; }
+    customLists.value = customLists.value.filter(l => l.name !== name);
+    if (activeTag.value === it.tag) activeTag.value = '';
+    ElMessage.success(`已删除清单「${name}」`);
+    videoStore.bumpStats();
+  } catch (e: any) {
+    ElMessage.error('删除异常：' + (e?.message || e));
+  }
+}
+
+/** 新建清单：清单是「先有名再装片」的，允许从侧栏空手建一个 */
+async function onCreateList(): Promise<void> {
+  let value = '';
+  try {
+    ({ value } = await ElMessageBox.prompt('新清单名称（影片右键「加入清单」可随时加入）', '新建清单', {
+      confirmButtonText: '创建', cancelButtonText: '取消',
+      inputPlaceholder: '如：想看',
+      inputPattern: /\S+/, inputErrorMessage: '名称不能为空',
+    }));
+  } catch { return; }
+  const name = String(value || '').trim();
+  if (!name) return;
+  if (customLists.value.some(l => l.name === name)) { ElMessage.info('已有同名清单'); return; }
+  if (!hasApi || !(api as any)?.video?.createList) {
+    ElMessage.info('当前环境不支持清单');
+    return;
+  }
+  try {
+    const r: any = await (api as any).video.createList(name);
+    if (!r?.ok) { ElMessage.error('创建失败：' + (r?.error || '未知错误')); return; }
+    customLists.value = [...customLists.value, { name, count: 0 }];
+    ElMessage.success(`已创建清单「${name}」`);
+    videoStore.bumpStats();
+  } catch (e: any) {
+    ElMessage.error('创建异常：' + (e?.message || e));
+  }
 }
 
 /** 发现组：JavLibrary 在线榜单（数据由主进程 discovery-service 抓取） */
@@ -258,8 +363,21 @@ function getCountFor(tag: string): number {
 }
 
 // 切库 / 列表刷新后重取统计
-watch(() => [appStore.currentDbId, dbStore.currentDbId], () => void loadSideStats(), { immediate: true });
+watch(() => [appStore.currentDbId, dbStore.currentDbId], () => {
+  void loadSideStats();
+  void loadCustomLists();
+}, { immediate: true });
 watch(() => videoStore.totalCount, () => void loadSideStats());
+/**
+ * 收藏 / 打标签 / 加清单这类操作只改单条记录，totalCount 一动不动，
+ * 上面的 watch 全都落空 —— 侧栏数字因此停在旧值，只有切到「我的收藏」
+ * 触发一次 loadList 才顺带刷新（用户反馈的「点了收藏，左侧数量不变」）。
+ * 写库方统一 bumpStats()，这里监听版本号去重取。
+ */
+watch(() => videoStore.statsVersion, () => {
+  void loadSideStats();
+  void loadCustomLists();
+});
 
 /* ---------- 交互 ---------- */
 function onDbChange(newId: number): void {
@@ -562,6 +680,36 @@ async function onSettingsMenu(cmd: string): Promise<void> {
   height: 1px;
   background: var(--divider-color);
 }
+/* 组内次级标题（「我的清单」）：比分组标题更低一档 —— 它从属于「自动分类」，
+   不是与它平级的第五个分组。用更浅的字色 + 不加延伸线来表达从属关系。 */
+.nav-sub-title {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  margin: var(--sp-2) 0 var(--sp-1);
+  padding: 0 var(--sp-2);
+  font-size: var(--fs-2xs);
+  color: var(--window-muted-fg);
+}
+.nav-sub-title .group-act { opacity: .35; }
+
+/* 分组内动作（如「新建清单」）：贴在分组线右端，常态半透明、悬停才实，
+   不与下方条目争夺注意力 */
+.group-act {
+  order: 3;
+  width: 18px; height: 18px;
+  flex-shrink: 0;
+  display: flex; align-items: center; justify-content: center;
+  border: none; border-radius: var(--r-full);
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  opacity: .45;
+  transition:
+    opacity var(--dur-fast) var(--ease-decelerate),
+    background var(--dur-fast) var(--ease-standard);
+}
+.group-act:hover { opacity: 1; background: var(--sidebar-hover-bg); }
 
 /* 底部行：与右侧状态栏同高同基线，内容水平撑满 + 垂直居中 */
 .sidebar-bottom {

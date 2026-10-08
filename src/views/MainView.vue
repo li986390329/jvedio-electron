@@ -103,10 +103,17 @@
 
           <!-- 内容主区域：根据 Tab.type 渲染 -->
           <div class="work-area flex-1 min-w-0 min-h-0">
-            <!-- Tab 切换过渡：out-in 保证同一时刻只有一个视图，避免两视图并排导致跳版。
-                 变换只作用于视图根元素 —— 滚动容器（IntersectionObserver 的 root）
-                 与哨兵同步位移，相对几何不变，增量挂载不受影响。 -->
-            <Transition name="view-fade" mode="out-in">
+            <!--
+              这里**刻意不使用** <Transition mode="out-in">。
+              【为什么】out-in 先播旧视图离场、离场结束后才挂载新视图 —— 这段时间
+              内容区里没有任何视图，实测切换瞬间 .work-area 只剩一个 leaving 元素，
+              即「点一下分类 → 整片空白」。一旦 leave 的 transitionend 因故未触发
+              （系统开了减少动画、GPU 合成卡顿、窗口失焦被节流），这个空白就是永久的，
+              表现为「点系列/工作室/导演立马白屏，之后切任何 Tab 都白」。
+              视图切换必须是即时的：过渡感交给各视图自己的入场动画
+              （LabelBrowser 的 .ds-enter 错峰入场 / VideoGrid 的骨架屏与卡片淡入），
+              它们不会让内容区出现空窗。
+            -->
             <!-- 视频/收藏/最近 -->
           <VideoGrid
             v-if="isVideoListTab"
@@ -117,7 +124,10 @@
             :blur-nude="appStore.setting.blurThumbnail"
             :is-searching="!!videoStore.filters.keyword"
             :keyword="videoStore.filters.keyword"
+            :classify-key="activeScopeLabel"
             :loading="videoStore.loading"
+            :error="videoStore.error || ''"
+            @refresh="refresh"
             @select="onCardSelect"
             @open-detail="onOpenDetail"
             @play="onPlayVideo"
@@ -165,7 +175,6 @@
               @open-fav="onEmptyTabOpen('fav')"
               @open-actor="onEmptyTabOpen('actor')"
               @open-label="onEmptyTabOpen('label')" />
-            </Transition>
           </div>
 
           <!-- 分页 -->
@@ -340,6 +349,24 @@ const isVideoListTab = computed(() =>
 const currentTabVideoList = computed<VideoItemDetail[]>(() =>
   isVideoListTab.value ? videoStore.list : []);
 
+/** 分类键中文名（Tab 标题、空状态文案共用一处，不会各写一套） */
+const CLS_CN: Record<string, string> = {
+  Label: '我的标签', Genre: '类型', Series: '系列',
+  Studio: '工作室', Director: '导演', Publisher: '发行商',
+};
+
+/**
+ * 当前生效的「作用域」文案（分类 / 清单 / 演员），传给 VideoGrid 的空状态。
+ * 【为什么】筛选没命中时 EmptyState 默认说「数据库是空的 / 从扫描新增开始」，
+ *          那会被读成数据丢了；实际只是这个作用域下没有条目，必须说清楚。
+ */
+const activeScopeLabel = computed(() => {
+  const f = videoStore.filters;
+  if (f.classify && f.classifyValue) return `${CLS_CN[f.classify] || f.classify}：${f.classifyValue}`;
+  if (f.listName) return `清单：${f.listName}`;
+  return '';
+});
+
 /** 发现栏目当前子栏目（存在 Tab.payload.kind） */
 const discoverKind = computed<DiscoverKind>(
   () => (currentTab.value?.payload?.kind as DiscoverKind) || 'actorRanking');
@@ -401,30 +428,55 @@ async function refresh(): Promise<void> {
 
 watch(() => appStore.tabItems.map(t => t.id + '_' + t.selected).join('|'),
   async () => {
-    // 【问题 B】有数据库但 Tab 列表为空 → 自动创建默认「全部视频」Tab，解决「进入主页默认空」
-    if (appStore.currentDbId && appStore.tabItems.length === 0) {
-      appStore.addTab('GeoVideo', '全部视频', { scope: 'AllVideos' }, { select: true, pin: true });
-      return;
-    }
+    try {
+      // 【问题 B】有数据库但 Tab 列表为空 → 自动创建默认「全部视频」Tab，解决「进入主页默认空」
+      if (appStore.currentDbId && appStore.tabItems.length === 0) {
+        appStore.addTab('GeoVideo', '全部视频', { scope: 'AllVideos' }, { select: true, pin: true });
+        return;
+      }
 
-    // 区分「Tab 列表结构变化」（新增/删除/排序）与「仅选中态变化」：
-    // 只有前者才重新应用 payload，后者保留用户当前的筛选/排序/分页状态。
-    const ids = appStore.tabItems.map(t => t.id).join(',');
-    const selected = appStore.tabItems.map(t => (t.selected ? '1' : '0')).join('');
-    const idsChanged = ids !== prevTabIds.value;
-    const selectedTabId = currentTab.value?.id || '';
-    const isNewTab = idsChanged && selectedTabId && !prevTabIds.value.split(',').includes(selectedTabId);
-    prevTabIds.value = ids;
-    prevSelected.value = selected;
+      // 区分「Tab 列表结构变化」（新增/删除/排序）与「仅选中态变化」：
+      // 只有前者才重新应用 payload，后者保留用户当前的筛选/排序/分页状态。
+      const ids = appStore.tabItems.map(t => t.id).join(',');
+      const selected = appStore.tabItems.map(t => (t.selected ? '1' : '0')).join('');
+      const idsChanged = ids !== prevTabIds.value;
+      const selectedTabId = currentTab.value?.id || '';
+      const isNewTab = idsChanged && selectedTabId && !prevTabIds.value.split(',').includes(selectedTabId);
+      prevTabIds.value = ids;
+      prevSelected.value = selected;
 
-    if (isVideoListTab.value && isNewTab) {
-      // 仅当当前选中的 Tab 是本次新增/重建的，才按 payload 应用默认筛选；
-      // 普通 Tab 切换 / 关闭其它 Tab 时不应清空用户已设的筛选。
-      videoStore.applyTabFilters(currentTab.value?.payload || {});
-    }
-    if (isVideoListTab.value && !videoStore.loading) {
-      await nextTick();
-      await videoStore.loadList();
+      /**
+       * 何时按 Tab.payload 重设筛选：
+       *  ① 本次新增 / 重建的 Tab（原逻辑）；
+       *  ② Tab 自带「作用域」（scope / classify / actorId / listName / favoriteOnly）。
+       *
+       * 【为什么补 ②】只看 ① 时，点过一次「标签：黑丝」后再点顶部已经存在的
+       * 「全部视频」Tab，Tab 结构没变 → isNewTab=false → 不重设筛选 →
+       * 仍带着 classify=黑丝 去查全部视频，于是「每个 Tab 都是空的」。
+       * 带作用域的 Tab 天然代表一种确定的取数口径，点它就该回到那个口径；
+       * 反之 payload 为空的动态 Tab（搜索结果等）继续保留用户当前筛选。
+       */
+      const payload = currentTab.value?.payload || {};
+      const hasScope = !!(payload.scope || payload.classify || payload.actorId
+        || payload.listName || payload.favoriteOnly);
+      if (isVideoListTab.value && (isNewTab || hasScope)) {
+        videoStore.applyTabFilters(payload);
+      }
+      /**
+       * 【坑】此前这里还加了 `&& !videoStore.loading`：若切 Tab 时上一次取数还在飞，
+       * 就整段跳过 —— 于是筛选已经换了、列表却还是旧的（甚至停在空结果上不再刷新）。
+       * 现在 loadList 内部有并发令牌（先发后到的旧响应整包丢弃），重复请求是安全的，
+       * 所以这里无条件重载：只要 Tab 换了，看到的就必须是这个 Tab 口径下的数据。
+       */
+      if (isVideoListTab.value) {
+        await nextTick();
+        await videoStore.loadList();
+      }
+    } catch (e: any) {
+      // 切 Tab 的取数/筛选绝不能把 watcher 打死 —— 挂了之后所有 Tab 都不再刷新，
+      // 表现为「怎么切都是上一页 / 全空」。这里兜住并暴露真实原因。
+      console.error('[MainView] 切换 Tab 处理失败：', e);
+      try { ElMessage.error('切换页面失败：' + (e?.message || String(e))); } catch { /* ignore */ }
     }
   }, { immediate: true });
 
@@ -615,6 +667,10 @@ async function onFavChange(id: number, isFav: boolean): Promise<void> {
       }
     }
     ElMessage.success(isFav ? '已添加收藏' : '已取消收藏');
+    // 收藏数变了 → 侧栏「我的收藏」要跟着变，否则只有切到收藏页才刷新
+    // （用户反馈：点了收藏，左侧数量不动）。这里只失效统计，不重取列表 ——
+    // 重取会产出一个新的列表数组，网格当成「换了一批数据」把滚动弹回顶部。
+    videoStore.bumpStats();
   } catch (e: any) {
     ElMessage.error('收藏操作失败：' + (e?.message || String(e)));
   }
@@ -924,6 +980,7 @@ function onChooseActor(actorId: number): void {
   videoStore.filters.favoriteOnly = false;
   videoStore.filters.classify = null;
   videoStore.filters.classifyValue = null;
+  videoStore.filters.listName = null;
   videoStore.filters.actorId = actorId;
   // 打开"全部视频"Tab并筛选
   const idx = appStore.addTab('GeoVideo', `演员 #${actorId} 的作品`, { actorId });
@@ -978,11 +1035,8 @@ function onSelectClassify(classify: string, value: string): void {
   videoStore.filters.favoriteOnly = false;
   videoStore.filters.classify = classify;
   videoStore.filters.classifyValue = value;
+  videoStore.filters.listName = null;
   videoStore.filters.page = 1;
-  const CLS_CN: Record<string, string> = {
-    Label: '我的标签', Genre: '类型', Series: '系列', Studio: '工作室', Director: '导演',
-    Publisher: '发行商',
-  };
   const idx = appStore.addTab('GeoVideo', `${CLS_CN[classify] || classify}：${value}`, { classify, value });
   if (idx >= 0) void videoStore.loadList();
 }
@@ -1061,7 +1115,17 @@ function onKey(e: KeyboardEvent): void {
 onMounted(async () => {
   // 进入主界面：确保窗口尺寸是主界面规格（1280×760）
   // 【性能修复】改为后台执行不阻塞首屏；正常流程下 StartUpView 切换时已并行发起过一次调整。
-  if (hasApi) void api.window.resizeMain().catch(() => {});
+  //
+  // 【必须兜住】这行挂在 onMounted 的最前面，一旦同步抛出（api.window 缺失、
+  // resizeMain 不是函数、返回值不是 Promise —— 实测就命中过
+  // "api.window.resizeMain(...).catch is not a function"），后面的初始化
+  // （选库、任务中心、详情窗口跳转订阅、磁盘订阅）会被整段跳过，
+  // 表现为「主界面看着在，但什么都不刷新」。窗口尺寸是锦上添花，
+  // 绝不能因为它把 mounted 打断。
+  if (hasApi) {
+    try { void Promise.resolve(api?.window?.resizeMain?.()).catch(() => {}); }
+    catch { /* 忽略：窗口尺寸失败不影响主界面功能 */ }
+  }
   if (!appStore.currentDbId) {
     // 未选库：提示跳转
     try {
@@ -1254,18 +1318,7 @@ onBeforeUnmount(() => {
     var(--window-bg);
 }
 
-/* Tab 切换视图过渡：入场减速、离场加速（离场更快，减少等待感）。
-   prefers-reduced-motion 由 design-system.css 全局降级，此处无需重复声明。 */
-.view-fade-enter-active {
-  transition:
-    opacity var(--dur-base) var(--ease-decelerate),
-    transform var(--dur-base) var(--ease-decelerate);
-}
-.view-fade-leave-active {
-  transition:
-    opacity var(--dur-instant) var(--ease-accelerate),
-    transform var(--dur-instant) var(--ease-accelerate);
-}
-.view-fade-enter-from { opacity: 0; transform: translateY(8px); }
-.view-fade-leave-to   { opacity: 0; transform: translateY(-4px); }
+/* 注：此处原有 .view-fade-* 的 Tab 切换过渡已整体移除（原因见模板注释）。
+   out-in 会在「旧视图离场 → 新视图挂载」之间留下一段没有任何视图的空窗，
+   正是「点分类后整片空白」的直接来源。各视图用自己的入场动画提供过渡感。 */
 </style>

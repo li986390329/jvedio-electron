@@ -37,7 +37,49 @@ export const HAS_VID_SQL = (alias = 'v'): string => {
 }
 
 /**
- * 「信息残缺」判定 —— 需要（重新）进入刮削队列的影片
+ * 拆分「多值字段」：Genre 这类字段把多个值用分隔符连成一个串存
+ * （形如 '单体作品 中出 巨乳'），库里混用空格 / 逗号 / 顿号 / 分号 / 斜杠。
+ *
+ * 【为什么必须共用这一份】此前「侧栏计数」与「分类聚合」各写了一份拆分正则
+ * （stats 用宽分隔符、classify 只用空格），同一份数据算出 193 vs 189 两个数字 ——
+ * 侧栏写 193、点进去只有 189 项，用户只看到「数量对不上」却说不清哪里错。
+ * 凡是要按「单个类型」计数的场合都必须走这里。
+ */
+export function splitMultiValue(v: string | null | undefined): string[] {
+  return String(v ?? '')
+    .split(/[,，、;；/\s]+/)
+    .map(s => s.trim())
+    .filter(Boolean)
+}
+
+/**
+ * Genre 多值字段的「整段精确匹配」SQL 片段。
+ *
+ * 【必须与 splitMultiValue 严格同源】上面按 `[,，、;；/\s]+` 切分，这里就必须把
+ * 同一批分隔符全部归一化成空格，再用「空格 + 值 + 空格」整段夹住。
+ * 曾经这里只替换了 `,，、;/` 五个字符 —— 只要库里出现 `\s`（制表/换行/全角空格）
+ * 或 `；` 分隔的类型串，就会出现「分类页列出了这个类型、点进去一条都没有」：
+ * 聚合按宽分隔符切出了值，筛选却按窄分隔符拼不出「 值 」，两边必然对不上。
+ *
+ * 之所以要整段夹住而不是 `LIKE '%值%'`：子串命中会把「潮吹」捞进「男潮吹」，
+ * 表现为「点一个类型却看到别的类型」。
+ *
+ * @param alias metadata 表别名
+ * @param param 绑定参数名（调用方需提供形如 `% 值 %` 的值）
+ */
+export const GENRE_EXACT_SQL = (alias = 'm', param = '@cv'): string => {
+  const g = col(alias, 'Genre')
+  // \s 在 JS 正则里覆盖的空白：空格/制表/换行/垂直制表/换页/回车 + NBSP/全角空格/BOM
+  const SEPS = [
+    `','`, `'，'`, `'、'`, `';'`, `'；'`, `'/'`,
+    `char(9)`, `char(10)`, `char(11)`, `char(12)`, `char(13)`, `char(32)`,
+    `char(160)`, `char(12288)`, `char(65279)`,
+  ]
+  const norm = SEPS.reduce((acc, ch) => `replace(${acc},${ch},' ')`, `COALESCE(${g},'')`)
+  return `(' ' || ${norm} || ' ') LIKE ${param}`
+}
+
+/** 「信息残缺」判定 —— 需要（重新）进入刮削队列的影片
  *
  * 旧口径只判 Title / WebUrl / ImageUrls 是否为空，会漏掉两类常见残缺：
  *  1. 标题仍是番号：Title 被填成了番号本身（或被前端回退显示成番号），等于没有真实标题；

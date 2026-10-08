@@ -9,7 +9,7 @@ import { clipboard } from 'electron';
 import * as VideoService from '../services/video-service';
 import { DBConnection } from '../db/connection';
 import { MetadataRepo as _MetadataRepoCls } from '../db/repositories/metadata.repo';
-import { resolveImagePath, findImageWithExt } from '../utils/path-resolver';
+import { resolveImagePath, findImageWithExt, getImageTypeDir } from '../utils/path-resolver';
 import { ImageType, PathType } from '../types/enums';
 import { ConfigService } from '../services/config-service';
 import { AppDatabasesRepo } from '../db/repositories/app-databases.repo';
@@ -47,16 +47,32 @@ export function registerVideoOpsIpc(ipcMain: IpcMain): void {
   });
 
   /**
-   * 解析某条影片的「大图」真实文件路径（按 VID/Hash，复用与 video:images 相同的图片解析逻辑）
-   * 找不到则返回 ''
+   * 解析某条影片在磁盘上真实存在的图片文件。
+   *
+   * 【修复】此前只按「VID + PicPathMode」推导 BigPic 下的一张图，
+   *        一旦图片不是按该约定落盘（扩展名不同 / 落在 ExtraPic 预览图目录 /
+   *        由 imagePathService 记录到了 ImageUrls 的 bigimage_local 里），
+   *        解析结果就是空 → 右键「图片目录」永远提示「未找到对应文件」，
+   *        明明封面和预览图都好好的（用户反馈）。
+   *
+   * 现在按可信度依次尝试：
+   *   ① ImageUrls 里入库的本地路径（最可信，落盘时写的就是真实绝对路径）
+   *   ② 按约定推导 封面 / 缩略图 / 预览图 / 截图 / GIF
+   *   ③ 都没有 → 返回图片根目录（由调用方打开目录，仍然「找得到地方」）
    */
-  function resolveBigImagePath(dataId: number): string {
+  function resolveAnyImagePath(dataId: number): string {
     const db = DBConnection.getDatasDB();
     const row = db.prepare(`
-      SELECT m.Path, m.Hash, v.VID FROM metadata m
+      SELECT m.Path, m.Hash, v.VID, v.ImageUrls FROM metadata m
       LEFT JOIN metadata_video v ON v.DataID=m.DataID WHERE m.DataID=?
-    `).get(dataId) as { Path: string; Hash: string; VID: string } | undefined;
+    `).get(dataId) as { Path: string; Hash: string; VID: string; ImageUrls: string } | undefined;
     if (!row) return '';
+
+    // ① 入库的本地路径
+    for (const p of localPathsFromImageUrls(row.ImageUrls)) {
+      if (p && fs.existsSync(p)) return p;
+    }
+
     const vid = (row.VID || '').trim();
     const hash = (row.Hash || '').trim();
     const videoPath = row.Path || '';
@@ -67,9 +83,60 @@ export function registerVideoOpsIpc(ipcMain: IpcMain): void {
       const n = Number(ConfigService.get('WindowConfig.Settings.PicPathMode', PathType.RelativeToApp));
       if (!isNaN(n)) pathType = n;
     } catch { /* 用默认 */ }
-    const base = resolveImagePath({ pathType, imageType: ImageType.Big, vid, hash, videoPath, ext: '' });
-    if (!base) return '';
-    return findImageWithExt(base);
+
+    // ② 按约定推导（封面 → 缩略图 → 预览图 → 截图 → GIF）
+    for (const imageType of [
+      ImageType.Big, ImageType.Small, ImageType.Preview, ImageType.ScreenShot, ImageType.Gif,
+    ]) {
+      const base = resolveImagePath({ pathType, imageType, vid, hash, videoPath, ext: '' });
+      if (!base) continue;
+      const found = findImageWithExt(base);
+      if (found) return found;
+      // 预览图/截图是「目录 + 番号」形态，单张推导落空时再试目录
+      if (imageType === ImageType.Preview || imageType === ImageType.ScreenShot) {
+        for (const dir of [base, path.join(base, nameKey)]) {
+          const hit = firstImageIn(dir);
+          if (hit) return hit;
+        }
+      }
+    }
+
+    // ③ 兜底：图片根目录（只要目录在，就让用户进得去）
+    const dataDir = videoPath ? path.dirname(videoPath) : '';
+    for (const imageType of [ImageType.Big, ImageType.Preview]) {
+      const dir = getImageTypeDir(pathType, imageType, dataDir);
+      if (dir && fs.existsSync(dir)) return dir;
+    }
+    return '';
+  }
+
+  /** 从 ImageUrls JSON 里取出入库的本地图片路径（bigimage_local / smallimage_local） */
+  function localPathsFromImageUrls(raw: unknown): string[] {
+    let o: Record<string, any> = {};
+    if (raw && typeof raw === 'object') o = { ...(raw as Record<string, any>) };
+    else if (raw) { try { const j = JSON.parse(String(raw)); if (j && typeof j === 'object') o = j; } catch { /* ignore */ } }
+    const out: string[] = [];
+    for (const k of ['bigimage_local', 'smallimage_local']) {
+      const v = o[k];
+      // 本地路径不含协议头；带 http/https 的是远程 URL，不能拿来开目录
+      if (typeof v === 'string' && v && !/^[a-z]+:\/\//i.test(v)) out.push(v);
+    }
+    return out;
+  }
+
+  /** 目录里第一张图片（按文件名排序），用于「至少把目录打开」 */
+  function firstImageIn(dir: string): string {
+    try {
+      if (!dir || !fs.existsSync(dir)) return '';
+      const st = fs.statSync(dir);
+      if (st.isFile()) return dir;
+      const f = fs.readdirSync(dir)
+        .filter(n => /\.(jpg|jpeg|png|webp|gif|bmp)$/i.test(n))
+        .sort((a, b) => a.localeCompare(b, 'en', { numeric: true }))[0];
+      return f ? path.join(dir, f) : '';
+    } catch {
+      return '';
+    }
   }
 
   /**
@@ -83,7 +150,7 @@ export function registerVideoOpsIpc(ipcMain: IpcMain): void {
       if (isNaN(id)) return false;
       if (type === 1 || type === 2) {
         // 图片：先解析真实图片文件，再打开所在文件夹
-        const img = resolveBigImagePath(id);
+        const img = resolveAnyImagePath(id);
         if (!img) return false;
         return VideoService.openPathByType(0, img);
       }
@@ -101,7 +168,7 @@ export function registerVideoOpsIpc(ipcMain: IpcMain): void {
     try {
       const id = typeof dataID === 'string' ? parseInt(dataID, 10) : dataID;
       if (isNaN(id)) return false;
-      const img = resolveBigImagePath(id);
+      const img = resolveAnyImagePath(id);
       if (!img) return false;
       return VideoService.openPathByType(0, img);
     } catch {

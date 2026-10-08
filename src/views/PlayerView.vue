@@ -35,7 +35,8 @@
           @next="navHistory(1)"
           @controls-change="onControlsChange"
           @ended="onEnded"
-          @trim="onTrim" />
+          @trim="onTrim"
+          @close="closePlayerWindow" />
         <div v-else class="pv-empty">
           <p>{{ loading ? '正在打开视频…' : '未能加载视频' }}</p>
           <button v-if="!loading" class="pv-act" @click="openExternal">用外部播放器打开</button>
@@ -65,11 +66,17 @@
         </span>
       </button>
 
-      <!-- 播放记录抽屉 -->
+      <!-- 播放记录抽屉。
+           全屏时：进入全屏就无条件收起（右侧常驻一条会把画面切掉一块），
+           且此后与下方功能栏同步显隐 —— 鼠标不动 3s 栏目收起，抽屉跟着收起。
+           抽屉上移动鼠标要主动唤醒控制栏，否则「鼠标停在抽屉上、栏目自己收起」
+           会把抽屉一起带走。 -->
       <aside
         v-if="showHistory"
         class="pv-history"
+        :class="{ 'is-hidden': isFullscreen && !controlsVisible }"
         @mouseenter="openHistoryHover"
+        @mousemove="bumpControls"
         @mouseleave="scheduleHideHistory">
         <header class="ph-head">
           <div class="ph-head-row">
@@ -267,7 +274,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRoute } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import TitleBar from '@/components/layout/TitleBar.vue';
@@ -297,6 +304,35 @@ const isFullscreen = ref(false);
 
 function onControlsChange(v: boolean): void {
   controlsVisible.value = v;
+}
+
+/** 抽屉上活动鼠标 → 唤醒控制栏（全屏下否则会被 3s 空闲逻辑一起收掉） */
+function bumpControls(): void {
+  (playerRef.value as any)?.bumpControls?.();
+}
+
+/**
+ * 全屏 + 抽屉打开期间持续唤醒控制栏。
+ * 【坑】只靠 mousemove 唤醒不够：鼠标停在抽屉上**不动**就不产生事件，
+ * 3s 空闲一到控制栏收起，抽屉跟着一起消失 —— 面板在光标底下凭空不见，
+ * 比常驻遮挡更难受。所以只要抽屉开着就定期唤醒。
+ */
+let keepAwakeTimer = 0;
+function syncKeepAwake(): void {
+  const need = showHistory.value && isFullscreen.value;
+  if (need && !keepAwakeTimer) {
+    keepAwakeTimer = window.setInterval(() => {
+      if (!showHistory.value || !isFullscreen.value) return;
+      (playerRef.value as any)?.bumpControls?.();
+    }, 1500);
+  } else if (!need && keepAwakeTimer) {
+    clearInterval(keepAwakeTimer);
+    keepAwakeTimer = 0;
+  }
+}
+/** 关闭播放器窗口：停止态卡片上的「关闭窗口」出口 */
+async function closePlayerWindow(): Promise<void> {
+  try { await api?.window?.close?.(); } catch { window.close(); }
 }
 
 /* ---------- 窗口右键菜单 ---------- */
@@ -478,6 +514,25 @@ const groups = computed(() => {
 /* ---------- 展开 / 收起 ---------- */
 /** 是否由点击「固定」展开：固定后鼠标移开抽屉不收起，但移出窗口仍然关 */
 const historyPinned = ref(false);
+
+// 下面两个 watch 必须放在 showHistory / historyPinned 声明之后：
+// watch 的第一个参数是**立即求值**的数组/引用，写在前面会踩 TDZ
+// （运行时报 "used before its declaration"，页面直接白屏）。
+watch([showHistory, isFullscreen], syncKeepAwake);
+/**
+ * 全屏：与标题栏 / 功能栏同一套规则。
+ * 进入全屏 → 播放记录无条件收起（含固定态）。全屏的意义就是画面铺满，
+ * 右侧常驻一条 300px 的面板等于永远切掉一块画面（用户直接反馈过这点）。
+ * 退出全屏不自动恢复：要不要看记录由用户自己决定，别替他弹出来。
+ */
+watch(isFullscreen, (v) => {
+  if (v && showHistory.value) {
+    clearTimeout(hideTimer);
+    historyPinned.value = false;
+    showHistory.value = false;
+    kw.value = '';
+  }
+});
 
 function closeHistory(): void {
   clearTimeout(hideTimer);
@@ -707,6 +762,10 @@ async function loadSrc(): Promise<void> {
   void loadSections();
   if (!path.value) { loading.value = false; return; }
   loading.value = true;
+  // 【关键】重新加载前先让播放器清掉上一部片子留下的终态（「已停止播放」蒙层等）。
+  // 播同一部片子时 path 不变、组件的 watch 不会触发 —— 只有这里能复位，
+  // 漏了它就出现「第二次点播放，已停止的提示还挂着」。
+  try { (playerRef.value as any)?.resetPlaybackState?.(); } catch { /* ignore */ }
   try {
     // 续播：读上次进度，mpv 加载时直接 seek 过去（mpv 直接读本地文件，无需 URL）
     let startSec = 0;
@@ -790,6 +849,7 @@ onBeforeUnmount(() => {
   try { stopPlayerOpen?.(); } catch { /* ignore */ }
   try { stopState?.(); } catch { /* ignore */ }
   clearTimeout(hideTimer);
+  if (keepAwakeTimer) clearInterval(keepAwakeTimer);
   document.removeEventListener('mouseout', onPointerOut);
   window.removeEventListener('blur', onWindowBlur);
   window.removeEventListener('keydown', onEsc, true);
@@ -1002,6 +1062,16 @@ html, body, #app {
   animation: pv-drawer-in var(--dur-base) var(--ease-decelerate);
   /* 抽屉自己就是容器：窄抽屉（小窗口 / 侧边被压缩）时收掉次要信息 */
   container: ph / inline-size;
+  transition:
+    opacity var(--dur-base) var(--ease-standard),
+    transform var(--dur-base) var(--ease-decelerate);
+}
+/* 全屏 + 控制栏已隐藏：抽屉跟着一起让位，画面恢复完整。
+   与下方功能栏同一条规则，鼠标一动两者同时回来。 */
+.pv-history.is-hidden {
+  opacity: 0;
+  transform: translateX(16px);
+  pointer-events: none;
 }
 @keyframes pv-drawer-in {
   from { transform: translateX(14px); opacity: 0; }

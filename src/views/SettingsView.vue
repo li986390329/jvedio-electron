@@ -23,22 +23,52 @@
           <span class="side-top-title">设置</span>
         </div>
 
+        <!-- 导航搜索：11 个面板靠肉眼找不划算，输入即过滤（匹配名称与说明） -->
+        <div class="side-search" :class="{ filled: !!navQuery }">
+          <svg class="side-search-ico" viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
+            <circle cx="7" cy="7" r="4.4" fill="none" stroke="currentColor" stroke-width="1.5" />
+            <path d="M10.4 10.4 14 14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" fill="none" />
+          </svg>
+          <input
+            v-model="navQuery"
+            class="side-search-input"
+            type="text"
+            placeholder="搜索设置项  ↑↓ 切换"
+            spellcheck="false"
+            aria-label="搜索设置项"
+            @keydown.down.prevent="moveNav(1)"
+            @keydown.up.prevent="moveNav(-1)"
+            @keydown.enter.prevent="activateFocused"
+            @keydown.esc="navQuery = ''" />
+          <button v-if="navQuery" class="side-search-clear" title="清空搜索" aria-label="清空搜索" @click="navQuery = ''">
+            <svg viewBox="0 0 16 16" width="11" height="11" aria-hidden="true">
+              <path d="M4.5 4.5l7 7M11.5 4.5l-7 7" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" fill="none" />
+            </svg>
+          </button>
+        </div>
+
         <el-scrollbar class="side-nav">
-          <div v-for="g in navGroups" :key="g.title" class="nav-group">
-            <div class="nav-group-title">{{ g.title }}</div>
-            <button
-              v-for="it in g.items"
-              :key="it.key"
-              type="button"
-              role="tab"
-              class="nav-item"
-              :class="{ active: activeNav === it.key }"
-              :aria-selected="activeNav === it.key"
-              :title="it.desc"
-              @click="activeNav = it.key">
-              <span class="icon"><el-icon :size="17"><component :is="it.icon" /></el-icon></span>
-              <span class="label text-ellipsis">{{ it.label }}</span>
-            </button>
+          <div ref="sideNavEl">
+            <div v-for="g in filteredGroups" :key="g.title" class="nav-group">
+              <div class="nav-group-title">{{ g.title }}</div>
+              <button
+                v-for="it in g.items"
+                :key="it.key"
+                type="button"
+                role="tab"
+                class="nav-item ds-enter"
+                :class="{ active: activeNav === it.key }"
+                :aria-selected="activeNav === it.key"
+                :data-nav="it.key"
+                :style="{ '--i': navIndexOf(it.key) }"
+                :title="it.desc"
+                @click="activeNav = it.key">
+                <span class="icon"><el-icon :size="17"><component :is="it.icon" /></el-icon></span>
+                <span class="label text-ellipsis">{{ it.label }}</span>
+              </button>
+            </div>
+            <!-- 搜索无命中：给一句明确的话，否则空列表会被当成「加载中」 -->
+            <p v-if="!filteredGroups.length" class="nav-empty">没有匹配「{{ navQuery }}」的设置项</p>
           </div>
         </el-scrollbar>
 
@@ -54,15 +84,27 @@
       <div class="content">
         <div class="content-head">
           <div class="head-left">
+            <!-- 眉标：先说「属于哪一组」，再说「是哪一项」——
+                 一行标题看不出层级，切到「通用」时不知道自己还在「基础设置」里 -->
+            <span class="head-eyebrow">{{ currentGroup?.title }}</span>
             <h2>{{ currentNav?.label }}</h2>
             <span class="head-desc">{{ currentNav?.desc }}</span>
           </div>
           <div class="head-right">
             <!-- 未保存：一个小圆点比整块黄色标签更克制，也不抢「保存设置」的主次 -->
-            <span v-if="dirty" class="dirty-dot" title="有未保存的修改">
-              <i /> 未保存
-            </span>
-            <el-button :disabled="!dirty" :loading="saving" type="primary" @click="onSave">保存设置</el-button>
+            <Transition name="dirty-fade">
+              <span v-if="dirty" class="dirty-dot" title="有未保存的修改">
+                <i /> 未保存
+              </span>
+            </Transition>
+            <el-button
+              :disabled="!dirty"
+              :loading="saving"
+              type="primary"
+              title="保存设置 (Ctrl+S)"
+              @click="onSave">
+              保存设置
+            </el-button>
             <el-button @click="onReset">恢复默认</el-button>
           </div>
         </div>
@@ -98,7 +140,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import {
@@ -166,6 +208,53 @@ const currentNav = computed<NavItem | undefined>(() => {
     if (hit) return hit;
   }
   return undefined;
+});
+/** 当前项所属的分组（内容区眉标用） */
+const currentGroup = computed(() => {
+  for (const g of navGroups) {
+    if (g.items.some(i => i.key === activeNav.value)) return g;
+  }
+  return undefined;
+});
+
+/* ---------- 导航搜索 + 键盘导航 ----------
+ * 11 个面板排成一列，靠肉眼找不划算：输入即过滤（名称 + 说明全字段匹配），
+ * ↑↓ 在结果里移动、回车直达。 */
+const navQuery = ref('');
+/** 全部条目拉平（顺序与分组渲染一致），键盘导航与错峰序号共用 */
+const flatNav = computed(() => navGroups.flatMap(g => g.items));
+const filteredGroups = computed(() => {
+  const q = navQuery.value.trim().toLowerCase();
+  if (!q) return navGroups;
+  return navGroups
+    .map(g => ({ ...g, items: g.items.filter(i => `${i.label} ${i.desc}`.toLowerCase().includes(q)) }))
+    .filter(g => g.items.length);
+});
+const filteredFlat = computed(() => filteredGroups.value.flatMap(g => g.items));
+/** 错峰入场序号：按「过滤后的顺序」编号，否则筛完再渲染会跳号 */
+function navIndexOf(key: string): number {
+  return Math.min(filteredFlat.value.findIndex(i => i.key === key), 12);
+}
+/** ↑↓ 在过滤结果里移动；搜索时若当前项已被过滤掉，从第一条开始 */
+function moveNav(dir: 1 | -1): void {
+  const list = filteredFlat.value;
+  if (!list.length) return;
+  const i = list.findIndex(it => it.key === activeNav.value);
+  const next = i < 0 ? (dir > 0 ? 0 : list.length - 1) : (i + dir + list.length) % list.length;
+  activeNav.value = list[next].key;
+}
+function activateFocused(): void {
+  const list = filteredFlat.value;
+  if (!list.length) return;
+  if (!list.some(i => i.key === activeNav.value)) activeNav.value = list[0].key;
+}
+/** 激活项滚动进可视区：键盘连按 ↓ 时不会选到看不见的条目上 */
+const sideNavEl = ref<HTMLElement | null>(null);
+watch(activeNav, () => {
+  void nextTick(() => {
+    const el = sideNavEl.value?.querySelector(`[data-nav="${activeNav.value}"]`) as HTMLElement | null;
+    el?.scrollIntoView({ block: 'nearest' });
+  });
 });
 
 const saving = ref(false);
@@ -369,11 +458,23 @@ function goBack(): void {
   }
 }
 
+/** Ctrl / Cmd + S 保存：设置页改完伸手就是 Ctrl+S，不该逼用户去找按钮 */
+function onSaveShortcut(e: KeyboardEvent): void {
+  if (!(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== 's') return;
+  e.preventDefault();
+  if (!dirty.value || saving.value) return;
+  void onSave();
+}
+
 onMounted(() => {
   skTimer = window.setTimeout(() => { if (!loaded.value) showSkeleton.value = true; }, 120);
   void loadAll();
+  window.addEventListener('keydown', onSaveShortcut);
 });
-onBeforeUnmount(() => { if (skTimer) window.clearTimeout(skTimer); });
+onBeforeUnmount(() => {
+  if (skTimer) window.clearTimeout(skTimer);
+  window.removeEventListener('keydown', onSaveShortcut);
+});
 </script>
 
 <style scoped>
@@ -421,8 +522,65 @@ onBeforeUnmount(() => { if (skTimer) window.clearTimeout(skTimer); });
   border-color: var(--el-color-primary-light-5);
   transform: translateX(-2px);
 }
+/* ---- 导航搜索 ---- */
+.side-search {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  margin: var(--sp-2) var(--sp-2) 0;
+  padding: 0 var(--sp-2);
+  height: 30px;
+  border: 1px solid var(--divider-color);
+  border-radius: var(--r-md);
+  background: var(--window-bg);
+  color: var(--window-muted-fg);
+  transition:
+    border-color var(--dur-fast) var(--ease-standard),
+    box-shadow var(--dur-fast) var(--ease-standard);
+}
+.side-search:hover { border-color: color-mix(in srgb, var(--window-fg) 22%, transparent); }
+.side-search.filled,
+.side-search:focus-within {
+  border-color: var(--el-color-primary);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--el-color-primary) 14%, transparent);
+  color: var(--window-sub-fg);
+}
+.side-search-ico { flex: 0 0 auto; }
+.side-search-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--window-fg);
+  font-family: inherit;
+  font-size: var(--fs-sm);
+  line-height: 1;
+}
+.side-search-input::placeholder { color: var(--window-muted-fg); }
+.side-search-clear {
+  flex: 0 0 auto;
+  width: 18px; height: 18px;
+  display: inline-flex; align-items: center; justify-content: center;
+  border: none; border-radius: var(--r-full);
+  background: transparent; color: var(--window-muted-fg);
+  cursor: pointer;
+  transition: color var(--dur-fast) var(--ease-standard), background var(--dur-fast) var(--ease-standard);
+}
+.side-search-clear:hover {
+  color: var(--window-fg);
+  background: color-mix(in srgb, var(--window-fg) 8%, transparent);
+}
+
 .side-nav { flex: 1 1 auto; min-height: 0; padding: var(--sp-2) var(--sp-2); }
 .nav-group { margin-bottom: var(--sp-3); }
+/* 搜索无命中 */
+.nav-empty {
+  margin: var(--sp-4) var(--sp-2);
+  font-size: var(--fs-xs);
+  color: var(--window-muted-fg);
+  line-height: var(--lh-normal);
+}
 .nav-group-title {
   font-size: var(--fs-2xs); color: var(--sidebar-group-title-fg);
   padding: var(--sp-2) var(--sp-2) var(--sp-1);
@@ -482,6 +640,15 @@ onBeforeUnmount(() => { if (skTimer) window.clearTimeout(skTimer); });
   background: linear-gradient(180deg, var(--toolbar-bg), transparent);
 }
 .head-left { display: flex; align-items: baseline; gap: var(--sp-3); min-width: 0; }
+/* 眉标：分组名在前，建立「组 → 项」两级层级。
+   小字号 + 一个细分隔符，不用大写/大字距（中文没有大小写，只会散架）。 */
+.head-eyebrow {
+  flex: 0 0 auto;
+  font-size: var(--fs-xs);
+  color: var(--window-muted-fg);
+  padding-right: var(--sp-3);
+  border-right: 1px solid var(--divider-color);
+}
 .head-left h2 {
   margin: 0;
   font-size: var(--fs-xl); font-weight: var(--fw-semibold);
@@ -502,7 +669,17 @@ onBeforeUnmount(() => { if (skTimer) window.clearTimeout(skTimer); });
   width: 6px; height: 6px; border-radius: var(--r-full);
   background: var(--el-color-warning);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--el-color-warning) 22%, transparent);
+  /* 呼吸提示：未保存是「待处理」，静止的小点太容易被忽略 */
+  animation: dirty-pulse 1.8s var(--ease-smooth) infinite;
 }
+@keyframes dirty-pulse {
+  0%, 100% { box-shadow: 0 0 0 3px color-mix(in srgb, var(--el-color-warning) 22%, transparent); }
+  50%      { box-shadow: 0 0 0 5px color-mix(in srgb, var(--el-color-warning) 8%, transparent); }
+}
+/* 出现 / 消失走淡入淡出：圆点是「状态变化」，硬闪一下很廉价 */
+.dirty-fade-enter-active { transition: opacity var(--dur-base) var(--ease-decelerate); }
+.dirty-fade-leave-active { transition: opacity var(--dur-fast) var(--ease-accelerate); }
+.dirty-fade-enter-from, .dirty-fade-leave-to { opacity: 0; }
 
 .content-body { flex: 1; min-height: 0; }
 .content-inner { padding: var(--sp-5) var(--sp-5) var(--sp-8); }
@@ -524,8 +701,12 @@ onBeforeUnmount(() => { if (skTimer) window.clearTimeout(skTimer); });
   /* 窄屏收成图标条：保留图标与 tooltip，节省横向空间给表单 */
   .settings-side { width: 64px; }
   .side-top-title, .nav-group-title, .nav-item .label, .logo-text { display: none; }
+  /* 搜索框在有名字的侧栏里才有用：64px 图标条塞不下一个能输入的框 */
+  .side-search { display: none; }
   .nav-item { justify-content: center; padding: var(--sp-2) 0; }
   .nav-item.active::before { left: 0; }
   .side-top, .side-bottom { justify-content: center; }
+  /* 眉标与说明在窄屏让位给标题：横向空间优先给表单 */
+  .head-eyebrow, .head-desc { display: none; }
 }
 </style>

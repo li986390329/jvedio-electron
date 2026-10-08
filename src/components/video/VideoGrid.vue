@@ -137,10 +137,14 @@
     </div>
 
     <!-- 空状态（按钮全部真实接通，不再出现"点了没反应"） -->
+    <!-- 空状态：带分类/清单作用域时不能再说「数据库是空的」——
+         那是「筛选没有命中」，说成库空会让用户以为数据丢了。 -->
     <EmptyState v-else
-      :mode="isSearching ? 'search' : 'empty'"
+      :mode="error ? 'error' : (isSearching ? 'search' : (classifyKey ? 'classify' : 'empty'))"
       :keyword="keyword"
       :classify-key="classifyKey"
+      :error="error"
+      @retry="emit('refresh')"
       @scan-new="emit('scan-new')"
       @goto-startup="emit('goto-startup')"
       @clear-search="emit('clear-search')"
@@ -173,6 +177,8 @@ const props = withDefaults(defineProps<{
   classifyKey?: string;
   /** 首屏/换筛选时列表正在取数：数据未到且当前无内容，渲染骨架而不是空状态 */
   loading?: boolean;
+  /** 列表接口失败原因。失败 ≠ 库是空的，必须让用户看到真实报错而不是「空页面」 */
+  error?: string;
 }>(), {
   viewMode: 'grid',
   isEdit: false,
@@ -186,6 +192,7 @@ const props = withDefaults(defineProps<{
   keyword: '',
   classifyKey: '',
   loading: false,
+  error: '',
 });
 
 const emit = defineEmits<{
@@ -204,6 +211,8 @@ const emit = defineEmits<{
   'goto-startup': [];
   'clear-search': [];
   'advanced-search': [];
+  /** 列表接口失败后在错误态里点「重试」 */
+  refresh: [];
 }>();
 
 /** 骨架占位数量：够铺满一屏又不至于在切换时刷出一堆无用的 DOM */
@@ -259,8 +268,26 @@ function resetScroll(): void {
   });
 }
 
-// 列表变化（换页/筛选/换 Tab）→ 回到首批、滚动归位并重建观察
-watch(() => props.list, () => {
+/**
+ * 列表「身份签名」：只有真的换了一批数据（换页 / 换筛选 / 换 Tab / 切库）才重置
+ * 滚动与增量挂载。
+ *
+ * 【坑】此前直接 watch props.list 的引用变化。而 props.list 是
+ * videoStore.list 这个 computed —— 收藏、打标签这类**就地改某条字段**的操作
+ * 也会让它重算并返回一个新数组，于是「点一下收藏 = 换了一批数据」：
+ * 滚动位置被归零、已挂载的卡片数被打回 80，页面当场弹回顶部（用户反馈的
+ * 「点击收藏后会重置滚动条，页面跳动」，添加标签同理）。
+ * 用 DataID 序列做签名后，就地改字段签名不变，只有真的换页/换筛选才归位。
+ */
+const listSig = computed(() => {
+  const l = props.list;
+  if (!l.length) return 'ø';
+  let s = String(l.length);
+  for (const it of l) s += '#' + it.Id;
+  return s;
+});
+
+watch(listSig, () => {
   renderLimit.value = CHUNK;
   // 归位要在新内容渲染出来之后：内容为空时 scrollTop 会被浏览器夹回 0，
   // 等列表填上后浏览器又会按滚动锚定把它拉回旧位置。
