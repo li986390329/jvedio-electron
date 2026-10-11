@@ -522,6 +522,7 @@ function fetchSug(q: string, cb: (items: any[]) => void): void {
 .kw-input  { flex: 1; min-width: 120px; }
 
 /* ②③④ 固定宽度，不参与伸缩，避免挤压换行 */
+/* 按钮内部居中由 design-system.css 全局统一处理（.el-radio-button__inner），此处不重复声明 */
 .view-modes { flex-shrink: 0; }
 .sort-sel   { width: 116px; flex-shrink: 0; }
 

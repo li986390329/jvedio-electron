@@ -60,12 +60,17 @@
   --card-width:           200px;     /* ImageWidth 默认 */
   --card-margin:          10px;
   --card-bg:              #FFFFFF;
-  --jvedio-star-color:    #F7BA2A;   /* 收藏星：ElementPlus Warning */
+  --jvedio-star-color:    #B07800;   /* 收藏星/评分：亮色必须压深，见下方说明 */
   --toolbar-bg:           #FAFBFC;   /* Search/Toolbar 容器底 */
 
   /* 通用 */
   --splitter-width:       4px;
-  --divider-color:        #EBEEF5;
+  /* 分隔线 + 控件描边共用。
+     【为什么亮色要压深】原 #EBEEF5 对白底只有 1.16:1 —— 白底按钮浮在 #F5F7FA 的
+     侧栏上时，边框看不见、只靠 1.06:1 的明度差，观感就是"这一排按钮消失了"。
+     #C4C9D2 对白 1.62:1、对 #F5F7FA 1.54:1，分隔线仍然是细而有分寸的一条，
+     控件边界则清楚地立起来。暗色的 #3E3E42 保持不变（下方 html.dark）。 */
+  --divider-color:        #C4C9D2;
   --overlay-bg:           rgba(0,0,0,0.4);
   --drag-mask-bg:         rgba(64,158,255,0.12);
 

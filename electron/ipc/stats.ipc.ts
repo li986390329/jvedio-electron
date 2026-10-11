@@ -155,7 +155,13 @@ export function registerStatsIpc(ipcMain: IpcMain): void {
    *       所以演员页永远回退到 20 条写死的假数据。
    */
   ipcMain.handle('actor:list', async (_e, params?: {
-    dbId?: number; keyword?: string; page?: number; pageSize?: number
+    dbId?: number; keyword?: string; page?: number; pageSize?: number;
+    /** 排序字段：名称 / 作品数 / 年龄 */
+    sortField?: 'name' | 'works' | 'age';
+    /** true=正序（A→Z / 少→多），false=倒序 */
+    sortAsc?: boolean;
+    /** @deprecated 旧五档字符串，仅用于兼容 */
+    sort?: string;
   }): Promise<{ ok: boolean; data?: { total: number; list: any[] }; error?: string }> => {
     try {
       const dbId = Number(params?.dbId) || 0
@@ -164,14 +170,30 @@ export function registerStatsIpc(ipcMain: IpcMain): void {
       const kw = (params?.keyword || '').trim()
       const db = DBConnection.getDatasDB()
 
-      // 排序表达式（works 是聚合别名，按别名排序；年龄/名称直接用列）
-      const sort = String((params as any)?.sort || (kw ? 'name' : 'works_desc'))
+      // —— 排序 ——
+      // 新协议：**字段 + 方向**（sortField + sortAsc），与主页工具条「下拉 + 箭头」一致；
+      // 旧的五档字符串（works_desc / works_asc / age_desc / age_asc / name）仍接受，
+      // 用于兼容未升级的调用方。
+      const p: any = params || {}
+      let sortField = String(p.sortField || '')
+      let sortAsc = typeof p.sortAsc === 'boolean' ? p.sortAsc : undefined
+      if (!sortField) {
+        const legacy = String(p.sort || (kw ? 'name' : 'works_desc'))
+        if (legacy === 'name') { sortField = 'name'; if (sortAsc === undefined) sortAsc = true }
+        else if (legacy === 'age_desc') { sortField = 'age'; if (sortAsc === undefined) sortAsc = false }
+        else if (legacy === 'age_asc') { sortField = 'age'; if (sortAsc === undefined) sortAsc = true }
+        else if (legacy === 'works_asc') { sortField = 'works'; if (sortAsc === undefined) sortAsc = true }
+        else { sortField = 'works'; if (sortAsc === undefined) sortAsc = false }
+      }
+      if (sortAsc === undefined) sortAsc = false
+      const dir = sortAsc ? 'ASC' : 'DESC'
+      // works 是聚合别名；同值时用名称兜底，保证顺序稳定（否则每次查询行序可能不同）。
+      // 年龄缺失（NULL/0）的一律沉到最后 —— 升序时排在「小」的一端会让人以为是一批婴儿。
       const orderBy =
-        sort === 'works_desc' ? 'works DESC, a.ActorName ASC'
-        : sort === 'works_asc' ? 'works ASC, a.ActorName ASC'
-        : sort === 'age_desc'  ? 'a.Age DESC, a.ActorName ASC'
-        : sort === 'age_asc'   ? 'a.Age ASC, a.ActorName ASC'
-        : 'a.ActorName ASC'
+        sortField === 'name' ? `a.ActorName ${dir}`
+        : sortField === 'age'
+          ? `(a.Age IS NULL OR a.Age = 0) ASC, a.Age ${dir}, a.ActorName ASC`
+          : `works ${dir}, a.ActorName ASC`
 
       // 统一列清单（聚合查询里 actor_info 固定用别名 a）
       const ACTOR_COLS = `a.ActorID, a.ActorName, a.Country, a.Nation, a.Birthday,

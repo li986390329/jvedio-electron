@@ -75,10 +75,18 @@
       </div>
 
       <div class="tb-group tb-right">
-        <el-button size="small" :icon="RefreshRight" :loading="syncing" @click="onSyncInfo">
-          同步信息
-        </el-button>
-        <el-button size="small" type="primary" :icon="EditPen" @click="onEdit">编辑</el-button>
+        <template v-if="editing">
+          <el-button size="small" :icon="Close" @click="cancelEdit">取消</el-button>
+          <el-button size="small" type="primary" :icon="Check" :loading="saving" @click="saveEdit">
+            保存
+          </el-button>
+        </template>
+        <template v-else>
+          <el-button size="small" :icon="RefreshRight" :loading="syncing" @click="onSyncInfo">
+            同步信息
+          </el-button>
+          <el-button size="small" type="primary" :icon="EditPen" @click="startEdit">编辑</el-button>
+        </template>
       </div>
     </header>
 
@@ -179,12 +187,18 @@
         <el-scrollbar class="info-scroll">
           <div class="info-inner">
             <!-- ① Hero：番号 → 标题 → 徽标 → 元信息 → 评分，一条主阅读线 -->
-            <div class="hero">
+            <!-- ① Hero：番号 → 标题 → 徽标 → 元信息 → 评分，一条主阅读线。
+                 编辑态下这条线原地变成输入框：信息本来就是竖着排好的，
+                 再开一个"编辑窗口"只是把同一排字段换个窗口重排一遍。 -->
+            <div class="hero" :class="{ 'is-editing': editing }">
               <div class="hero-top">
-                <span class="hero-vid text-ellipsis" :title="currentVideo?.Code">
+                <el-input
+                  v-if="editing" v-model="draft.VID" class="hero-vid-edit" size="large"
+                  placeholder="番号，如 SSNI-001" maxlength="64" />
+                <span v-else class="hero-vid text-ellipsis" :title="currentVideo?.Code">
                   {{ currentVideo?.Code || '(无番号)' }}
                 </span>
-                <button class="ghost-btn" type="button" title="复制番号" @click="onCopyVid">
+                <button v-if="!editing" class="ghost-btn" type="button" title="复制番号" @click="onCopyVid">
                   <el-icon :size="14"><DocumentCopy /></el-icon>
                 </button>
                 <button
@@ -194,7 +208,10 @@
                 </button>
               </div>
 
-              <h1 class="hero-title">{{ currentVideo?.Title || '（无标题）' }}</h1>
+              <el-input
+                v-if="editing" v-model="draft.Title" class="hero-title-edit" type="textarea"
+                :rows="2" resize="none" placeholder="影片标题" maxlength="200" />
+              <h1 v-else class="hero-title">{{ currentVideo?.Title || '（无标题）' }}</h1>
 
               <div v-if="stamps.length" class="hero-stamps">
                 <el-tag v-for="s in stamps" :key="s.text" :type="s.type" size="small" effect="light">
@@ -203,16 +220,31 @@
               </div>
 
               <div class="hero-meta">
-                <span v-if="releaseText">
-                  <el-icon :size="13"><Calendar /></el-icon>{{ releaseText }}
-                </span>
-                <span v-if="currentVideo?.Duration">
-                  <el-icon :size="13"><Timer /></el-icon>{{ currentVideo.Duration }} 分钟
-                </span>
-                <!-- 文件大小不在这里：它属于「文件与工具」，避免出现两次 -->
-                <span v-if="!releaseText && !currentVideo?.Duration" class="muted">
-                  暂无发行信息
-                </span>
+                <template v-if="editing">
+                  <span class="hm-field">
+                    <el-icon :size="13"><Calendar /></el-icon>
+                    <el-input v-model="draft.ReleaseDate" class="hm-input" size="small" placeholder="YYYY-MM-DD" maxlength="10" />
+                  </span>
+                  <span class="hm-field">
+                    <el-icon :size="13"><Timer /></el-icon>
+                    <el-input-number
+                      v-model="draft.Duration" class="hm-num" size="small"
+                      :min="0" :max="2000" :step="1" controls-position="right" :value-on-clear="0" />
+                    <em>分钟</em>
+                  </span>
+                </template>
+                <template v-else>
+                  <span v-if="releaseText">
+                    <el-icon :size="13"><Calendar /></el-icon>{{ releaseText }}
+                  </span>
+                  <span v-if="currentVideo?.Duration">
+                    <el-icon :size="13"><Timer /></el-icon>{{ currentVideo.Duration }} 分钟
+                  </span>
+                  <!-- 文件大小不在这里：它属于「文件与工具」，避免出现两次 -->
+                  <span v-if="!releaseText && !currentVideo?.Duration" class="muted">
+                    暂无发行信息
+                  </span>
+                </template>
               </div>
 
               <div class="hero-rate">
@@ -239,16 +271,21 @@
               <p v-else class="muted">暂无演员信息</p>
             </DetailsSection>
 
-            <!-- ③ 剧情简介：默认只读展示，点击就地编辑（blur 自动保存） -->
+            <!-- ③ 剧情简介：默认只读展示，点击就地编辑（blur 自动保存）；
+                 进入整页编辑态后并入"保存"，不再边打边发请求 -->
             <DetailsSection title="剧情简介">
               <template #extra>
                 <button
-                  v-if="!plotEditing" class="link-btn" type="button" @click="startPlotEdit">
+                  v-if="!plotEditing && !editing" class="link-btn" type="button" @click="startPlotEdit">
                   {{ plotText ? '编辑' : '添加' }}
                 </button>
               </template>
               <el-input
-                v-if="plotEditing"
+                v-if="editing"
+                v-model="draft.Plot" class="plot-edit" type="textarea" :rows="5" resize="none"
+                placeholder="填写剧情简介…" />
+              <el-input
+                v-else-if="plotEditing"
                 v-model="plotText" class="plot-edit" type="textarea" :rows="5" resize="none"
                 placeholder="填写剧情简介…" @blur="endPlotEdit" />
               <p
@@ -263,17 +300,40 @@
               <div class="kv-list">
                 <div
                   v-for="r in metaRows" :key="r.key"
-                  class="kv" :class="{ 'is-link': !!r.value }"
-                  :title="r.value ? `筛选 ${r.label} = ${r.value}` : ''"
-                  @click="showSame(r.key, r.value)">
+                  class="kv" :class="{ 'is-link': !!r.value && !editing, 'is-editing': editing }"
+                  :title="r.value && !editing ? `筛选 ${r.label} = ${r.value}` : ''"
+                  @click="onMetaClick(r)">
                   <span class="kv-k">{{ r.label }}</span>
-                  <span class="kv-v text-ellipsis">{{ r.value || '—' }}</span>
+                  <el-input
+                    v-if="editing" v-model="draft[r.key]" class="kv-input" size="small"
+                    :placeholder="r.label" maxlength="120" />
+                  <span v-else class="kv-v text-ellipsis">{{ r.value || '—' }}</span>
+                </div>
+                <!-- 国家/地区：只在编辑态出现（常态下它不属于"制作信息四行"的阅读链） -->
+                <div v-if="editing" class="kv is-editing">
+                  <span class="kv-k">国家</span>
+                  <el-input v-model="draft.Country" class="kv-input" size="small" placeholder="Japan / USA…" maxlength="60" />
                 </div>
               </div>
 
               <div class="sub">
-                <div class="sub-title">分类</div>
-                <div v-if="(currentVideo?.GenreList || []).length" class="chips">
+                <div class="sub-title">
+                  分类
+                  <button v-if="editing" class="link-btn" type="button" @click="startAddGenre">添加</button>
+                </div>
+                <div v-if="editing">
+                  <div v-if="draft.GenreList.length" class="chips">
+                    <span v-for="(g, i) in draft.GenreList" :key="g + i" class="chip chip-genre is-edit">
+                      {{ g }}
+                      <button class="chip-x" type="button" title="移除分类" @click="draft.GenreList.splice(i, 1)">×</button>
+                    </span>
+                  </div>
+                  <p v-else class="muted">暂无分类，点「添加」补上</p>
+                  <el-input
+                    v-if="addingGenre" ref="genreInputRef" v-model="newGenre" size="small" class="genre-add"
+                    placeholder="输入后回车添加，支持逗号分隔" @keyup.enter="addGenre" @blur="cancelAddGenre" />
+                </div>
+                <div v-else-if="(currentVideo?.GenreList || []).length" class="chips">
                   <button
                     v-for="g in (currentVideo?.GenreList || [])" :key="g"
                     class="chip chip-genre" type="button" :title="`筛选类型 = ${g}`"
@@ -425,7 +485,7 @@ import { ElMessage } from 'element-plus';
 import {
   ArrowLeftBold, ArrowRightBold, VideoCamera, VideoPlay, Star, StarFilled,
   RefreshRight, EditPen, Back as BackToMain, DocumentCopy, Calendar, Timer,
-  Camera, Coin, Scissor, FolderOpened, Loading, ZoomIn,
+  Camera, Coin, Scissor, FolderOpened, Loading, ZoomIn, Check, Close,
 } from '@element-plus/icons-vue';
 import TitleBar from '@/components/layout/TitleBar.vue';
 import DetailsSection from '@/components/details/DetailsSection.vue';
@@ -674,6 +734,8 @@ async function loadDetail(): Promise<void> {
   curThumbIdx.value = 0;
   brokenThumbs.value = new Set();
   plotEditing.value = false;
+  // 换影片必须退出就地编辑：草稿属于上一部，留着会把它的值写进这一部
+  if (editing.value) cancelEdit();
   // 换影片：先清空上一部的图片清单（否则加载失败时会残留上一部的图，串片）；
   // 图片来源也先回到封面，等清单到位后再按「有预览图先看预览图」重新选
   images.value = { big: '', small: '', extra: [], screenshot: [], gif: '' };
@@ -1024,7 +1086,119 @@ function goto(neighbor: any): void {
 function onPrev(): void { goto(neighbors.value.prev); }
 function onNext(): void { goto(neighbors.value.next); }
 
-function onEdit(): void { router.push({ name: 'Edit', params: { id: String(dataId.value) } }); }
+/* ============================================================
+   就地编辑
+   ------------------------------------------------------------
+   原先「编辑」会 router.push 到 EditView —— 那是一个把同一批字段重新排一遍的
+   独立窗口：改完还要关窗、回来再确认。三步里没有一步产生新信息，只增加了一次
+   上下文切换。现在直接在已经排版好的信息上改，改完原地落库并刷新。
+
+   只把**改动过的字段**放进 payload：video:update 会顺手刷新 UpdateDate，
+   全量提交会让「碰了一下标题」看起来像整条记录被重写过。
+   ============================================================ */
+const editing = ref(false);
+const saving = ref(false);
+const draft = ref<Record<string, any>>({});
+/** 进入编辑态时的初始快照：用来比对出「到底改了哪几个字段」 */
+let draftBase: Record<string, any> = {};
+
+function startEdit(): void {
+  const v = currentVideo.value;
+  if (!v) { ElMessage.warning('影片尚未加载完成'); return }
+  const raw: any = (v as any).raw || {};
+  draft.value = {
+    VID: String(v.Code || ''),
+    Title: String(v.Title || ''),
+    Plot: String(raw.Plot ?? plotText.value ?? ''),
+    ReleaseDate: formatDate(raw.ReleaseDate ?? v.ReleaseDate ?? ''),
+    Duration: Number(raw.Duration ?? v.Duration ?? 0) || 0,
+    Director: String(v.Director || ''),
+    Series: String(v.Series || ''),
+    Studio: String(v.Studio || ''),
+    Publisher: String(v.Publisher || ''),
+    Country: String(raw.Country || ''),
+    GenreList: [...(v.GenreList || [])],
+  };
+  draftBase = JSON.parse(JSON.stringify(draft.value));
+  editing.value = true;
+}
+
+function cancelEdit(): void {
+  editing.value = false;
+  addingGenre.value = false;
+  newGenre.value = '';
+}
+
+async function saveEdit(): Promise<void> {
+  if (!hasApi) { ElMessage.warning('当前环境不支持保存'); return }
+  const d = draft.value;
+  const b = draftBase;
+  const payload: Record<string, any> = {};
+  const s = (x: any): string => String(x ?? '').trim();
+
+  if (s(d.VID) !== s(b.VID)) payload.VID = s(d.VID);
+  if (s(d.Title) !== s(b.Title)) payload.Title = s(d.Title);
+  if (s(d.Plot) !== s(b.Plot)) payload.Plot = s(d.Plot);
+  if (s(d.ReleaseDate) !== s(b.ReleaseDate)) payload.ReleaseDate = s(d.ReleaseDate);
+  if (Number(d.Duration) !== Number(b.Duration)) payload.Duration = Number(d.Duration) || 0;
+  if (s(d.Director) !== s(b.Director)) payload.Director = s(d.Director);
+  if (s(d.Series) !== s(b.Series)) payload.Series = s(d.Series);
+  if (s(d.Studio) !== s(b.Studio)) payload.Studio = s(d.Studio);
+  if (s(d.Publisher) !== s(b.Publisher)) payload.Publisher = s(d.Publisher);
+  if (s(d.Country) !== s(b.Country)) payload.Country = s(d.Country);
+  const gNow = (d.GenreList || []).map(s).filter(Boolean).join(',');
+  const gOld = (b.GenreList || []).map(s).filter(Boolean).join(',');
+  if (gNow !== gOld) payload.Genre = gNow;
+
+  if (!Object.keys(payload).length) {
+    ElMessage.info('没有改动');
+    editing.value = false;
+    return
+  }
+
+  saving.value = true;
+  try {
+    const r: any = await api.video.update(String(dataId.value), payload);
+    if (r && r.ok === false) {
+      ElMessage.error('保存失败：' + (r?.error || '未知错误'));
+      return
+    }
+    ElMessage.success('已保存');
+    // 简介是本页单独维护的 ref，落库后同步回展示态，避免退出编辑又变回旧文字
+    if (payload.Plot !== undefined) plotText.value = payload.Plot;
+    editing.value = false;
+    addingGenre.value = false;
+    await loadDetail();
+  } catch (e: any) {
+    ElMessage.error('保存异常：' + (e?.message || e));
+  } finally {
+    saving.value = false;
+  }
+}
+
+/** 只读态点导演/系列/…= 筛选同类；编辑态下同一次点击落到输入框，不做跳转 */
+function onMetaClick(r: { key: string; value: string }): void {
+  if (editing.value) return;
+  showSame(r.key, r.value);
+}
+
+/* ---- 分类增删（仅编辑态） ---- */
+const addingGenre = ref(false);
+const newGenre = ref('');
+const genreInputRef = ref<any>(null);
+function startAddGenre(): void {
+  addingGenre.value = true;
+  void nextTick(() => genreInputRef.value?.focus?.());
+}
+function addGenre(): void {
+  const raw = String(newGenre.value || '').trim();
+  for (const part of raw.split(/[,，、]/)) {
+    const t = part.trim();
+    if (t && !draft.value.GenreList.includes(t)) draft.value.GenreList.push(t);
+  }
+  cancelAddGenre();
+}
+function cancelAddGenre(): void { addingGenre.value = false; newGenre.value = ''; }
 
 async function onClose(): Promise<void> {
   if (hasApi) {
@@ -1218,8 +1392,11 @@ function isTypingTarget(t: EventTarget | null): boolean {
   return tag === 'input' || tag === 'textarea' || tag === 'select' || el.isContentEditable === true;
 }
 function onGlobalKey(e: KeyboardEvent): void {
-  if (e.metaKey || e.ctrlKey || e.altKey) return;
-  if (isTypingTarget(e.target)) return;
+  // 编辑态下 Ctrl/Cmd+Enter 是「保存」——标题是多行输入，单靠 Enter 会被换行吃掉，
+  // 所以保存必须带修饰键。它是唯一允许带修饰键的快捷键，因此先单独放行。
+  const saveCombo = editing.value && e.key === 'Enter' && (e.ctrlKey || e.metaKey);
+  if (!saveCombo && (e.metaKey || e.ctrlKey || e.altKey)) return;
+  if (!saveCombo && isTypingTarget(e.target)) return;
   if (labelDialogVisible.value) return;   // 标签管理弹窗打开时不抢按键
   switch (e.key) {
     case 'ArrowLeft':
@@ -1235,7 +1412,13 @@ function onGlobalKey(e: KeyboardEvent): void {
     case 'Escape':
       // 正在编辑简介时，Esc 先退出编辑，不关窗口
       if (plotEditing.value) { plotEditing.value = false; void onSavePlot(); break; }
+      // 整页编辑态：Esc 先放弃这次编辑（关窗是更重的操作，不该抢在前面）
+      if (editing.value) { e.preventDefault(); cancelEdit(); break; }
       e.preventDefault(); void onClose();
+      break;
+    case 'Enter':
+      // Ctrl/Cmd+Enter = 保存（多行标题里单靠 Enter 会与换行冲突）
+      if (editing.value && (e.ctrlKey || e.metaKey)) { e.preventDefault(); void saveEdit(); }
       break;
   }
 }
@@ -1567,6 +1750,36 @@ watch(plotEditing, async (v) => {
 .hero-rate :deep(.el-rate__icon) { margin-right: 2px; }
 .rate-text { font-size: var(--fs-sm); color: var(--window-muted-fg); font-variant-numeric: tabular-nums; }
 
+/* ---- Hero 就地编辑：输入框沿用展示态的字号与字重 ----
+   编辑态下「番号」仍是页面上最大的字，字体也继续用展示态那套衬线；
+   否则一点编辑整块标题的字号/字体就跳一次，像换了个界面。 */
+.hero-vid-edit { flex: 1; min-width: 0; }
+.hero-vid-edit :deep(.el-input__wrapper) {
+  box-shadow: 0 0 0 1px var(--divider-color) inset;
+  padding: 0 var(--sp-2);
+}
+.hero-vid-edit :deep(.el-input__inner) {
+  height: calc(var(--fs-3xl) * var(--lh-tight));
+  font-size: var(--fs-3xl); font-weight: var(--fw-extrabold);
+  line-height: var(--lh-tight); letter-spacing: var(--ls-tight);
+  font-family: 'Times New Roman', var(--font-sans, system-ui), serif;
+}
+.hero-title-edit { margin-top: var(--sp-2); }
+.hero-title-edit :deep(.el-textarea__inner) {
+  font-size: var(--fs-md); font-weight: var(--fw-medium); line-height: var(--lh-snug);
+  color: var(--window-sub-fg);
+}
+.hm-field { display: inline-flex; align-items: center; gap: 5px; }
+.hm-field em { font-style: normal; font-size: var(--fs-sm); color: var(--window-muted-fg); }
+.hm-input { width: 132px; }
+.hm-num { width: 96px; }
+/* 编辑态：Hero 整体浅底 + 主色描边，一眼看出「现在是可改的」 */
+.hero.is-editing {
+  border-radius: var(--r-lg);
+  background: var(--el-color-primary-light-9);
+  box-shadow: 0 0 0 1px var(--el-color-primary-light-7) inset;
+}
+
 /* ---- ② 演员 ---- */
 .actor-row { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
 .actor-chip {
@@ -1623,6 +1836,18 @@ watch(plotEditing, async (v) => {
 .kv.is-link:hover .kv-v { color: var(--el-color-primary); }
 .kv-k { color: var(--window-muted-fg); font-size: var(--fs-sm); text-align: right; }
 .kv-v { color: var(--window-fg); min-width: 0; }
+/* 编辑态的行：不再是"可点去筛选"的语义，去掉 pointer 与 hover 染色 */
+.kv.is-editing { cursor: default; }
+.kv.is-editing .kv-k { padding-top: 1px; }
+.kv-input { min-width: 0; width: 100%; }
+/* 分类 chip 编辑态：带 × 可移除，底色略深以示"可改" */
+.chip-genre.is-edit {
+  cursor: default;
+  border-color: var(--el-color-primary-light-5);
+  background: var(--el-color-primary-light-8, rgba(64, 158, 255, .2));
+}
+/* （.chip-x 的样式沿用下方「我的标签」那一份，不在此处重复定义） */
+.genre-add { margin-top: var(--sp-2); max-width: 240px; }
 
 .sub { margin-top: var(--sp-4); }
 .sub-title {

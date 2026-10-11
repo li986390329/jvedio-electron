@@ -326,3 +326,56 @@ html.dark {
   outline: none;
   box-shadow: inset 0 0 0 1px var(--el-color-primary);
 }
+
+/* ============================================================
+   亮色主题：EP 边框一族提深一档
+   ------------------------------------------------------------
+   Element Plus 浅色默认描边 #DCDFE6 对白底只有 1.33:1 —— 工具条上的
+   白底按钮（default / plain / 输入框 / 下拉）边界直接溶进面板背景，
+   观感就是「亮色下一堆按钮看不见了」。整族提深到 ≈1.8:1（非文本
+   可辨的实用下限）；深色模式由 html.dark 的 EP 暗色变量接管，零变化。
+   ============================================================ */
+:root {
+  --el-border-color: #b9bfc9;             /* 原 #DCDFE6 */
+  --el-border-color-light: #c9ced7;       /* 原 #E4E7ED */
+  --el-border-color-lighter: #d6dae1;     /* 原 #EBEEF5 */
+  --el-border-color-extra-light: #e4e7ec; /* 原 #F2F6FC */
+  --el-border-color-hover: #9aa2b0;       /* 原 #C0C4CC */
+}
+
+/* ============================================================
+   el-radio-button：内容真正居中
+   ------------------------------------------------------------
+   Element Plus 默认给 .el-radio-button__inner 的是 inline-block + 基线对齐。
+   里面放「图标 + 文字」时，图标按基线摆、文字下沉，两者各自居中但彼此错位，
+   视觉上就是「既不垂直居中也不水平居中」—— 视图切换（网格/列表）这类纯图标
+   按钮尤其明显。这里只改内部对齐方式，padding / 盒模型尺寸保持 EP 原值。
+   ============================================================ */
+.el-radio-button__inner {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+}
+/* 图标是 inline-flex 且自带尺寸，参与 flex 后不再受基线影响 */
+.el-radio-button__inner > .el-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+}
+/* 紧跟图标的文字不再需要手工 margin-left（已由 gap 承担） */
+.el-radio-button__inner > .el-icon + * { margin-left: 0; }
+
+/* ============================================================
+   框选（useMarquee）期间的全局光标
+   ------------------------------------------------------------
+   拖拽过程中鼠标可能划过卡片、按钮、输入框，它们各自有 pointer/text 光标，
+   十字光标会被不停覆盖、看起来像在闪。直接在 body 上提高优先级统一掉。
+   ============================================================ */
+body.is-marquee,
+body.is-marquee * {
+  cursor: crosshair !important;
+  user-select: none;
+  -webkit-user-select: none;
+}

@@ -16,6 +16,7 @@
 <template>
   <div
     class="video-card ds-enter"
+    :data-id="video.Id"
     :class="{
       'is-le': blurNude,
       'is-favorite': !!video.IsFavorite,

@@ -266,9 +266,17 @@ const props = withDefaults(defineProps<{
   /** 播放记录里是否存在上一个 / 下一个（控制上/下一曲按钮可用性） */
   hasPrev?: boolean;
   hasNext?: boolean;
+  /**
+   * 右侧需要给 UI 让出的宽度（px）：播放记录抽屉打开时由父级给出。
+   * mpv 用 video-margin-ratio-right 把画面挤到左边 —— 抽屉是浮层，
+   * 不避让的话视频就是在抽屉底下被**切掉**一条（全屏时尤其明显）。
+   * 抽屉收起必须回 0，否则右侧永远缺一块。
+   */
+  reserveRight?: number;
 }>(), {
   hasPrev: false,
   hasNext: false,
+  reserveRight: 0,
 });
 
 const emit = defineEmits<{
@@ -700,9 +708,11 @@ onMounted(() => {
     }
   }, 20000);
 
-  // 视频避让控制栏：尺寸/全屏/栏显隐变化都要重算
+  // 视频避让：底部/顶部给控制栏与标题栏，右侧给播放记录抽屉（抽屉由父级告知宽度）。
+  // 尺寸/全屏/栏显隐/抽屉占位变化都要重算。
   watch(isFullscreen, updateVideoMargin);
   watch(controlsVisible, updateVideoMargin);
+  watch(() => props.reserveRight, updateVideoMargin);
   // 控制栏显隐同步给父级：全屏时标题栏要跟着一起隐藏/展示
   watch(controlsVisible, (v) => emit('controlsChange', v));
   if (barRef.value && typeof ResizeObserver !== 'undefined') {
@@ -740,17 +750,21 @@ function onWindowMouseMove(): void {
 /* ---------- 视频区域避让控制栏 ----------
  * mpv 画面默认铺满整个窗口，非全屏时控制栏是实色贴底条，会把画面底部盖掉一块。
  * 用 mpv 的 video-margin-ratio-bottom（0~1，占窗口高度比例）让视频自动避开控制栏；
- * 全屏时控制栏是悬浮渐变条 + 定时消失，画面应铺满 → 边距归 0。
+ * 全屏时控制栏是悬浮渐变条 + 定时消失，画面应铺满 → 上下边距归 0。
+ * 右侧不同：播放记录抽屉是全屏里唯一「真占地方」的浮层，它在的时候画面必须让位，
+ * 否则右侧就是被**切掉**而不是被盖住（看片时右侧永远缺一条，很刺眼）。
  * 【坑】属性名曾误写成 video-margins-b（mpv 里不存在该属性，会被 property not found
  *      直接拒绝），画面因此从未避让过 —— 正确名称见 mpv --list-options。 */
 const barRef = ref<HTMLElement | null>(null);
 let lastMarginB = -1;
 let lastMarginT = -1;
+let lastMarginR = -1;
 let barResizeOb: ResizeObserver | null = null;
 
 function updateVideoMargin(): void {
   if (!hasApi || !api?.mpv?.setProp) return;
   const wh = window.innerHeight;
+  const ww = window.innerWidth;
   let bottom = 0;
   let top = 0;
   if (!isFullscreen.value && wh > 0) {
@@ -762,6 +776,9 @@ function updateVideoMargin(): void {
     const tb = document.querySelector('.title-bar') as HTMLElement | null;
     if (tb) top = Math.min(0.3, tb.offsetHeight / wh);
   }
+  // 右侧：抽屉占位时才避让。**不受全屏限制** —— 全屏里抽屉同样在画面上
+  let right = 0;
+  if (props.reserveRight > 0 && ww > 0) right = Math.min(0.6, props.reserveRight / ww);
   if (Math.abs(bottom - lastMarginB) >= 0.001) {
     lastMarginB = bottom;
     void api.mpv.setProp({ name: 'video-margin-ratio-bottom', value: bottom });
@@ -769,6 +786,10 @@ function updateVideoMargin(): void {
   if (Math.abs(top - lastMarginT) >= 0.001) {
     lastMarginT = top;
     void api.mpv.setProp({ name: 'video-margin-ratio-top', value: top });
+  }
+  if (Math.abs(right - lastMarginR) >= 0.001) {
+    lastMarginR = right;
+    void api.mpv.setProp({ name: 'video-margin-ratio-right', value: right });
   }
 }
 

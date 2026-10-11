@@ -213,7 +213,10 @@ defineExpose({ checkUpdate, open: () => { innerVisible.value = true; } });
   display: flex; flex-direction: column; gap: var(--sp-2);
   padding: var(--sp-3) var(--sp-3);
   border-radius: 8px;
-  background: var(--hover-bg, rgba(255, 255, 255, .05));
+  /* 亮/暗双主题都用一个"能被看见却是背景"的浅填充：
+     原先 fallback 是 rgba(255,255,255,.05) —— 那是暗色专用的提亮手法，
+     亮色下等于没底色，这块更新信息看起来就是散落在对话框里的裸文字。 */
+  background: var(--hover-bg, var(--el-fill-color-light));
   font-size: var(--fs-base);
 }
 .ab-update .ok { color: var(--el-color-success); }

@@ -162,6 +162,7 @@ import EmptyState from './EmptyState.vue';
 import type { VideoItemDetail, VideoViewMode } from '@/types';
 import { VideoUtils } from '@/utils/video.utils';
 import { useSelectionStore } from '@/stores/selection.store';
+import { useMarquee } from '@/composables/use-marquee';
 import { useCompressDialog } from '@/composables/use-compress-dialog';
 import { useTrimDialog } from '@/composables/use-trim-dialog';
 
@@ -374,6 +375,22 @@ function onSelectUnsynced(): void {
   selection.selectAll(ids);
 }
 function onClearSel(): void { selection.deselectAll(props.list.map(it => it.Id)); }
+
+/* ---------- 框选：编辑态下按住拖一片即可批量勾选 ----------
+ * 与演员页共用 useMarquee，行为完全一致（Ctrl 追加 / Alt 排除 / Esc 取消）。
+ * 只对网格 / 紧凑网格生效：列表视图里行本身就有明确的点击语义，
+ * 再叠一层框选会让人分不清「拖」和「选」。
+ * 【已知边界】增量挂载意味着未挂载的卡片不在 DOM 里，框不到；
+ * 但框选到容器下边缘会自动滚动、滚动随即触发追加挂载，实际能一直往下框。
+ */
+useMarquee({
+  containerRef: gridInnerRef,
+  itemSelector: '.video-card',
+  enabled: () => !!props.isEdit && (props.viewMode === 'grid' || props.viewMode === 'compact-grid'),
+  getKey: el => Number(el.dataset.id || 0) || null,
+  snapshot: () => selection.ids(),
+  onSelect: ids => selection.setIds(ids.map(Number)),
+});
 
 /**
  * 右键「无损压缩」：

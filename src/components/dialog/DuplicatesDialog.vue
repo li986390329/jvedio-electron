@@ -250,7 +250,9 @@ watch(() => props.modelValue, (v) => { if (v) void reload(); });
   opacity: 0;
   transition: opacity var(--dur-fast) var(--ease-standard);
 }
-.dg-item:hover { background: var(--hover-bg, rgba(255, 255, 255, .05)); }
+/* 同 AboutDialog：hover 反馈不能依赖 rgba(255,255,255,.05)（暗色专用提亮），
+   亮色下会变成"点了没反应"。--el-fill-color-light 亮/暗各自有值。 */
+.dg-item:hover { background: var(--hover-bg, var(--el-fill-color-light)); }
 .dg-item:hover::before { opacity: .55; }
 .dg-item.keep { background: var(--el-color-primary-light-9, rgba(64, 158, 255, .12)); }
 .dg-item.keep::before { opacity: 1; }

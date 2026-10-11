@@ -4,9 +4,10 @@
   路由：#/player?path=<视频绝对路径>&dataId=<库内ID>
   - 通过 player:mediaUrl 拿到可播放地址后交给 VideoPlayer（主进程协议支持 Range）
   - 不设二级工具栏：文件名在标题栏，「用外部播放器打开」等入口在窗口右键菜单
-  - 「播放记录」：右侧贴边开关。悬停即展开；点击 = 一次开合（展开时顺带固定）；
-    鼠标移出窗口 / 按 Esc / 点画面即自动收起，不必再点一次。面板内带搜索（片名/番号）
-    与按时间分组（今天 / 昨天 / 最近 7 天 / 月份）
+  - 「播放记录」：右侧贴边开关。非全屏常驻、悬停即展开；**鼠标移出列表自动收起**，
+    想常驻请点抽屉右上角的「固定」图钉。全屏平时隐藏，鼠标贴近右缘才浮现小条，
+    hover 小条即展开列表（固定在全屏不生效）。列表展开期间画面自动向右让位。
+    面板内带搜索（片名/番号）与按时间分组（今天 / 昨天 / 最近 7 天 / 月份）
   - 窗口复用时通过 player:open 事件切换片源，不整页重载
 -->
 <template>
@@ -30,6 +31,7 @@
           :data-id="dataId"
           :has-prev="hasPrev"
           :has-next="hasNext"
+          :reserve-right="reserveRight"
           @request-external="openExternal"
           @prev="navHistory(-1)"
           @next="navHistory(1)"
@@ -43,16 +45,17 @@
         </div>
       </div>
 
-      <!-- 播放记录贴边开关：悬停即展开；点击 = 开/关（打开时顺带固定）；
-           鼠标移出整个窗口会自动收起，不需要再点一次。 -->
+      <!-- 播放记录贴边开关：非全屏常驻、悬停即展开；全屏平时隐藏，
+           鼠标贴近右缘（最右 32px）才浮现，hover 即展开列表；
+           点击 = 开/关；鼠标移出列表自动收起。 -->
       <button
         class="pv-edge"
-        :class="{ open: showHistory, 'is-hidden': isFullscreen && !controlsVisible }"
+        :class="{ open: showHistory, 'is-hidden': edgeHidden }"
         :title="showHistory ? '收起播放记录 (Esc)' : '播放记录'"
         :aria-expanded="showHistory"
         aria-label="播放记录"
-        @mouseenter="openHistoryHover"
-        @mouseleave="scheduleHideHistory"
+        @mouseenter="onEdgeEnter"
+        @mouseleave="onEdgeLeave"
         @click="toggleHistory">
         <svg class="pv-edge-ico" viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
           <circle cx="12" cy="12" r="8.4" fill="none" stroke="currentColor" stroke-width="1.7" />
@@ -67,17 +70,21 @@
       </button>
 
       <!-- 播放记录抽屉。
-           全屏时：进入全屏就无条件收起（右侧常驻一条会把画面切掉一块），
-           且此后与下方功能栏同步显隐 —— 鼠标不动 3s 栏目收起，抽屉跟着收起。
+           全屏时：进入全屏无条件收起；贴边小条平时也隐藏，鼠标贴近右缘才浮现，
+           hover 小条即展开；打开不会常驻 —— 鼠标移出抽屉即倒计时收起，「固定」在全屏下不生效。
+           抽屉存在期间画面用 mpv 的 video-margin-ratio-right 向右让位，
+           因此是「画面缩进去」而不是「被压在面板底下」，不再有被切掉的一条。
            抽屉上移动鼠标要主动唤醒控制栏，否则「鼠标停在抽屉上、栏目自己收起」
-           会把抽屉一起带走。 -->
+           会把抽屉一起带走 —— 但鼠标一旦不在面板上就必须停止唤醒（否则控制栏永不隐藏、
+           抽屉也就永远赖在右侧）。 -->
       <aside
+        ref="drawerRef"
         v-if="showHistory"
         class="pv-history"
         :class="{ 'is-hidden': isFullscreen && !controlsVisible }"
-        @mouseenter="openHistoryHover"
+        @mouseenter="onDrawerEnter"
         @mousemove="bumpControls"
-        @mouseleave="scheduleHideHistory">
+        @mouseleave="onDrawerLeave">
         <header class="ph-head">
           <div class="ph-head-row">
             <span class="ph-lead">播放记录</span>
@@ -323,6 +330,10 @@ function syncKeepAwake(): void {
   if (need && !keepAwakeTimer) {
     keepAwakeTimer = window.setInterval(() => {
       if (!showHistory.value || !isFullscreen.value) return;
+      // 【死锁】无脑唤醒会让 controlsVisible 永远为 true，于是
+      // `.pv-history.is-hidden`（条件是「全屏且控制栏已隐藏」）永不命中，
+      // 抽屉就永久挂在画面右侧。只有鼠标真的还在面板上才维持唤醒。
+      if (!pointerOnPanel.value) return;
       (playerRef.value as any)?.bumpControls?.();
     }, 1500);
   } else if (!need && keepAwakeTimer) {
@@ -512,8 +523,72 @@ const groups = computed(() => {
 });
 
 /* ---------- 展开 / 收起 ---------- */
-/** 是否由点击「固定」展开：固定后鼠标移开抽屉不收起，但移出窗口仍然关 */
+/** 是否由点击「固定」钉住：钉住后鼠标移开抽屉不收起，但移出窗口仍然关 */
 const historyPinned = ref(false);
+/** 鼠标是否停在抽屉 / 贴边开关上 —— 决定全屏下要不要继续唤醒控制栏 */
+const pointerOnPanel = ref(false);
+/** 本次展开是不是「点了开关」（而不是蹭出来的）：决定收起宽限期的长短 */
+const openedByClick = ref(false);
+const drawerRef = ref<HTMLElement | null>(null);
+const drawerW = ref(0);
+let drawerOb: ResizeObserver | null = null;
+
+/**
+ * 抽屉是否真的占着画面右侧。
+ * `is-hidden`（全屏 + 控制栏已收）时抽屉已经透明且不吃事件，
+ * 这时候画面必须立刻铺满 —— 否则「看着没有东西，右侧却永远缺一条」。
+ */
+const drawerTaking = computed(
+  () => showHistory.value && !(isFullscreen.value && !controlsVisible.value)
+);
+/**
+ * `--pv-drawer-w` 的 JS 镜像：`clamp(268px, 30%, 372px)`。
+ * 【改一处请两处都改】抽屉刚 v-if 出来那一帧还没量到宽度，若直接按「未知」处理，
+ * 画面会先让出一丁点再跳到真实宽度（mpv 连着resize两次，肉眼是抖一下）。
+ * 给个同口径估算值垫上，就只剩一次到位。
+ */
+function estimateDrawerWidth(): number {
+  const w = typeof window !== 'undefined' ? window.innerWidth : 1280;
+  return Math.min(372, Math.max(268, w * 0.3));
+}
+/** 画面右侧要让出的宽度 = 抽屉宽 + 贴边开关（26px）及其左右留白 */
+const reserveRight = computed(() => {
+  if (!drawerTaking.value) return 0;
+  const w = drawerW.value > 0 ? drawerW.value : estimateDrawerWidth();
+  return w + 36;
+});
+
+/* ---------- 贴边开关（小条）在全屏下的浮现 ----------
+ * 【用户定稿】全屏要的是干净的画面：小条平时**彻底藏起来**，
+ * 鼠标贴近右缘才浮现；hover 小条展开列表，移出列表自动收起。
+ * 非全屏维持常驻（右侧有实体空间，不碍事）。 */
+/** 右缘热区宽度：贴边开关自身就落在最右 32px（right:6 + width:26），正好覆盖 */
+const EDGE_HOT_PX = 32;
+/** 略过标题栏一行：全屏下右上角是窗口控制钮，去点关闭不该顺带把小条叫出来 */
+const EDGE_HOT_TOP = 56;
+/** 鼠标是否正贴着右缘（由全局 mousemove 按 clientX 判定，不依赖 enter/leave 配对） */
+const edgeHot = ref(false);
+/** 全屏下小条是否该藏起来：不在右缘热区、抽屉也没开着 */
+const edgeHidden = computed(
+  () => isFullscreen.value && !edgeHot.value && !drawerTaking.value
+);
+
+/** 抽屉宽度实测：`--pv-drawer-w` 是 clamp(268px, 30%, 372px)，随窗口宽度变化，不能写死 */
+function measureDrawer(): void {
+  const el = drawerRef.value;
+  if (!el) {
+    drawerW.value = 0;
+    try { drawerOb?.disconnect(); } catch { /* ignore */ }
+    drawerOb = null;
+    return;
+  }
+  drawerW.value = el.offsetWidth || 0;
+  if (!drawerOb && typeof ResizeObserver !== 'undefined') {
+    drawerOb = new ResizeObserver(() => { drawerW.value = drawerRef.value?.offsetWidth || 0; });
+    try { drawerOb.observe(el); } catch { /* ignore */ }
+  }
+}
+watch([showHistory, drawerTaking], () => { void nextTick(measureDrawer); });
 
 // 下面两个 watch 必须放在 showHistory / historyPinned 声明之后：
 // watch 的第一个参数是**立即求值**的数组/引用，写在前面会踩 TDZ
@@ -526,68 +601,137 @@ watch([showHistory, isFullscreen], syncKeepAwake);
  * 退出全屏不自动恢复：要不要看记录由用户自己决定，别替他弹出来。
  */
 watch(isFullscreen, (v) => {
-  if (v && showHistory.value) {
-    clearTimeout(hideTimer);
-    historyPinned.value = false;
-    showHistory.value = false;
-    kw.value = '';
-  }
+  if (v) closeHistory();
 });
 
-function closeHistory(): void {
+/** 取消收起倒计时（hideTimer 兼任「倒计时进行中」标志，必须同步归零） */
+function cancelHide(): void {
   clearTimeout(hideTimer);
+  hideTimer = 0;
+}
+
+function closeHistory(): void {
+  cancelHide();
   historyPinned.value = false;
+  pointerOnPanel.value = false;
+  openedByClick.value = false;
   showHistory.value = false;
   kw.value = '';
 }
 
 /**
  * 贴边开关：一次点击 = 一次开合。
- * 旧行为是「点击 = 切换固定态」，悬停已经展开时再点一下什么都看不到、
- * 必须点第二次才收起 —— 看着像按钮失灵。现在：
- *   关闭态点击 → 展开并固定；展开态点击 → 直接收起。
+ * 【不再顺带固定】旧逻辑点击即钉住、鼠标移开不收，结果就是「列表赖着不走」
+ * （用户反馈的直接来源）。现在：
+ *   关闭态点击 → 展开，**鼠标移出列表会自动收起**；
+ *   展开态点击 → 直接收起。
+ * 真想常驻请用抽屉右上角的「固定」按钮（图钉）。
  */
 function toggleHistory(): void {
-  clearTimeout(hideTimer);
+  cancelHide();
   if (showHistory.value) { closeHistory(); return; }
-  historyPinned.value = true;
+  historyPinned.value = false;
+  pointerOnPanel.value = true;
+  // 显式点击进来的给更长宽限期：这类用户多半是要翻列表 / 打字搜索，
+  // 手滑一下就收起来会很难用；hover 蹭出来的则应该很快就走。
+  openedByClick.value = true;
   showHistory.value = true;
   void loadHistory();
-  void nextTick(() => searchRef.value?.focus());
+  void nextTick(() => {
+    searchRef.value?.focus();
+    // 【必须立刻起倒计时】从右键菜单打开时鼠标可能根本不在抽屉上，
+    // 而全屏下 keepAwake 又要靠 pointerOnPanel 才唤醒 —— 不起表就可能一直挂着。
+    // 鼠标一旦进抽屉会被 onDrawerEnter 取消。
+    scheduleHideHistory();
+  });
 }
 
 /**
  * 固定开关。取消固定时**不要**立刻启动收起倒计时 —— 点这个按钮时鼠标多半还在
  * 抽屉上，一取消就自己关掉会显得莫名其妙；交给 mouseleave / 全局 mousemove 兜底去收。
+ * 注意：固定只在非全屏生效（见 scheduleHideHistory），全屏不承认任何常驻。
  */
 function togglePin(): void {
   historyPinned.value = !historyPinned.value;
-  if (!historyPinned.value) clearTimeout(hideTimer);
+  if (!historyPinned.value) cancelHide();
 }
 
-/** hover 展开；鼠标移开后自动收起 */
-function openHistoryHover(): void {
-  clearTimeout(hideTimer);
+/** 收起倒计时：hover 蹭出来的很快就收，点开关进来的给足宽限期 */
+const HIDE_DELAY_HOVER = 800;
+const HIDE_DELAY_CLICK = 2400;
+
+/**
+ * hover 小条展开（全屏同样生效 —— 小条已经只在贴近右缘时浮现，
+ * 能 hover 到它就说明用户是主动去找的）。
+ */
+function onEdgeEnter(): void {
+  cancelHide();
+  pointerOnPanel.value = true;
   if (!showHistory.value) {
+    openedByClick.value = false;
     showHistory.value = true;
     void loadHistory();
   }
 }
+/** 移开贴边开关：没进抽屉就收起 */
+function onEdgeLeave(): void {
+  pointerOnPanel.value = false;
+  scheduleHideHistory();
+}
+/** 进入抽屉：取消倒计时。全屏下顺手唤醒控制栏（否则 3s 空闲会连抽屉一起带走） */
+function onDrawerEnter(): void {
+  cancelHide();
+  pointerOnPanel.value = true;
+  if (isFullscreen.value) bumpControls();
+}
+/** 移出抽屉：自动隐藏列表（本次诉求 2） */
+function onDrawerLeave(): void {
+  pointerOnPanel.value = false;
+  scheduleHideHistory();
+}
+
+/**
+ * 延时收起。
+ * 【全屏例外】全屏下不承认固定 —— 「固定」是给开播前翻列表用的，全屏的意义是
+ * 画面铺满，任何形式的常驻都等于永远切掉一条。
+ */
+/**
+ * 延时收起。
+ * 【全屏例外】全屏下不承认固定 —— 「固定」是给开播前翻列表用的，全屏的意义是
+ * 画面铺满，任何形式的常驻都等于永远切掉一条。
+ * 【已有倒计时不再顺延】否则鼠标持续移动就永远不收（每次 move 都重置）。
+ * 期限定在「离开面板」那一刻，进了面板会被 clearTimeout 重新给机会。
+ */
 function scheduleHideHistory(): void {
-  clearTimeout(hideTimer);
-  // 固定态不参与「移开即收」，但仍会被「移出窗口 / Esc / 点击画面」关掉
-  if (historyPinned.value) return;
-  hideTimer = window.setTimeout(() => { showHistory.value = false; kw.value = ''; }, 1600);
+  if (!showHistory.value) return;
+  if (hideTimer) return;
+  if (historyPinned.value && !isFullscreen.value) return;
+  hideTimer = window.setTimeout(() => {
+    hideTimer = 0;
+    // 正在敲搜索就不要收：面板在手底下消失比常驻难受得多。已经搜了一半就再给一轮，
+    // 搜索框失焦后由 mouseleave / 全局 mousemove 自然接管。
+    if (document.activeElement === searchRef.value && kw.value) { scheduleHideHistory(); return; }
+    closeHistory();
+  }, openedByClick.value ? HIDE_DELAY_CLICK : HIDE_DELAY_HOVER);
 }
 /**
- * 兜底自动收起：抽屉是"凭空出现在鼠标下方"的，这种情况下 mouseenter/mouseleave
- * 都不一定触发（鼠标不动就不会产生新的 enter/leave 事件），导致抽屉一直挂着。
- * 因此用全局 mousemove 判断：只要鼠标不在抽屉/贴边开关上，就进入收起倒计时。
+ * 全局 mousemove 兜底（抽屉可能"凭空出现在鼠标下方"，enter/leave 不保证触发）：
+ * 1. 全屏下按 clientX 判定右缘热区 → 决定贴边开关浮不浮现（不依赖 enter/leave 配对，
+ *    鼠标停住不动也不会卡在错误状态）；
+ * 2. 鼠标不在抽屉/开关上就进入收起倒计时。
  */
 function onRootMouseMove(e: MouseEvent): void {
-  if (!showHistory.value || historyPinned.value) return;
+  if (isFullscreen.value) {
+    edgeHot.value =
+      e.clientX >= window.innerWidth - EDGE_HOT_PX && e.clientY > EDGE_HOT_TOP;
+  }
+  if (!showHistory.value) return;
   const t = e.target as HTMLElement | null;
-  if (t?.closest?.('.pv-history') || t?.closest?.('.pv-edge')) return;
+  const overPanel = !!(t?.closest?.('.pv-history') || t?.closest?.('.pv-edge'));
+  // 面板上的活动一律刷新状态：比依赖 mouseenter/mouseleave 配对可靠
+  pointerOnPanel.value = overPanel;
+  if (overPanel) { cancelHide(); return; }
+  if (historyPinned.value && !isFullscreen.value) return;
   scheduleHideHistory();
 }
 
@@ -604,11 +748,12 @@ function onPointerOut(e: MouseEvent): void {
 function onWindowBlur(): void {
   // 固定态不随失焦收起（切走再回来还想继续看这份列表）；
   // 「移出窗口」那个信号（mouseout）才是无条件收起的那一档。
-  if (showHistory.value && !historyPinned.value) closeHistory();
+  // 全屏例外：全屏不承认固定（理由同 scheduleHideHistory）。
+  if (showHistory.value && (!historyPinned.value || isFullscreen.value)) closeHistory();
 }
 /** 点击画面（抽屉之外）收起未固定的抽屉：看片时不想再手动关面板 */
 function onStageClick(): void {
-  if (showHistory.value && !historyPinned.value) closeHistory();
+  if (showHistory.value && (!historyPinned.value || isFullscreen.value)) closeHistory();
 }
 /** Esc：先收菜单，再收抽屉；并阻止冒泡，避免同时把全屏也退掉 */
 function onEsc(e: KeyboardEvent): void {
@@ -850,6 +995,8 @@ onBeforeUnmount(() => {
   try { stopState?.(); } catch { /* ignore */ }
   clearTimeout(hideTimer);
   if (keepAwakeTimer) clearInterval(keepAwakeTimer);
+  try { drawerOb?.disconnect(); } catch { /* ignore */ }
+  drawerOb = null;
   document.removeEventListener('mouseout', onPointerOut);
   window.removeEventListener('blur', onWindowBlur);
   window.removeEventListener('keydown', onEsc, true);
@@ -976,7 +1123,8 @@ html, body, #app {
     box-shadow var(--dur-fast) var(--ease-standard),
     opacity var(--dur-base) var(--ease-standard);
 }
-/* 全屏时与功能栏同步隐藏（移回画面边缘才显示） */
+/* 全屏下平时彻底藏起来：画面要的是干净。浮现条件见 edgeHidden computed ——
+   鼠标贴近右缘（最右 32px 热区）或抽屉开着。非全屏常驻。 */
 .pv-edge.is-hidden {
   opacity: 0;
   pointer-events: none;
