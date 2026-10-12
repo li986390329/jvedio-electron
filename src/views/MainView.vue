@@ -79,12 +79,12 @@
             :video-type="videoStore.filters.videoType"
             :year-from="videoStore.filters.yearFrom"
             :year-to="videoStore.filters.yearTo"
+            :month-from="videoStore.filters.monthFrom"
+            :month-to="videoStore.filters.monthTo"
             :duration-from="videoStore.filters.durationFrom"
             :duration-to="videoStore.filters.durationTo"
             :size-from="videoStore.filters.sizeFrom"
             :size-to="videoStore.filters.sizeTo"
-            :actor-list="actorList"
-            :actor-id="videoStore.filters.actorId"
             :selected-count="selection.count"
             :unsynced-count="unsyncedCount"
             :history="searchHistory"
@@ -93,13 +93,11 @@
             @sort-change="onSortChange"
             @filter-change="onFilterChange"
             @filter-cmd="onFilterCmd"
-            @actor-change="onActorChange"
             @refresh="refresh"
             @scan-new="onScanNew"
             @edit-action="onEditAction"
             @selection-cmd="onSelectionCmd"
-            @search="onSearch"
-            @advanced="onAdvancedSearch" />
+            @search="onSearch" />
 
           <!-- 内容主区域：根据 Tab.type 渲染 -->
           <div class="work-area flex-1 min-w-0 min-h-0">
@@ -136,8 +134,8 @@
             @scan-new="onScanNew"
             @goto-startup="router.push('/startup')"
             @clear-search="onClearSearch"
-            @advanced-search="onAdvancedSearch"
             @unsynced-count="unsyncedCount = $event"
+            @ctx-edit-info="onEditInfo"
             @scraped="onScraped" />
 
             <!-- 演员 -->
@@ -201,11 +199,8 @@
           <ScanDialog ref="scanDialogRef" @start="onScanNewStart" />
           <ScanProgressDialog ref="scanProgressRef" @open-task="onOpenTask('scrape')" @close="cleanupScanSubs" />
           <BatchSyncDialog ref="batchSyncRef" @confirm="onBatchSyncConfirm" />
-          <!-- 高级搜索：组合条件后一次性应用 -->
-          <AdvancedSearchDialog
-            v-model="advSearchVisible"
-            :initial="videoStore.filters as any"
-            @apply="onAdvancedSearchApply" />
+          <!-- 【移除】高级搜索对话框：条件与工具栏「筛选」面板完全重合，
+               同一个功能两个入口只会让人不知道该点哪个（详见 VideoToolbar 注释） -->
           <!-- 注：视频压缩对话框挂在 App.vue（设置页唤起时 MainView 已卸载，不能挂这里） -->
         </template>
       </div>
@@ -242,7 +237,6 @@ import ScanDialog from '@/components/dialog/ScanDialog.vue';
 import ScanProgressDialog from '@/components/dialog/ScanProgressDialog.vue';
 import BatchSyncDialog from '@/components/dialog/BatchSyncDialog.vue';
 // 高级搜索窗口
-import AdvancedSearchDialog from '@/components/video/AdvancedSearchDialog.vue';
 
 import { useTaskStore } from '@/stores/task.store';
 import { useSelectionStore } from '@/stores/selection.store';
@@ -281,8 +275,6 @@ const videoGridRef = ref<InstanceType<typeof VideoGrid> | null>(null);
 const scanDialogRef = ref<InstanceType<typeof ScanDialog> | null>(null);
 const scanProgressRef = ref<InstanceType<typeof ScanProgressDialog> | null>(null);
 const batchSyncRef = ref<InstanceType<typeof BatchSyncDialog> | null>(null);
-// 高级搜索窗口（组合条件后一次性应用）
-const advSearchVisible = ref(false);
 // 全局任务中心（状态栏计数 + 任务面板数据源，事件驱动实时刷新）
 const taskStore = useTaskStore();
 // 全局批量选择中心（跨页/跨 Tab 保持选中集）
@@ -536,17 +528,6 @@ function onClearSearch(): void {
   videoStore.filters.page = 1;
   void videoStore.loadList();
 }
-/** 打开高级搜索窗口：组合多个条件后一次性应用 */
-function onAdvancedSearch(): void {
-  advSearchVisible.value = true;
-}
-/** 应用高级搜索条件：写入 filters 并重新加载 */
-function onAdvancedSearchApply(patch: Record<string, any>): void {
-  Object.assign(videoStore.filters, patch);
-  videoStore.filters.page = 1;
-  advSearchVisible.value = false;
-  void videoStore.loadList();
-}
 function onSortChange(key: string, asc: boolean): void {
   videoStore.filters.sort = key as any;
   videoStore.filters.asc = asc;
@@ -563,16 +544,13 @@ function onFilterChange(key: string, value: any): void {
     case 'videoType':    f.videoType = (value === '' || value == null) ? null : Number(value); break;
     case 'yearFrom':     f.yearFrom = value;     break;
     case 'yearTo':       f.yearTo = value;       break;
+    case 'monthFrom':    f.monthFrom = value;    break;
+    case 'monthTo':      f.monthTo = value;      break;
     case 'durationFrom': f.durationFrom = value; break;
     case 'durationTo':   f.durationTo = value;   break;
     case 'sizeFrom':     f.sizeFrom = value;     break;
     case 'sizeTo':       f.sizeTo = value;       break;
   }
-  videoStore.filters.page = 1;
-  void videoStore.loadList();
-}
-function onActorChange(v: number | null): void {
-  videoStore.filters.actorId = v;
   videoStore.filters.page = 1;
   void videoStore.loadList();
 }
@@ -593,6 +571,16 @@ function onCardSelect(v: VideoItemDetail): void {
   videoStore.currentId = v.Id;
 }
 async function onOpenDetail(v: VideoItemDetail): Promise<void> {
+  await openDetailWindow(v, false);
+}
+/**
+ * 右键「修改信息」：与「打开详情」的唯一区别是要求详情窗口**打开即进入编辑态**。
+ * 以前两者走同一条路径，用户点了「修改信息」还得再点一次「编辑」才改得动。
+ */
+async function onEditInfo(v: VideoItemDetail): Promise<void> {
+  await openDetailWindow(v, true);
+}
+async function openDetailWindow(v: VideoItemDetail, edit: boolean): Promise<void> {
   // 按需求：单击图片 → 详情单开独立 BrowserWindow
   // 先走 IPC：api.window.openDetails(videoId) 打开独立窗口；
   // 非 Electron 环境(无 API) 兜底用路由跳转，保证纯浏览器预览可运行
@@ -602,7 +590,7 @@ async function onOpenDetail(v: VideoItemDetail): Promise<void> {
       // 于是「下一部」就是网格里的下一个，而不是按入库顺序跳到无关的片子
       let listQuery: any = undefined;
       try { listQuery = videoStore.buildQuery(); } catch { listQuery = undefined; }
-      const r = await api.window.openDetails(v.Id, { listQuery });
+      const r = await api.window.openDetails(v.Id, { listQuery, edit });
       if (r && r.ok) return;
       ElMessage.error('打开详情窗口失败：' + (r?.error || '未知错误'));
     } catch (e) {
@@ -611,7 +599,7 @@ async function onOpenDetail(v: VideoItemDetail): Promise<void> {
     return;
   }
   // Fallback：纯浏览器环境 → 路由跳转（保持演示可用）
-  router.push({ name: 'Details', params: { id: v.Id } });
+  router.push({ name: 'Details', params: { id: v.Id }, query: edit ? { edit: '1' } : {} });
 }
 async function onPlayVideo(v: VideoItemDetail): Promise<void> {
   if (!v.Path) { ElMessage.warning('该条目没有本地播放路径'); return; }

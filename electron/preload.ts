@@ -90,8 +90,11 @@ contextBridge.exposeInMainWorld('api', {
      * 打开视频详情独立 BrowserWindow，入参 videoId，返回 {ok,id,error}。
      * 第二参数 listQuery 是主窗口网格当前的排序/筛选条件，详情窗口翻页据此复现同一序列。
      */
-    openDetails: (videoId: string | number, opts?: { listQuery?: any }) =>
-      invokeSafe('window:openDetails', videoId, opts),
+    openDetails: (
+      videoId: string | number,
+      /** edit=true：打开即进入编辑态（右键「修改信息」） */
+      opts?: { listQuery?: any; edit?: boolean },
+    ) => invokeSafe('window:openDetails', videoId, opts),
     /**
      * 主窗口每次加载列表后调用：同步当前网格的排序 / 筛选到主进程，
      * 供详情窗口翻页定位（send 通道，无返回值）。
@@ -139,12 +142,17 @@ contextBridge.exposeInMainWorld('api', {
       ipcRenderer.on('nav:actor', handler);
       return () => ipcRenderer.removeListener('nav:actor', handler);
     },
-    /** 详情窗口订阅：主窗口点击其它影片时切换当前详情内容（复用同一窗口，不整页重载） */
-    onDetailsNavigate: (callback: (id: string | number) => void) => {
-      const handler = (_e: any, id: any) => callback(id);
+    /**
+     * 详情窗口订阅：主窗口点击其它影片时切换当前详情内容（复用同一窗口，不整页重载）。
+     * 载荷可能是纯 id（旧协议），也可能是 { id, edit } —— edit 表示要求直接进入编辑态。
+     */
+    onDetailsNavigate: (
+      callback: (payload: string | number | { id: string | number; edit?: boolean }) => void,
+    ) => {
+      const handler = (_e: any, payload: any) => callback(payload);
       ipcRenderer.on('details:navigate', handler);
       return () => ipcRenderer.removeListener('details:navigate', handler);
-    }
+    },
   },
 
   // ========== 数据库 ==========
@@ -653,6 +661,28 @@ contextBridge.exposeInMainWorld('api', {
   },
   migrateLegacy: {
     start: (opts: { datasPath: string; targetDbId?: number }) => invokeSafe('db:migrateLegacy', opts)
+  },
+
+  /**
+   * 关键资源目录（数据库 / 刮削图片 / 发现缓存 / 日志）。
+   * 默认全在 C 盘 userData 下，这里支持改路径并把已有数据迁移过去，
+   * 配置落在 <userData>/resource-paths.json（先于 DB 读取，不随 data 目录搬家）。
+   */
+  resource: {
+    /** 当前生效路径 + 各项体积统计；传 { stats: false } 只取路径（大目录时先秒开再补体积） */
+    get: (opts?: { stats?: boolean }) => invokeSafe('resource:get', opts),
+    /** 打开系统目录选择框（取消返回 null） */
+    pickDir: (opts?: { title?: string; defaultPath?: string }) => invokeSafe('resource:pickDir', opts),
+    /** 只改路径、不搬文件 */
+    set: (patch: Record<string, string>) => invokeSafe('resource:set', patch),
+    /** 一键设定：四项统一挂到同一个根目录（不搬文件） */
+    setRoot: (root: string) => invokeSafe('resource:setRoot', root),
+    /** 迁移：搬运旧目录内容到新目录并持久化 */
+    migrate: (patch: Record<string, string>) => invokeSafe('resource:migrate', patch),
+    /** 一键迁移：四项统一挂到同一个根目录**并把已有数据搬过去**（必须走这个，不能 setRoot + migrate 拼） */
+    migrateRoot: (root: string) => invokeSafe('resource:migrateRoot', root),
+    /** 在资源管理器里打开某项资源目录 */
+    openDir: (kind: string) => invokeSafe('resource:openDir', kind)
   }
 });
 

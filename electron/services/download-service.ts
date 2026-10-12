@@ -5,7 +5,7 @@ import * as fs from 'fs'
 import { app } from 'electron'
 import { downloadManager } from './task/download-manager'
 import { HttpClient, type HttpClientOptions } from '../utils/http-client'
-import { resolveImagePath, IMAGE_TYPE_DIRS, findExistingImageFile, resolveActorImage, normalizeExt, sanitizeFileName, getActorImageDir } from '../utils/path-resolver'
+import { resolveImagePath, IMAGE_TYPE_DIRS, findExistingImageFile, resolveActorImage, normalizeExt, sanitizeFileName, getActorImageDir, getPicBaseDir } from '../utils/path-resolver'
 import { ImageType, PathType } from '../types/enums'
 
 export interface DownloadImageOptions {
@@ -88,9 +88,9 @@ function recordHostResult(host: string, ok: boolean): void {
   hostFailMap.set(host, h)
 }
 
-// RelativeToApp 模式下的图片目录
+// RelativeToApp 模式下的图片目录（可在设置页迁移；默认 <userData>/data/pic）
 function picDir(): string {
-  return path.join(app.getPath('userData'), 'data', 'pic')
+  return getPicBaseDir()
 }
 
 function resolveSavePath(opts: Required<Pick<DownloadImageOptions, 'imageType'>> & Partial<Omit<DownloadImageOptions, 'imageType'>>): string {

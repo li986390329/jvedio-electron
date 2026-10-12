@@ -30,20 +30,27 @@
       <div v-if="errorMsg" class="vp-mask is-error">
         <p class="err-t">{{ errorMsg }}</p>
         <p class="err-s">该格式可能不被内置播放器支持，可用外部播放器打开</p>
-        <button class="vp-btn primary" @click="emit('requestExternal')">用外部播放器打开</button>
+        <button class="vp-stop-btn is-primary" @click="emit('requestExternal')">用外部播放器打开</button>
       </div>
 
       <!-- 停止后的提示层：文件句柄已释放，可执行截断 / 移动 / 删除 -->
       <div v-if="stopped" class="vp-mask is-stopped">
-        <div class="vp-stop-card">
-          <svg class="vp-stop-ico" viewBox="0 0 48 48" width="30" height="30" aria-hidden="true">
-            <rect x="15" y="15" width="18" height="18" rx="2.6" fill="currentColor" />
-          </svg>
+        <div class="vp-stop-card" role="dialog" aria-label="已停止播放">
+          <!-- 停止图标放进一枚圆形徽标：孤零零一个方块既不像图标也不像状态，
+               有了容器才读得出「这是一个状态」而不是画面里多出来的色块 -->
+          <span class="vp-stop-badge" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="20" height="20">
+              <rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor" />
+            </svg>
+          </span>
           <p class="vp-stop-t">已停止播放</p>
           <p class="vp-stop-s">视频文件已释放，可执行截断 / 移动 / 删除等操作</p>
+          <!-- 【坑】这里的按钮不能用 .vp-btn —— 那是控制条上 42×42 的图标按钮，
+               只有 .primary 单独覆盖了 width:auto，"关闭窗口" 这类纯文字按钮
+               会被死死框在 42×42 里、文字直接溢出。停止层用自己的 .vp-stop-btn。 -->
           <div class="vp-stop-ops">
-            <button class="vp-btn primary" @click="togglePlay">重新播放</button>
-            <button class="vp-btn" @click="emit('close')">关闭窗口</button>
+            <button class="vp-stop-btn is-primary" @click="togglePlay">重新播放</button>
+            <button class="vp-stop-btn" @click="emit('close')">关闭窗口</button>
           </div>
         </div>
       </div>
@@ -884,9 +891,11 @@ defineExpose({
   display: flex;
   flex-direction: column;
   align-items: center;
+  /* 徽标 → 标题 → 说明 → 按钮：逐级拉开间距，让「标题与说明是一段话、
+     按钮是另一类东西」这个层次看得出来（此前统一 8px，四行挤成一坨） */
   gap: var(--sp-2);
   max-width: 380px;
-  padding: var(--sp-5) var(--sp-6);
+  padding: var(--sp-6) var(--sp-7);
   border: 1px solid rgba(255, 255, 255, .10);
   border-radius: var(--r-lg);
   /* 实色：卡片压在视频画面上，半透明会被亮画面吃掉 */
@@ -899,10 +908,68 @@ defineExpose({
   from { opacity: 0; transform: translateY(10px) scale(.98); }
   to   { opacity: 1; transform: none; }
 }
-.vp-stop-ico { color: var(--vp-fg-mute); opacity: .85; }
-.vp-stop-t { font-size: var(--fs-md); font-weight: var(--fw-semibold); }
-.vp-stop-s { font-size: var(--fs-sm); color: var(--vp-fg-mute); line-height: var(--lh-normal); }
-.vp-stop-ops { display: flex; gap: var(--sp-2); margin-top: var(--sp-2); }
+/* 状态徽标：低对比的圆形底盘 + 停止方块，比裸露的方块更像「状态」 */
+.vp-stop-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px; height: 44px;
+  margin-bottom: var(--sp-1);
+  border-radius: 50%;
+  color: var(--vp-fg-mute);
+  background: rgba(255, 255, 255, .07);
+  border: 1px solid rgba(255, 255, 255, .10);
+}
+.vp-stop-t {
+  font-size: var(--fs-lg);
+  font-weight: var(--fw-semibold);
+  letter-spacing: var(--ls-snug);
+}
+.vp-stop-s {
+  font-size: var(--fs-sm);
+  color: var(--vp-fg-mute);
+  line-height: var(--lh-normal);
+  /* 说明文字最长，限宽让它自然折成两行而不是顶到卡片边缘 */
+  max-width: 300px;
+}
+.vp-stop-ops {
+  display: flex;
+  gap: var(--sp-2);
+  margin-top: var(--sp-3);
+  flex-wrap: wrap;
+  justify-content: center;
+}
+/* 停止层的按钮：宽度由文字决定（不再是 42×42 的图标方框），
+   主次两个出口样式区分开 —— 主操作实色、次操作描边，一眼看出哪个是推荐动作 */
+.vp-stop-btn {
+  height: 34px;
+  padding: 0 var(--sp-5);
+  border-radius: var(--r-md);
+  border: 1px solid rgba(255, 255, 255, .16);
+  background: transparent;
+  color: var(--vp-fg);
+  font-family: inherit;
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-medium);
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background var(--dur-fast) var(--ease-standard),
+    border-color var(--dur-fast) var(--ease-standard),
+    transform var(--dur-fast) var(--ease-accelerate);
+}
+.vp-stop-btn:hover { background: rgba(255, 255, 255, .10); }
+.vp-stop-btn:active { transform: scale(.97); }
+.vp-stop-btn.is-primary {
+  border-color: transparent;
+  background: var(--el-color-primary, #409eff);
+  color: #fff;
+}
+.vp-stop-btn.is-primary:hover { background: var(--el-color-primary-light-3, #79bbff); }
+.vp-stop-btn:focus-visible {
+  outline: 2px solid var(--el-color-primary, #409eff);
+  outline-offset: 2px;
+}
 
 .vp-spinner {
   width: 26px; height: 26px;

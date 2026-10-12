@@ -62,10 +62,19 @@ injectAppStoreToRouter(appStore);
 // 同步主题状态到 store（DOM 已在挂载前应用过，这里只对齐 ref）
 appStore.initTheme();
 
-app.mount('#app');
+/**
+ * 【关键】必须等 router 完成首次导航后再 mount。
+ * 此前直接 app.mount('#app')：首帧 router.currentRoute 还是 START_LOCATION（query 为空），
+ * 于是所有在 onMounted 里读 route.query 的页面都拿到空对象 ——
+ * 详情窗口的「修改信息」靠 URL 上的 ?edit=1 决定要不要直接进编辑态，
+ * 首帧读不到就永远停在只读态，表现为「右键修改信息还是得多点一次编辑」。
+ */
+router.isReady().then(() => {
+  app.mount('#app');
 
-// 启动时同步一次标题栏叠加层配色：Electron 侧 titleBarOverlay 默认按暗色创建，
-// 若当前实际是亮色主题，需在此立刻纠正，否则要等到用户手动切换主题才会更新。
-try {
-  window.api?.window?.setTitleBarOverlay?.(document.documentElement.classList.contains('dark'));
-} catch {}
+  // 启动时同步一次标题栏叠加层配色：Electron 侧 titleBarOverlay 默认按暗色创建，
+  // 若当前实际是亮色主题，需在此立刻纠正，否则要等到用户手动切换主题才会更新。
+  try {
+    window.api?.window?.setTitleBarOverlay?.(document.documentElement.classList.contains('dark'));
+  } catch {}
+});

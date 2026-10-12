@@ -21,9 +21,11 @@
           <el-icon style="margin-right:4px"><Plus /></el-icon>新建数据库
         </el-button>
       </div>
+      <!-- 【移除】「高级搜索」：条件与工具栏「筛选」面板完全重合，
+           搜索为空时真正的出路是「放宽条件」，第二个按钮指向的还是同一批条件，
+           点了等于没点。保留一个明确的动作即可。 -->
       <div v-if="mode==='search'" class="empty-actions">
-        <el-button text @click="$emit('clear-search')">清除搜索条件</el-button>
-        <el-button type="primary" plain @click="$emit('advanced-search')">高级搜索</el-button>
+        <el-button type="primary" plain @click="$emit('clear-search')">清除搜索条件</el-button>
       </div>
       <div v-if="mode==='classify'" class="empty-actions">
         <el-tag type="info" size="large">{{ classifyKey }}：暂无条目</el-tag>
@@ -50,7 +52,7 @@ const props = withDefaults(defineProps<{
 }>(), { mode: 'empty', keyword: '', classifyKey: '', error: '' });
 
 defineEmits<{
-  'scan-new': []; 'goto-startup': []; 'clear-search': []; 'advanced-search': []; 'retry': [];
+  'scan-new': []; 'goto-startup': []; 'clear-search': []; 'retry': [];
 }>();
 
 const title = computed(() => {

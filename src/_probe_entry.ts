@@ -27,8 +27,13 @@ if (mode === 'grid') {
       const list = ref<any[]>((window as any).__FIXV__.list)
       const isEdit = ref(false)
       ;(window as any).__setEdit = (v: boolean) => { isEdit.value = v }
+      // 探针没有 MainView 这一层，卡片上抛的事件没人接 —— 这里显式记下来供断言
+      ;(window as any).__EMITS = []
       return () => h('div', { style: 'width:100%;height:100%;display:flex' },
-        [h(VideoGrid, { list: list.value, viewMode: 'grid', isEdit: isEdit.value })])
+        [h(VideoGrid, {
+          list: list.value, viewMode: 'grid', isEdit: isEdit.value,
+          onCtxEditInfo: (v: any) => (window as any).__EMITS.push(['ctx-edit-info', v?.DataID]),
+        })])
     },
   }
 } else if (mode === 'details') {
@@ -92,5 +97,13 @@ const app = createApp(Root)
 app.use(createPinia())
 app.use(ElementPlus)
 app.use(router)
-app.mount('#app')
-;(window as any).__ready = true
+/**
+ * 【坑】必须先 await router.isReady() 再 mount：
+ * 否则首帧 router.currentRoute 还是 START_LOCATION（query 为空），
+ * DetailsView 在 onMounted 里读 route.query.edit 会读到 undefined ——
+ * 表现为「URL 明明带了 edit=1 却没进编辑态」。
+ */
+router.isReady().then(() => {
+  app.mount('#app')
+  ;(window as any).__ready = true
+})

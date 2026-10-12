@@ -88,6 +88,8 @@ export const useVideoStore = defineStore('video', () => {
     videoType: null,
     yearFrom: null,
     yearTo: null,
+    monthFrom: null,
+    monthTo: null,
     durationFrom: null,
     durationTo: null,
     sizeFrom: null,
@@ -112,6 +114,8 @@ export const useVideoStore = defineStore('video', () => {
     videoType: null,
     yearFrom: null,
     yearTo: null,
+    monthFrom: null,
+    monthTo: null,
     durationFrom: null,
     durationTo: null,
     sizeFrom: null,
@@ -272,6 +276,16 @@ export const useVideoStore = defineStore('video', () => {
     const num = (v: any): number | undefined =>
       (typeof v === 'number' && isFinite(v) && v > 0) ? v : undefined
 
+    /** 年月 → 'YYYY-MM'（月份缺省：下界 01、上界 12，保证「只填年份」仍是整年） */
+    const ym = (y: any, m: any, fallbackMonth: number): string | undefined => {
+      const yy = num(y)
+      if (!yy) return undefined
+      const mm = Math.min(12, Math.max(1, Number(num(m)) || fallbackMonth))
+      return `${yy}-${String(mm).padStart(2, '0')}`
+    }
+    const ymFrom = (): string | undefined => ym(filters.yearFrom, filters.monthFrom, 1)
+    const ymTo = (): string | undefined => ym(filters.yearTo, filters.monthTo, 12)
+
     return {
       dbId: dbStore.currentDbId || 0,
       dataType: 0,
@@ -289,6 +303,11 @@ export const useVideoStore = defineStore('video', () => {
       listName: filters.listName || undefined,
       actorName: isActorSearch ? (kw || undefined) : undefined,
       videoType: filters.videoType ?? undefined,
+      // 【修复】年份区间此前只按 m.ReleaseYear 比年份，用户想筛「2024 年 3 月以后」
+      // 完全表达不出来。现在若有年份就带上月份（未选月时下界取 1 月、上界取 12 月，
+      // 于是只填年份的旧行为不变），后端按 'YYYY-MM' 字典序比较 ReleaseDate。
+      releaseDateFrom: ymFrom(),
+      releaseDateTo: ymTo(),
       releaseYearFrom: num(filters.yearFrom),
       releaseYearTo: num(filters.yearTo),
       durationFrom: num(filters.durationFrom),

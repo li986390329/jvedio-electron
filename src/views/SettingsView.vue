@@ -119,6 +119,7 @@
 
           <Transition v-else name="set-swap" mode="out-in">
             <div :key="activeNav" class="content-inner">
+              <ResourcePathsPanel v-if="activeNav === 'resource-paths'" />
               <ScanSourcePanel v-if="activeNav === 'scan-source'" :scan="scanCfg" />
               <ServersPanel v-else-if="activeNav === 'servers'" />
               <ActorSourcePanel v-else-if="activeNav === 'actor-source'" />
@@ -147,6 +148,7 @@ import {
   ArrowLeft, VideoPlay, FolderOpened, Link, User, Setting, Picture, Connection, EditPen, Coin, Refresh, Files,
 } from '@element-plus/icons-vue';
 import TitleBar from '@/components/layout/TitleBar.vue';
+import ResourcePathsPanel from '@/components/settings/ResourcePathsPanel.vue';
 import ScanSourcePanel from '@/components/settings/ScanSourcePanel.vue';
 import ServersPanel from '@/components/settings/ServersPanel.vue';
 import ActorSourcePanel from '@/components/settings/ActorSourcePanel.vue';
@@ -189,6 +191,7 @@ const navGroups: { title: string; items: NavItem[] }[] = [
   {
     title: '基础设置',
     items: [
+      { key: 'resource-paths', label: '资源存储位置', desc: '数据库 / 刮削图片 / 缓存 / 日志的存放目录，可一键迁移出 C 盘', icon: Files },
       { key: 'general',  label: '通用',   desc: '语言、主题、卡片宽度与播放器路径', icon: Setting },
       { key: 'download', label: '下载',   desc: '刮削下载项与 FFmpeg 截图参数',      icon: Picture },
       { key: 'network',  label: '网络',   desc: '代理与 HTTP 超时设置',              icon: Connection },

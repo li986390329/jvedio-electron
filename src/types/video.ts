@@ -77,6 +77,10 @@ export interface VideoListQuery {
   videoType?: number
   releaseYearFrom?: number
   releaseYearTo?: number
+  /** 发行年月区间下界（'YYYY-MM'，含当月） */
+  releaseDateFrom?: string
+  /** 发行年月区间上界（'YYYY-MM'，含当月） */
+  releaseDateTo?: string
   gradeFrom?: number
   gradeTo?: number
   /** 时长区间（分钟，metadata_video.Duration） */

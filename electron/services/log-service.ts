@@ -4,6 +4,7 @@ import path from 'path'
 import fs from 'fs'
 import log from 'electron-log'
 import { app } from 'electron'
+import { resourcePaths } from './resource-paths'
 
 export interface LogEntry {
   time: string
@@ -71,7 +72,9 @@ export class LogService {
 
   private getLogDir(): string {
     try {
-      return path.join(app.getPath('userData'), 'data', 'log')
+      // 【可配置】日志目录由 ResourcePaths 决定（默认 <userData>/data/log，可在设置页迁移）。
+      // 注意：resource-paths 不依赖 log-service（那里用 electron-log 直写），无循环依赖。
+      return resourcePaths.getLogDir()
     } catch {
       return path.join(process.cwd(), 'logs')
     }

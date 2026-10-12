@@ -439,42 +439,8 @@
       </aside>
     </div>
 
-    <!-- 标签管理：已有标签点选复用 + 新建，避免同一标签被打出多种写法 -->
-    <el-dialog v-model="labelDialogVisible" title="管理标签" width="460px" append-to-body>
-      <div class="label-editor">
-        <div class="label-block">
-          <div class="label-block-title">当前标签</div>
-          <el-space wrap>
-            <el-tag
-              v-for="l in pendingLabels" :key="l" size="small" closable
-              @close="dropPendingLabel(l)">{{ l }}</el-tag>
-            <span v-if="!pendingLabels.length" class="muted">暂无标签，可从下方已有标签点选或新建</span>
-          </el-space>
-        </div>
-
-        <div v-if="allLabels.length" class="label-block">
-          <div class="label-block-title">已有标签（点击添加，数字为使用该标签的影片数）</div>
-          <el-space wrap>
-            <el-tag
-              v-for="item in allLabels" :key="item.name" size="small" class="label-pick"
-              :type="pendingLabels.includes(item.name) ? 'info' : 'success'" effect="plain"
-              @click="pickLabel(item.name)">{{ item.name }} · {{ item.count }}</el-tag>
-          </el-space>
-        </div>
-
-        <div class="label-block">
-          <div class="label-block-title">新建标签</div>
-          <el-input
-            v-model="newLabelText" size="small"
-            placeholder="输入标签名后回车添加，支持逗号分隔多个"
-            @keyup.enter="addNewLabel" />
-        </div>
-      </div>
-      <template #footer>
-        <el-button size="small" @click="labelDialogVisible = false">取消</el-button>
-        <el-button size="small" type="primary" :loading="savingLabels" @click="saveLabels">保存</el-button>
-      </template>
-    </el-dialog>
+    <!-- 标签管理：与卡片右键「标签管理」共用同一个组件（能力对等，不再各写一份） -->
+    <LabelManageDialog ref="labelDlgRef" @saved="onLabelsSaved" />
   </div>
 </template>
 
@@ -489,6 +455,7 @@ import {
 } from '@element-plus/icons-vue';
 import TitleBar from '@/components/layout/TitleBar.vue';
 import DetailsSection from '@/components/details/DetailsSection.vue';
+import LabelManageDialog from '@/components/dialog/LabelManageDialog.vue';
 import { useApi } from '@/composables/use-api';
 import { useCompressDialog } from '@/composables/use-compress-dialog';
 import { useTrimDialog } from '@/composables/use-trim-dialog';
@@ -771,6 +738,9 @@ async function loadDetail(): Promise<void> {
     // 没有预览图才回落到封面
     imageMode.value = images.value.extra.length ? 1 : 0;
     curThumbIdx.value = 0;
+    // 「修改信息」直达编辑态：必须等影片数据到位再进，
+    // 否则 startEdit 会因 currentVideo 尚未就绪而放弃（表现为「点了没反应」）。
+    if (autoEdit.value && currentVideo.value) { autoEdit.value = false; startEdit(); }
   } finally {
     // 与上面的 imageMode 同处一帧提交：闸门一开，大图区直接就是最终要显示的那张
     if (token === loadToken) { imagesReady.value = true; loading.value = false; }
@@ -1271,55 +1241,28 @@ async function onSavePlot(): Promise<void> {
   try { await api.video.update(String(dataId.value), { Plot: plotText.value }); } catch { /* 忽略 */ }
 }
 
-/* ---------- 标签管理 ---------- */
+/* ---------- 标签管理 ----------
+ * 与卡片右键「标签管理」共用 LabelManageDialog：以前详情窗口自己写了一份
+ * （可点选复用），右键菜单却是一行逗号输入，能力不对等、维护两套。
+ * 现在只保留弹窗的开关与「保存后回填」这一层薄壳。 */
+const labelDlgRef = ref<InstanceType<typeof LabelManageDialog> | null>(null);
+/** 弹窗打开期间的开关状态：用来屏蔽全局快捷键（Esc / ← → 翻页） */
 const labelDialogVisible = ref(false);
-const allLabels = ref<{ name: string; count: number }[]>([]);
-const pendingLabels = ref<string[]>([]);
-const newLabelText = ref('');
-const savingLabels = ref(false);
 
-/** 打开标签管理：以影片现有标签为基线，并载入已有标签供复用 */
 async function onAddLabel(): Promise<void> {
-  pendingLabels.value = [...(currentVideo.value?.LabelList || [])];
-  newLabelText.value = '';
   labelDialogVisible.value = true;
-  if (!hasApi) return;
-  try {
-    const r: any = await api.label?.list?.();
-    allLabels.value = (r?.ok && Array.isArray(r.data)) ? r.data : [];
-  } catch { allLabels.value = []; }
+  await labelDlgRef.value?.open({
+    dataId: Number(dataId.value),
+    title: String(currentVideo.value?.Title || currentVideo.value?.Code || ''),
+    labels: [...(currentVideo.value?.LabelList || [])],
+  });
+  // open() 可能因 dataId 为空直接返回而没打开
+  if (!labelDlgRef.value) labelDialogVisible.value = false;
 }
-function pickLabel(name: string): void {
-  if (!name || pendingLabels.value.includes(name)) return;
-  pendingLabels.value.push(name);
-}
-function dropPendingLabel(name: string): void {
-  pendingLabels.value = pendingLabels.value.filter(x => x !== name);
-}
-function addNewLabel(): void {
-  const raw = newLabelText.value.trim();
-  if (!raw) return;
-  for (const part of raw.split(/[,，、]/)) {
-    const t = part.trim();
-    if (t && !pendingLabels.value.includes(t)) pendingLabels.value.push(t);
-  }
-  newLabelText.value = '';
-}
-/** 保存（全量覆盖）：后端 video:setLabels 会先删后插，天然支持「增 / 删 / 改」 */
-async function saveLabels(): Promise<void> {
-  if (!hasApi) { ElMessage.warning('当前环境不支持保存标签'); return; }
-  savingLabels.value = true;
-  try {
-    const r: any = await api.video.setLabels(String(dataId.value), pendingLabels.value);
-    if (!r?.ok) { ElMessage.error('保存标签失败：' + (r?.error || '未知错误')); return; }
-    if (currentVideo.value) (currentVideo.value as any).LabelList = [...pendingLabels.value];
-    labelDialogVisible.value = false;
-    ElMessage.success(`标签已保存（${pendingLabels.value.length} 个）`);
-  } catch (e: any) {
-    ElMessage.error('保存标签异常：' + (e?.message || e));
-  } finally {
-    savingLabels.value = false;
-  }
+/** 弹窗保存成功：就地回填（不整表重取，避免详情窗口白闪） */
+function onLabelsSaved(p: { dataId: number; labels: string[] }): void {
+  labelDialogVisible.value = false;
+  if (currentVideo.value) (currentVideo.value as any).LabelList = [...p.labels];
 }
 /** 关闭 tag 的 × 直接移除单个标签（同样是全量覆盖写回） */
 async function removeLabel(l: string): Promise<void> {
@@ -1424,10 +1367,23 @@ function onGlobalKey(e: KeyboardEvent): void {
 }
 
 let offDetailsNav: (() => void) | undefined;
+/** 右键「修改信息」：窗口首帧即进入编辑态（路由 ?edit=1 或跨窗口指令 { id, edit }） */
+const autoEdit = ref(false);
 onMounted(async () => {
-  // 订阅主窗口「跨窗口切换影片」指令，复用同一详情窗口实例（不整页重载）
-  offDetailsNav = api.window.onDetailsNavigate?.((id: any) => navigateTo(id));
+  // 订阅主窗口「跨窗口切换影片」指令，复用同一详情窗口实例（不整页重载）。
+  // 载荷可能是纯 id，也可能是 { id, edit } —— 后者要求切完片直接进编辑态。
+  offDetailsNav = api.window.onDetailsNavigate?.((payload: any) => {
+    const p = (payload && typeof payload === 'object')
+      ? payload
+      : { id: payload, edit: false };
+    navigateTo(p.id);
+    if (p.edit) {
+      // 影片是异步加载的，等它到位再进编辑态，否则 startEdit 会因数据未就绪放弃
+      autoEdit.value = true;
+    }
+  });
   window.addEventListener('keydown', onGlobalKey);
+  if (String(route.query?.edit || '') === '1') autoEdit.value = true;
   await loadDetail();
 });
 onBeforeUnmount(() => {
@@ -1917,18 +1873,7 @@ watch(plotEditing, async (v) => {
 }
 .link-btn:hover { text-decoration: underline; }
 
-/* 标签管理对话框 */
-.label-editor { display: flex; flex-direction: column; gap: var(--sp-4); }
-.label-block { display: flex; flex-direction: column; gap: var(--sp-2); }
-.label-block-title {
-  font-size: var(--fs-sm); font-weight: var(--fw-semibold);
-  color: var(--window-muted-fg); letter-spacing: var(--ls-wide);
-}
-.label-pick {
-  cursor: pointer; user-select: none;
-  transition: filter var(--dur-fast) var(--ease-standard), transform var(--dur-base) var(--ease-spring);
-}
-.label-pick:hover { filter: brightness(1.08); transform: translateY(-1px); }
+/* 标签管理已抽成共用组件 LabelManageDialog（与卡片右键同一份），样式随之迁走 */
 
 /* 响应式：仅在「确存放不下两栏」时才落为上下布局（详情窗口 minWidth=760），
    且上下布局要给出明确的高度配比 —— 舞台 44%、信息 56%，

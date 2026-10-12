@@ -637,7 +637,9 @@ function createWindow(): void {
    * - 复用同一份渲染入口（index.html），App.vue 通过 router-view 识别 path: '/details/:id'
    * - 【需求】详情窗口全局只保留一个实例：已存在则复用并跳转到目标视频，不再每次新开窗口
    */
-  ipcMain.handle('window:openDetails', (_e, videoId: any, opts?: { listQuery?: any }) => {
+  ipcMain.handle('window:openDetails', (
+    _e, videoId: any, opts?: { listQuery?: any; edit?: boolean },
+  ) => {
     const vid = String(videoId || '');
     if (!vid) { return { ok: false, error: 'videoId 为空' }; }
     try {
@@ -646,11 +648,16 @@ function createWindow(): void {
       if (opts && opts.listQuery) setBrowseScope(opts.listQuery);
       const isWin = process.platform === 'win32';
       const isMac = process.platform === 'darwin';
-      const targetRoute = `/details/${encodeURIComponent(vid)}`;
+      /**
+       * edit=true 来自右键「修改信息」：希望打开就是可编辑状态，
+       * 而不是先打开信息页、用户再点一次「编辑」（详见渲染层 DetailsView 的 autoEdit）。
+       * 新开窗口走 URL 参数（首帧就带上），复用窗口走 IPC 载荷。
+       */
+      const targetRoute = `/details/${encodeURIComponent(vid)}${opts?.edit ? '?edit=1' : ''}`;
 
       // 复用单一详情窗口：已存在则通过 IPC 切换影片（不整页重载），避免“每次新开窗口/闪一下”的观感
       if (detailWin && !detailWin.isDestroyed()) {
-        detailWin.webContents.send('details:navigate', vid);
+        detailWin.webContents.send('details:navigate', opts?.edit ? { id: vid, edit: true } : vid);
         if (!detailWin.isVisible()) detailWin.show();
         detailWin.focus();
         return { ok: true, id: detailWin.id, reused: true };

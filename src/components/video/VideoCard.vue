@@ -172,9 +172,6 @@
   @play="ctxPlay"
   @play-external="ctxPlayExternal"
   :hide-sync="!!video.HideSync" />
-
-    <!-- 清单管理（右键「加入清单」）：勾选已有 / 新建 / 移出 -->
-    <CustomListDialog ref="listDlgRef" @done="onListDone" />
   </div>
 </template>
 
@@ -195,7 +192,6 @@ import {
   coverUrl as bigCoverUrl, thumbUrl, toFileUrl, parseImageUrls,
 } from '@/utils/image.utils';
 import VideoContextMenu from './VideoContextMenu.vue';
-import CustomListDialog from '@/components/dialog/CustomListDialog.vue';
 
 const props = withDefaults(defineProps<{
   video: VideoItemDetail;
@@ -230,6 +226,21 @@ const emit = defineEmits<{
   'ctx-ff-screenshot': [v: VideoItemDetail];
   'ctx-ff-gif': [v: VideoItemDetail];
   'ctx-ff-media-info': [v: VideoItemDetail];
+  /**
+   * 右键「加入清单」/「标签管理」：本卡片**不自己持有**这两个对话框。
+   * 【为什么】此前它们挂在卡片里：
+   *   1) 卡片有上千张，每张预建一套弹窗遮罩会拖垮渲染（原实现只能靠 v-if 延迟挂载打补丁）；
+   *   2) 更要命的是 .video-card:hover 带 transform —— 带 transform 的祖先会让
+   *      后代的 position:fixed 以该祖先为包含块，弹窗于是跟着卡片一起位移。
+   *      鼠标停在弹窗边缘时会反复进出卡片触发 hover/unhover，弹窗随之来回跳，
+   *      形成「无限闪屏」；移出窗口后 hover 消失、闪屏停止，但弹窗已被
+   *      overflow:hidden 裁到卡片范围内，按钮点不到也关不掉。
+   * 统一上抛给 VideoGrid，那里只有一份实例、挂在容器外、append-to-body。
+   */
+  'ctx-add-to-list': [payload: { dataId: number; title: string }];
+  'ctx-tag-manage': [payload: { dataId: number; title: string; labels: string[] }];
+  /** 右键「修改信息」：要求详情窗口打开即进入编辑态 */
+  'ctx-edit-info': [v: VideoItemDetail];
   /** 刮削完成且已写库，父级可据此刷新列表 */
   scraped: [dataId: number];
 }>();
@@ -292,8 +303,6 @@ const resumeTip = computed(() => {
 });
 const selection = useSelectionStore();
 const ctxMenuRef = ref<InstanceType<typeof VideoContextMenu> | null>(null);
-/** 清单管理对话框 */
-const listDlgRef = ref<InstanceType<typeof CustomListDialog> | null>(null);
 
 /* ---------- 封面 URL（本地大图 → 本地缩略图 → 远程大图/小图兜底） ---------- */
 function computeCover(v: any): string | undefined {
@@ -588,43 +597,22 @@ async function ctxSync(opts?: { downloadPreview?: boolean; force?: boolean }): P
     ElMessage.error('同步异常：' + (e?.message || e));
   }
 }
-function ctxEdit(): void { emit('open-detail', props.video); }
 /**
- * 右键「加入清单」：打开清单管理面板（可勾选已有清单 / 新建 / 移出）。
- * 【为什么不是一行输入框】此前写完库就再也找不到入口 —— 侧栏没有清单项、
- * 列表也没有按清单筛选的条件，用户根本不知道加进了哪个清单。
- * 面板里勾选态直接来自 video:listsOf，所见即真实归属。
+ * 右键「修改信息」：以前只是把详情窗口打开，用户还得再点一次「编辑」。
+ * 这里改成带 edit 标记打开 —— 详情窗口首帧就是编辑态。
  */
+function ctxEdit(): void { emit('ctx-edit-info', props.video); }
+/** 右键「加入清单」：交给 VideoGrid 上唯一那份清单面板 */
 function ctxAddToList(): void {
-  listDlgRef.value?.open({ dataId: dataId.value, title: fullTitle.value });
+  emit('ctx-add-to-list', { dataId: dataId.value, title: fullTitle.value });
 }
-/** 清单面板保存后：刷新侧栏「我的清单」分组与计数 */
-function onListDone(): void {
-  videoStore.bumpStats();
-}
-/** 标签管理：逗号分隔 → 全量覆盖 metadata_to_label（video:setLabels） */
-async function ctxTagManage(): Promise<void> {
-  const current = (props.video.LabelList || []).join('，');
-  try {
-    const { value } = await ElMessageBox.prompt('输入标签，多个用逗号 / 、分隔', '标签管理', {
-      confirmButtonText: '保存', cancelButtonText: '取消', inputValue: current,
-    });
-    const tags = (value || '')
-      .split(/[，,、]/).map(s => s.trim()).filter(Boolean);
-    if (hasApi && api?.video?.setLabels) {
-      const r: any = await api.video.setLabels(String(dataId.value), tags);
-      if (r?.ok) {
-        ElMessage.success('标签已更新');
-        // 就地更新卡片数据（不整表重取，避免列表重算把滚动位置弹回顶部）
-        (props.video as any).LabelList = tags;
-        videoStore.bumpStats();
-        return;
-      }
-      ElMessage.error('标签保存失败：' + (r?.error || '未知错误'));
-      return;
-    }
-    ElMessage.info(`标签：${tags.join('，') || '（清空）'}（演示）`);
-  } catch { /* 取消 */ }
+/** 右键「标签管理」：与影片信息页共用同一个弹窗（可点选已有标签 / 新建 / 移除） */
+function ctxTagManage(): void {
+  emit('ctx-tag-manage', {
+    dataId: dataId.value,
+    title: fullTitle.value,
+    labels: [...(props.video.LabelList || [])],
+  });
 }
 async function ctxOpenLocation(type: string): Promise<void> {
   // 注意：openPath 按 DataID 回查路径，必须传 dataId（不能用 VID）

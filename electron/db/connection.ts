@@ -6,17 +6,20 @@ import path from 'path'
 import fs from 'fs'
 import { app } from 'electron'
 import log from 'electron-log'
+import { resourcePaths } from '../services/resource-paths'
 
 export class DBConnection {
   private static instances = new Map<string, Database.Database>()
 
-  /** 应用数据目录（对应旧版 {Base}/data/{UserName}） */
+  /**
+   * 应用数据目录（对应旧版 {Base}/data/{UserName}）。
+   * 【可配置】位置由 ResourcePaths 决定：默认 <userData>/data，
+   * 用户可在设置页把数据库迁到别的盘（C 盘常常被图片/缓存吃满）。
+   * 引导配置刻意放在 <userData>/resource-paths.json（不在本目录内），
+   * 否则「库在哪」要读库才知道，形成循环依赖。
+   */
   static getAppDataDir(): string {
-    const dir = path.join(app.getPath('userData'), 'data')
-    if (!fs.existsSync(dir)) {
-      fs.mkdirSync(dir, { recursive: true })
-    }
-    return dir
+    return resourcePaths.getDataDir()
   }
 
   /** app_datas.sqlite（所有业务表） */

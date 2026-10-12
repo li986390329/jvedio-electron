@@ -17,6 +17,7 @@ import { imagePathService } from './image-path-service'
 import { crawlerService } from './crawler-service'
 import { downloadService } from './download-service'
 import { resolveActorImage } from '../utils/path-resolver'
+import { resourcePaths } from './resource-paths'
 import { parseActorRankingHtml, parseVideoRankingHtml } from './discovery-parser'
 import type { ActorRankItem, VideoRankItem } from './discovery-parser'
 
@@ -25,8 +26,19 @@ export type VideoRankingMode = 'month' | 'all'
 
 /** JavLibrary 默认镜像（library.plugin.ts 中同名常量） */
 const DEFAULT_BASE_URL = 'https://www.c99i.com'
-/** 缓存有效期：30 分钟。期间内打开页面直接读缓存，点「刷新」强制重新抓取 */
-const CACHE_TTL_MS = 30 * 60 * 1000
+
+/**
+ * 缓存策略：**按自然日**。
+ * 【为什么改成按天】此前是 30 分钟 TTL，而榜单本身一天才更新一次 ——
+ * 结果是「关掉程序再打开就要重新抓一次」，每次进「发现」都要等网络，
+ * 用户感知就是「这个页面每次都重新加载」。
+ * 现在：同一天内只请求一次（打开页面直接读缓存），跨过零点后再进来才重新抓，
+ * 且抓完会把旧文件顶掉，目录里始终只有一份。
+ */
+function todayKey(ts?: number): string {
+  const d = ts ? new Date(ts) : new Date()
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`
+}
 
 /** 榜单条目通用返回结构 */
 export interface DiscoveryPayload<T> {
@@ -69,10 +81,14 @@ export function formatFetchTime(ts: number): string {
 }
 
 export class DiscoveryService {
-  /** 缓存目录：userData/discovery */
+  /**
+   * 缓存目录：可在设置页迁移（默认 <userData>/discovery）。
+   * 【按天缓存】这里的 json 就是「发现」页的持久化缓存：同一天进来直接读，
+   * 跨日后才重新抓一次，抓完旧文件被清掉，目录里始终只有一份。
+   */
   private cacheDir(): string {
     try {
-      return path.join(app.getPath('userData'), 'discovery')
+      return resourcePaths.getCacheDir()
     } catch {
       return path.join(process.cwd(), '.cache', 'discovery')
     }
@@ -96,13 +112,57 @@ export class DiscoveryService {
     }
   }
 
+  /**
+   * 当日缓存判定：缓存文件的「获取日期」等于今天才算数。
+   * 兼容旧数据（没有 cacheDate 字段时按 fetchedAt 推算），老缓存不会被判成永久失效。
+   */
+  private isToday<T>(payload: DiscoveryPayload<T> | null): boolean {
+    if (!payload) return false
+    const date = String((payload as any).cacheDate || '').trim()
+      || todayKey(payload.fetchedAt || 0)
+    return date === todayKey()
+  }
+
   private writeCache<T>(key: string, payload: DiscoveryPayload<T>): void {
     try {
       const dir = this.cacheDir()
       if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true })
-      fs.writeFileSync(this.cacheFile(key), JSON.stringify(payload), 'utf-8')
+      // 落盘时打上当天的日期戳，供 isToday 判定
+      const withDate = { ...(payload as any), cacheDate: todayKey(payload.fetchedAt || Date.now()) }
+      fs.writeFileSync(this.cacheFile(key), JSON.stringify(withDate), 'utf-8')
+      // 「只保留一份」：跨日重新抓取后，其它缓存文件就是上一版了，
+      // 留着只会占空间并在清缓存时让人分不清哪份是新的 —— 直接清掉。
+      this.pruneStale(key)
     } catch (e: any) {
       logService.warn('Discovery', `写入缓存失败(${key})：${e?.message || e}`)
+    }
+  }
+
+  /**
+   * 清掉不是今天的缓存文件（刚写入的那份除外）。
+   * 【为什么主动清】榜单是大文件（几十 KB 的 JSON + 头像路径），
+   * 任由它按 key 累积，翻几页就会堆出一堆再也用不上的旧版本。
+   */
+  private pruneStale(keepKey: string): void {
+    try {
+      const dir = this.cacheDir()
+      if (!fs.existsSync(dir)) return
+      const today = todayKey()
+      for (const name of fs.readdirSync(dir)) {
+        if (!name.endsWith('.json')) continue
+        const key = name.slice(0, -5)
+        if (key === keepKey) continue
+        try {
+          const raw = fs.readFileSync(path.join(dir, name), 'utf-8')
+          const obj = JSON.parse(raw)
+          const d = String(obj?.cacheDate || '').trim() || todayKey(obj?.fetchedAt || 0)
+          if (d !== today) fs.unlinkSync(path.join(dir, name))
+        } catch {
+          // 单个文件读不出/删不掉不影响其它：最多是留了一份旧缓存
+        }
+      }
+    } catch (e: any) {
+      logService.warn('Discovery', `清理旧缓存失败：${e?.message || e}`)
     }
   }
 
@@ -291,11 +351,10 @@ export class DiscoveryService {
     throw new Error('头像下载失败（所有候选地址均不可用）')
   }
 
-  /** 演员源索引缓存目录（gFriends Filetree 落盘） */
+  /** 演员源索引缓存目录（gFriends Filetree 落盘）：同样跟随「发现缓存」目录 */
   private actorCacheDir(): string {
     try {
-      const base = app.getPath('userData')
-      return base ? path.join(base, 'data', 'cache') : ''
+      return path.join(resourcePaths.getCacheDir(), 'actor-index')
     } catch {
       return ''
     }
@@ -309,7 +368,7 @@ export class DiscoveryService {
   async getActorRanking(opts: { force?: boolean; baseUrl?: string } = {}): Promise<DiscoveryPayload<ActorRankItem>> {
     const key = 'actor-ranking'
     const cached = this.readCache<ActorRankItem>(key)
-    const isFresh = !!cached && (Date.now() - (cached.fetchedAt || 0)) < CACHE_TTL_MS
+    const isFresh = this.isToday(cached)
 
     if (!opts.force && isFresh && cached) {
       const p = { ...cached, fromCache: true }
@@ -445,7 +504,7 @@ export class DiscoveryService {
     const key = `${kind}-${mode}-${page}`
 
     const cached = this.readCache<VideoRankItem>(key)
-    const isFresh = !!cached && (Date.now() - (cached.fetchedAt || 0)) < CACHE_TTL_MS
+    const isFresh = this.isToday(cached)
 
     if (!opts.force && isFresh && cached) {
       this.enrichVideos(cached.list)

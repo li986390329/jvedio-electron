@@ -6,6 +6,12 @@ import path from 'path'
 import fs from 'fs'
 import { app } from 'electron'
 import { ImageType, PathType } from '../types/enums'
+import { resourcePaths } from '../services/resource-paths'
+
+/** 图片根目录（可在设置页迁移；默认 <userData>/data/pic） */
+export function getPicBaseDir(): string {
+  return resourcePaths.getPicDir()
+}
 
 // ---- RelativeToApp / Absolute 模式使用的子目录（PicPaths，旧版 PathManager）----
 export const IMAGE_TYPE_DIRS: Record<number, string> = {
@@ -61,13 +67,14 @@ export function resolveImagePath(opts: ImagePathResolveOptions): string {
     return path.join(dir, sub, fileName)
   }
 
-  // Absolute / RelativeToApp：统一走 userData/data/pic/{子目录}
+  // Absolute / RelativeToApp：统一走「图片目录」/{子目录}
+  // 【可配置】base 由 ResourcePaths 决定（默认 <userData>/data/pic，可在设置页迁移）
   let base: string
   if (pathType === PathType.Absolute) {
-    base = absoluteBase || path.join(app.getPath('userData'), 'data', 'pic')
+    base = absoluteBase || getPicBaseDir()
   } else {
     // RelativeToApp：旧版 CurrentUserFolder/pic
-    base = path.join(app.getPath('userData'), 'data', 'pic')
+    base = getPicBaseDir()
   }
   const sub = imageType === ImageType.Actor
     ? 'Actresses'
@@ -86,7 +93,7 @@ export function getImageTypeDir(
     const sub = IMAGE_TYPE_REL_DATA_DIRS[imageType] || IMAGE_TYPE_DIRS[imageType]
     return path.join(dataDir, sub)
   }
-  const base = baseDir || path.join(app.getPath('userData'), 'data', 'pic')
+  const base = baseDir || getPicBaseDir()
   const sub = imageType === ImageType.Actor
     ? 'Actresses'
     : (IMAGE_TYPE_DIRS[imageType] || 'ExtraPic')
@@ -166,7 +173,7 @@ export function normalizeExt(ext: string, fallback = '.jpg'): string {
  * 而 download-service 固定落 userData，导致同一演员头像被下载两遍。这里统一收敛。
  */
 export function getActorImageDir(): string {
-  return path.join(app.getPath('userData'), 'data', 'pic', IMAGE_TYPE_DIRS[ImageType.Actor])
+  return path.join(getPicBaseDir(), IMAGE_TYPE_DIRS[ImageType.Actor])
 }
 
 /** 演员头像的候选文件名（不含扩展名）：新版 {ActorID}_{姓名}，兼容旧版 {姓名} / {ActorID} */

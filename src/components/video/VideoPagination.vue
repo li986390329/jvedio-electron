@@ -14,7 +14,7 @@
         :total="total"
         layout="sizes, prev, pager, next, jumper"
         background
-        small
+        size="small"
         @size-change="onChange"
         @current-change="onChange" />
     </div>

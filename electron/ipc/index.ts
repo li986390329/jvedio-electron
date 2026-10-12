@@ -21,6 +21,7 @@ import { registerR18Ipc } from './r18.ipc';
 import { registerDiscoveryIpc } from './discovery.ipc';
 import { registerJavDbIpc } from './javdb.ipc';
 import { registerPlayerIpc } from './player.ipc';
+import { registerResourceIpc } from './resource.ipc';
 
 export function registerIpcHandlers(ipcMain: IpcMain, getMainWindow: () => BrowserWindow | null = () => null): void {
   registerDatabaseIpc(ipcMain);
@@ -46,4 +47,6 @@ export function registerIpcHandlers(ipcMain: IpcMain, getMainWindow: () => Brows
   registerJavDbIpc(ipcMain, getMainWindow);
   // 内置播放器（媒体协议 / 播放进度 / 播放记录）
   registerPlayerIpc(ipcMain);
+  // 关键资源目录（数据库 / 图片 / 缓存 / 日志）的查看与迁移
+  registerResourceIpc(ipcMain, getMainWindow);
 }

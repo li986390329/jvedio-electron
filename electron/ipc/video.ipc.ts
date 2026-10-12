@@ -77,6 +77,8 @@ export function registerVideoIpc(ipcMain: IpcMain): void {
         videoType: params.videoType,
         releaseYearFrom: params.releaseYearFrom,
         releaseYearTo: params.releaseYearTo,
+        releaseDateFrom: params.releaseDateFrom,
+        releaseDateTo: params.releaseDateTo,
         gradeFrom: params.gradeFrom,
         gradeTo: params.gradeTo,
         filterField: params.filterField,

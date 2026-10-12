@@ -224,6 +224,12 @@ export interface VideoFilterState {
   /** 发行年份区间（含边界） */
   yearFrom: number | null;
   yearTo: number | null;
+  /**
+   * 发行月份（配合 yearFrom/yearTo 使用，1~12；null = 该端不限制到月）。
+   * 「不限月」时下界按 1 月、上界按 12 月参与比较，于是只填年份仍是整年筛选。
+   */
+  monthFrom: number | null;
+  monthTo: number | null;
   /** 时长区间（分钟，含边界） */
   durationFrom: number | null;
   durationTo: number | null;

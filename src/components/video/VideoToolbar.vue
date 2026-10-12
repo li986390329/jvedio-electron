@@ -96,7 +96,7 @@
             <el-select v-model="ratingVal" size="small" class="fp-sel" @change="emitFilter('rating', $event)">
               <el-option label="全部评分" value="all" />
               <el-option label="未评分" value="0" />
-              <el-option label="1 星以下" value="0-1" />
+              <el-option label="0 ~ 1 星" value="0-1" />
               <el-option label="1 ~ 2 星" value="1-2" />
               <el-option label="2 ~ 3 星" value="2-3" />
               <el-option label="3 ~ 4 星" value="3-4" />
@@ -123,18 +123,31 @@
             </el-radio-group>
           </div>
 
+          <!-- 年份 + 月份：此前只有年份，想筛「2024 年 3 月以后」表达不出来。
+               月份留空 = 整年（下界按 1 月、上界按 12 月参与比较），
+               所以只填年份的用法与以前完全一致，不产生行为变化。 -->
           <div class="fp-row">
-            <span class="fp-lbl">年份</span>
+            <span class="fp-lbl">发行时间</span>
             <div class="fp-range">
-              <el-input-number
-                v-model="yearFromVal" size="small" class="fp-num"
-                :min="1900" :max="2100" :controls="false" placeholder="起"
-                @change="emitFilter('yearFrom', $event ?? null)" />
+              <el-select v-model="yearFromVal" size="small" class="fp-year" clearable placeholder="起始年"
+                @change="emitFilter('yearFrom', $event ?? null)">
+                <el-option v-for="y in YEAR_OPTIONS" :key="y" :label="`${y}`" :value="y" />
+              </el-select>
+              <el-select v-model="monthFromVal" size="small" class="fp-month" clearable placeholder="全年"
+                :disabled="yearFromVal == null"
+                @change="emitFilter('monthFrom', $event ?? null)">
+                <el-option v-for="m in 12" :key="m" :label="`${m} 月`" :value="m" />
+              </el-select>
               <span class="fp-sep">—</span>
-              <el-input-number
-                v-model="yearToVal" size="small" class="fp-num"
-                :min="1900" :max="2100" :controls="false" placeholder="止"
-                @change="emitFilter('yearTo', $event ?? null)" />
+              <el-select v-model="yearToVal" size="small" class="fp-year" clearable placeholder="截止年"
+                @change="emitFilter('yearTo', $event ?? null)">
+                <el-option v-for="y in YEAR_OPTIONS" :key="y" :label="`${y}`" :value="y" />
+              </el-select>
+              <el-select v-model="monthToVal" size="small" class="fp-month" clearable placeholder="全年"
+                :disabled="yearToVal == null"
+                @change="emitFilter('monthTo', $event ?? null)">
+                <el-option v-for="m in 12" :key="m" :label="`${m} 月`" :value="m" />
+              </el-select>
             </div>
           </div>
 
@@ -170,25 +183,11 @@
             </div>
           </div>
 
-          <div class="fp-row">
-            <span class="fp-lbl">演员</span>
-            <el-select
-              v-model="localActorId"
-              size="small"
-              class="fp-sel"
-              filterable
-              clearable
-              placeholder="全部演员"
-              @change="(v: any) => $emit('actor-change', (v ?? null) as number | null)">
-              <el-option v-for="a in actorList" :key="a.id"
-                :label="a.count ? `${a.name} (${a.count})` : a.name" :value="a.id" />
-            </el-select>
-          </div>
+          <!-- 【移除】演员筛选：与搜索框的「演员」字段、演员页、详情窗口的演员入口
+               三处重复，且下拉里几百个演员既难找又用不上（真要按演员看就该进演员页）。
+               【移除】高级搜索：与这里的筛选面板条件完全重合，等于同一个功能两个入口。 -->
 
           <div class="fp-foot">
-            <el-button link size="small" @click="$emit('advanced')">
-              <el-icon style="margin-right:4px"><Search /></el-icon>高级搜索
-            </el-button>
             <el-button link size="small" type="danger" @click="clearFilters">
               <el-icon style="margin-right:4px"><RefreshRight /></el-icon>清空筛选
             </el-button>
@@ -287,8 +286,6 @@ const props = withDefaults(defineProps<{
   watchedFilter?: 'all' | 'watched' | 'unwatched' | null;
   favFilter?: 'all' | 'only' | 'not' | null;
   ratingFilter?: string | null;
-  actorList?: Array<{ id: number; name: string; count?: number }>;
-  actorId?: number | null;
   sortFields?: SortField[];
   /** 刮削信息筛选：'all' 全部 / 'scraped' 有刮削信息 / 'unscraped' 无刮削信息 */
   scrapedFilter?: 'all' | 'scraped' | 'unscraped';
@@ -297,6 +294,9 @@ const props = withDefaults(defineProps<{
   /** 发行年份区间 */
   yearFrom?: number | null;
   yearTo?: number | null;
+  /** 发行月份（配合年份；null = 不限月） */
+  monthFrom?: number | null;
+  monthTo?: number | null;
   /** 时长区间（分钟） */
   durationFrom?: number | null;
   durationTo?: number | null;
@@ -321,11 +321,12 @@ const props = withDefaults(defineProps<{
   watchedFilter: null,
   favFilter: null,
   ratingFilter: null,
-  actorId: null,
   scrapedFilter: 'all',
   videoType: null,
   yearFrom: null,
   yearTo: null,
+  monthFrom: null,
+  monthTo: null,
   durationFrom: null,
   durationTo: null,
   sizeFrom: null,
@@ -369,20 +370,25 @@ const emit = defineEmits<{
   'sort-change': [key: string, asc: boolean];
   'filter-change': [key: string, value: string | null];
   'filter-cmd': [cmd: string];
-  'actor-change': [id: number | null];
   'refresh': [];
   'scan-new': [];
   'edit-action': [action: string];
   'selection-cmd': [cmd: 'select-all' | 'invert' | 'select-unsynced' | 'clear'];
   'search': [field: string, kw: string];
-  'advanced': [];
 }>();
+
+/** 年份候选项：从当前年倒推到 1970（库里最早也就这个量级），新年份动态生成不必手维护 */
+const YEAR_OPTIONS: number[] = (() => {
+  const end = new Date().getFullYear() + 1;
+  const out: number[] = [];
+  for (let y = end; y >= 1970; y--) out.push(y);
+  return out;
+})();
 
 /* ---------- 本地状态（回写 props） ---------- */
 const localViewMode = ref<VideoViewMode>(props.viewMode);
 const localSort     = ref(props.sort);
 const localAsc      = ref(props.asc);
-const localActorId  = ref<number | null>(props.actorId);
 const localKeyword  = ref(props.keyword);
 const localField    = ref(props.searchField);
 
@@ -394,6 +400,8 @@ const scrapedVal = ref(props.scrapedFilter ?? 'all');
 const videoTypeVal = ref<number | ''>(props.videoType ?? '');
 const yearFromVal  = ref<number | null>(props.yearFrom ?? null);
 const yearToVal    = ref<number | null>(props.yearTo ?? null);
+const monthFromVal = ref<number | null>(props.monthFrom ?? null);
+const monthToVal   = ref<number | null>(props.monthTo ?? null);
 const durFromVal   = ref<number | null>(props.durationFrom ?? null);
 const durToVal     = ref<number | null>(props.durationTo ?? null);
 const sizeFromVal  = ref<number | null>(props.sizeFrom ?? null);
@@ -402,7 +410,6 @@ const sizeToVal    = ref<number | null>(props.sizeTo ?? null);
 watch(() => props.viewMode,   v => localViewMode.value = v);
 watch(() => props.sort,       v => localSort.value = v);
 watch(() => props.asc,        v => localAsc.value = v);
-watch(() => props.actorId,    v => localActorId.value = v);
 watch(() => props.keyword,    v => localKeyword.value = v);
 watch(() => props.searchField,v => localField.value = v);
 watch(() => props.watchedFilter, v => watchedVal.value = v ?? 'all');
@@ -412,6 +419,20 @@ watch(() => props.scrapedFilter, v => scrapedVal.value = v ?? 'all');
 watch(() => props.videoType,    v => videoTypeVal.value = v ?? '');
 watch(() => props.yearFrom,     v => yearFromVal.value = v ?? null);
 watch(() => props.yearTo,       v => yearToVal.value = v ?? null);
+watch(() => props.monthFrom,    v => monthFromVal.value = v ?? null);
+watch(() => props.monthTo,      v => monthToVal.value = v ?? null);
+/* 【坑】年份被清空时月份必须跟着清空：只留月份而年份为空，
+   上层拼不出 'YYYY-MM'，界面上却还显示着一个「3 月」——看着像生效了实际没生效。 */
+watch(yearFromVal, v => {
+  if (v != null || monthFromVal.value == null) return;
+  monthFromVal.value = null;
+  emitFilter('monthFrom', null);
+});
+watch(yearToVal, v => {
+  if (v != null || monthToVal.value == null) return;
+  monthToVal.value = null;
+  emitFilter('monthTo', null);
+});
 watch(() => props.durationFrom, v => durFromVal.value = v ?? null);
 watch(() => props.durationTo,   v => durToVal.value = v ?? null);
 watch(() => props.sizeFrom,     v => sizeFromVal.value = v ?? null);
@@ -439,7 +460,6 @@ const activeFilterCount = computed(() => {
   if (favVal.value && favVal.value !== 'all') n++;
   if (ratingVal.value && ratingVal.value !== 'all') n++;
   if (scrapedVal.value && scrapedVal.value !== 'all') n++;
-  if (localActorId.value != null) n++;
   if (videoTypeVal.value !== '' && videoTypeVal.value != null) n++;
   if (yearFromVal.value != null || yearToVal.value != null) n++;
   if (durFromVal.value != null || durToVal.value != null) n++;
@@ -457,10 +477,11 @@ function clearFilters(): void {
   favVal.value = 'all';
   ratingVal.value = 'all';
   scrapedVal.value = 'all';
-  localActorId.value = null;
   videoTypeVal.value = '';
   yearFromVal.value = null;
   yearToVal.value = null;
+  monthFromVal.value = null;
+  monthToVal.value = null;
   durFromVal.value = null;
   durToVal.value = null;
   sizeFromVal.value = null;
@@ -659,6 +680,11 @@ function fetchSug(q: string, cb: (items: any[]) => void): void {
 .fp-num :deep(.el-input__inner) { text-align: center; }
 .fp-sep { color: var(--window-muted-fg); font-size: var(--fs-sm); flex-shrink: 0; }
 .fp-unit { color: var(--window-muted-fg); font-size: var(--fs-sm); flex-shrink: 0; }
+/* 年月：年占大头、月收窄（月份只有 12 个选项，不需要和年份一样的宽度）。
+   月份禁用态（未选年份）保留边框但压淡，让「先选年」这个先后关系看得出来。 */
+.fp-year  { flex: 1 1 auto; min-width: 0; }
+.fp-month { flex: 0 1 84px; min-width: 0; }
+.fp-month:deep(.el-select__wrapper.is-disabled) { opacity: .5; }
 .fp-foot {
   display: flex;
   align-items: center;

@@ -10,6 +10,15 @@ const META_FIELDS = `m.DataID,m.DBId,m.Title,m.Size,m.Path,m.Hash,m.Country,m.Re
   m.ViewDate,m.FirstScanDate,m.LastScanDate,m.CreateDate,m.UpdateDate,m.PathExist`
 const VIDEO_FIELDS = `v.MVID,v.VID,v.VideoType,v.Series,v.Director,v.Studio,v.Publisher,
   v.Plot,v.Outline,v.Duration,v.SubSection,v.ImageUrls,v.WebType,v.WebUrl,v.ExtraInfo`
+
+/**
+ * 「有效评分」表达式 —— 必须与渲染层 VideoUtils.toViewModel 的 Rating 折算完全一致：
+ *   Rating（刮削分，0~10）优先；>5 时折半归到 5 分制；为空/0 才回退 Grade（用户评分，0~5）。
+ * 评分筛选与卡片星级展示用同一个表达式，才能避免「筛 4~5 星却出来 3 星片」。
+ */
+const EFFECTIVE_GRADE_SQL = `(CASE
+  WHEN COALESCE(m.Rating,0) > 0 THEN (CASE WHEN m.Rating > 5 THEN m.Rating / 2.0 ELSE m.Rating END)
+  ELSE COALESCE(m.Grade,0) END)`
 // 列表视图专用：网格只用到封面/基本信息，「剧情简介(Plot)/大纲(Outline)/扩展信息(ExtraInfo)」
 // 这类大文本字段 fromViewModel 根本不读取，却会随每行一起序列化并经 IPC 传回渲染层，
 // 大库下徒增 DB 读取与 IPC 体积。列表查询改用此精简字段集，详情页 getById 仍取完整字段。
@@ -171,8 +180,32 @@ export class MetadataRepo {
     }
     if (q.releaseYearFrom) { where.push('m.ReleaseYear>=@ryf'); args.ryf = q.releaseYearFrom }
     if (q.releaseYearTo)   { where.push('m.ReleaseYear<=@ryt'); args.ryt = q.releaseYearTo }
-    if (q.gradeFrom !== undefined) { where.push('m.Grade>=@grf'); args.grf = q.gradeFrom }
-    if (q.gradeTo !== undefined)   { where.push('m.Grade<=@grt'); args.grt = q.gradeTo }
+    /**
+     * 年月区间（'YYYY-MM'，都比到月粒度）。
+     * 【为什么要单独一条】m.ReleaseYear 只有年份，用户想筛「2024 年 3 月之后」
+     * 根本表达不出来。ReleaseDate 是 ISO 串（'2024-03-16'），截取前 7 位后
+     * 字典序等于时间序，可以直接做 >= / <=，无需日期函数。
+     * 空值会被 substr 得到空串 —— 空串不小于任何 'YYYY-MM'，自动被排除，正合预期。
+     */
+    if (q.releaseDateFrom) {
+      where.push(`substr(COALESCE(m.ReleaseDate,''),1,7)>=@rdf`)
+      args.rdf = q.releaseDateFrom
+    }
+    if (q.releaseDateTo) {
+      where.push(`substr(COALESCE(m.ReleaseDate,''),1,7)<=@rdt`)
+      args.rdt = q.releaseDateTo
+    }
+    /**
+     * 评分区间：必须按**卡片展示的那一套口径**筛，否则所见非所得。
+     * 【坑】此前直接筛 m.Grade（用户评分 0~5），而卡片显示的是
+     * VideoUtils.toViewModel 算出来的「有效评分」= Rating(刮削分 0~10) 优先、
+     * >5 时折半成 5 分制，Rating 为空才回退 Grade。
+     * 于是会出现：一部片刮削分 7.0（显示 3.5 星）但 Grade=0，
+     * 筛「4~5 星」时它凭 Grade 落进结果 —— 用户看到的就是「选了 4~5 星却冒出 3 星片」。
+     * 这里把同一套折算搬进 SQL，保证筛选与展示同源。
+     */
+    if (q.gradeFrom !== undefined) { where.push(`${EFFECTIVE_GRADE_SQL}>=@grf`); args.grf = q.gradeFrom }
+    if (q.gradeTo !== undefined)   { where.push(`${EFFECTIVE_GRADE_SQL}<=@grt`); args.grt = q.gradeTo }
     // 时长（分钟）：未刮削的条目 Duration 为 0/NULL，区间下界为 0 时视为不限制
     if (typeof q.durationFrom === 'number' && q.durationFrom > 0) {
       where.push('COALESCE(v.Duration,0)>=@duf'); args.duf = q.durationFrom

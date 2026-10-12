@@ -52,6 +52,9 @@
           @ctx-ff-screenshot="onCtxFfScreenshot"
           @ctx-ff-gif="onCtxFfGif"
           @ctx-ff-media-info="onCtxFfMediaInfo"
+          @ctx-add-to-list="onCtxAddToList"
+          @ctx-tag-manage="onCtxTagManage"
+          @ctx-edit-info="(v:VideoItemDetail) => $emit('ctx-edit-info', v)"
           @scraped="(id:number) => $emit('scraped', id)" />
         <!-- 哨兵：滚动到它时再挂载下一批 -->
         <div v-if="hasMore" ref="sentinelRef" class="vg-sentinel" />
@@ -147,8 +150,15 @@
       @retry="emit('refresh')"
       @scan-new="emit('scan-new')"
       @goto-startup="emit('goto-startup')"
-      @clear-search="emit('clear-search')"
-      @advanced-search="emit('advanced-search')" />
+      @clear-search="emit('clear-search')" />
+
+    <!-- 右键「加入清单」/「标签管理」的对话框：整个网格只有一份。
+         【为什么放这里而不是卡片里】卡片有上千张，且 .video-card:hover 带
+         transform —— 弹窗若挂在卡片内，fixed 定位会以卡片为包含块，鼠标在弹窗
+         边缘时反复触发卡片 hover → 弹窗跟着位移 → 无限闪屏（且被 overflow:hidden
+         裁到卡片内，按钮点不到）。放在容器这一层 + append-to-body 即根除。 -->
+    <CustomListDialog ref="listDlgRef" @done="onListDone" />
+    <LabelManageDialog ref="labelDlgRef" @saved="onLabelsSaved" />
   </div>
 </template>
 
@@ -165,6 +175,9 @@ import { useSelectionStore } from '@/stores/selection.store';
 import { useMarquee } from '@/composables/use-marquee';
 import { useCompressDialog } from '@/composables/use-compress-dialog';
 import { useTrimDialog } from '@/composables/use-trim-dialog';
+import CustomListDialog from '@/components/dialog/CustomListDialog.vue';
+import LabelManageDialog from '@/components/dialog/LabelManageDialog.vue';
+import { useVideoStore } from '@/stores/video.store';
 
 const props = withDefaults(defineProps<{
   list: VideoItemDetail[];
@@ -211,9 +224,13 @@ const emit = defineEmits<{
   'scan-new': [];
   'goto-startup': [];
   'clear-search': [];
-  'advanced-search': [];
   /** 列表接口失败后在错误态里点「重试」 */
   refresh: [];
+  /**
+   * 右键「修改信息」：卡片要求详情窗口打开即进入编辑态。
+   * 这里只做转发 —— 「怎么开窗口」是 MainView 的职责（它才持有窗口 API 与当前列表上下文）。
+   */
+  'ctx-edit-info': [v: VideoItemDetail];
 }>();
 
 /** 骨架占位数量：够铺满一屏又不至于在切换时刷出一堆无用的 DOM */
@@ -392,12 +409,35 @@ useMarquee({
   onSelect: ids => selection.setIds(ids.map(Number)),
 });
 
+const { api, hasApi } = useApi();
+const videoStore = useVideoStore();
+
+/* ---------- 右键「加入清单」/「标签管理」：整个网格共用一份对话框 ---------- */
+const listDlgRef = ref<InstanceType<typeof CustomListDialog> | null>(null);
+const labelDlgRef = ref<InstanceType<typeof LabelManageDialog> | null>(null);
+
+function onCtxAddToList(p: { dataId: number; title: string }): void {
+  listDlgRef.value?.open({ dataId: p.dataId, title: p.title });
+}
+function onCtxTagManage(p: { dataId: number; title: string; labels: string[] }): void {
+  labelDlgRef.value?.open({ dataId: p.dataId, title: p.title, labels: p.labels });
+}
+/** 清单面板保存后：刷新侧栏「我的清单」分组与计数 */
+function onListDone(): void {
+  videoStore.bumpStats();
+}
+/** 标签保存后：就地更新列表里那一条的标签，并刷新侧栏标签计数（不整表重取） */
+function onLabelsSaved(p: { dataId: number; labels: string[] }): void {
+  const it = props.list.find(x => Number(x.DataID ?? x.Id) === Number(p.dataId));
+  if (it) (it as any).LabelList = [...p.labels];
+  videoStore.bumpStats();
+}
+
 /**
  * 右键「无损压缩」：
  * - 若处于批量选择模式且该片已被勾选 → 压缩所有勾选的影片
  * - 否则只压缩这一部
  */
-const { api, hasApi } = useApi();
 const compressDlg = useCompressDialog();
 function onCtxCompress(v: VideoItemDetail): void {
   const picked = selection.active && selection.isSelected(v.Id)

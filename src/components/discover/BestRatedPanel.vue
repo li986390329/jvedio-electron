@@ -108,7 +108,7 @@
     <!-- 翻页 -->
     <div v-if="payload" class="pager">
       <el-pagination
-        small
+        size="small"
         layout="prev, pager, next, jumper"
         :current-page="payload.page || 1"
         :page-size="20"
