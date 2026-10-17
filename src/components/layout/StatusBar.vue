@@ -176,7 +176,7 @@ const driveTitle = computed(() => {
   display: inline-flex; align-items: center; gap: 5px;
   padding: 2px 9px; border-radius: var(--r-full);
   background: rgba(230, 162, 60, .16);
-  color: var(--el-color-warning);
+  color: var(--fg-warning);
   cursor: pointer; white-space: nowrap; max-width: 100%;
   border: 1px solid rgba(230, 162, 60, .35);
   transition: background var(--dur-fast) var(--ease-standard);

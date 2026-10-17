@@ -165,6 +165,6 @@ function onBeforeClose(close: () => void): void {
 .log-item.fail .dot { background: var(--el-color-danger); }
 .log-item .name { font-weight: var(--fw-semibold); color: var(--el-text-color-primary); }
 .log-item .msg { color: var(--el-text-color-secondary); }
-.log-item.ok .msg { color: var(--el-color-success); }
-.log-item.fail .msg { color: var(--el-color-danger); }
+.log-item.ok .msg { color: var(--fg-success); }
+.log-item.fail .msg { color: var(--fg-danger); }
 </style>

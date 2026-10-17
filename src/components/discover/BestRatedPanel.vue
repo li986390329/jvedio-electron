@@ -7,7 +7,9 @@
   - 上个月 / 全部 一键切换，上一页 / 下一页 / 跳页翻页
   - 顶部展示榜单标题、本次内容获取时间、缓存/实时标记，「刷新」强制重抓
   - 封面：本地已入库优先用本地大图 → 远程主图 → onerror 镜像兜底
-  - 卡片标注「已在库」；点击在库中影片会在本地库按番号搜索
+  - 卡片标注「已在库」
+  - 【点击行为】不再跳外部浏览器，改为在应用内打开「影片详情」面板：
+    核心信息 + 预览图 + 评论区抽出的下载/预览链接；面板内再按需跳库或跳浏览器
 -->
 <template>
   <div class="best-panel">
@@ -91,6 +93,8 @@
 
             <span class="rank-badge" :class="rankClass(item.rank)">{{ item.rank }}</span>
             <span v-if="item.inLibrary" class="owned-flag" title="本地库已收录该番号">已在库</span>
+            <!-- 悬停提示：卡片整体可点，这行只负责把「点进去能看到什么」说清楚 -->
+            <span class="cover-hint">查看详情</span>
           </div>
 
           <div class="vid text-ellipsis">{{ item.vid }}</div>
@@ -104,6 +108,13 @@
       <el-icon :size="36"><Trophy /></el-icon>
       <p>暂无榜单数据，点击「刷新」重新获取</p>
     </div>
+
+    <!-- 影片详情（应用内查看，替代跳转浏览器） -->
+    <VideoDetailPanel
+      :visible="detailVisible"
+      :item="detailItem"
+      @close="detailVisible = false"
+      @search-vid="vid => emit('searchVid', vid)" />
 
     <!-- 翻页 -->
     <div v-if="payload" class="pager">
@@ -124,6 +135,7 @@
 import { computed, onMounted, ref, watch } from 'vue';
 import { ElMessage } from 'element-plus';
 import { Refresh, Link, InfoFilled, WarningFilled, Trophy } from '@element-plus/icons-vue';
+import VideoDetailPanel from '@/components/discover/VideoDetailPanel.vue';
 import { useApi } from '@/composables/use-api';
 import { toFileUrl } from '@/utils/image.utils';
 import type { DiscoveryPayload, VideoRankItem } from '@/types';
@@ -139,6 +151,9 @@ const errorText = ref('');
 const mode = ref<'month' | 'all'>('month');
 /** 封面加载失败记录：1=主图挂了（试镜像），2=镜像也挂了 */
 const broken = ref<Record<string, number>>({});
+/** 详情面板：点击卡片后在应用内打开（此前是跳外部浏览器） */
+const detailVisible = ref(false);
+const detailItem = ref<VideoRankItem | null>(null);
 
 /** 不同栏目的模式标签（高评价=上个月/全部，新发行=有评论影片/所有影片） */
 const MODE_LABELS: Record<'bestRated' | 'newRelease', { month: string; all: string; title: string }> = {
@@ -221,17 +236,15 @@ function onPageChange(p: number): void {
   void load(false, p);
 }
 
+/**
+ * 点击卡片 → 打开应用内详情面板。
+ * 【为什么不直接跳库】已在库的片子同样需要看预览图 / 下载链接，
+ * 统一进面板后由面板头部的「在库中查看」负责跳库，行为更可预期。
+ */
 function onPick(item: VideoRankItem): void {
-  if (!item?.vid) return;
-  if (item.inLibrary) {
-    emit('searchVid', item.vid);
-    return;
-  }
-  // 库里没有：打开详情页
-  if (item.detailUrl) {
-    if (hasApi && api?.videoOps?.openWeb) void api.videoOps.openWeb(item.detailUrl);
-    else window.open(item.detailUrl, '_blank');
-  }
+  if (!item?.vid && !item?.videoId) return;
+  detailItem.value = item;
+  detailVisible.value = true;
 }
 
 function openSource(): void {
@@ -329,7 +342,7 @@ defineExpose({ load });
   flex-shrink: 0;
 }
 .alert-line.err {
-  color: var(--el-color-warning);
+  color: var(--fg-warning);
 }
 
 .panel-body {
@@ -409,17 +422,38 @@ defineExpose({ load });
 .rank-badge.r2 { background: #a8abb2; }
 .rank-badge.r3 { background: #c08a5a; }
 
+/* 「已在库」改挂右上：底部让给悬停提示条，避免两块角标叠在一起 */
 .owned-flag {
   position: absolute;
   right: 0;
-  bottom: 0;
+  top: 0;
   padding: 0 5px;
   font-size: var(--fs-2xs);
   line-height: 15px;
-  border-radius: var(--r-sm) 0 0 0;
+  border-radius: 0 0 0 var(--r-sm);
   background: rgba(103, 194, 58, .9);
   color: #fff;
 }
+
+/* 悬停提示：告诉用户「点进去是在应用内看详情，不是跳浏览器」 */
+.cover-hint {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 3px 0 4px;
+  text-align: center;
+  font-size: var(--fs-2xs);
+  letter-spacing: var(--ls-snug);
+  color: #fff;
+  background: linear-gradient(180deg, rgba(0, 0, 0, 0), rgba(0, 0, 0, .72));
+  opacity: 0;
+  transform: translateY(6px);
+  pointer-events: none;
+  transition: opacity var(--dur-fast) var(--ease-standard),
+              transform var(--dur-fast) var(--ease-decelerate);
+}
+.card:hover .cover-hint { opacity: 1; transform: translateY(0); }
 
 .vid {
   margin-top: var(--sp-2);

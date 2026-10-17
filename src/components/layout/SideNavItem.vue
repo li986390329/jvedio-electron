@@ -75,6 +75,26 @@ const iconComp = computed<any>(() => {
   color: var(--sidebar-active-fg);
   font-weight: var(--fw-semibold);
 }
+/* 【亮色下 hover / 选中不够醒目 —— 用户实测反馈】
+   上面两条在暗色里工作良好（#3E3E42 压 #2D2D30 = 1.28），但亮色里
+   hover 托盘 #E3E8EF 压侧栏 #F0F2F5 只有 1.09、选中底 #E5EFFC 压白
+   只有 1.10 —— 都是「几乎看不见的一层」。这里在亮色下改用**该项自己的
+   语义色**着色：每项的图标本来就是按语义色铺底的，行背景跟着同色走，
+   「哪个被悬停/哪个被选中」直接读颜色就行，不再依赖分辨不出的明度差。
+   暗色保持上面两条原样，零变化。 */
+html:not(.dark) .side-nav-item.hover {
+  background: color-mix(in srgb, var(--accent, var(--el-color-primary)) 9%, transparent);
+}
+html:not(.dark) .side-nav-item.active {
+  background: color-mix(in srgb, var(--accent, var(--el-color-primary)) 15%, var(--window-bg));
+  color: color-mix(in srgb, var(--accent, var(--el-color-primary)) 55%, var(--window-fg));
+}
+/* 选中项的计数角标：通用规则固定用主色，在绿/紫等语义色项上会撞色，
+   亮色下跟随语义色；暗色保持主色不变。 */
+html:not(.dark) .side-nav-item.active .badge {
+  background: var(--accent, var(--el-color-primary));
+  color: #fff;
+}
 /* 左侧强调条：选中项与侧栏边界之间建立锚点，比单纯背景色更好定位。
    颜色跟随该条目的语义色而不是固定蓝 —— 选中的是"哪一项"这件事本身带着颜色信息 */
 .side-nav-item.active::before {
@@ -120,7 +140,7 @@ const iconComp = computed<any>(() => {
 }
 .side-nav-item:hover .item-del,
 .item-del:focus-visible { opacity: 1; }
-.item-del:hover { background: var(--el-color-danger-light-8); color: var(--el-color-danger); }
+.item-del:hover { background: var(--el-color-danger-light-8); color: var(--fg-danger); }
 .badge {
   font-size: var(--fs-2xs);
   padding: 1px 7px;

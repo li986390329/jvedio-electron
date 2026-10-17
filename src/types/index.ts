@@ -307,6 +307,169 @@ export interface VideoRankItem {
   localCoverPath?: string;
 }
 
+/* ========== 影片详情（应用内查看，替代跳转浏览器） ==========
+   由主进程 discovery-service 抓取 /cn/<videoid>.html 后解析 */
+
+/** 预览图：thumb=列表缩略图，full=点击后的大图 */
+export interface VideoDetailThumb {
+  thumb: string;
+  full: string;
+}
+
+/** 演员条目 */
+export interface VideoDetailCast {
+  name: string;
+  /** JavLibrary 星级 ID */
+  starId: string;
+  /** 演员详情页地址 */
+  starUrl: string;
+  /** 本地头像绝对路径（本地库优先） */
+  localAvatarPath?: string;
+  /** 本地库演员 ID（不在库中为 0） */
+  actorId?: number;
+  /** 是否已存在于本地演员库 */
+  inLibrary?: boolean;
+}
+
+/** 从评论区抽出的链接（下载 / 在线预览 / 磁力） */
+export interface VideoDetailLink {
+  /** 真实地址（redirect.php 已解包） */
+  url: string;
+  /** 页面上原始的 href */
+  rawUrl: string;
+  /** 链接标题（锚文本，过长截断） */
+  title: string;
+  /** 域名（去 www） */
+  host: string;
+  /** download=网盘/下载页 / preview=在线预览视频 / magnet=磁力链 */
+  kind: 'download' | 'preview' | 'magnet';
+  /** 出自哪条评论（作者名） */
+  from?: string;
+  /** 评论时间 */
+  date?: string;
+}
+
+/**
+ * 评论正文片段
+ * 评论原文是 bbcode（[url=https://…]點擊進入下載[/url]），
+ * 拆成片段后「點擊進入下載」才是可点链接，而不是被洗掉标签的一句纯文字。
+ */
+export interface VideoDetailCommentSegment {
+  /** text=普通文字 / link=可点击链接 */
+  type: 'text' | 'link';
+  /** 显示文字（link 时为锚文本） */
+  text: string;
+  /** link 片段的真实地址（redirect.php 已解包） */
+  url?: string;
+}
+
+/** 用户评论 */
+export interface VideoDetailComment {
+  id: string;
+  user: string;
+  /** 评分 0~10（0=未评分） */
+  rating: number;
+  /** 纯文本（兼容用；渲染请用 segments） */
+  text: string;
+  /** 正文片段（含可点击链接） */
+  segments: VideoDetailCommentSegment[];
+  date: string;
+  scoreUp: number;
+  scoreDown: number;
+}
+
+/** 影片详情 */
+export interface VideoDetail {
+  /** 站内影片 ID（详情页文件名） */
+  videoId: string;
+  /** 番号 */
+  vid: string;
+  /** 标题（已剥离番号前缀） */
+  title: string;
+  /** 封面主图 */
+  coverUrl: string;
+  /** 封面兜底图（镜像） */
+  coverFallbackUrl: string;
+  /** 发行日期 YYYY-MM-DD */
+  releaseDate: string;
+  /** 时长（分钟，0=未知） */
+  duration: number;
+  director: string;
+  /** 制作商 */
+  maker: string;
+  /** 发行商 */
+  label: string;
+  /** 评分 0~10 */
+  rating: number;
+  genres: string[];
+  cast: VideoDetailCast[];
+  /** 预览图（样本截图） */
+  thumbs: VideoDetailThumb[];
+  /** 下载 / 预览链接 */
+  links: VideoDetailLink[];
+  comments: VideoDetailComment[];
+  /** 想要 / 看过 / 拥有 人数 */
+  wanted: number;
+  watched: number;
+  owned: number;
+  /** 详情页地址 */
+  sourceUrl: string;
+  /** 本地库中是否已存在该番号 */
+  inLibrary?: boolean;
+  /** 命中本地库时的 DataID */
+  dataId?: number;
+  /** 本地封面路径 */
+  localCoverPath?: string;
+}
+
+/** 详情返回结构（与榜单一致的「获取时间 / 缓存 / 降级」标记） */
+export interface VideoDetailPayload {
+  detail: VideoDetail;
+  /** 内容获取时间（epoch ms） */
+  fetchedAt: number;
+  /** 内容获取时间（可读文本） */
+  fetchedAtText: string;
+  /** true=来自缓存/降级；false=本次实时抓取 */
+  fromCache: boolean;
+  /** 网络失败后降级给出旧数据 */
+  stale?: boolean;
+  /** 降级原因 */
+  error?: string;
+}
+
+/* ========== 演员作品页（/cn/vl_star.php?s=xxxx） ==========
+   榜单卡片点「全部作品」后在应用内展示；点击作品走影片详情面板 */
+
+/** 作品页筛选：comments=有评论的影片（站点默认） / all=所有的影片 */
+export type ActorWorksMode = 'comments' | 'all';
+
+export interface ActorWorksPayload {
+  /** 页面标题（如「林芽依 所演出的影片」） */
+  title: string;
+  /** 来源页地址 */
+  sourceUrl: string;
+  fetchedAt: number;
+  fetchedAtText: string;
+  /** true=来自缓存/降级 */
+  fromCache: boolean;
+  /** 网络失败后降级给出旧数据 */
+  stale?: boolean;
+  /** 降级原因 */
+  error?: string;
+  mode: ActorWorksMode;
+  modeLabel: string;
+  modes: { value: ActorWorksMode; label: string }[];
+  /** 当前页码 / 总页数 */
+  page: number;
+  pageCount: number;
+  /** 演员名 */
+  actorName: string;
+  /** JavLibrary 星级 ID */
+  starId: string;
+  /** 作品列表（与影片榜单同构） */
+  list: VideoRankItem[];
+}
+
 /** 演员排行榜条目（/cn/star_mostfav.php） */
 export interface ActorRankItem {
   /** 名次，1 起 */

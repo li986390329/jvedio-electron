@@ -548,17 +548,17 @@ defineExpose({ open, pushProgress, finish });
 }
 .sp-step-bar.filled { background: var(--el-color-success); }
 
-.sp-step.is-done .sp-step-dot { background: var(--el-color-success); color: #fff; border-color: var(--el-color-success); }
+.sp-step.is-done .sp-step-dot { background: var(--el-color-success); color: #fff; border-color: var(--fg-success); }
 .sp-step.is-done .sp-step-label { color: var(--window-sub-fg); }
 .sp-step.is-active .sp-step-dot {
   background: var(--el-color-primary); color: #fff; border-color: var(--el-color-primary);
   box-shadow: 0 0 0 4px var(--chip-primary-bg);
 }
 .sp-step.is-active .sp-step-label { color: var(--el-color-primary); font-weight: var(--fw-semibold); }
-.sp-step.is-error .sp-step-dot { background: var(--el-color-danger); color: #fff; border-color: var(--el-color-danger); }
-.sp-step.is-error .sp-step-label { color: var(--el-color-danger); }
-.sp-step.is-canceled .sp-step-dot { background: var(--el-color-warning); color: #fff; border-color: var(--el-color-warning); }
-.sp-step.is-canceled .sp-step-label { color: var(--el-color-warning); }
+.sp-step.is-error .sp-step-dot { background: var(--el-color-danger); color: #fff; border-color: var(--fg-danger); }
+.sp-step.is-error .sp-step-label { color: var(--fg-danger); }
+.sp-step.is-canceled .sp-step-dot { background: var(--el-color-warning); color: #fff; border-color: var(--fg-warning); }
+.sp-step.is-canceled .sp-step-label { color: var(--fg-warning); }
 
 /* ---------- 进度条 + 当前文件 ---------- */
 .sp-progress { padding: 0 2px; }
@@ -578,10 +578,10 @@ defineExpose({ open, pushProgress, finish });
 }
 .sp-stat-n { font-size: var(--fs-xl); font-weight: var(--fw-bold); color: var(--window-fg); line-height: 1; }
 .sp-stat-l { font-size: var(--fs-xs); color: var(--window-muted-fg); }
-.sp-stat.success .sp-stat-n { color: var(--el-color-success); }
-.sp-stat.info .sp-stat-n { color: var(--el-color-info); }
-.sp-stat.warning .sp-stat-n { color: var(--el-color-warning); }
-.sp-stat.danger .sp-stat-n { color: var(--el-color-danger); }
+.sp-stat.success .sp-stat-n { color: var(--fg-success); }
+.sp-stat.info .sp-stat-n { color: var(--fg-info); }
+.sp-stat.warning .sp-stat-n { color: var(--fg-warning); }
+.sp-stat.danger .sp-stat-n { color: var(--fg-danger); }
 
 /* ---------- 日志 ---------- */
 .sp-log-wrap { display: flex; flex-direction: column; gap: var(--sp-2); }
@@ -621,7 +621,7 @@ defineExpose({ open, pushProgress, finish });
 .dup-g-title .muted { color: var(--window-muted-fg); font-weight: 400; }
 .dup-radios { display: flex; flex-direction: column; gap: var(--sp-1); margin-bottom: 8px; }
 .dup-cand { display: flex; align-items: center; }
-.dup-cand.missing :deep(.cand-path) { color: var(--el-color-danger); }
+.dup-cand.missing :deep(.cand-path) { color: var(--fg-danger); }
 .cand-path {
   font-family: Consolas, Menlo, monospace; font-size: var(--fs-sm); color: var(--window-fg);
   max-width: 460px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-block;

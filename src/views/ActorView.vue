@@ -1142,6 +1142,9 @@ html.dark .actor-root {
   border-color: var(--el-color-primary-light-5);
   background: var(--el-color-primary-light-9);
 }
+/* 亮色下 light-9 压白只有 1.054:1 —— 排序方向按钮在小尺寸下几乎看不出
+   「已经悬停」。这里抬到全站统一的悬停托盘（1.23:1），暗色保持原样。 */
+html:not(.dark) .sort-dir:hover { background: var(--sidebar-hover-bg); }
 .sort-dir:active { transform: scale(.92); }
 .sort-dir :deep(.el-icon) { transition: transform var(--dur-base) var(--ease-spring); }
 .sort-dir.is-asc :deep(.el-icon) { transform: rotate(180deg); }
@@ -1595,8 +1598,8 @@ html.dark .actor-root {
   transition: background var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard);
 }
 .ctx-item:hover { background: var(--sidebar-hover-bg); color: var(--el-color-primary); }
-.ctx-item.danger { color: var(--el-color-danger); }
-.ctx-item.danger:hover { background: var(--el-color-danger-light-9, rgba(245,108,108,.12)); color: var(--el-color-danger); }
+.ctx-item.danger { color: var(--fg-danger); }
+.ctx-item.danger:hover { background: var(--el-color-danger-light-9, rgba(245,108,108,.12)); color: var(--fg-danger); }
 .ctx-sep { height:1px; background: var(--divider-color); margin: var(--sp-1); }
 
 /* ---------- 暗色微调：中性色液面在本页承担"卡面"角色，需要压住高光 ---------- */

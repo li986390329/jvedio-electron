@@ -433,8 +433,8 @@ onBeforeUnmount(() => {
   color: var(--window-muted-fg); background: rgba(127, 127, 127, 0.14); white-space: nowrap;
 }
 .ov-run  { color: var(--el-color-primary); background: var(--el-color-primary-light-9, #ecf5ff); }
-.ov-wait { color: var(--el-color-info);    background: var(--el-color-info-light-9, #f4f4f5); }
-.ov-fail { color: var(--el-color-danger);  background: var(--el-color-danger-light-9, #fef0f0); }
+.ov-wait { color: var(--fg-info);    background: var(--el-color-info-light-9, #f4f4f5); }
+.ov-fail { color: var(--fg-danger);  background: var(--el-color-danger-light-9, #fef0f0); }
 .tp-actions { flex-shrink: 0; display: flex; align-items: center; gap: var(--sp-1); }
 
 /* ② 分类筛选胶囊条：横向滚动，每个带计数 / 状态徽标 */
@@ -461,6 +461,9 @@ onBeforeUnmount(() => {
   background: var(--el-fill-color, rgba(127, 127, 127, 0.18));
   transform: translateY(-1px);
 }
+/* 亮色下 --el-fill-color-light→--el-fill-color 这一步只有 1.045:1，
+   一排筛选胶囊里看不出鼠标停在哪颗；换成全站统一的悬停托盘（1.23:1）。 */
+html:not(.dark) .tp-chip:hover { background: var(--sidebar-hover-bg); }
 .tp-chip:active { transform: translateY(0); }
 .tp-chip.active {
   color: var(--el-color-primary); background: var(--el-color-primary-light-9, #ecf5ff);
@@ -559,26 +562,26 @@ html.dark .vt-head.is-stuck { box-shadow: 0 4px 10px rgba(0, 0, 0, .35); }
   display: inline-block; padding: 1px 8px;
   border-radius: 10px; font-size: var(--fs-xs); line-height: 16px;
 }
-.tp-tag.is-info    { color: var(--el-color-info);    background: var(--el-color-info-light-9,    #f4f4f5); }
+.tp-tag.is-info    { color: var(--fg-info);    background: var(--el-color-info-light-9,    #f4f4f5); }
 .tp-tag.is-primary { color: var(--el-color-primary); background: var(--el-color-primary-light-9, #ecf5ff); }
-.tp-tag.is-success { color: var(--el-color-success); background: var(--el-color-success-light-9, #f0f9eb); }
-.tp-tag.is-danger  { color: var(--el-color-danger);  background: var(--el-color-danger-light-9,  #fef0f0); }
-.tp-tag.is-warning { color: var(--el-color-warning); background: var(--el-color-warning-light-9, #fdf6ec); }
+.tp-tag.is-success { color: var(--fg-success); background: var(--el-color-success-light-9, #f0f9eb); }
+.tp-tag.is-danger  { color: var(--fg-danger);  background: var(--el-color-danger-light-9,  #fef0f0); }
+.tp-tag.is-warning { color: var(--fg-warning); background: var(--el-color-warning-light-9, #fdf6ec); }
 
 /* 行内操作按钮：原生 button + CSS，替代每行的 5 个 el-button 组件 */
 .lnk {
   border: none; background: none; margin: 0; padding: 2px var(--sp-1);
   font-size: var(--fs-sm); cursor: pointer; border-radius: var(--r-xs);
-  color: var(--el-color-info);
+  color: var(--fg-info);
   font-family: inherit;
   transition: background var(--dur-fast) var(--ease-standard),
               color var(--dur-fast) var(--ease-standard);
 }
 .lnk:hover { background: rgba(127, 127, 127, 0.14); }
 .lnk.is-pri  { color: var(--el-color-primary); }
-.lnk.is-warn { color: var(--el-color-warning); }
-.lnk.is-ok   { color: var(--el-color-success); }
-.lnk.is-dan  { color: var(--el-color-danger); }
+.lnk.is-warn { color: var(--fg-warning); }
+.lnk.is-ok   { color: var(--fg-success); }
+.lnk.is-dan  { color: var(--fg-danger); }
 
 /* 轻量进度条：替代 el-progress，减少每行挂载的组件数 */
 .mini-prog {

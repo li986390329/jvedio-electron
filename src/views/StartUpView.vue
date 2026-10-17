@@ -132,7 +132,7 @@
                             <el-dropdown-item command="rename">重命名</el-dropdown-item>
                             <el-dropdown-item command="hide">{{ db.Hide===1 ? '取消隐藏' : '隐藏' }}</el-dropdown-item>
                             <el-dropdown-item command="delete" divided>
-                              <span style="color:var(--el-color-danger)">删除</span>
+                              <span style="color:var(--fg-danger)">删除</span>
                             </el-dropdown-item>
                           </el-dropdown-menu>
                         </template>
@@ -830,7 +830,7 @@ html:not(.dark) .orb-c { opacity: .08; }
   transition: transform var(--dur-base) var(--ease-spring);
 }
 .db-card:hover .db-ico { transform: scale(1.06); }
-.db-ico.is-pic { color: var(--el-color-success); }
+.db-ico.is-pic { color: var(--fg-success); }
 .db-menu { opacity: 0; transition: opacity var(--dur-fast) var(--ease-standard); }
 .db-card:hover .db-menu, .db-card.active .db-menu { opacity: 1; }
 

@@ -220,7 +220,7 @@ watch(() => props.modelValue, (v) => { if (v) void reload(); });
 .dup-head { display: flex; align-items: center; gap: var(--sp-2); }
 .dup-gap { flex: 1 1 auto; }
 .dup-tip { padding: 30px 0; text-align: center; color: var(--window-muted-fg, #999); font-size: var(--fs-base); }
-.dup-tip.ok { color: var(--el-color-success); }
+.dup-tip.ok { color: var(--fg-success); }
 .dup-sum { font-size: var(--fs-sm); color: var(--window-muted-fg, #999); }
 
 .dup-body { max-height: 46vh; }

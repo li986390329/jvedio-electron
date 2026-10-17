@@ -557,11 +557,31 @@ function onKeydown(e: KeyboardEvent): void {
     background var(--dur-fast) var(--ease-standard);
 }
 .lb-seg-btn:hover { color: var(--window-fg); }
+/* 亮色下只有文字变深，鼠标划过一排分段按钮读不出停在哪一个上 */
+/* 用两条互斥规则而不是 `:not(.on)`：scoped 编译会把 :not() 里的选择器也
+   改写、导致命中失败（实测 el.matches(':hover') 为真但背景纹丝不动）。 */
+html:not(.dark) .lb-seg-btn:hover { background: var(--sidebar-hover-bg); }
+html:not(.dark) .lb-seg-btn.on:hover { background: var(--el-color-primary-light-8); }
 .lb-seg-btn.on {
   background: var(--window-bg);
   color: var(--window-fg);
   font-weight: var(--fw-medium);
   box-shadow: var(--elev-1);
+}
+/* 【亮色下选中段"没有背景色"】
+   选中段的做法是「用内容区的白从托盘里浮起来」—— 亮色下这层白就是 #FFFFFF，
+   而托盘 --chip-default-bg 是 #f1f2f4，两者对比只有 1.117:1，再配上极淡的
+   elev-1 投影，观感就是三段按钮都一样、"当前按的是哪个"读不出来（用户反馈
+   「自动分类下每个 tab 条目丢失背景色」）。暗色下 --window-bg 是 #1E1E1E
+   压 #34343a 托盘 = 2.4:1，一眼就分得出来。
+
+   亮色改用「主色浅底 + 主色描边 + 主色字」来表达选中：肉眼两色之间有明确
+   色相差（蓝 vs 灰），比继续压明度差更稳 —— 因为托盘本身要留够亮度给
+   hover（#E3E8EF）用，托盘再深就没法放下三层关系了。暗色保持现状不动。 */
+html:not(.dark) .lb-seg-btn.on {
+  background: var(--el-color-primary-light-9);
+  color: var(--el-color-primary);
+  box-shadow: var(--elev-1), inset 0 0 0 1px var(--el-color-primary-light-5);
 }
 .lb-chip {
   height: 30px;
@@ -645,6 +665,16 @@ function onKeydown(e: KeyboardEvent): void {
     background var(--dur-fast) var(--ease-standard);
 }
 .lb-row:hover .lb-bar i { background: color-mix(in srgb, var(--accent) 17%, transparent); }
+/* 【亮色下条目背景几乎不可见 —— 用户实测反馈】
+   9%/17% 的语义色压在白底上等于没有（用户圈出的「单体作品」那条就是它）。
+   亮色下整体加深一档：常态 22%、悬停 34% —— 数据条的量级一眼可读；
+   暗色保持上面两条原样（深底上 9% 的亮度差本来就清楚）。 */
+html:not(.dark) .lb-bar i { background: color-mix(in srgb, var(--accent) 22%, transparent); }
+html:not(.dark) .lb-row:hover .lb-bar i { background: color-mix(in srgb, var(--accent) 34%, transparent); }
+/* is-top（前三名）有特异性更高的专属规则（暗色 14%/22%），必须同步加深——
+   否则用户最常看的头部行反而是最淡的（实测 top1 仍只有 14%） */
+html:not(.dark) .lb-row.is-top .lb-bar i { background: color-mix(in srgb, var(--accent) 26%, transparent); }
+html:not(.dark) .lb-row.is-top:hover .lb-bar i { background: color-mix(in srgb, var(--accent) 38%, transparent); }
 /* 内容压在色带之上 */
 .lb-rank, .lb-name, .lb-num, .lb-go { position: relative; z-index: 1; }
 
@@ -721,7 +751,7 @@ function onKeydown(e: KeyboardEvent): void {
 }
 .lb-state p { margin: 0; }
 /* 失败态用警示色：与「暂无数据」的中性灰在视觉上就区分开 */
-.lb-err-ico { color: var(--el-color-danger); }
+.lb-err-ico { color: var(--fg-danger); }
 .lb-state-act {
   margin-top: var(--sp-1);
   padding: var(--sp-1) var(--sp-4);

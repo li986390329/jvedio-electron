@@ -1,6 +1,8 @@
 /// <reference types="vite/client" />
 
-import type { ActorRankItem, DiscoveryPayload } from './types';
+import type {
+  ActorRankItem, ActorWorksPayload, DiscoveryPayload, VideoDetailPayload,
+} from './types';
 
 declare module '*.vue' {
   import type { DefineComponent } from 'vue';
@@ -596,6 +598,15 @@ interface ApiWindow {
       force?: boolean;
       baseUrl?: string;
     }) => Promise<IpcResult<DiscoveryPayload<VideoRankItem>>>;
+    /** 影片详情（应用内展示：核心信息 + 预览图 + 下载/预览链接）；videoId 优先，force=true 忽略缓存 */
+    videoDetail: (p?: {
+      videoId?: string; url?: string; force?: boolean; baseUrl?: string;
+    }) => Promise<IpcResult<VideoDetailPayload>>;
+    /** 演员作品页（应用内查看该演员全部作品）；starId 优先，mode=comments/all，page 从 1 起 */
+    actorWorks: (p?: {
+      starId?: string; url?: string; name?: string;
+      mode?: 'comments' | 'all'; page?: number; force?: boolean; baseUrl?: string;
+    }) => Promise<IpcResult<ActorWorksPayload>>;
     /** 单个演员头像：本地优先，本地缺失则从演员数据源抓取并落盘 */
     actorAvatar: (p?: { name?: string; remoteUrl?: string }) => Promise<IpcResult<{
       name: string;

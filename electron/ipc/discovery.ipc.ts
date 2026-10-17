@@ -49,6 +49,46 @@ export function registerDiscoveryIpc(
   })
 
   /**
+   * 影片详情（应用内查看，替代跳转外部浏览器）
+   * 解析 JavLibrary 详情页：核心信息 + 预览图 + 评论里可能存在的下载/预览链接
+   * @param params.videoId 站内影片 ID（详情页文件名），优先
+   * @param params.url     详情页完整地址（videoId 为空时使用）
+   * @param params.force   true 忽略缓存强制重新抓取
+   */
+  ipcMain.handle('discovery:videoDetail', async (_e, params?: {
+    videoId?: string; url?: string; force?: boolean; baseUrl?: string;
+  }) => {
+    try {
+      const data = await discoveryService.getVideoDetail(params || {})
+      return { ok: true, data }
+    } catch (e: any) {
+      return { ok: false, error: e?.message || String(e) }
+    }
+  })
+
+  /**
+   * 演员作品页（/cn/vl_star.php?s=xxxx）：应用内查看该演员的全部作品
+   * 点击作品卡片再走 discovery:videoDetail，与「高评价 / 新发行」共用一套详情面板
+   * @param params.starId 星级 ID（与 url 二选一）
+   * @param params.url    作品页完整地址
+   * @param params.name   演员名（页面解析不出时的兜底）
+   * @param params.mode   comments=有评论的影片 / all=所有的影片
+   * @param params.page   页码，从 1 起
+   * @param params.force  true 忽略缓存强制重新抓取
+   */
+  ipcMain.handle('discovery:actorWorks', async (_e, params?: {
+    starId?: string; url?: string; name?: string;
+    mode?: 'comments' | 'all'; page?: number; force?: boolean; baseUrl?: string;
+  }) => {
+    try {
+      const data = await discoveryService.getActorWorks(params || {})
+      return { ok: true, data }
+    } catch (e: any) {
+      return { ok: false, error: e?.message || String(e) }
+    }
+  })
+
+  /**
    * 单个演员头像：本地优先，本地缺失则从演员数据源抓取并落盘
    * @param params.name      演员名
    * @param params.remoteUrl 榜单页远程头像地址（兜底候选）

@@ -776,8 +776,8 @@ onMounted(() => {
   display: flex; align-items: center; gap: var(--sp-2); font-size: var(--fs-base);
   padding: 8px 12px; border-radius: 10px; border: 1px solid var(--divider-color);
 }
-.overall.ok { color: var(--el-color-success); border-color: var(--el-color-success-light-7); background: var(--el-color-success-light-9); }
-.overall.todo { color: var(--el-color-warning); border-color: var(--el-color-warning-light-7); background: var(--el-color-warning-light-9); }
+.overall.ok { color: var(--fg-success); border-color: var(--el-color-success-light-7); background: var(--el-color-success-light-9); }
+.overall.todo { color: var(--fg-warning); border-color: var(--el-color-warning-light-7); background: var(--el-color-warning-light-9); }
 
 .blk { border: 1px solid var(--divider-color); border-radius: 10px; padding: 10px 12px; margin-top: 12px; }
 .blk.done { border-color: var(--el-color-success-light-7); }
@@ -795,21 +795,21 @@ onMounted(() => {
 .rd-label { font-size: var(--fs-sm); color: var(--window-sub-fg); flex-shrink: 0; }
 .rootdir :deep(.el-input) { flex: 1 1 220px; min-width: 160px; }
 .kv { font-size: var(--fs-sm); color: var(--window-muted-fg); margin: 4px 0; word-break: break-all; }
-.kv.warnline { color: var(--el-color-warning); }
+.kv.warnline { color: var(--fg-warning); }
 .acts { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); margin-top: 8px; }
-.msg { font-size: var(--fs-sm); color: var(--el-color-success); margin-left: 8px; }
+.msg { font-size: var(--fs-sm); color: var(--fg-success); margin-left: 8px; }
 
 /* GPU 状态卡：识别慢的时候，第一眼就告诉他卡在哪 */
 .gpu-box {
   margin: 8px 0 4px; padding: 8px 10px; border-radius: 8px; font-size: var(--fs-sm); line-height: 1.7;
   border: 1px solid var(--divider-color); background: var(--el-fill-color-lighter);
 }
-.gpu-box.ok { border-color: var(--el-color-success); }
-.gpu-box.bad { border-color: var(--el-color-warning); }
+.gpu-box.ok { border-color: var(--fg-success); }
+.gpu-box.bad { border-color: var(--fg-warning); }
 .gpu-hd { display: flex; align-items: center; gap: 6px; }
 .gpu-hd .el-icon { font-size: var(--fs-md); }
-.gpu-box.ok .gpu-hd .el-icon { color: var(--el-color-success); }
-.gpu-box.bad .gpu-hd .el-icon { color: var(--el-color-warning); }
+.gpu-box.ok .gpu-hd .el-icon { color: var(--fg-success); }
+.gpu-box.bad .gpu-hd .el-icon { color: var(--fg-warning); }
 .gpu-note { margin-top: 2px; color: var(--window-muted-fg); word-break: break-all; }
 .gpu-fix { margin-top: 6px; color: var(--window-sub-fg); }
 .gpu-fix code { background: var(--el-fill-color); padding: 0 4px; border-radius: 3px; }
@@ -856,7 +856,7 @@ onMounted(() => {
 .hint { font-size: var(--fs-sm); color: var(--window-muted-fg); margin-left: 8px; }
 .hint.block { display: block; margin: 6px 0 0; line-height: 1.6; }
 .env { display: flex; gap: var(--sp-2); flex-wrap: wrap; }
-.msgs { margin: 8px 0 0; padding-left: 18px; font-size: var(--fs-sm); color: var(--el-color-danger); line-height: 1.7; }
+.msgs { margin: 8px 0 0; padding-left: 18px; font-size: var(--fs-sm); color: var(--fg-danger); line-height: 1.7; }
 .paths { margin-top: 8px; font-size: var(--fs-sm); color: var(--window-muted-fg); }
 .p { margin-top: 4px; word-break: break-all; }
 .warn, .result { display: flex; align-items: flex-start; gap: 6px; margin-top: 10px; font-size: var(--fs-sm); color: var(--window-muted-fg); line-height: 1.6; }

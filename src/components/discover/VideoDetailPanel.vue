@@ -1,0 +1,1257 @@
+<!--
+  发现栏目 · 影片详情面板（应用内查看）
+  背景：榜单卡片此前点击后直接跳外部浏览器，来回切换代价高且看不到预览图/下载链接。
+  现在改为在主窗口内右侧抽屉中展示：核心信息 + 预览图 + 评论里抽出的下载/预览链接。
+
+  【结构】Teleport 到 body 的固定浮层：
+    - 遮罩（点击关闭）+ 右侧面板（滑入）
+    - 头部：番号 / 标题 / 状态标记 / 操作（在库中查看、刷新、浏览器打开、关闭）
+    - 主体：封面 + 元信息 → 类别 / 演员 → 预览图（点开大图）→ 下载链接 → 用户评论
+
+  【三个坑，改这里前务必知道】
+  1. 浮层必须避开顶部标题栏：无边框窗的 .title-bar 是 z-index 3000 的自定义标题栏，
+     .vd-root 若 inset:0 会把头部操作按钮顶到标题栏底下（看得见却点不到）。
+  2. 封面此前是 object-fit:cover —— 海报被裁掉一圈「看不全」；现在改 contain 并放大，
+     右侧信息同步加大字号，避免「图小、字小、一片空白」。
+  3. 大图预览的左右翻页此前等于没有：按钮尺寸小、与关闭手势抢点击、没有键盘与胶片条。
+     现在左右按钮独立热区 + ←/→ 键盘 + 底部胶片条 + 封面也进序列。
+  远程图可能被墙：封面与预览图都做了「主图 → 镜像兜底 → 占位」三级降级。
+-->
+<template>
+  <Teleport to="body">
+    <Transition name="vd">
+      <div v-if="visible" class="vd-root">
+        <div class="vd-mask" @click="close" />
+
+        <aside class="vd-panel" role="dialog" aria-modal="true" aria-label="影片详情">
+          <!-- ===== 头部 ===== -->
+          <header class="vd-head">
+            <div class="head-main">
+              <div class="head-line">
+                <span class="vd-vid ds-num">{{ detail?.vid || item?.vid || '—' }}</span>
+                <el-tag v-if="loading" size="small" type="info" effect="plain">获取中…</el-tag>
+                <el-tag v-else-if="payload?.stale" size="small" type="warning" effect="plain">旧缓存</el-tag>
+                <el-tag v-else-if="payload?.fromCache" size="small" effect="plain">缓存</el-tag>
+                <el-tag v-else-if="payload" size="small" type="success" effect="plain">实时</el-tag>
+                <el-tag v-if="detail?.inLibrary" size="small" type="success" effect="dark">已在库</el-tag>
+              </div>
+              <h3 class="vd-title">{{ detail?.title || item?.title || '影片详情' }}</h3>
+            </div>
+
+            <div class="head-ops">
+              <el-button
+                v-if="detail?.inLibrary || item?.inLibrary"
+                size="small"
+                type="primary"
+                :icon="Search"
+                @click="onSearchVid">
+                在库中查看
+              </el-button>
+              <el-button size="small" :icon="Refresh" :loading="loading" @click="() => load(true)">
+                刷新
+              </el-button>
+              <el-button
+                size="small"
+                :icon="Link"
+                title="在系统浏览器中打开详情页"
+                @click="openSource">
+                浏览器打开
+              </el-button>
+              <button class="icon-btn" title="关闭（Esc）" @click="close">
+                <el-icon><Close /></el-icon>
+              </button>
+            </div>
+          </header>
+
+          <!-- ===== 主体 ===== -->
+          <el-scrollbar class="vd-body">
+            <!-- 错误 -->
+            <div v-if="errorText && !detail" class="vd-error">
+              <el-icon><WarningFilled /></el-icon>
+              <div class="err-text">
+                <p>{{ errorText }}</p>
+                <el-button size="small" :icon="Link" @click="openSource">改为浏览器打开</el-button>
+              </div>
+            </div>
+
+            <!-- 骨架 -->
+            <div v-if="loading && !detail" class="vd-skeleton">
+              <div class="sk-hero">
+                <div class="ds-skeleton sk-cover"></div>
+                <div class="sk-lines">
+                  <div v-for="n in 8" :key="n" class="ds-skeleton sk-line" :style="{ width: `${90 - n * 6}%` }"></div>
+                </div>
+              </div>
+            </div>
+
+            <template v-if="detail">
+              <!-- 缓存降级提示 -->
+              <div v-if="errorText" class="vd-note">
+                <el-icon><InfoFilled /></el-icon>
+                <span>{{ errorText }}</span>
+              </div>
+
+              <!-- 概览：封面 + 信息 -->
+              <section class="vd-hero">
+                <div class="cover-box" :class="{ clickable: !!coverSrc }" @click="openLightbox(0)">
+                  <img
+                    v-if="coverSrc"
+                    :src="coverSrc"
+                    :alt="detail.vid"
+                    referrerpolicy="no-referrer"
+                    @error="onCoverError" />
+                  <div v-else class="cover-fallback">{{ detail.vid || '—' }}</div>
+                  <span v-if="detail.rating" class="score-badge ds-num">{{ detail.rating.toFixed(2) }}</span>
+                  <span v-if="coverSrc" class="cover-zoom" title="点击看大图">
+                    <el-icon><ZoomIn /></el-icon>
+                  </span>
+                </div>
+
+                <div class="meta-grid">
+                  <div class="meta-item">
+                    <span class="k">识别码</span>
+                    <span class="v ds-num">{{ detail.vid || '—' }}</span>
+                  </div>
+                  <div class="meta-item">
+                    <span class="k">发行日期</span>
+                    <span class="v ds-num">{{ detail.releaseDate || '—' }}</span>
+                  </div>
+                  <div class="meta-item">
+                    <span class="k">时长</span>
+                    <span class="v ds-num">{{ detail.duration ? `${detail.duration} 分钟` : '—' }}</span>
+                  </div>
+                  <div class="meta-item">
+                    <span class="k">导演</span>
+                    <span class="v">{{ detail.director || '—' }}</span>
+                  </div>
+                  <div class="meta-item">
+                    <span class="k">制作商</span>
+                    <span class="v">{{ detail.maker || '—' }}</span>
+                  </div>
+                  <div class="meta-item">
+                    <span class="k">发行商</span>
+                    <span class="v">{{ detail.label || '—' }}</span>
+                  </div>
+                  <div class="meta-item">
+                    <span class="k">使用者评价</span>
+                    <span class="v ds-num score">
+                      {{ detail.rating ? detail.rating.toFixed(2) : '—' }}
+                    </span>
+                  </div>
+                  <div class="meta-item">
+                    <span class="k">想要 / 看过 / 拥有</span>
+                    <span class="v ds-num">
+                      {{ detail.wanted || 0 }} / {{ detail.watched || 0 }} / {{ detail.owned || 0 }}
+                    </span>
+                  </div>
+                </div>
+              </section>
+
+              <!-- 类别 -->
+              <section v-if="detail.genres.length" class="vd-sec">
+                <h4 class="sec-title">类别</h4>
+                <div class="chip-row">
+                  <span v-for="g in detail.genres" :key="g" class="chip">{{ g }}</span>
+                </div>
+              </section>
+
+              <!-- 演员 -->
+              <section v-if="detail.cast.length" class="vd-sec">
+                <h4 class="sec-title">演员</h4>
+                <div class="cast-row">
+                  <div v-for="c in detail.cast" :key="c.name" class="cast-item" :title="c.name">
+                    <div class="avatar">
+                      <img
+                        v-if="castSrc(c)"
+                        :src="castSrc(c)"
+                        :alt="c.name"
+                        loading="lazy"
+                        referrerpolicy="no-referrer"
+                        @error="onCastError(c)" />
+                      <span v-else class="avatar-ph">{{ Array.from(c.name)[0] || '?' }}</span>
+                    </div>
+                    <span class="cast-name text-ellipsis">{{ c.name }}</span>
+                    <span v-if="c.inLibrary" class="cast-flag">已收藏</span>
+                  </div>
+                </div>
+              </section>
+
+              <!-- 预览图 -->
+              <section v-if="detail.thumbs.length" class="vd-sec">
+                <h4 class="sec-title">
+                  预览图
+                  <span class="sec-count ds-num">{{ detail.thumbs.length }}</span>
+                </h4>
+                <p v-if="thumbsAllBroken" class="sec-hint">
+                  站点预览图在当前网络下不可达（多为图床被墙），可点「浏览器打开」在网页中查看
+                </p>
+                <div class="thumb-grid">
+                  <button
+                    v-for="(t, i) in detail.thumbs"
+                    :key="`${t.full}-${i}`"
+                    type="button"
+                    class="thumb-tile"
+                    :class="{ broken: brokenThumbs[i] }"
+                    @click="openLightbox(i + 1)">
+                    <img
+                      v-if="!brokenThumbs[i]"
+                      :src="t.thumb"
+                      :alt="`预览图 ${i + 1}`"
+                      loading="lazy"
+                      referrerpolicy="no-referrer"
+                      @error="onThumbError(i)" />
+                    <span v-else class="tile-ph ds-num">{{ i + 1 }}</span>
+                  </button>
+                </div>
+              </section>
+
+              <!-- 下载 / 预览链接 -->
+              <section v-if="linkGroups.length" class="vd-sec">
+                <h4 class="sec-title">
+                  资源链接
+                  <span class="sec-count ds-num">{{ detail.links.length }}</span>
+                </h4>
+                <div v-for="g in linkGroups" :key="g.kind" class="link-group">
+                  <div class="group-head">
+                    <span class="group-tag" :class="`t-${g.kind}`">{{ g.label }}</span>
+                    <span class="group-count ds-num">{{ g.items.length }}</span>
+                  </div>
+                  <div v-for="l in g.items" :key="l.url" class="link-row">
+                    <div class="link-main">
+                      <div class="link-title" :title="l.url">{{ l.title }}</div>
+                      <div class="link-sub">
+                        <span class="host">{{ l.host }}</span>
+                        <span v-if="l.from">· 来自 {{ l.from }}</span>
+                        <span v-if="l.date">· {{ l.date }}</span>
+                      </div>
+                    </div>
+                    <div class="link-ops">
+                      <el-button size="small" :icon="DocumentCopy" @click="copyLink(l)">复制</el-button>
+                      <el-button size="small" type="primary" :icon="Link" @click="openLink(l)">打开</el-button>
+                    </div>
+                  </div>
+                </div>
+                <p class="sec-hint">链接来自站点评论区，由网友发布，请自行判断安全性</p>
+              </section>
+
+              <!-- 评论 -->
+              <section v-if="detail.comments.length" class="vd-sec">
+                <h4 class="sec-title">
+                  用户评论
+                  <span class="sec-count ds-num">{{ detail.comments.length }}</span>
+                </h4>
+                <div class="cmt-list">
+                  <div v-for="c in shownComments" :key="c.id || c.text" class="cmt">
+                    <div class="cmt-head">
+                      <span class="cmt-user">{{ c.user || '匿名' }}</span>
+                      <span v-if="c.rating" class="cmt-score ds-num">{{ c.rating }}</span>
+                      <span class="cmt-date ds-num">{{ c.date }}</span>
+                    </div>
+                    <!-- 正文按片段渲染：[url=…]點擊進入下載[/url] 保留成可点链接 -->
+                    <p class="cmt-text">
+                      <template v-for="(s, si) in segmentsOf(c)" :key="si">
+                        <a
+                          v-if="s.type === 'link'"
+                          class="cmt-link"
+                          :href="s.url"
+                          :title="s.url"
+                          @click.prevent="openSegLink(s)">{{ s.text }}</a>
+                        <span v-else>{{ s.text }}</span>
+                      </template>
+                    </p>
+                  </div>
+                </div>
+                <button
+                  v-if="detail.comments.length > shownComments.length"
+                  class="more-btn"
+                  @click="showAll = true">
+                  展开剩余 {{ detail.comments.length - shownComments.length }} 条
+                </button>
+              </section>
+
+              <p v-if="payload?.fetchedAtText" class="vd-foot">
+                本次内容获取时间：{{ payload.fetchedAtText }}
+              </p>
+            </template>
+          </el-scrollbar>
+        </aside>
+
+        <!-- ===== 预览图大图：左右翻页 + 键盘 + 胶片条 ===== -->
+        <Transition name="lb">
+          <div v-if="lb.open" class="lb-root" @click.self="lb.open = false">
+            <div class="lb-stage">
+              <button
+                class="lb-nav prev"
+                :disabled="gallery.length < 2"
+                title="上一张（←）"
+                @click.stop="stepLightbox(-1)">
+                <el-icon><ArrowLeft /></el-icon>
+              </button>
+
+              <div class="lb-frame">
+                <img
+                  v-if="lbSrc"
+                  class="lb-img"
+                  :src="lbSrc"
+                  :alt="currentLabel"
+                  referrerpolicy="no-referrer"
+                  @error="onLbError" />
+                <div v-else class="lb-broken">
+                  <el-icon><PictureFilled /></el-icon>
+                  <p>这张图在当前网络下加载失败</p>
+                  <el-button size="small" :icon="Link" @click.stop="openCurrentOriginal">
+                    用浏览器打开原图
+                  </el-button>
+                </div>
+              </div>
+
+              <button
+                class="lb-nav next"
+                :disabled="gallery.length < 2"
+                title="下一张（→）"
+                @click.stop="stepLightbox(1)">
+                <el-icon><ArrowRight /></el-icon>
+              </button>
+            </div>
+
+            <span class="lb-index ds-num">{{ lb.index + 1 }} / {{ gallery.length }}</span>
+            <span class="lb-label">{{ currentLabel }}</span>
+
+            <!-- 胶片条：直接跳到某一张，比只能左右点更省事 -->
+            <div v-if="gallery.length > 1" class="lb-strip" @click.stop>
+              <button
+                v-for="(g, i) in gallery"
+                :key="`${g.full}-${i}`"
+                type="button"
+                class="strip-tile"
+                :class="{ on: i === lb.index }"
+                :title="g.label"
+                @click="lb.index = i">
+                <img
+                  v-if="g.thumb && !stripBroken[i]"
+                  :src="g.thumb"
+                  :alt="g.label"
+                  loading="lazy"
+                  referrerpolicy="no-referrer"
+                  @error="onStripError(i)" />
+                <span v-else class="strip-ph ds-num">{{ i + 1 }}</span>
+              </button>
+            </div>
+
+            <button class="icon-btn lb-close" title="关闭（Esc）" @click.stop="lb.open = false">
+              <el-icon><Close /></el-icon>
+            </button>
+          </div>
+        </Transition>
+      </div>
+    </Transition>
+  </Teleport>
+</template>
+
+<script setup lang="ts">
+import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue';
+import { ElMessage } from 'element-plus';
+import {
+  Refresh, Link, Close, Search, DocumentCopy, ZoomIn, PictureFilled,
+  WarningFilled, InfoFilled, ArrowLeft, ArrowRight,
+} from '@element-plus/icons-vue';
+import { useApi } from '@/composables/use-api';
+import { toFileUrl } from '@/utils/image.utils';
+import type {
+  VideoDetail, VideoDetailCast, VideoDetailComment, VideoDetailCommentSegment,
+  VideoDetailLink, VideoDetailPayload, VideoRankItem,
+} from '@/types';
+
+const props = defineProps<{ visible: boolean; item?: VideoRankItem | null }>();
+const emit = defineEmits<{ close: []; searchVid: [vid: string] }>();
+
+const { api, hasApi } = useApi();
+
+const loading = ref(false);
+const payload = ref<VideoDetailPayload | null>(null);
+const errorText = ref('');
+/** 封面降级层级：0=本地/主图，1=镜像，2=放弃 */
+const coverLevel = ref(0);
+/** 预览图加载失败的下标 */
+const brokenThumbs = ref<Record<number, boolean>>({});
+/** 演员头像加载失败记录 */
+const brokenCast = ref<Record<string, boolean>>({});
+const showAll = ref(false);
+
+const detail = computed<VideoDetail | null>(() => payload.value?.detail || null);
+
+/* ---------- 封面：本地已入库 → 主图 → 镜像 ---------- */
+const coverSrc = computed<string>(() => {
+  const d = detail.value;
+  if (!d) return '';
+  if (d.localCoverPath) return toFileUrl(d.localCoverPath);
+  if (coverLevel.value === 0) return d.coverUrl || d.coverFallbackUrl || '';
+  return d.coverFallbackUrl || '';
+});
+
+function onCoverError(): void {
+  if (coverLevel.value < 2) coverLevel.value += 1;
+}
+
+/* ---------- 演员头像：本地优先 ---------- */
+function castSrc(c: VideoDetailCast): string {
+  if (brokenCast.value[c.name]) return '';
+  return c.localAvatarPath ? toFileUrl(c.localAvatarPath) : '';
+}
+function onCastError(c: VideoDetailCast): void {
+  brokenCast.value = { ...brokenCast.value, [c.name]: true };
+}
+
+/* ---------- 预览图 ---------- */
+function onThumbError(i: number): void {
+  brokenThumbs.value = { ...brokenThumbs.value, [i]: true };
+}
+const thumbsAllBroken = computed(() => {
+  const d = detail.value;
+  if (!d || !d.thumbs.length) return false;
+  return d.thumbs.every((_, i) => brokenThumbs.value[i]);
+});
+
+/* ---------- 大图浏览 ----------
+   序列 = [封面, ...预览图]：封面也常是唯一能看清海报的地方。
+   openLightbox(0) 是封面，预览图从第 1 项起。 */
+interface GalleryItem { thumb: string; full: string; label: string }
+
+const gallery = computed<GalleryItem[]>(() => {
+  const d = detail.value;
+  if (!d) return [];
+  const out: GalleryItem[] = [];
+  if (coverSrc.value) out.push({ thumb: coverSrc.value, full: coverSrc.value, label: '封面' });
+  (d.thumbs || []).forEach((t, i) => {
+    out.push({ thumb: t.thumb || t.full, full: t.full || t.thumb, label: `截图 ${i + 1}` });
+  });
+  return out;
+});
+
+const lb = reactive({ open: false, index: 0 });
+/** 大图降级层级：0=原图(full) → 1=缩略图(thumb) → 2=放弃 */
+const lbLevels = ref<Record<number, number>>({});
+/** 胶片条缩略图失败记录 */
+const stripBroken = ref<Record<number, boolean>>({});
+
+const currentItem = computed<GalleryItem | null>(() => gallery.value[lb.index] || null);
+const currentLabel = computed(() => currentItem.value?.label || '预览图');
+
+const lbSrc = computed<string>(() => {
+  const it = currentItem.value;
+  if (!it) return '';
+  const lv = lbLevels.value[lb.index] || 0;
+  if (lv === 0) return it.full || it.thumb;
+  if (lv === 1) return it.thumb;
+  return '';
+});
+
+function onLbError(): void {
+  const i = lb.index;
+  const cur = lbLevels.value[i] || 0;
+  if (cur < 2) lbLevels.value = { ...lbLevels.value, [i]: cur + 1 };
+}
+function onStripError(i: number): void {
+  stripBroken.value = { ...stripBroken.value, [i]: true };
+}
+
+function openLightbox(i: number): void {
+  if (!gallery.value.length) return;
+  lb.index = Math.min(Math.max(0, i), gallery.value.length - 1);
+  lb.open = true;
+}
+function stepLightbox(step: number): void {
+  const n = gallery.value.length;
+  if (!n) return;
+  lb.index = (lb.index + step + n) % n;
+}
+
+function openCurrentOriginal(): void {
+  const url = currentItem.value?.full || currentItem.value?.thumb;
+  if (!url) return;
+  if (hasApi && api?.videoOps?.openWeb) void api.videoOps.openWeb(url);
+  else window.open(url, '_blank');
+}
+
+/* ---------- 评论片段：链接可点 ---------- */
+function segmentsOf(c: VideoDetailComment): VideoDetailCommentSegment[] {
+  if (Array.isArray(c.segments) && c.segments.length) return c.segments;
+  return [{ type: 'text', text: c.text || '' }];
+}
+
+function openSegLink(s: VideoDetailCommentSegment): void {
+  const url = (s.url || '').trim();
+  if (!url) return;
+  if (hasApi && api?.videoOps?.openWeb) void api.videoOps.openWeb(url);
+  else window.open(url, '_blank');
+}
+
+/* ---------- 链接分组 ---------- */
+const LINK_LABEL: Record<VideoDetailLink['kind'], string> = {
+  download: '下载',
+  preview: '在线预览',
+  magnet: '磁力链接',
+};
+const linkGroups = computed(() => {
+  const d = detail.value;
+  if (!d) return [];
+  const order: VideoDetailLink['kind'][] = ['download', 'preview', 'magnet'];
+  return order
+    .map(kind => ({
+      kind,
+      label: LINK_LABEL[kind],
+      items: d.links.filter(l => l.kind === kind),
+    }))
+    .filter(g => g.items.length);
+});
+
+async function copyLink(l: VideoDetailLink): Promise<void> {
+  try {
+    await navigator.clipboard?.writeText(l.url);
+    ElMessage.success('已复制链接');
+  } catch {
+    ElMessage.warning('复制失败，请手动选取');
+  }
+}
+
+function openLink(l: VideoDetailLink): void {
+  if (hasApi && api?.videoOps?.openWeb) void api.videoOps.openWeb(l.url);
+  else window.open(l.url, '_blank');
+}
+
+function openSource(): void {
+  const url = detail.value?.sourceUrl || props.item?.detailUrl;
+  if (!url) return;
+  if (hasApi && api?.videoOps?.openWeb) void api.videoOps.openWeb(url);
+  else window.open(url, '_blank');
+}
+
+function onSearchVid(): void {
+  const vid = detail.value?.vid || props.item?.vid;
+  if (!vid) return;
+  emit('searchVid', vid);
+  close();
+}
+
+/* ---------- 评论展开 ---------- */
+const shownComments = computed(() => {
+  const list = detail.value?.comments || [];
+  return showAll.value ? list : list.slice(0, 5);
+});
+
+/* ---------- 加载 ---------- */
+async function load(force = false): Promise<void> {
+  const it = props.item;
+  if (!it) return;
+  if (!hasApi || !api?.discovery?.videoDetail) {
+    errorText.value = '当前环境不支持在线详情（缺少 discovery IPC）';
+    return;
+  }
+  loading.value = true;
+  errorText.value = '';
+  if (force || !payload.value) payload.value = null;
+  try {
+    const r = await api.discovery.videoDetail({
+      videoId: it.videoId || '',
+      url: it.detailUrl || '',
+      force,
+    });
+    if (r?.ok && r.data) {
+      payload.value = r.data;
+      coverLevel.value = 0;
+      brokenThumbs.value = {};
+      brokenCast.value = {};
+      lbLevels.value = {};
+      stripBroken.value = {};
+      showAll.value = false;
+      if (r.data.stale) {
+        errorText.value = `重新获取失败，当前展示上次缓存内容：${r.data.error || '网络错误'}`;
+      }
+    } else {
+      errorText.value = r?.error || '获取详情失败';
+    }
+  } catch (e: any) {
+    errorText.value = e?.message || String(e);
+  } finally {
+    loading.value = false;
+  }
+}
+
+function close(): void {
+  lb.open = false;
+  emit('close');
+}
+
+/* ---------- 键盘：Esc 关闭；大图打开时 ←/→ 翻页 ---------- */
+function onKey(e: KeyboardEvent): void {
+  if (e.key === 'Escape') {
+    if (lb.open) { lb.open = false; return; }
+    close();
+    return;
+  }
+  if (!lb.open) return;
+  if (e.key === 'ArrowLeft') { stepLightbox(-1); e.preventDefault(); }
+  else if (e.key === 'ArrowRight') { stepLightbox(1); e.preventDefault(); }
+}
+
+watch(() => props.visible, v => {
+  if (v) {
+    window.addEventListener('keydown', onKey);
+    void load(false);
+  } else {
+    window.removeEventListener('keydown', onKey);
+    lb.open = false;
+  }
+});
+
+// 面板开着时换片（榜单里点另一张卡）→ 重新加载
+watch(() => props.item?.videoId || props.item?.vid, () => {
+  if (props.visible) void load(false);
+});
+
+onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
+
+defineExpose({ load });
+</script>
+
+<style scoped>
+/* ===== 浮层骨架 ===== */
+.vd-root {
+  position: fixed;
+  /* 关键：无边框窗的自定义标题栏 z-index=3000，浮层必须从标题栏下方开始，
+     否则头部右侧的「刷新 / 浏览器打开 / 关闭」会被标题栏压住 —— 看得见却点不到。 */
+  top: var(--titlebar-height, 30px);
+  right: 0;
+  bottom: 0;
+  left: 0;
+  /* 必须高于演员作品面板（2200）：详情也会从作品面板里打开，
+     层级低了会被父面板整块盖住 —— 看得见却点不到。 */
+  z-index: 2400;
+  display: flex;
+  justify-content: flex-end;
+}
+.vd-mask {
+  position: absolute;
+  inset: 0;
+  background: rgba(0, 0, 0, .45);
+}
+html:not(.dark) .vd-mask {
+  background: rgba(20, 24, 31, .32);
+  backdrop-filter: blur(2px);
+}
+
+.vd-panel {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: min(920px, 94vw);
+  height: 100%;
+  background: var(--window-bg);
+  color: var(--window-fg);
+  border-left: 1px solid var(--divider-color);
+  box-shadow: var(--elev-3);
+  /* 容器查询：真实可用宽由面板自身决定，断点必须查容器而不是视口 */
+  container: vd / inline-size;
+}
+
+/* 进出场：遮罩淡入 + 面板右侧滑入 */
+.vd-enter-active, .vd-leave-active {
+  transition: opacity var(--dur-base) var(--ease-standard);
+}
+.vd-enter-active .vd-panel, .vd-leave-active .vd-panel {
+  transition: transform var(--dur-slow) var(--ease-decelerate);
+}
+.vd-enter-from, .vd-leave-to { opacity: 0; }
+.vd-enter-from .vd-panel, .vd-leave-to .vd-panel { transform: translateX(28px); }
+
+/* ===== 头部 ===== */
+.vd-head {
+  flex-shrink: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-3);
+  padding: var(--sp-3) var(--sp-4);
+  border-bottom: 1px solid var(--divider-color);
+  background: linear-gradient(180deg, var(--toolbar-bg), transparent);
+}
+.head-main { flex: 1; min-width: 0; }
+.head-line {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+}
+.vd-vid {
+  font-size: var(--fs-xl);
+  font-weight: var(--fw-bold);
+  letter-spacing: var(--ls-snug);
+  color: var(--el-color-primary);
+}
+.vd-title {
+  margin: 4px 0 0;
+  font-size: var(--fs-base);
+  font-weight: var(--fw-regular);
+  line-height: var(--lh-snug);
+  color: var(--window-sub-fg);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.head-ops {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  flex-shrink: 0;
+}
+
+.icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--window-muted-fg);
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease-standard),
+              color var(--dur-fast) var(--ease-standard),
+              transform var(--dur-fast) var(--ease-standard);
+}
+.icon-btn:hover {
+  color: var(--window-fg);
+  background: color-mix(in srgb, var(--el-color-primary) 12%, transparent);
+}
+.icon-btn:hover .el-icon { transform: rotate(90deg); }
+.icon-btn .el-icon { transition: transform var(--dur-base) var(--ease-spring); }
+
+/* ===== 主体 ===== */
+.vd-body {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+.vd-body :deep(.el-scrollbar__wrap) { padding: var(--sp-4) var(--sp-4) var(--sp-6); }
+
+.vd-error {
+  display: flex;
+  gap: var(--sp-3);
+  padding: var(--sp-4);
+  border-radius: var(--r-md);
+  border: 1px solid color-mix(in srgb, var(--el-color-warning) 40%, transparent);
+  background: color-mix(in srgb, var(--el-color-warning) 10%, transparent);
+  color: var(--fg-warning);
+}
+.err-text p { margin: 0 0 var(--sp-2); font-size: var(--fs-sm); }
+
+.vd-note {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  margin-bottom: var(--sp-3);
+  padding: var(--sp-2) var(--sp-3);
+  border-radius: var(--r-sm);
+  font-size: var(--fs-xs);
+  color: var(--fg-warning);
+  background: color-mix(in srgb, var(--el-color-warning) 10%, transparent);
+}
+
+/* 概览：封面放大到能看清海报，右侧信息同步加大字号，避免大片空白 */
+.vd-hero {
+  display: grid;
+  grid-template-columns: clamp(260px, 34%, 340px) minmax(0, 1fr);
+  gap: var(--sp-5);
+  align-items: start;
+}
+.cover-box {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 147 / 200;
+  border-radius: var(--r-md);
+  overflow: hidden;
+  /* contain：海报完整展示（此前 cover 会把上下/左右裁掉一圈，等于「看不全」） */
+  background: color-mix(in srgb, var(--window-fg) 6%, var(--card-bg));
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.cover-box img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+.cover-box.clickable { cursor: zoom-in; }
+.cover-zoom {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: var(--r-full);
+  background: rgba(0, 0, 0, .45);
+  color: #fff;
+  opacity: 0;
+  transition: opacity var(--dur-fast) var(--ease-standard);
+}
+.cover-box.clickable:hover .cover-zoom { opacity: 1; }
+.cover-fallback {
+  font-size: var(--fs-base);
+  color: var(--window-muted-fg);
+  padding: 0 var(--sp-2);
+  text-align: center;
+  word-break: break-all;
+}
+.score-badge {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  padding: 2px 10px;
+  border-radius: 0 var(--r-sm) 0 0;
+  font-size: var(--fs-md);
+  font-weight: var(--fw-bold);
+  color: #fff;
+  background: color-mix(in srgb, var(--el-color-primary) 88%, #000);
+}
+
+.meta-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: var(--sp-3) var(--sp-4);
+  align-content: start;
+}
+.meta-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding-bottom: var(--sp-2);
+  border-bottom: 1px dashed var(--divider-color);
+}
+.meta-item .k {
+  font-size: var(--fs-sm);
+  color: var(--window-muted-fg);
+}
+.meta-item .v {
+  min-width: 0;
+  font-size: var(--fs-md);
+  color: var(--window-fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.meta-item .v.score {
+  color: var(--fg-warning);
+  font-weight: var(--fw-semibold);
+}
+
+/* 分区 */
+.vd-sec { margin-top: var(--sp-5); }
+.sec-title {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  margin: 0 0 var(--sp-3);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-semibold);
+  letter-spacing: var(--ls-snug);
+  color: var(--window-muted-fg);
+}
+/* 微型标签 + 渐隐细线：窄面板里比 el-divider 的贯通灰线更安静 */
+.sec-title::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: linear-gradient(90deg, var(--divider-color), transparent);
+}
+.sec-count {
+  padding: 0 6px;
+  border-radius: var(--r-full);
+  font-size: var(--fs-2xs);
+  line-height: 15px;
+  color: var(--window-sub-fg);
+  background: var(--sidebar-hover-bg);
+}
+.sec-hint {
+  margin: var(--sp-2) 0 0;
+  font-size: var(--fs-2xs);
+  color: var(--window-muted-fg);
+}
+
+/* chips */
+.chip-row, .cast-row { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
+.chip {
+  padding: 2px var(--sp-3);
+  border-radius: var(--r-full);
+  font-size: var(--fs-sm);
+  color: var(--window-sub-fg);
+  background: var(--sidebar-hover-bg);
+  border: 1px solid var(--divider-color);
+  transition: color var(--dur-fast) var(--ease-standard),
+              border-color var(--dur-fast) var(--ease-standard),
+              background var(--dur-fast) var(--ease-standard);
+}
+.chip:hover {
+  color: var(--el-color-primary);
+  border-color: color-mix(in srgb, var(--el-color-primary) 45%, transparent);
+  background: color-mix(in srgb, var(--el-color-primary) 10%, transparent);
+}
+
+/* 演员 */
+.cast-item {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: 3px var(--sp-2) 3px 3px;
+  border-radius: var(--r-full);
+  background: var(--card-bg);
+  border: 1px solid var(--divider-color);
+  max-width: 240px;
+}
+.avatar {
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+  border-radius: var(--r-full);
+  overflow: hidden;
+  background: var(--sidebar-hover-bg);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.avatar img { width: 100%; height: 100%; object-fit: cover; }
+.avatar-ph { font-size: var(--fs-xs); color: var(--window-muted-fg); }
+.cast-name { font-size: var(--fs-sm); color: var(--window-fg); }
+.cast-flag {
+  flex-shrink: 0;
+  padding: 0 5px;
+  border-radius: var(--r-full);
+  font-size: var(--fs-2xs);
+  line-height: 14px;
+  color: var(--fg-success);
+  background: color-mix(in srgb, var(--el-color-success) 14%, transparent);
+}
+
+/* 预览图 */
+.thumb-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(132px, 1fr));
+  gap: var(--sp-2);
+}
+.thumb-tile {
+  position: relative;
+  padding: 0;
+  border: 1px solid var(--divider-color);
+  border-radius: var(--r-sm);
+  overflow: hidden;
+  background: var(--sidebar-hover-bg);
+  aspect-ratio: 4 / 3;
+  cursor: zoom-in;
+  transition: border-color var(--dur-fast) var(--ease-standard),
+              transform var(--dur-fast) var(--ease-spring);
+}
+.thumb-tile:hover {
+  transform: translateY(-2px);
+  border-color: var(--el-color-primary);
+}
+.thumb-tile img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.thumb-tile.broken { cursor: default; }
+.thumb-tile.broken:hover { transform: none; border-color: var(--divider-color); }
+.tile-ph {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  font-size: var(--fs-xs);
+  color: var(--window-muted-fg);
+}
+
+/* 链接 */
+.link-group { margin-bottom: var(--sp-3); }
+.group-head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  margin-bottom: var(--sp-2);
+}
+.group-tag {
+  padding: 1px 8px;
+  border-radius: var(--r-sm);
+  font-size: var(--fs-2xs);
+  font-weight: var(--fw-semibold);
+  border: 1px solid transparent;
+}
+.group-tag.t-download {
+  color: var(--fg-success);
+  background: color-mix(in srgb, var(--el-color-success) 14%, transparent);
+  border-color: color-mix(in srgb, var(--el-color-success) 34%, transparent);
+}
+.group-tag.t-preview {
+  color: var(--fg-info);
+  background: color-mix(in srgb, var(--el-color-info) 14%, transparent);
+  border-color: color-mix(in srgb, var(--el-color-info) 34%, transparent);
+}
+.group-tag.t-magnet {
+  color: var(--fg-warning);
+  background: color-mix(in srgb, var(--el-color-warning) 14%, transparent);
+  border-color: color-mix(in srgb, var(--el-color-warning) 34%, transparent);
+}
+.group-count { font-size: var(--fs-2xs); color: var(--window-muted-fg); }
+
+.link-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--divider-color);
+  border-radius: var(--r-md);
+  background: var(--card-bg);
+  margin-bottom: var(--sp-2);
+  transition: border-color var(--dur-fast) var(--ease-standard),
+              background var(--dur-fast) var(--ease-standard);
+}
+.link-row:hover {
+  border-color: color-mix(in srgb, var(--el-color-primary) 45%, transparent);
+  background: color-mix(in srgb, var(--el-color-primary) 7%, transparent);
+}
+.link-main { flex: 1; min-width: 0; }
+.link-title {
+  font-size: var(--fs-base);
+  color: var(--window-fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.link-sub {
+  margin-top: 2px;
+  font-size: var(--fs-2xs);
+  color: var(--window-muted-fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.link-sub .host { color: var(--window-sub-fg); }
+.link-ops { display: flex; gap: var(--sp-2); flex-shrink: 0; }
+
+/* 评论 */
+.cmt-list { display: flex; flex-direction: column; gap: var(--sp-2); }
+.cmt {
+  padding: var(--sp-2) var(--sp-3);
+  border-radius: var(--r-md);
+  border: 1px solid var(--divider-color);
+  background: var(--card-bg);
+}
+.cmt-head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  font-size: var(--fs-2xs);
+  color: var(--window-muted-fg);
+}
+.cmt-user { color: var(--window-sub-fg); font-weight: var(--fw-medium); }
+.cmt-score {
+  padding: 0 5px;
+  border-radius: var(--r-full);
+  line-height: 14px;
+  color: var(--fg-warning);
+  background: color-mix(in srgb, var(--el-color-warning) 16%, transparent);
+}
+.cmt-date { margin-left: auto; }
+.cmt-text {
+  margin: 4px 0 0;
+  font-size: var(--fs-sm);
+  line-height: var(--lh-normal);
+  color: var(--window-fg);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+/* 评论里的链接：必须一眼看出是链接，且可点 */
+.cmt-link {
+  color: var(--el-color-primary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+  transition: color var(--dur-fast) var(--ease-standard);
+}
+.cmt-link:hover { color: var(--el-color-primary-light-3); }
+.more-btn {
+  margin-top: var(--sp-2);
+  padding: var(--sp-1) var(--sp-3);
+  border: 1px solid var(--divider-color);
+  border-radius: var(--r-full);
+  background: transparent;
+  color: var(--window-sub-fg);
+  font-size: var(--fs-xs);
+  cursor: pointer;
+  transition: color var(--dur-fast) var(--ease-standard),
+              border-color var(--dur-fast) var(--ease-standard);
+}
+.more-btn:hover {
+  color: var(--el-color-primary);
+  border-color: var(--el-color-primary);
+}
+
+.vd-foot {
+  margin: var(--sp-5) 0 0;
+  font-size: var(--fs-2xs);
+  color: var(--window-muted-fg);
+  text-align: right;
+}
+
+/* 骨架屏 */
+.sk-hero { display: grid; grid-template-columns: clamp(260px, 34%, 340px) 1fr; gap: var(--sp-5); }
+.sk-cover { width: 100%; aspect-ratio: 147 / 200; border-radius: var(--r-md); }
+.sk-lines { display: flex; flex-direction: column; gap: var(--sp-3); padding-top: var(--sp-2); }
+.sk-line { height: 14px; border-radius: var(--r-sm); }
+
+/* ===== 预览图大图 =====
+   同样要避开标题栏；z-index 必须高于标题栏（3000），否则关闭按钮被压住点不到。 */
+.lb-root {
+  position: fixed;
+  top: var(--titlebar-height, 30px);
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 3400;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-3);
+  padding: var(--sp-4);
+  background: rgba(0, 0, 0, .92);
+}
+.lb-stage {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-3);
+  width: 100%;
+  min-height: 0;
+  flex: 1 1 auto;
+}
+.lb-frame {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.lb-img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  border-radius: var(--r-sm);
+}
+.lb-broken {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--sp-2);
+  color: #c9ced6;
+  font-size: var(--fs-sm);
+}
+.lb-broken .el-icon { font-size: 28px; opacity: .8; }
+.lb-broken p { margin: 0; }
+
+/* 左右翻页：独立大热区，不再和「点空白关闭」抢手势 */
+.lb-nav {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 48px;
+  height: 72px;
+  border: none;
+  border-radius: var(--r-md);
+  background: rgba(255, 255, 255, .12);
+  color: #fff;
+  font-size: 20px;
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease-standard),
+              transform var(--dur-fast) var(--ease-spring);
+}
+.lb-nav:hover:not(:disabled) {
+  background: rgba(255, 255, 255, .26);
+  transform: scale(1.04);
+}
+.lb-nav:disabled { opacity: .3; cursor: default; }
+
+.lb-index {
+  padding: 2px 12px;
+  border-radius: var(--r-full);
+  font-size: var(--fs-base);
+  color: #fff;
+  background: rgba(255, 255, 255, .16);
+}
+.lb-label { font-size: var(--fs-xs); color: rgba(255, 255, 255, .66); }
+
+/* 胶片条：直接跳页 */
+.lb-strip {
+  display: flex;
+  gap: 6px;
+  max-width: 100%;
+  padding: 6px;
+  overflow-x: auto;
+  border-radius: var(--r-md);
+  background: rgba(255, 255, 255, .06);
+  scrollbar-width: thin;
+}
+.strip-tile {
+  flex-shrink: 0;
+  width: 52px;
+  height: 40px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--r-sm);
+  overflow: hidden;
+  background: rgba(255, 255, 255, .08);
+  cursor: pointer;
+  transition: border-color var(--dur-fast) var(--ease-standard),
+              transform var(--dur-fast) var(--ease-spring);
+}
+.strip-tile img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.strip-tile:hover { transform: translateY(-2px); }
+.strip-tile.on { border-color: var(--el-color-primary); }
+.strip-ph {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  font-size: var(--fs-2xs);
+  color: rgba(255, 255, 255, .6);
+}
+
+.lb-close {
+  position: absolute;
+  top: var(--sp-3);
+  right: var(--sp-4);
+  color: #fff;
+}
+.lb-close:hover { color: #fff; }
+.lb-enter-active, .lb-leave-active { transition: opacity var(--dur-base) var(--ease-standard); }
+.lb-enter-from, .lb-leave-to { opacity: 0; }
+
+/* ===== 响应式（容器查询：阈值按面板实际宽度定） ===== */
+@container vd (max-width: 760px) {
+  .vd-hero { grid-template-columns: clamp(200px, 38%, 260px) minmax(0, 1fr); gap: var(--sp-4); }
+  .sk-hero { grid-template-columns: clamp(200px, 38%, 260px) 1fr; gap: var(--sp-4); }
+  .meta-grid { grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); }
+}
+@container vd (max-width: 620px) {
+  .vd-hero { grid-template-columns: 1fr; }
+  .sk-hero { grid-template-columns: 1fr; }
+  .cover-box { max-width: 240px; margin: 0 auto; }
+  .head-ops :deep(.el-button span) { display: none; }
+  .link-row { flex-wrap: wrap; }
+  .link-ops { width: 100%; }
+}
+</style>

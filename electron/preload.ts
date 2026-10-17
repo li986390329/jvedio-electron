@@ -343,6 +343,22 @@ contextBridge.exposeInMainWorld('api', {
       force?: boolean;
       baseUrl?: string;
     }) => invokeSafe('discovery:videoRanking', params || {}),
+    /**
+     * 影片详情（应用内展示，不再跳浏览器）：核心信息 + 预览图 + 下载/预览链接
+     * videoId 优先（详情页文件名），也可直接给 url；force=true 忽略缓存
+     */
+    videoDetail: (params?: {
+      videoId?: string; url?: string; force?: boolean; baseUrl?: string;
+    }) => invokeSafe('discovery:videoDetail', params || {}),
+    /**
+     * 演员作品页（应用内查看该演员的全部作品，不再跳浏览器）
+     * starId（vl_star.php?s=xxxx）优先，也可直接给 url；
+     * mode=comments 有评论的影片 / all 所有的影片；page 从 1 起；force=true 忽略缓存
+     */
+    actorWorks: (params?: {
+      starId?: string; url?: string; name?: string;
+      mode?: 'comments' | 'all'; page?: number; force?: boolean; baseUrl?: string;
+    }) => invokeSafe('discovery:actorWorks', params || {}),
     /** 单个演员头像：本地优先，缺失则从演员数据源抓取落盘 */
     actorAvatar: (params?: { name?: string; remoteUrl?: string }) =>
       invokeSafe('discovery:actorAvatar', params || {}),

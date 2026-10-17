@@ -330,8 +330,8 @@ watch(() => props.visible, (v) => { if (v && !presets.value.length) void loadEnv
 .cd-presets { display: flex; flex-direction: column; gap: var(--sp-2); flex: 1; min-width: 0; }
 .preset-group { display: flex; align-items: center; gap: var(--sp-2); margin-top: 4px; }
 .preset-group-title { font-size: var(--fs-sm); font-weight: var(--fw-semibold); color: var(--window-muted-fg); }
-.preset-group-sub { font-size: var(--fs-sm); color: var(--el-color-success); }
-.preset-group-sub.warn { color: var(--el-color-warning); }
+.preset-group-sub { font-size: var(--fs-sm); color: var(--fg-success); }
+.preset-group-sub.warn { color: var(--fg-warning); }
 .preset-item {
   padding: var(--sp-2) var(--sp-3); border: 1px solid var(--divider-color); border-radius: 8px;
   cursor: pointer; transition: border-color .15s, background .15s;
@@ -345,7 +345,7 @@ watch(() => props.visible, (v) => { if (v && !presets.value.length) void loadEnv
 .preset-head { display: flex; align-items: center; gap: var(--sp-2); }
 .preset-name { font-size: var(--fs-base); font-weight: var(--fw-semibold); }
 .preset-desc { font-size: var(--fs-sm); color: var(--window-muted-fg); margin-top: 3px; line-height: 1.5; }
-.preset-warn { font-size: var(--fs-sm); color: var(--el-color-warning); margin-top: 3px; }
+.preset-warn { font-size: var(--fs-sm); color: var(--fg-warning); margin-top: 3px; }
 .cd-alert { margin-top: 2px; }
 .cd-tip { font-size: var(--fs-sm); color: var(--window-muted-fg); line-height: 1.6; }
 </style>

@@ -876,8 +876,8 @@ onBeforeUnmount(() => {
   margin-top: 12px; font-size: var(--fs-sm); color: var(--window-fg);
   background: var(--sidebar-bg); border-radius: 8px; padding: 8px 12px; max-width: 820px;
 }
-.verify-box .ok { color: var(--el-color-success); }
-.verify-box .warn { color: var(--el-color-danger); }
+.verify-box .ok { color: var(--fg-success); }
+.verify-box .warn { color: var(--fg-danger); }
 .log-head {
   display: flex; align-items: center; justify-content: space-between;
   margin-top: 18px; font-size: var(--fs-base); font-weight: var(--fw-semibold);
@@ -889,6 +889,6 @@ onBeforeUnmount(() => {
 }
 .log-line { line-height: 1.7; }
 .log-time { color: var(--el-color-primary); margin-right: 8px; }
-.err-text { color: var(--el-color-danger); font-weight: 500; }
+.err-text { color: var(--fg-danger); font-weight: 500; }
 .muted { font-size: var(--fs-sm); color: var(--window-muted-fg); }
 </style>

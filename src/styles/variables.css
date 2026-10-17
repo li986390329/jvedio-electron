@@ -4,19 +4,36 @@
    ============================================================ */
 
 :root {
-  /* ---------- Element Plus 原色板 ---------- */
-  --el-color-primary: #409EFF;
-  --el-color-primary-light-3: #79bbff;
-  --el-color-primary-light-5: #a0cfff;
-  --el-color-primary-light-7: #c6e2ff;
-  --el-color-primary-light-8: #d9ecff;
-  --el-color-primary-light-9: #ecf5ff;
-  --el-color-primary-dark-2: #337ecc;
+  /* ---------- Element Plus 原色板 ----------
+     【主色的真正来源在 theme.css（由 scripts/gen-theme-css.py 生成）】
+     main.css 的导入顺序是 variables → theme → design-system，同优先级下后者覆盖前者，
+     所以浅色的实际生效值是 theme.css 里那一份（原 #409EFF 已按「白字 4.5:1」
+     达标化为 #3178C2）。这里保持同步值，仅作无 theme.css 时的兜底。
+     暗色由下方 html.dark 逐条写回 EP 原值，观感零变化。 */
+  --el-color-primary: #3178C2;
+  --el-color-primary-light-3: #6FA1D4;
+  --el-color-primary-light-5: #98BCE1;
+  --el-color-primary-light-7: #C1D7ED;
+  --el-color-primary-light-8: #D6E4F3;
+  --el-color-primary-light-9: #EAF2F9;
+  --el-color-primary-dark-2: #27609B;
 
   --el-color-success: #67C23A;
   --el-color-warning: #E6A23C;
   --el-color-danger:  #F56C6C;
   --el-color-info:    #909399;
+
+  /* ---------- 语义色「当文字用」的专用色 ----------
+     【为什么要有第二套】EP 这几个原色是照着"填充块"调的，本身很亮：
+       #67C23A 亮绿压白 2.2:1、#E6A23C 橙黄 2.1:1、#F56C6C 粉红 2.6:1
+     用来做**文字**时，亮色下就是一团糊 —— 项目里有 53 处 `color: var(--el-color-*)`。
+     这里给出同色相的加深版，专供文字/图标描边：对白 4.7~6.2:1，可辨且不刺眼。
+     填充、边框、进度条仍用上面的原色，观感不变。
+     暗色在下方 html.dark 逐条写回原色 —— 暗底上原色本来就够亮，压深反而变差。 */
+  --fg-success: #357A38;   /* 原 #67C23A，对白 5.26:1 */
+  --fg-warning: #A0681F;   /* 原 #E6A23C，对白 4.67:1 */
+  --fg-danger:  #C74040;   /* 原 #F56C6C，对白 4.96:1 */
+  --fg-info:    #5F646C;   /* 原 #909399，对白 5.45:1 */
 
   /* ---------- 原版 Jvedio 专用色 ---------- */
   --jvedio-play-btn:         #E07C4A;   /* 详情页播放按钮 */
@@ -31,16 +48,29 @@
   --window-bg:            #FFFFFF;
   --window-fg:            #333333;
   --window-sub-fg:        #606266;
-  --window-muted-fg:      #909399;
+  /* 次要/辅助文字：#909399 对白只有 2.87:1（侧栏分组标题、分页计数），
+     压深到 #656A70 —— 对白 5.2:1、对侧栏底 #F0F2F5 4.86:1，
+     仍然是"退后一步"的灰，不再淡到看不见。 */
+  --window-muted-fg:      #656A70;
 
   /* 侧边栏 (Window_Main SidePanel) */
-  --sidebar-bg:           #F5F7FA;    /* 原版 SuperControls LeftPanelBg */
+  --sidebar-bg:           #F0F2F5;    /* 原版 SuperControls LeftPanelBg */
   --sidebar-width:        200px;
   --sidebar-width-max:    500px;
-  --sidebar-hover-bg:     #EBEEF5;
-  --sidebar-active-bg:    #ECF5FF;
-  --sidebar-active-fg:    #409EFF;
-  --sidebar-group-title-fg: #909399;
+  /* 悬停底色：这张 Variable 是全站 hover 的共同来源（侧栏/页签/分类行/清理按钮…）。
+     【为什么亮色要压深】原 #EBEEF5 对它的三种宿主底色分别只有
+       侧栏 #F0F2F5 1.036 · 页签条 #EDF0F3 1.015 · 纯白卡片 1.162
+     —— 前两者等于没有 hover（鼠标划过同一排导航分不清停在哪一条），
+     正是「亮色下 hover 状态完全不明显、暗色下却很清楚」的根因：
+     暗色给它的是 #3E3E42 压 #2D2D30 = 1.28，一眼可辨。
+     压深到 #E3E8EF 后：对白 1.23 · 对侧栏 1.09 · 对页签条 1.075；
+     仍然是「极淡的一层」，不至于把悬停做成实心块。
+     暗色值在下方 html.dark 逐条写回，零变化。 */
+  --sidebar-hover-bg:     #E3E8EF;
+  --sidebar-active-bg:    #EAF2F9;
+  --sidebar-active-fg:    #3178C2;
+  /* 分组标题压在侧栏底 #F0F2F5 上（不是纯白），比正文的次要色还要再深一点才够 4.5:1 */
+  --sidebar-group-title-fg: #656A70;
 
   /* 顶部与底部 */
   --tabbar-height:        34px;
@@ -48,10 +78,12 @@
      原来的 #FFFFFF 让「未选中页签 / 选中页签 / 内容区」三者同为纯白，
      页签之间没有任何边界，只有悬停才看得出那里有个可点的东西。
      沉一档之后，选中页签用内容区的白"浮"出来，形成标准的文件夹页签隐喻。 */
-  --tabbar-bg:            #FAFBFC;
-  --tabbar-active-bg:     #ECF5FF;
+  /* 页签条比内容区沉得更明显一点（1.13:1）：原来 #FAFBFC 对白只有 1.04:1，
+     页签之间、页签与内容区之间几乎看不出边界，"文件夹页签"的隐喻就落空了。 */
+  --tabbar-bg:            #EDF0F3;
+  --tabbar-active-bg:     #FFFFFF;
   --statusbar-height:     34px;
-  --statusbar-bg:         #F5F7FA;
+  --statusbar-bg:         #F0F2F5;
 
   /* 卡片 */
   --card-radius:          10px;
@@ -61,7 +93,7 @@
   --card-margin:          10px;
   --card-bg:              #FFFFFF;
   --jvedio-star-color:    #B07800;   /* 收藏星/评分：亮色必须压深，见下方说明 */
-  --toolbar-bg:           #FAFBFC;   /* Search/Toolbar 容器底 */
+  --toolbar-bg:           #F4F6F9;   /* Search/Toolbar 容器底：比纯白沉一档，控件从托盘上立起来 */
 
   /* 通用 */
   --splitter-width:       4px;
@@ -79,8 +111,26 @@
                  "PingFang SC", "Microsoft YaHei", sans-serif;
 }
 
-/* ========== 暗色模式（Element Plus dark） ========== */
+/* ========== 暗色模式（Element Plus dark） ==========
+   【这里逐条写回、而不是"继承 :root"】
+   上面 :root 为了修亮色对比度改了主色阶与中性灰。html.dark 是 (0,1,1)，
+   高于 :root 的 (0,1,0)，因此这里写死的每一条都会赢 —— 暗色的品牌蓝、
+   次要灰、底色分层全都保持改造前的样子，改动对暗色**零影响**。
+   凡是在 :root 新增/修改过的变量，都必须在这里补一条对应值。 */
 html.dark {
+  --el-color-primary:             #409EFF;
+  --el-color-primary-light-3:     #79bbff;
+  --el-color-primary-light-5:     #a0cfff;
+  --el-color-primary-light-7:     #c6e2ff;
+  --el-color-primary-light-8:     #d9ecff;
+  --el-color-primary-light-9:     #ecf5ff;
+  --el-color-primary-dark-2:      #337ecc;
+  /* 暗底上原色已足够亮，文字态语义色写回 EP 原色（压深反而看不清） */
+  --fg-success:           #67C23A;
+  --fg-warning:           #E6A23C;
+  --fg-danger:            #F56C6C;
+  --fg-info:              #909399;
+
   --window-bg:            #1E1E1E;
   --window-fg:            #FFFFFF;
   --window-sub-fg:        #DCDFE6;

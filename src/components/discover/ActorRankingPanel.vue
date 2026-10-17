@@ -6,6 +6,8 @@
   - 头像策略：本地优先（本地库 ImagePath / 已缓存文件）→ 远程兜底；
              本地缺失时后台自动从「演员信息数据源」抓取并落盘（进度实时更新卡片）
   - 点击卡片 → 在本地库中按演员名搜索其作品
+  - 卡片上的「全部作品」→ 抓取站点作品页（/cn/vl_star.php?s=<starId>），
+    在应用内展示该演员的全部作品；点作品再走影片详情面板，与高评价一致
 -->
 <template>
   <div class="rank-panel">
@@ -68,7 +70,7 @@
       <span>
         共 {{ payload.list.length }} 位演员 ·
         本地头像 {{ localCount }} / {{ payload.list.length }} ·
-        点击卡片在本地库中搜索该演员的作品
+        点击卡片在本地库中搜索该演员的作品，点「全部作品」查看站点上的全部作品
       </span>
     </div>
 
@@ -117,6 +119,15 @@
             <span v-else-if="item.trend === 'down'">▼ 下降</span>
             <span v-else>— 持平</span>
           </div>
+
+          <!-- 站点作品页：本地库没有的片子也能看到（此前只能搜本地） -->
+          <button
+            class="works-btn"
+            title="在应用内查看该演员的全部作品（站点作品页）"
+            @click.stop="onOpenWorks(item)">
+            <el-icon><Film /></el-icon>
+            <span>全部作品</span>
+          </button>
         </div>
       </div>
     </el-scrollbar>
@@ -126,6 +137,14 @@
       <el-icon :size="36"><User /></el-icon>
       <p>暂无榜单数据，点击「刷新」重新获取</p>
     </div>
+
+    <!-- 演员作品页（应用内查看，点作品再进影片详情） -->
+    <ActorWorksPanel
+      :visible="worksVisible"
+      :actor="worksActor"
+      @close="worksVisible = false"
+      @search-actor="name => emit('searchActor', name)"
+      @search-vid="vid => emit('searchVid', vid)" />
   </div>
 </template>
 
@@ -133,13 +152,14 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
 import { ElMessage } from 'element-plus';
 import {
-  Refresh, Link, User, InfoFilled, WarningFilled, Picture, Loading, Close,
+  Refresh, Link, User, InfoFilled, WarningFilled, Picture, Loading, Close, Film,
 } from '@element-plus/icons-vue';
 import { useApi } from '@/composables/use-api';
 import { pickImage } from '@/utils/image.utils';
+import ActorWorksPanel from './ActorWorksPanel.vue';
 import type { ActorRankItem, DiscoveryPayload } from '@/types';
 
-const emit = defineEmits<{ searchActor: [name: string] }>();
+const emit = defineEmits<{ searchActor: [name: string]; searchVid: [vid: string] }>();
 
 const { api, hasApi } = useApi();
 
@@ -302,6 +322,16 @@ function onPick(item: ActorRankItem): void {
   emit('searchActor', item.name);
 }
 
+/* ---------- 站点作品页（应用内查看） ---------- */
+const worksVisible = ref(false);
+const worksActor = ref<ActorRankItem | null>(null);
+
+function onOpenWorks(item: ActorRankItem): void {
+  if (!item?.name && !item?.starId) return;
+  worksActor.value = item;
+  worksVisible.value = true;
+}
+
 function openSource(): void {
   const url = payload.value?.sourceUrl;
   if (!url) return;
@@ -394,7 +424,7 @@ defineExpose({ load });
   flex-shrink: 0;
 }
 .alert-line.err {
-  color: var(--el-color-warning);
+  color: var(--fg-warning);
 }
 
 .rank-body {
@@ -512,6 +542,31 @@ defineExpose({ load });
 }
 .trend.up { color: #67c23a; }
 .trend.down { color: #f56c6c; }
+
+/* 「全部作品」：常驻显示（hover 才出现的入口在亮色下几乎看不见，此前已踩过） */
+.works-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  width: 100%;
+  margin-top: var(--sp-2);
+  padding: 3px 0;
+  border: 1px solid var(--divider-color);
+  border-radius: var(--r-full);
+  background: var(--window-bg);
+  color: var(--window-sub-fg);
+  font-size: var(--fs-2xs);
+  cursor: pointer;
+  transition: color var(--dur-fast) var(--ease-standard),
+              border-color var(--dur-fast) var(--ease-standard),
+              background var(--dur-fast) var(--ease-standard);
+}
+.works-btn:hover {
+  color: var(--el-color-primary);
+  border-color: var(--el-color-primary);
+  background: color-mix(in srgb, var(--el-color-primary) 10%, transparent);
+}
 
 /* 骨架屏 */
 .skeleton { cursor: default; }

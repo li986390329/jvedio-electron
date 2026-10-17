@@ -100,8 +100,10 @@
       <span v-if="shownResume !== null" class="resume-pct ds-num">{{ resumePct }}%</span>
     </div>
 
-    <!-- ====== 信息区（星级 / VID+评分 / 日期+时长 / 名称 / 自定义标签） ====== -->
-    <div class="card-meta">
+    <!-- ====== 信息区（星级 / VID+评分 / 日期+时长 / 名称 / 自定义标签） ======
+         整块可点击 = 打开详情（用户反馈：番号名称等也应该能跳转，不能只有封面）。
+         编辑态下退化为勾选；Ctrl/Cmd 单击仍走快捷多选 —— 与卡片主体的语义一致。 -->
+    <div class="card-meta" @click.stop="onMetaClick">
       <!-- 行 1：星级 -->
       <!-- <div class="meta-row meta-rate-row">
         <el-rate
@@ -430,6 +432,20 @@ function onCardBodyClick(e: MouseEvent): void {
 }
 function onCardDblClick(): void {
   if (props.isEdit) return;
+  emit('open-detail', props.video);
+}
+/** 信息区（番号/名称/日期等）单击：与封面同语义 —— 打开详情。
+ *  此前这块只能靠双击卡片主体才能进详情，用户反馈「点击区域太小」。 */
+function onMetaClick(e: MouseEvent): void {
+  // 编辑态：点信息区也是勾选（与卡片主体一致）
+  if (props.isEdit) { toggleChecked({ shift: e.shiftKey }); return; }
+  // Ctrl/Cmd + 单击 = 快捷勾选，与主体一致
+  if (e.ctrlKey || e.metaKey) {
+    e.preventDefault();
+    selection.toggle(props.video.Id);
+    selection.setAnchor(props.index ?? -1);
+    return;
+  }
   emit('open-detail', props.video);
 }
 /** 键盘等价操作：卡片可聚焦（tabindex），回车等同双击 = 打开详情 */
@@ -1094,6 +1110,8 @@ async function ctxDeleteFile(): Promise<void> {
   gap: var(--sp-2);
   flex: 1;
   min-width: 0;
+  /* 信息区整块可点击（= 打开详情），给一手型与悬停反馈 */
+  cursor: pointer;
 }
 /* 通用信息行：左右分布，单行不溢出 */
 .meta-row {
@@ -1163,7 +1181,9 @@ async function ctxDeleteFile(): Promise<void> {
   font-size: var(--fs-base);
   line-height: var(--lh-snug);
   letter-spacing: var(--ls-snug);
+  transition: color var(--dur-fast) var(--ease-standard);
 }
+.card-meta:hover .meta-title { color: var(--el-color-primary); }
 .meta-labels {
   display: flex;
   flex-wrap: wrap;

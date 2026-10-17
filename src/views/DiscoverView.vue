@@ -38,7 +38,8 @@
         <div :key="active" class="panel-wrap">
           <ActorRankingPanel
             v-if="active === 'actorRanking'"
-            @search-actor="name => emit('searchActor', name)" />
+            @search-actor="name => emit('searchActor', name)"
+            @search-vid="vid => emit('searchVid', vid)" />
 
           <BestRatedPanel
             v-else-if="active === 'bestRated' || active === 'newRelease'"
@@ -67,9 +68,9 @@ const emit = defineEmits<{
 }>();
 
 const KINDS: { key: DiscoverKind; label: string; hint: string }[] = [
-  { key: 'actorRanking', label: '演员排行榜', hint: '按人气排序的演员榜单，点击卡片在本地库中检索其作品' },
-  { key: 'bestRated',    label: '高评价',     hint: '站内评分最高的影片，已在库的会标注' },
-  { key: 'newRelease',   label: '新发行',     hint: '最近发行的影片，按时间倒序' },
+  { key: 'actorRanking', label: '演员排行榜', hint: '按人气排序的演员榜单；点击卡片在本地库检索，「全部作品」在应用内查看该演员的全部作品' },
+  { key: 'bestRated',    label: '高评价',     hint: '站内评分最高的影片；点击卡片在应用内查看详情、预览图与下载链接' },
+  { key: 'newRelease',   label: '新发行',     hint: '最近发行的影片；点击卡片在应用内查看详情、预览图与下载链接' },
   { key: 'javdb',        label: 'JavDB',      hint: '内嵌站点浏览，会话与代理由主进程统一准备' },
 ];
 
@@ -214,6 +215,11 @@ html.dark .nav-indicator {
   transition: color var(--dur-fast) var(--ease-standard);
 }
 .kind-btn:hover { color: var(--window-fg); }
+/* 亮色下 hover 只改文字色（压在深色片上够用，压在浅色托盘上几乎看不出来），
+   补一层悬停托盘；.active 由滑动指示条表达当前栏目，不需要再叠背景。 */
+html:not(.dark) .kind-btn:hover { background: var(--sidebar-hover-bg); }
+/* 当前栏目靠滑动指示条表达，hover 时不再叠背景，避免"选中的和悬停的"撞成一块 */
+html:not(.dark) .kind-btn.active:hover { background: transparent; }
 .kind-btn.active {
   color: var(--el-color-primary);
   font-weight: var(--fw-semibold);

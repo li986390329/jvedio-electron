@@ -1,0 +1,360 @@
+/* ============================================================
+   全局浮层统一层 overlay.css
+   ------------------------------------------------------------
+   覆盖对象：el-dialog / el-message-box / el-message / el-notification /
+   el-tooltip / el-dropdown / el-select 下拉 / el-popover / 自绘右键菜单。
+   这一层的存在理由：上述浮层散落在 22 个 dialog 组件、40 处 ElMessage、
+   16 处 ElMessageBox 里，逐个改既改不完也必然改歪；统一在这里收口，
+   组件里就只剩「内容与逻辑」。
+
+   八个维度各自落在哪：
+     排版   → 标题/正文/按钮的字号字重行高各就各位
+     留白   → header / body / footer 与菜单项的 padding 走 --sp 栅格
+     层级   → 遮罩模糊 + --elev-* 高程 + 一套 z-index 常量
+     色彩   → 一律走 token，新增描边只写在 html:not(.dark) 下
+     动效   → 统一时长/曲线，进场是"轻微缩放 + 上浮"，不是干巴巴的淡入
+     微交互 → 菜单项 hover 的左侧指示条、关闭按钮的旋转、按钮 1px 下沉
+     响应式 → 窗口收窄时弹层不再溢出，按钮换行
+     原创性 → 标题下的渐隐细线（与分区标题同一语言）、弹出项的指示条
+
+   【暗色零影响的三条纪律】
+     1. 颜色只引用 token，不写死；
+     2. 确需新增的描边/模糊，一律写在 html:not(.dark) 作用域内；
+     3. 不改 EP 暗色已有的取值。
+   ============================================================ */
+
+:root {
+  /* ---------- 层级常量 ----------
+     EP 的 popper 走 useZIndex 从 2000 起动态递增，而无边框窗口的自定义标题栏
+     是 3000 —— 结果就是「标题栏按钮的 tooltip 被标题栏自己盖住」。
+     这里把 popper 抬到 3300（高于 toast 3200、低于右键菜单 99999），
+     浮层之间不再互相吞。 */
+  --z-dialog: 2000;
+  --z-popper: 3300;
+  --z-toast: 3200;
+  --z-contextmenu: 99999;
+}
+
+/* ============================================================
+   遮罩：亮色加一层极轻的背景模糊，把弹层从页面里"托"起来。
+   只作用于亮色 —— 暗色的遮罩浓度与观感保持 EP 原样。
+   ============================================================ */
+html:not(.dark) .el-overlay {
+  backdrop-filter: blur(2px) saturate(1.05);
+}
+
+/* ============================================================
+   Dialog
+   ============================================================ */
+/* 亮色下给一条内描边：纯白弹层压在纯白页面上只靠阴影区分，
+   窗口被别的亮色窗口包围时边界会糊掉。
+   【为什么用 inset ring 而不是 border】border 会参与盒模型，EP 按 --el-dialog-width
+   算宽度，多出的 1px 会让写死宽度的弹窗出现意外滚动条；inset 阴影不占布局。
+   同理这里不能加 overflow:hidden —— 会裁掉弹层内 teleported 的下拉/气泡。 */
+html:not(.dark) .el-dialog {
+  box-shadow: var(--elev-4), inset 0 0 0 1px var(--el-border-color-lighter) !important;
+}
+
+.el-dialog__header {
+  position: relative;
+  /* EP 默认 header 是「上下等量 padding」，标题与正文的亲疏关系一样近；
+     这里上紧下松，标题向内容靠、向窗口顶部留白 */
+  padding: var(--sp-5) var(--sp-6) var(--sp-4);
+}
+/* 原创细节：标题下一条渐隐细线，与设置页分区标题（.rp-hd）同一语言 */
+.el-dialog__header::after {
+  content: '';
+  position: absolute;
+  left: var(--sp-6); right: var(--sp-6); bottom: 0;
+  height: 1px;
+  background: linear-gradient(90deg, var(--divider-color), transparent);
+}
+.el-dialog__title {
+  font-size: var(--fs-lg);
+  font-weight: var(--fw-semibold);
+  letter-spacing: var(--ls-snug);
+  line-height: var(--lh-snug);
+  color: var(--window-fg);
+}
+.el-dialog__headerbtn {
+  top: var(--sp-4);
+  right: var(--sp-4);
+  width: 28px; height: 28px;
+  border-radius: var(--r-sm);
+  transition: background var(--dur-fast) var(--ease-standard),
+              color var(--dur-fast) var(--ease-standard);
+}
+.el-dialog__headerbtn:hover {
+  background: var(--sidebar-hover-bg);
+}
+.el-dialog__headerbtn:hover .el-dialog__close {
+  /* 关闭图标转 90°：一个 160ms 的小动作，比单纯变色更能说明"这是个按钮" */
+  transform: rotate(90deg);
+  color: var(--window-fg);
+}
+.el-dialog__close { transition: transform var(--dur-base) var(--ease-spring), color var(--dur-fast); }
+
+.el-dialog__body {
+  padding: var(--sp-5) var(--sp-6);
+  color: var(--window-sub-fg);
+  font-size: var(--fs-base);
+  line-height: var(--lh-normal);
+}
+.el-dialog__footer {
+  padding: var(--sp-4) var(--sp-6) var(--sp-5);
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--sp-2);
+}
+.el-dialog__footer .el-button { margin-left: 0; }
+
+/* ============================================================
+   MessageBox（确认框）
+   ============================================================ */
+.el-message-box { padding: var(--sp-6) var(--sp-6) var(--sp-5); }
+html:not(.dark) .el-message-box {
+  box-shadow: var(--elev-4), inset 0 0 0 1px var(--el-border-color-lighter) !important;
+}
+.el-message-box__title {
+  font-size: var(--fs-lg);
+  font-weight: var(--fw-semibold);
+  letter-spacing: var(--ls-snug);
+  line-height: var(--lh-snug);
+}
+.el-message-box__content {
+  padding-top: var(--sp-3);
+  font-size: var(--fs-base);
+  line-height: var(--lh-normal);
+  color: var(--window-sub-fg);
+}
+.el-message-box__message { line-height: var(--lh-normal); }
+/* 图标与文字基线对齐：EP 默认图标偏上，长文本时尤其明显 */
+.el-message-box__status { align-self: flex-start; margin-top: 2px; }
+.el-message-box__btns {
+  padding-top: var(--sp-5);
+  gap: var(--sp-2);
+}
+.el-message-box__btns .el-button { margin-left: 0; }
+
+/* ============================================================
+   Message / Notification（轻提示）
+   ============================================================ */
+.el-message {
+  padding: var(--sp-3) var(--sp-4);
+  gap: var(--sp-2);
+}
+html:not(.dark) .el-message {
+  box-shadow: var(--elev-3), inset 0 0 0 1px var(--el-border-color-lighter) !important;
+}
+.el-message__content {
+  font-size: var(--fs-sm);
+  line-height: var(--lh-normal);
+  color: var(--window-sub-fg);
+}
+.el-message__icon { font-size: 16px; }
+
+.el-notification {
+  padding: var(--sp-4) var(--sp-5);
+  gap: var(--sp-3);
+}
+html:not(.dark) .el-notification {
+  box-shadow: var(--elev-3), inset 0 0 0 1px var(--el-border-color-lighter) !important;
+}
+.el-notification__group { margin: 0; }
+.el-notification__content {
+  margin-top: var(--sp-2);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-normal);
+  color: var(--window-sub-fg);
+}
+/* 提示卡hover 时抬 1px：可点/可关的东西要能"回应"指针 */
+.el-notification:hover { transform: translateY(-1px); }
+.el-notification { transition: transform var(--dur-fast) var(--ease-standard); }
+
+/* ============================================================
+   Popper 家族：tooltip / dropdown / select / popover
+   它们共用 .el-popper 外壳，统一在这里收口。
+   ============================================================ */
+.el-popper {
+  border-radius: var(--r-md) !important;
+  z-index: var(--z-popper) !important;
+}
+html:not(.dark) .el-popper.is-light {
+  box-shadow: var(--elev-3), inset 0 0 0 1px var(--el-border-color-lighter);
+}
+
+/* Tooltip：小字也要有行高，长提示不能挤成两行半 */
+.el-popper[role='tooltip'],
+.el-tooltip__popper {
+  font-size: var(--fs-xs);
+  line-height: var(--lh-normal);
+  padding: var(--sp-2) var(--sp-3);
+  max-width: 320px;
+}
+
+/* 下拉面板 */
+.el-select-dropdown,
+.el-dropdown__popper,
+.el-picker__popper,
+.el-popover.el-popper {
+  padding: var(--sp-2);
+}
+.el-select-dropdown__item,
+.el-dropdown-menu__item {
+  position: relative;
+  height: auto;
+  min-height: 32px;
+  padding: var(--sp-2) var(--sp-3);
+  border-radius: var(--r-sm);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-snug);
+  color: var(--window-sub-fg);
+  transition: background var(--dur-fast) var(--ease-standard),
+              color var(--dur-fast) var(--ease-standard);
+}
+/* 微交互：hover 时左侧浮出一条 2px 指示条。
+   比整行变色更能表达"这是当前项"，也不必给每种菜单各配一套配色 */
+.el-select-dropdown__item:not(.is-disabled)::before,
+.el-dropdown-menu__item:not(.is-disabled)::before {
+  content: '';
+  position: absolute;
+  left: 0; top: 50%;
+  width: 2px; height: 0;
+  border-radius: var(--r-full);
+  background: currentColor;
+  transform: translateY(-50%);
+  opacity: 0;
+  transition: height var(--dur-fast) var(--ease-standard),
+              opacity var(--dur-fast) var(--ease-standard);
+}
+.el-select-dropdown__item:not(.is-disabled):hover::before,
+.el-dropdown-menu__item:not(.is-disabled):hover::before,
+.el-select-dropdown__item.is-selected::before {
+  height: 60%;
+  opacity: 1;
+}
+.el-select-dropdown__item:not(.is-disabled):hover,
+.el-dropdown-menu__item:not(.is-disabled):hover {
+  background: var(--sidebar-hover-bg);
+  color: var(--window-fg);
+}
+.el-select-dropdown__item.is-selected,
+.el-dropdown-menu__item.is-active {
+  background: var(--sidebar-active-bg);
+  color: var(--sidebar-active-fg);
+  font-weight: var(--fw-medium);
+}
+
+/* 分隔线：菜单里的分隔不该是一条贯穿到底的灰线 */
+.el-dropdown-menu__item--divided {
+  border-top: 1px solid var(--divider-color);
+  margin-top: var(--sp-1);
+  padding-top: calc(var(--sp-2) + var(--sp-1));
+}
+
+/* ============================================================
+   自绘右键菜单：与 popper 家族保持同一语言
+   （.ctx-menu 由 VideoContextMenu / TabBar 自行绘制）
+   ============================================================ */
+.ctx-menu {
+  border-radius: var(--r-md) !important;
+  box-shadow: var(--elev-3) !important;
+  padding: var(--sp-2) !important;
+  z-index: var(--z-contextmenu);
+}
+html:not(.dark) .ctx-menu {
+  box-shadow: var(--elev-3), inset 0 0 0 1px var(--el-border-color-lighter) !important;
+}
+.ctx-menu .ctx-item {
+  position: relative;
+  border-radius: var(--r-sm);
+  padding: var(--sp-2) var(--sp-3);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-snug);
+  transition: background var(--dur-fast) var(--ease-standard),
+              color var(--dur-fast) var(--ease-standard);
+}
+.ctx-menu .ctx-item:not(.is-disabled)::before {
+  content: '';
+  position: absolute;
+  left: 0; top: 50%;
+  width: 2px; height: 0;
+  border-radius: var(--r-full);
+  background: currentColor;
+  transform: translateY(-50%);
+  opacity: 0;
+  transition: height var(--dur-fast) var(--ease-standard),
+              opacity var(--dur-fast) var(--ease-standard);
+}
+.ctx-menu .ctx-item:not(.is-disabled):hover::before { height: 60%; opacity: 1; }
+
+/* ============================================================
+   动效统一：EP 各浮层的 transition 类名不同，这里给它们同一条曲线
+   —— 进场 240ms decelerate（快进慢出），离场 160ms accelerate。
+   ============================================================ */
+.dialog-fade-enter-active,
+.msgbox-fade-enter-active,
+.el-message-fade-enter-active,
+.el-notification-fade-enter-active {
+  animation-duration: var(--dur-base);
+  animation-timing-function: var(--ease-decelerate);
+}
+.dialog-fade-leave-active,
+.msgbox-fade-leave-active,
+.el-message-fade-leave-active,
+.el-notification-fade-leave-active {
+  animation-duration: var(--dur-fast);
+  animation-timing-function: var(--ease-accelerate);
+}
+/* 弹层本体的进场：轻微放大 + 上浮，比单纯淡入更有"从页面里浮起来"的层次 */
+.dialog-fade-enter-active .el-dialog,
+.msgbox-fade-enter-active .el-message-box {
+  animation: ov-modal-in var(--dur-base) var(--ease-decelerate);
+}
+@keyframes ov-modal-in {
+  from { opacity: 0; transform: translateY(12px) scale(.97); }
+  to   { opacity: 1; transform: none; }
+}
+/* popper 类（tooltip/下拉）从上方 8px 处落下 */
+.el-zoom-in-top-enter-active {
+  animation: ov-pop-in var(--dur-fast) var(--ease-decelerate) !important;
+}
+.el-zoom-in-top-leave-active {
+  animation: ov-pop-in var(--dur-instant) var(--ease-accelerate) reverse !important;
+}
+@keyframes ov-pop-in {
+  from { opacity: 0; transform: translateY(-8px) scale(.98); }
+  to   { opacity: 1; transform: none; }
+}
+
+/* ============================================================
+   响应式：窗口收窄时浮层不得溢出，按钮允许换行
+   桌面应用窗口可以被拖得很窄（也可在 1366×768 的小屏上跑），
+   EP 的 dialog 宽度是写死的 px，窄窗口下会直接被裁掉右半边。
+   ============================================================ */
+@media (max-width: 680px) {
+  .el-dialog,
+  .el-message-box {
+    width: calc(100vw - 24px) !important;
+    max-width: calc(100vw - 24px);
+    margin: 12px;
+  }
+  .el-dialog__header,
+  .el-dialog__body,
+  .el-dialog__footer { padding-left: var(--sp-4); padding-right: var(--sp-4); }
+  .el-dialog__header::after { left: var(--sp-4); right: var(--sp-4); }
+  .el-dialog__footer,
+  .el-message-box__btns { flex-wrap: wrap; }
+  .el-message,
+  .el-notification {
+    min-width: 0 !important;
+    max-width: calc(100vw - 24px);
+    width: auto !important;
+  }
+  .el-notification { right: 12px !important; left: 12px !important; }
+}
+
+/* 窗口很矮时：弹层内容自己滚，不让确定按钮被顶出屏幕 */
+@media (max-height: 620px) {
+  .el-dialog__body { max-height: 46vh; overflow: auto; }
+}

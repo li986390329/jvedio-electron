@@ -66,6 +66,27 @@ export interface VideoRankingResult {
   list: VideoRankItem[]
 }
 
+/** 演员作品页（vl_star.php?s=xxxx）解析结果 */
+export interface ActorWorksResult {
+  /** 页面标题（如「林芽依 所演出的影片」） */
+  title: string
+  /** 演员名（从标题里剥出） */
+  actorName: string
+  /** JavLibrary 星级 ID（vl_star.php?s=xxxx） */
+  starId: string
+  /** comments=有评论的影片（默认） / all=所有的影片 */
+  mode: 'comments' | 'all'
+  /** 模式显示名 */
+  modeLabel: string
+  /** 可选模式列表 */
+  modes: { value: 'comments' | 'all'; label: string }[]
+  /** 当前页码 */
+  page: number
+  /** 总页数（解析不到为 0） */
+  pageCount: number
+  list: VideoRankItem[]
+}
+
 /** 相对 / 协议相对地址 → 绝对地址 */
 export function toAbsoluteUrl(src: string, base: string): string {
   const s = (src || '').trim()
@@ -142,6 +163,112 @@ export function parseActorRankingHtml(
 
   list.sort((x, y) => x.rank - y.rank)
   return { title, list }
+}
+
+/**
+ * 解析演员作品页（/cn/vl_star.php?s=xxxx，样例见仓库根 actorVideo.html）
+ *
+ * 页面结构：
+ *   <div class="boxtitle">林芽依 所演出的影片</div>
+ *   <table class="displaymode">…select option（1=有评论的影片 / 2=所有的影片）</table>
+ *   <div class="videothumblist"><div class="videos">
+ *     <div class="video" id="vid_javme3tzsm">
+ *       <a href="./javme3tzsm.html" title="IPZZ-980 标题…">
+ *         <div class="id">IPZZ-980</div>
+ *         <img src="…" onerror="ThumbError(this, '…');">
+ *         <div class="title">标题…</div>
+ * 与影片榜单同构，可直接产出 VideoRankItem（详情页解析与高评价共用一套）。
+ */
+export function parseActorWorksHtml(
+  html: string,
+  baseUrl: string,
+  sourceUrl = '',
+): ActorWorksResult {
+  const $ = cheerio.load(html || '')
+  const base = `${(baseUrl || '').replace(/\/+$/, '')}/cn/`
+
+  const boxTitle = $('.boxtitle').first().text().trim()
+  // 演员名：标题「林芽依 所演出的影片」→ 去掉后缀；退化时取 <title> 的「xxx 所演出的影片 - JAVLibrary」
+  let actorName = boxTitle.replace(/所演出的影片[\s\S]*$/, '').trim()
+  if (!actorName) {
+    const tm = /^\s*(.+?)\s+所演出的影片\s*-\s*JAVLibrary/i.exec($('title').first().text() || '')
+    actorName = tm ? tm[1].trim() : ''
+  }
+  if (!actorName) actorName = boxTitle
+
+  // starId：优先取 URL 上的 s=，其次取页面 select 的 onchange 里的 s=
+  let starId = ''
+  const sm = /[?&]s=([^&\s'"]+)/.exec(sourceUrl || '')
+  if (sm) starId = sm[1]
+  if (!starId) {
+    const on = $('table.displaymode select').first().attr('onchange') || ''
+    const om = /[?&]s=([^&\s'"]+)/.exec(on)
+    if (om) starId = om[1]
+  }
+
+  // ---- 模式：1=有评论的影片（页面默认），2=所有的影片 ----
+  const modes: { value: 'comments' | 'all'; label: string }[] = []
+  $('table.displaymode select option').each((_, el) => {
+    const o = $(el)
+    const v = (o.attr('value') || '').trim()
+    const label = o.text().trim()
+    if (!v || !label) return
+    modes.push({ value: v === '2' ? 'all' : 'comments', label })
+  })
+  if (!modes.length) {
+    modes.push({ value: 'comments', label: '有评论的影片' }, { value: 'all', label: '所有的影片' })
+  }
+  const sel = $('table.displaymode select option[selected]').first()
+  const selVal = (sel.attr('value') || '').trim()
+  const urlMode = /[?&]mode=2\b/.exec(sourceUrl || '')
+  const mode: 'comments' | 'all' = selVal === '2' || urlMode ? 'all' : 'comments'
+  const modeLabel = modes.find(m => m.value === mode)?.label
+    || (mode === 'all' ? '所有的影片' : '有评论的影片')
+
+  // ---- 分页 ----
+  const curTxt = $('.page_selector span.page.current').first().text().trim()
+  let page = Number(curTxt) || 1
+  let pageCount = 0
+  const lastHref = $('.page_selector a.page.last').first().attr('href') || ''
+  const lm = /page=(\d+)/.exec(lastHref)
+  if (lm) pageCount = Number(lm[1]) || 0
+  if (!pageCount) {
+    let max = 0
+    $('.page_selector a.page').each((_, el) => {
+      const n = Number(($(el).text() || '').trim())
+      if (Number.isFinite(n) && n > max) max = n
+    })
+    pageCount = max
+  }
+  const pm = /[?&]page=(\d+)/.exec(sourceUrl || '')
+  if (pm) page = Number(pm[1]) || page
+  if (pageCount && page > pageCount) page = pageCount
+
+  // ---- 条目 ----
+  const perPage = 20
+  const list: VideoRankItem[] = []
+  $('.videothumblist .video').each((_, el) => {
+    const item = $(el)
+    const videoId = (item.attr('id') || '').replace(/^vid_/i, '').trim()
+    const a = item.find('a[href]').first()
+    const img = item.find('img').first()
+    const vid = item.find('.id').first().text().trim()
+    const titleText = item.find('.title').first().text().replace(/\s+/g, ' ').trim()
+    const aTitle = (a.attr('title') || '').replace(/\s+/g, ' ').trim()
+    const full = titleText || (vid && aTitle.startsWith(vid) ? aTitle.slice(vid.length).trim() : aTitle)
+    if (!vid && !videoId) return
+    list.push({
+      rank: (page - 1) * perPage + list.length + 1,
+      videoId,
+      vid,
+      title: full,
+      coverUrl: toAbsoluteUrl(img.attr('src') || '', base),
+      coverFallbackUrl: parseThumbFallback(img.attr('onerror') || ''),
+      detailUrl: toAbsoluteUrl(a.attr('href') || (videoId ? `./${videoId}.html` : ''), base),
+    })
+  })
+
+  return { title: boxTitle || actorName, actorName, starId, mode, modeLabel, modes, page, pageCount, list }
 }
 
 /**

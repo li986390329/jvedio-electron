@@ -1593,6 +1593,9 @@ watch(plotEditing, async (v) => {
 .seg-item:hover { color: #fff; background: rgba(255, 255, 255, .07); }
 .seg-item.active { background: rgba(255, 255, 255, .14); color: #fff; font-weight: var(--fw-semibold); }
 .seg-item.is-empty { color: #6b6b6b; }
+/* 这块图片区是恒暗面板（不随主题变），亮色主题下 #6b6b6b 压黑底只有 3.65:1，
+   实测「预览图/截图/GIF 0」淡得快看不见。只抬亮色主题；暗色保持原值零变化。 */
+html:not(.dark) .seg-item.is-empty { color: #8f8f8f; } /* 对 #0d0d0d ≈5.2:1 */
 .seg-count {
   font-size: var(--fs-2xs); color: #8b8b8b;
   font-variant-numeric: tabular-nums;
@@ -1681,9 +1684,9 @@ watch(plotEditing, async (v) => {
     color var(--dur-fast) var(--ease-standard),
     transform var(--dur-base) var(--ease-spring);
 }
-.fav-btn:hover { color: var(--el-color-warning); border-color: var(--el-color-warning-light-5, #f5dab1); transform: scale(1.06); }
+.fav-btn:hover { color: var(--fg-warning); border-color: var(--el-color-warning-light-5, #f5dab1); transform: scale(1.06); }
 .fav-btn.is-on {
-  color: var(--el-color-warning);
+  color: var(--fg-warning);
   border-color: var(--el-color-warning-light-5, #f5dab1);
   background: var(--el-color-warning-light-9, rgba(230, 162, 60, .12));
 }
@@ -1837,7 +1840,7 @@ watch(plotEditing, async (v) => {
   border: none; background: transparent; padding: 0 0 0 2px; margin: 0;
   color: inherit; opacity: .5; cursor: pointer; font-size: var(--fs-md); line-height: 1;
 }
-.chip-x:hover { opacity: 1; color: var(--el-color-danger); }
+.chip-x:hover { opacity: 1; color: var(--fg-danger); }
 
 /* ---- ⑤ 文件与工具 ---- */
 .path-row { margin-top: var(--sp-3); }

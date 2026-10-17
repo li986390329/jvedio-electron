@@ -665,7 +665,7 @@ onBeforeUnmount(() => {
 
 .dirty-dot {
   display: inline-flex; align-items: center; gap: var(--sp-2);
-  font-size: var(--fs-xs); color: var(--el-color-warning);
+  font-size: var(--fs-xs); color: var(--fg-warning);
   font-weight: var(--fw-medium);
 }
 .dirty-dot i {

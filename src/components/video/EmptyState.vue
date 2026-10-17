@@ -94,7 +94,7 @@ const desc = computed(() => {
   font-size: var(--fs-xs);
   font-family: Consolas, Menlo, monospace;
   line-height: var(--lh-normal);
-  color: var(--el-color-danger);
+  color: var(--fg-danger);
   background: var(--el-color-danger-light-9, rgba(255, 0, 0, .06));
   border-radius: var(--r-md);
   word-break: break-all;

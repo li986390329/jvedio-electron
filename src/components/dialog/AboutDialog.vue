@@ -219,8 +219,8 @@ defineExpose({ checkUpdate, open: () => { innerVisible.value = true; } });
   background: var(--hover-bg, var(--el-fill-color-light));
   font-size: var(--fs-base);
 }
-.ab-update .ok { color: var(--el-color-success); }
-.ab-update .err { color: var(--el-color-danger); }
+.ab-update .ok { color: var(--fg-success); }
+.ab-update .err { color: var(--fg-danger); }
 
 .ab-notes { font-size: var(--fs-sm); }
 .ab-notes-t { font-weight: var(--fw-semibold); margin-bottom: 4px; }
@@ -229,5 +229,5 @@ defineExpose({ checkUpdate, open: () => { innerVisible.value = true; } });
   color: var(--window-muted-fg, #999);
   white-space: pre-wrap; line-height: 1.6;
 }
-.ab-hint { font-size: var(--fs-sm); color: var(--el-color-warning); }
+.ab-hint { font-size: var(--fs-sm); color: var(--fg-warning); }
 </style>

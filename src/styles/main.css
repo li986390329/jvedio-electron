@@ -7,6 +7,9 @@
 /* 设置页共享外壳（.set-*：面板头 / 分组卡片 / 表单标签宽度 / 控件宽度档位），
    须在 element-plus 之后，其中的变量覆盖才会生效 */
 @import './settings.css';
+/* 全局浮层统一层：dialog / message-box / message / notification / tooltip /
+   dropdown / select 下拉 / 自绘右键菜单。须在 design-system 之后以复用其 token */
+@import './overlay.css';
 
 /* 原版 + Element 色板 */
 :root {

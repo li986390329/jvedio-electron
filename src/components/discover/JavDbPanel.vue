@@ -188,11 +188,38 @@ function clearRecovery(): void {
   // 计数只在页面真正 dom-ready（成功渲染）时才清零。
 }
 
-/** webview 未 attach 完成前调用其方法会抛异常，统一包一层 */
-function withWv(fn: (wv: any) => void): void {
+/**
+ * 导航异常分流：
+ * loadURL 返回的是 Promise —— 被 stop()（看门狗超时/用户点停止）或新导航顶替时，
+ * 它会以 ERR_ABORTED(-3) reject。此前没人接这个 Promise，于是冒泡成
+ * 「前端异常：Error invoking remote method 'GUEST_VIEW_MANAGER_CALL'」的 unhandledrejection。
+ * 中断不是真的失败：只记诊断并把加载状态收掉，不弹错误层。
+ */
+function onNavError(e: any, tag: string): void {
+  const msg = String(e?.message || e || '');
+  pushDiag(`${tag}：${msg || '未知错误'}`);
+  if (/ERR_ABORTED|\(-3\)/i.test(msg)) {
+    if (loading.value) loading.value = false;
+    return;
+  }
+  error.value = msg || '导航失败';
+}
+
+/**
+ * webview 未 attach 完成前调用其方法会抛异常，统一包一层；
+ * 同时接住返回 Promise 的方法（loadURL），避免未处理的 rejection 冒到全局。
+ */
+function withWv(fn: (wv: any) => unknown, tag = '操作'): void {
   const wv = wvRef.value;
   if (!wv) return;
-  try { fn(wv); } catch { /* 尚未 attach，忽略 */ }
+  try {
+    const r = fn(wv) as unknown;
+    if (r && typeof (r as any).catch === 'function') {
+      (r as Promise<unknown>).catch((e: any) => onNavError(e, tag));
+    }
+  } catch (e: any) {
+    onNavError(e, tag);
+  }
 }
 
 function act(a: 'back' | 'forward' | 'reload' | 'stop'): void {
@@ -201,7 +228,7 @@ function act(a: 'back' | 'forward' | 'reload' | 'stop'): void {
     else if (a === 'forward' && wv.canGoForward()) wv.goForward();
     else if (a === 'reload') wv.reload();
     else if (a === 'stop') wv.stop();
-  });
+  }, `工具栏·${a}`);
 }
 
 function navigate(): void {
@@ -210,7 +237,8 @@ function navigate(): void {
   if (!/^https?:\/\//i.test(url)) url = 'https://' + url.replace(/^\/+/, '');
   error.value = '';
   warn.value = '';
-  withWv((wv) => wv.loadURL(url));
+  // 明确带上 tag：地址栏回车失败时诊断里能一眼看出是「导航」而非页面自身加载
+  withWv((wv) => wv.loadURL(url), `地址栏导航 → ${url}`);
 }
 
 function goHome(): void {
@@ -218,7 +246,7 @@ function goHome(): void {
   warn.value = '';
   const target = configUrl.value || addr.value.trim();
   if (!target) return;
-  withWv((wv) => wv.loadURL(target));
+  withWv((wv) => wv.loadURL(target), `回到首页 → ${target}`);
 }
 
 function openExternal(): void {
@@ -438,7 +466,7 @@ onBeforeUnmount(() => {
   max-width: 70%;
   text-align: center;
   font-size: var(--fs-xs);
-  color: var(--el-color-warning);
+  color: var(--fg-warning);
 }
 
 .spin { animation: jdb-rot 1s linear infinite; }
@@ -454,7 +482,7 @@ onBeforeUnmount(() => {
   gap: var(--sp-2);
   padding: var(--sp-1) var(--sp-3);
   font-size: var(--fs-xs);
-  color: var(--el-color-warning);
+  color: var(--fg-warning);
   background: var(--window-bg);
   border-bottom: 1px solid var(--el-color-warning-light-7, rgba(230, 162, 60, .3));
   cursor: pointer;
@@ -477,7 +505,7 @@ onBeforeUnmount(() => {
   color: var(--window-muted-fg);
 }
 .err .t { margin: 0; font-size: var(--fs-md); font-weight: var(--fw-semibold); color: var(--window-fg); }
-.err .d { margin: 0; font-size: var(--fs-sm); color: var(--el-color-danger); word-break: break-all; }
+.err .d { margin: 0; font-size: var(--fs-sm); color: var(--fg-danger); word-break: break-all; }
 .err .ops { display: flex; gap: var(--sp-2); margin-top: 6px; }
 .err .hint { margin: 4px 0 0; font-size: var(--fs-xs); opacity: .8; }
 

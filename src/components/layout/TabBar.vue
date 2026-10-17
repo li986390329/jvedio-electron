@@ -198,12 +198,30 @@ function onDragEnd(): void { dragIdx.value = -1; dragOverIdx.value = -1; dropHin
   user-select: none;
 }
 .tab:hover { background: var(--sidebar-hover-bg); color: var(--window-fg); }
+/* 页签条的宿主底色（--tabbar-bg #EDF0F3）比侧栏还深一点，
+   通用 hover 色压在它上面只有 1.075 —— 一排页签里划过时界线太软。
+   【用户复测仍反馈不明显】灰托盘方案（#DBE1E9 = 1.14）还是太含蓄，
+   亮色下直接换成主色着色：划过哪一页签立刻读得出来。
+   暗色沿用 --sidebar-hover-bg（#3E3E42 压 #252526 = 1.44，本来就够）。 */
+html:not(.dark) .tab:hover {
+  background: var(--el-color-primary-light-8);
+  color: var(--el-color-primary);
+}
 .tab.active {
   background: var(--window-bg);
   color: var(--el-color-primary);
   font-weight: var(--fw-semibold);
   /* 抬起 + 极细描边：在沉一档的页签条上，"当前"靠体积差而不是靠一条色线 */
   box-shadow: var(--elev-1), inset 0 0 0 1px var(--el-border-color-lighter);
+}
+/* 亮色下 elev-1 太轻（4%~6% 的冷灰投影几乎全落在纯白内容区里看不见），
+   选中页签就只剩「比邻居白一点」—— 而这层白差距又只有 1.14:1。
+   【用户复测仍反馈不明显】白底方案升级为主色浅底 + 主色描边，
+   「当前页签」由明度差升级为色相差，一眼可辨。
+   暗色不动（那条 rgba(255,255,255,.07) 白纱 + 发丝描边本来就对）。 */
+html:not(.dark) .tab.active {
+  background: var(--el-color-primary-light-9);
+  box-shadow: var(--elev-2), inset 0 0 0 1.5px var(--el-color-primary-light-5);
 }
 .tab.pinned { min-width: 118px; }
 

@@ -379,3 +379,71 @@ body.is-marquee * {
   user-select: none;
   -webkit-user-select: none;
 }
+
+/* ============================================================
+   禁用控件：弱化但要可辨（仅亮色）
+   ------------------------------------------------------------
+   Element Plus 浅色的禁用文字 = 原色调 50% 透明压白：
+     · warning 文本按钮「全部取消」#F3D19E 压白 ≈1.55:1
+     · 普通文本按钮「清空已完成」#C8C9CC 压白 ≈1.58:1
+   实测就是「亮色下按钮消失」。禁用态不需要 4.5:1，但要能看出
+   「这里有个东西、它现在是灰的」—— 统一压到 ≈2.5~3:1：仍然一眼
+   可辨「弱于可用态」，但不再隐形。深色由 EP 暗色变量接管，零变化。
+   ============================================================ */
+html:not(.dark) .el-button.is-disabled {
+  color: #a2a7b0; /* 2.6:1，原 #C0C4CC ≈1.6 */
+}
+/* 语义色文本按钮的禁用态：保留色相，亮度抬到可辨（≈2.5~2.9:1） */
+html:not(.dark) .el-button.is-disabled.el-button--warning { color: #c28a35; }
+html:not(.dark) .el-button.is-disabled.el-button--danger  { color: #d98181; }
+html:not(.dark) .el-button.is-disabled.el-button--success { color: #7dab58; }
+html:not(.dark) .el-button.is-disabled.el-button--info    { color: #a2a7b0; }
+/* 禁用态的图标与文字同色（EP 图标继承 color，这里显式兜一道） */
+html:not(.dark) .el-button.is-disabled .el-icon { color: inherit; }
+
+/* ============================================================
+   亮色下 el-button 的 hover / focus 反馈
+   ------------------------------------------------------------
+   实测（CDP 派发真实鼠标事件后读 computed style）：
+   工具条上的 default 按钮 hover 前后面色对比只有 **1.009** —— 等于没有任何
+   反馈，鼠标划过一排按钮完全不知道停在哪一个上（详情页「文件操作」那一组
+   同样是完全没有反馈）。原因是 EP 给 default 按钮的 hover 背景是
+   --el-fill-color-light 一档（≈#F5F7FA），压在白/近白托盘上几乎重合。
+
+   这里给 default / plain / text 三种「底色本来就很浅」的按钮统一一层
+   --sidebar-hover-bg（白底 1.23:1）作为悬停托盘，并把描边和文字一并推向主色，
+   让「悬停 = 可点击」这件事在亮色下有明确的一层。disabled 不参与（它另有
+   一套禁用色，见上一段）。暗色零影响：整段写在 html:not(.dark) 内。
+   ============================================================ */
+html:not(.dark) .el-button.el-button--default:not(.is-disabled):hover,
+html:not(.dark) .el-button.el-button--default:not(.is-disabled):focus-visible,
+html:not(.dark) .el-button.is-text:not(.is-disabled):hover,
+html:not(.dark) .el-button.is-plain:not(.is-disabled):hover:not(.el-button--primary) {
+  background-color: var(--sidebar-hover-bg);
+  border-color: var(--el-color-primary-light-5);
+  color: var(--el-color-primary);
+}
+
+/* ============================================================
+   亮色下 el-select 触发器的 hover 反馈
+   ------------------------------------------------------------
+   实测工具条里的下拉（排序/视图/每页条数）hover 前后面色对比 = 1.00 ——
+   完全没有任何反馈，而在它旁边就是一排"点了没反应地才发现它是下拉"的控件。
+   EP 给它的 hover 只有一条 inset 描边，压在白工具条上等于没有。
+   这里在亮色下补一层悬停底色 + 主色描边；暗色不动。
+   ============================================================ */
+html:not(.dark) .el-select .el-select__wrapper:hover {
+  background-color: var(--sidebar-hover-bg);
+  box-shadow: 0 0 0 1px var(--el-color-primary-light-5) inset;
+}
+
+/* ============================================================
+   亮色下分段按钮（el-radio-button，视图切换网格/列表）的 hover
+   ------------------------------------------------------------
+   实测 hover 前后面色对比 1.054 —— 只有一条边框在变，鼠标划过「网格/列表」
+   时读不出悬停在哪一半上。补一层悬停底色；暗色不动。
+   ============================================================ */
+html:not(.dark) .el-radio-button__inner:hover {
+  background-color: var(--sidebar-hover-bg);
+  color: var(--el-color-primary);
+}

@@ -42,7 +42,7 @@
         </template>
         <template #default="{ item }">
           <div class="sug-row">
-            <el-icon v-if="item.type==='hist'" :size="13" style="margin-right:6px;color:var(--el-color-info)"><Clock /></el-icon>
+            <el-icon v-if="item.type==='hist'" :size="13" style="margin-right:6px;color:var(--fg-info)"><Clock /></el-icon>
             <el-icon v-else :size="13" style="margin-right:6px;color:var(--el-color-primary)"><Promotion /></el-icon>
             <span class="text-ellipsis">{{ item.value }}</span>
           </div>
