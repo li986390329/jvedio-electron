@@ -1,7 +1,7 @@
 // net-ping.ts：连通性检测（对标 C# Jvedio CrawlerServer.Available 的「测试」动作）
 // C# 中 Available = -1 不可用 / 1 可用 / 2 测试中；本模块返回结构化结果供上层映射为同一套枚举。
 import { HttpClient } from './http-client'
-import type { CrawlerHeader } from '../services/crawler-service'
+import type { CrawlerHeader } from '../crawlers/contract'
 
 export interface PingResult {
   /** 是否「主机可达」：拿到任意 HTTP 响应即视为可达（含 4xx/5xx 接口异常）；网络层失败为 false */

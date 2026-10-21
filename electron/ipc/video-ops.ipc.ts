@@ -13,9 +13,10 @@ import { resolveImagePath, findImageWithExt, getImageTypeDir } from '../utils/pa
 import { ImageType, PathType } from '../types/enums';
 import { ConfigService } from '../services/config-service';
 import { AppDatabasesRepo } from '../db/repositories/app-databases.repo';
+import { ipcHandle } from '../utils/ipc-utils'
 
 export function registerVideoOpsIpc(ipcMain: IpcMain): void {
-  ipcMain.handle('videoOps:play', async (_e, videoPath: string) => {
+  ipcHandle(ipcMain, 'videoOps:play', async (_e, videoPath: string) => {
     try {
       // 读取设置里指定的播放器（留空则用系统默认关联程序）
       const playerPath = String(ConfigService.get('WindowConfig.Settings.VideoPlayerPath', '') || '').trim();
@@ -31,7 +32,7 @@ export function registerVideoOpsIpc(ipcMain: IpcMain): void {
    * 文件存在 → 可粘贴进资源管理器/文件夹；同时写入路径文本以备粘贴到文本控件。
    * 文件不存在 → 退化为仅复制路径文本。
    */
-  ipcMain.handle('videoOps:copyFile', async (_e, videoPath: string) => {
+  ipcHandle(ipcMain, 'videoOps:copyFile', async (_e, videoPath: string) => {
     try {
       if (!videoPath) return false;
       if (fs.existsSync(videoPath)) {
@@ -144,7 +145,7 @@ export function registerVideoOpsIpc(ipcMain: IpcMain): void {
    * OpenPathType: Video=0, Poster=1, Thumbnail=2, Preview=3, ScreenShot=4, Gif=5
    * 图片类（1/2）→ 解析真实图片文件后打开其所在文件夹；视频类（0）→ 定位视频文件
    */
-  ipcMain.handle('videoOps:openPath', async (_e, type: number, dataID: string | number) => {
+  ipcHandle(ipcMain, 'videoOps:openPath', async (_e, type: number, dataID: string | number) => {
     try {
       const id = typeof dataID === 'string' ? parseInt(dataID, 10) : dataID;
       if (isNaN(id)) return false;
@@ -164,7 +165,7 @@ export function registerVideoOpsIpc(ipcMain: IpcMain): void {
   });
 
   /** 在资源管理器中打开影片大图所在文件夹（右键「打开位置 → 图片目录」） */
-  ipcMain.handle('videoOps:openImageFolder', async (_e, dataID: string | number) => {
+  ipcHandle(ipcMain, 'videoOps:openImageFolder', async (_e, dataID: string | number) => {
     try {
       const id = typeof dataID === 'string' ? parseInt(dataID, 10) : dataID;
       if (isNaN(id)) return false;
@@ -177,7 +178,7 @@ export function registerVideoOpsIpc(ipcMain: IpcMain): void {
   });
 
   /** 复制文件路径文本到剪贴板（右键「扩展功能 → 复制路径到剪贴板」） */
-  ipcMain.handle('videoOps:copyPath', async (_e, filePath: string) => {
+  ipcHandle(ipcMain, 'videoOps:copyPath', async (_e, filePath: string) => {
     try {
       if (!filePath) return false;
       clipboard.writeText(filePath);
@@ -187,8 +188,8 @@ export function registerVideoOpsIpc(ipcMain: IpcMain): void {
     }
   });
 
-  ipcMain.handle('videoOps:openWeb', async (_e, url: string) => VideoService.openExternalUrl(url));
-  ipcMain.handle('videoOps:deleteInfo', async (_e, dataID: string | number) => {
+  ipcHandle(ipcMain, 'videoOps:openWeb', async (_e, url: string) => VideoService.openExternalUrl(url));
+  ipcHandle(ipcMain, 'videoOps:deleteInfo', async (_e, dataID: string | number) => {
     try {
       const id = typeof dataID === 'string' ? parseInt(dataID, 10) : dataID;
       if (isNaN(id)) return false;
@@ -205,7 +206,7 @@ export function registerVideoOpsIpc(ipcMain: IpcMain): void {
    * 只置 PathExist=0 并不会让影片消失，必须清空 Path 才会被作用域排除。
    * 刮削信息/Hash 保留，重新扫描时可再次关联（与 resolveDuplicate 的处理一致）。
    */
-  ipcMain.handle('videoOps:deleteFile', async (_e, filePath: string, dataId?: string | number) => {
+  ipcHandle(ipcMain, 'videoOps:deleteFile', async (_e, filePath: string, dataId?: string | number) => {
     const res = await VideoService.deleteFile(filePath);
     if (res.ok) {
       try {
@@ -236,7 +237,7 @@ export function registerVideoOpsIpc(ipcMain: IpcMain): void {
    * 另存图片到指定路径（图片查看器「下载」按钮）。
    * src 支持三种形态：file:// URL / 本地绝对路径 / http(s) 远程地址。
    */
-  ipcMain.handle('videoOps:saveImage', async (_e, src: string, targetPath: string) => {
+  ipcHandle(ipcMain, 'videoOps:saveImage', async (_e, src: string, targetPath: string) => {
     try {
       if (!src || !targetPath) return { ok: false, error: '参数不完整' };
       const dir = path.dirname(targetPath);
@@ -273,7 +274,7 @@ export function registerVideoOpsIpc(ipcMain: IpcMain): void {
    * 批量移动视频文件到目标目录，并同步更新数据库 Path。
    * 同盘用 rename（瞬间），跨盘退化为「复制 + 删除源文件」；单条失败不影响其余。
    */
-  ipcMain.handle('videoOps:moveFiles', async (
+  ipcHandle(ipcMain, 'videoOps:moveFiles', async (
     _e, items: { dataId: number | string; from: string }[], targetDir: string
   ) => {
     const list = Array.isArray(items) ? items : [];

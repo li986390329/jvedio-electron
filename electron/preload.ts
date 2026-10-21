@@ -1,4 +1,13 @@
 import { contextBridge, ipcRenderer } from 'electron';
+import type { ApiContract } from './shared/api-contract';
+
+/**
+ * 订阅型方法的回调载荷一律从契约里取，不在这里重抄一遍。
+ * 以前两边各自写一份，改了契约忘了改 preload（或反过来）都不会报错，
+ * 只能等运行时发现「事件里的字段怎么是 undefined」。
+ */
+type ListenerArg<K extends keyof ApiContract, M extends keyof ApiContract[K]> =
+  ApiContract[K][M] extends (cb: (payload: infer P) => any) => any ? P : never;
 
 /**
  * 安全序列化：对传递给 IPC 的参数做 JSON round-trip
@@ -27,7 +36,16 @@ function invokeSafe(channel: string, ...args: any[]): Promise<any> {
   return ipcRenderer.invoke(channel, ...safeArgs);
 }
 
-contextBridge.exposeInMainWorld('api', {
+/**
+ * 包装 ipcRenderer.send：给「不需要返回值」的高频指令用
+ * （如 WebContentsView 的位置同步，跟着 ResizeObserver 一帧一帧地发）。
+ */
+function sendSafe(channel: string, ...args: any[]): void {
+  ipcRenderer.send(channel, ...args.map(a => toPlain(a)));
+}
+
+/** 契约约束放在这里而不是塞进 exposeInMainWorld 的实参位：少一个方法就是编译错误 */
+const api = {
   // ========== 应用级：版本 / 自动更新 / 日志 ==========
   app: {
     /** 版本与环境信息（关于对话框用） */
@@ -45,9 +63,7 @@ contextBridge.exposeInMainWorld('api', {
     /** 用系统浏览器打开外部链接 */
     openExternal: (url: string) => invokeSafe('app:openExternal', url),
     /** 订阅更新事件：checking / available / not-available / progress / downloaded / error */
-    onUpdateEvent: (callback: (e: {
-      type: string; version?: string; releaseNotes?: string; percent?: number; message?: string;
-    }) => void) => {
+    onUpdateEvent: (callback: (e: ListenerArg<'app', 'onUpdateEvent'>) => void) => {
       const handler = (_e: any, data: any) => callback(data);
       ipcRenderer.on('app:updateEvent', handler);
       return () => ipcRenderer.removeListener('app:updateEvent', handler);
@@ -175,7 +191,7 @@ contextBridge.exposeInMainWorld('api', {
     /** 详情页「跳至第 N 部」：以当前影片所在库为准，返回 { DataID, index } */
     atIndex: (id: string, index: number) => invokeSafe('video:atIndex', id, index),
     update: (id: string, data: any) => invokeSafe('video:update', id, data),
-    delete: (id: string) => invokeSafe('video:delete', id),
+    delete: (id: string | number | (string | number)[]) => invokeSafe('video:delete', id),
     /** 查重：按番号/Hash 找出重复条目（只查不改，删除复用 videoOps.deleteInfo/deleteFile） */
     findDuplicates: (p?: { dbId?: number; mode?: 'vid' | 'hash' | 'both' }) =>
       invokeSafe('video:findDuplicates', p || {}),
@@ -377,14 +393,37 @@ contextBridge.exposeInMainWorld('api', {
     libraryBaseUrl: () => invokeSafe('discovery:libraryBaseUrl'),
   },
 
-  // ========== 发现 → JavDB 内嵌网页（系统配置的 javdb 域名，webview 渲染）==========
+  // ========== 发现 → JavDB 内嵌网页（主进程 WebContentsView 渲染）==========
   javdb: {
     /** 系统配置里的 JavDB 域名与 Cookie（Servers.pluginID='db'） */
     config: () => invokeSafe('javdb:config'),
-    /** 幂等准备 persist:javdb 会话（代理/UA/Cookie），webview 挂载前调用 */
-    ensureSession: () => invokeSafe('javdb:ensureSession'),
+    /** 挂载视图到主窗口（首次会顺带加载站点首页） */
+    attach: (params: {
+      bounds: { x: number; y: number; width: number; height: number };
+      url?: string;
+    }) => invokeSafe('javdb:attach', params),
+    /** 同步视图矩形（高频，fire-and-forget） */
+    bounds: (b: { x: number; y: number; width: number; height: number }) =>
+      sendSafe('javdb:bounds', b),
+    /** 被弹层遮挡时隐藏（fire-and-forget） */
+    visible: (v: boolean) => sendSafe('javdb:visible', { visible: v }),
+    /** 切走标签页时摘下视图（fire-and-forget） */
+    detach: () => sendSafe('javdb:detach'),
+    /** 导航到指定地址（地址补协议在主进程完成） */
+    load: (url: string) => invokeSafe('javdb:load', url),
+    /** 工具栏动作：back / forward / reload / stop */
+    command: (action: 'back' | 'forward' | 'reload' | 'stop') =>
+      invokeSafe('javdb:command', { action }),
+    /** 当前导航状态（地址 + 前进后退可用性） */
+    state: () => invokeSafe('javdb:state'),
     /** 用系统默认浏览器打开（不传则用配置域名） */
     openExternal: (url?: string) => invokeSafe('javdb:openExternal', url),
+    /** 订阅视图事件：loading / dom-ready / loaded / navigate / fail / crash / unresponsive */
+    onViewEvent: (callback: (e: ListenerArg<'javdb', 'onViewEvent'>) => void) => {
+      const handler = (_e: any, data: any) => callback(data);
+      ipcRenderer.on('javdb:viewEvent', handler);
+      return () => ipcRenderer.removeListener('javdb:viewEvent', handler);
+    },
   },
 
   // ========== 刮削全链路（抓取 → 入库 → 下载图片 → 演员 → 预览图）==========
@@ -395,6 +434,8 @@ contextBridge.exposeInMainWorld('api', {
     batch: (params: any) => invokeSafe('scrape:batch', params),
     list: () => invokeSafe('scrape:list'),
     cancel: (params: any) => invokeSafe('scrape:cancel', params),
+    /** 设置刮削并发数（设置页改完立即生效） */
+    setConcurrency: (n: number) => invokeSafe('scrape:setConcurrency', n),
     // 主 → 渲 事件
     onProgress: (callback: (snapshot: any) => void) => {
       const handler = (_e: any, data: any) => callback(data);
@@ -506,7 +547,7 @@ contextBridge.exposeInMainWorld('api', {
     play: (videoPath: string) => invokeSafe('videoOps:play', videoPath),
     openPath: (type: number, dataID: string) => invokeSafe('videoOps:openPath', type, dataID),
     openWeb: (url: string) => invokeSafe('videoOps:openWeb', url),
-    deleteInfo: (dataID: string) => invokeSafe('videoOps:deleteInfo', dataID),
+    deleteInfo: (dataID: string | number) => invokeSafe('videoOps:deleteInfo', dataID),
     /** 删除视频文件：带 dataId 时删除后会同步把该条 PathExist 置 0 */
     deleteFile: (filePath: string, dataId?: string | number) =>
       invokeSafe('videoOps:deleteFile', filePath, dataId),
@@ -700,6 +741,8 @@ contextBridge.exposeInMainWorld('api', {
     /** 在资源管理器里打开某项资源目录 */
     openDir: (kind: string) => invokeSafe('resource:openDir', kind)
   }
-});
+} satisfies ApiContract;
+
+contextBridge.exposeInMainWorld('api', api);
 
 export {};

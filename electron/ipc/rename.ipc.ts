@@ -9,29 +9,30 @@ import type { RenameConfig, RenameVars } from '../services/rename-service';
 import * as path from 'path';
 import * as fs from 'fs';
 import { DBConnection } from '../db/connection';
+import { ipcHandle } from '../utils/ipc-utils'
 
 export function registerRenameIpc(ipcMain: IpcMain): void {
   /** 单条应用模板：返回目标文件名（不含扩展名）*/
-  ipcMain.handle('rename:applyTemplate',
+  ipcHandle(ipcMain, 'rename:applyTemplate',
     async (_e, cfg: Partial<RenameConfig>, vars: RenameVars): Promise<string> => {
       return RenameService.applyRenameTemplate(cfg || {}, vars || {});
     }
   );
 
   /** 识别分段：-cd1 / HD2 / whole1 等，返回 Subsection 字符串 */
-  ipcMain.handle('rename:detectSubsection',
+  ipcHandle(ipcMain, 'rename:detectSubsection',
     async (_e, fileNameNoExt: string): Promise<string> => {
       return RenameService.detectSubsection(fileNameNoExt || '');
     }
   );
 
   /** 获取默认重命名配置 */
-  ipcMain.handle('rename:getDefaultConfig', async (): Promise<RenameConfig> => {
+  ipcHandle(ipcMain, 'rename:getDefaultConfig', async (): Promise<RenameConfig> => {
     return { ...RenameService.DEFAULT_RENAME_CONFIG };
   });
 
   /** 可用模板变量列表（渲染端构建 14 个 ToggleButton 用） */
-  ipcMain.handle('rename:listVariables', async (): Promise<readonly string[]> => {
+  ipcHandle(ipcMain, 'rename:listVariables', async (): Promise<readonly string[]> => {
     return RenameService.RENAME_VARIABLES;
   });
 
@@ -39,7 +40,7 @@ export function registerRenameIpc(ipcMain: IpcMain): void {
    * 批量预览：根据传入的 DataID 列表 + 配置
    * 返回 [{ dataID, oldPath, newFileName, newPath, error? }]
    */
-  ipcMain.handle('rename:previewBatch',
+  ipcHandle(ipcMain, 'rename:previewBatch',
     async (_e, dataIDs: (string | number)[], cfg: Partial<RenameConfig>): Promise<any[]> => {
       try {
         const ids = (dataIDs || []).map((v) => typeof v === 'string' ? parseInt(v, 10) : v)
@@ -128,7 +129,7 @@ export function registerRenameIpc(ipcMain: IpcMain): void {
    * "no such column: Path"，被外层 catch 吞掉 —— 结果是文件改了名、库内地址没更新，
    * 影片随即变成「文件不存在」。现改为更新 metadata.Path。
    */
-  ipcMain.handle('rename:executeBatch',
+  ipcHandle(ipcMain, 'rename:executeBatch',
     async (_e, items: { dataID: number; oldPath: string; newPath: string }[]): Promise<any[]> => {
       try {
         const list = items || [];

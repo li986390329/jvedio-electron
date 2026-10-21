@@ -12,6 +12,8 @@ if (process.env.JVEDIO_NO_GPU === '1') {
   log.warn('[Main] JVEDIO_NO_GPU=1 → 已禁用硬件加速，视频将走 CPU 软解（会卡顿/重影）');
 }
 import { registerIpcHandlers } from './ipc';
+// 「发现 → JavDB」内嵌网页：主进程持有的 WebContentsView
+import { javDbViewService } from './services/javdb-view.service';
 import { DBConnection } from './db/connection';
 import { initializeAll } from './db/schema';
 import { configureNetProxy } from './utils/http-client';
@@ -27,6 +29,7 @@ import { startDriveWatcher, stopDriveWatcher, refreshDriveState, getDriveStatus 
 import { registerMpvIpc } from './ipc/mpv.ipc';
 import { setBrowseScope, clearBrowseScope } from './services/detail-browse.service';
 import log from 'electron-log';
+import { ipcHandle } from './utils/ipc-utils'
 
 /* ====== 全局日志初始化：确保 electron-log 主进程控制台 + 文件都输出 ======
  * - 终端（stdout/stderr）默认只打 warn/error 及以上，显式开 info
@@ -355,9 +358,9 @@ function createWindow(): void {
       nodeIntegration: false,
       contextIsolation: true,
       webSecurity: false,
-      // 「发现 → JavDB」用 <webview> 嵌入外部站点（DOM 内合成，避开
-      // WebContentsView 在部分 Windows 环境不合成=黑屏的问题）
-      webviewTag: true,
+      // 注：「发现 → JavDB」的内嵌网页不再用 <webview>（其方法调用都走内建
+      // GUEST_VIEW_MANAGER_CALL，导航中断时会在主进程打印 ERR_ABORTED），
+      // 改由主进程持有 WebContentsView 叠到本窗口右侧内容区，故不需要 webviewTag。
     },
     // 无边框自定义窗口：Windows 用 titleBarOverlay 保留原生控制钮区域；Mac 使用 hiddenInset
     frame: false,
@@ -421,12 +424,12 @@ function createWindow(): void {
     }
     return w;
   };
-  ipcMain.handle('window:minimize', (_e) => {
+  ipcHandle(ipcMain, 'window:minimize', (_e) => {
     const w = windowForSender(_e.sender) || getMainWindow();
     if (w && !w.isMinimized()) w.minimize();
     return true;
   });
-  ipcMain.handle('window:toggleMaximize', (_e) => {
+  ipcHandle(ipcMain, 'window:toggleMaximize', (_e) => {
     const w = windowForSender(_e.sender) || getMainWindow();
     if (!w) return false;
     // 播放器处于手动全屏时先退出全屏，避免"全屏里再最大化"的错位
@@ -437,18 +440,18 @@ function createWindow(): void {
     if (w.isMaximized()) { w.unmaximize(); return false; }
     w.maximize(); return true;
   });
-  ipcMain.handle('window:isMaximized', (_e) => {
+  ipcHandle(ipcMain, 'window:isMaximized', (_e) => {
     const w = windowForSender(_e.sender) || getMainWindow();
     return !!w && w.isMaximized();
   });
-  ipcMain.handle('window:close', (_e) => {
+  ipcHandle(ipcMain, 'window:close', (_e) => {
     // 对"任意窗口"关闭：优先关掉 IPC 消息来源窗口（详情窗口等），否则关主窗口
     const senderWin = windowForSender(_e.sender);
     const target = (senderWin && !senderWin.isDestroyed()) ? senderWin : getMainWindow();
     if (target && !target.isDestroyed()) target.close();
     return true;
   });
-  ipcMain.handle('window:toggleFullScreen', (_e) => {
+  ipcHandle(ipcMain, 'window:toggleFullScreen', (_e) => {
     const w = windowForSender(_e.sender);
     if (!w || w.isDestroyed()) return false;
     // 播放器窗口走手动全屏（透明窗口原生 setFullScreen 不可靠，见 playerFsSaved 注释）；
@@ -459,7 +462,7 @@ function createWindow(): void {
     try { w.setFullScreen(!w.isFullScreen()); return true; } catch { return false; }
   });
   /* ====== 应用级：版本信息 / 自动更新 / 打开日志目录 ====== */
-  ipcMain.handle('app:version', () => ({
+  ipcHandle(ipcMain, 'app:version', () => ({
     ok: true,
     data: {
       version: app.getVersion(),
@@ -472,7 +475,7 @@ function createWindow(): void {
   }));
 
   /** 检查更新：未打包（开发模式）时直接说明不支持，避免 electron-updater 报无意义的错 */
-  ipcMain.handle('app:checkUpdate', async () => {
+  ipcHandle(ipcMain, 'app:checkUpdate', async () => {
     if (!app.isPackaged) return { ok: false, error: '开发模式不支持更新检查（请使用打包后的安装包）' };
     try {
       const r = await autoUpdater.checkForUpdates();
@@ -482,7 +485,7 @@ function createWindow(): void {
     }
   });
 
-  ipcMain.handle('app:downloadUpdate', async () => {
+  ipcHandle(ipcMain, 'app:downloadUpdate', async () => {
     try {
       await autoUpdater.downloadUpdate();
       return { ok: true };
@@ -492,7 +495,7 @@ function createWindow(): void {
   });
 
   /** 安装并重启（isSilent=false 时用户会看到安装进度） */
-  ipcMain.handle('app:installUpdate', () => {
+  ipcHandle(ipcMain, 'app:installUpdate', () => {
     try {
       autoUpdater.quitAndInstall(false, true);
       return { ok: true };
@@ -506,7 +509,7 @@ function createWindow(): void {
    * 扫描范围 = 各库配置的扫描目录 + 系统临时目录下的 jvedio-compress。
    * 只删明确属于本程序的后缀，绝不碰影片与 .jvbackup 备份。
    */
-  ipcMain.handle('app:clearTemp', async () => {
+  ipcHandle(ipcMain, 'app:clearTemp', async () => {
     // 只认本程序独有的标记。注意压缩/截断产物的命名是「带原扩展名」的，
     // 例如 xxx.jvtmp.mp4 / xxx.mp4.jvpart / xxx.jvtmp.mp4.ready.json，
     // 所以不能用 endsWith 判断，必须看整名是否含标记。
@@ -564,7 +567,7 @@ function createWindow(): void {
   });
 
   /** 打开日志目录（与 logService.getLogDir 一致） */
-  ipcMain.handle('app:openLogDir', async () => {
+  ipcHandle(ipcMain, 'app:openLogDir', async () => {
     try {
       const dir = (logService as any).getLogDir?.() || '';
       if (!dir) return { ok: false, error: '未知日志目录' };
@@ -577,17 +580,17 @@ function createWindow(): void {
 
   /* ====== 外接磁盘状态 ====== */
   /** 各盘在线状态 + 影片条数（供设置/状态展示） */
-  ipcMain.handle('drive:status', async () => {
+  ipcHandle(ipcMain, 'drive:status', async () => {
     try { return { ok: true, data: getDriveStatus() }; }
     catch (e: any) { return { ok: false, error: String(e?.message || e) }; }
   });
   /** 立即重算一次（用户插拔盘后想马上生效时用） */
-  ipcMain.handle('drive:refresh', async () => {
+  ipcHandle(ipcMain, 'drive:refresh', async () => {
     try { return { ok: true, data: refreshDriveState(false) }; }
     catch (e: any) { return { ok: false, error: String(e?.message || e) }; }
   });
   /** 运行时开关：开启/关闭「外接磁盘自动隐藏」（设置页保存后由渲染层调用） */
-  ipcMain.handle('drive:setAutoHide', async (_e, val: boolean) => {
+  ipcHandle(ipcMain, 'drive:setAutoHide', async (_e, val: boolean) => {
     try {
       configService.set('DriveConfig.AutoHide', !!val);
       // 立即重算：关闭则清空离线标记并下发「全部恢复」；开启则重新开始隐藏离线盘
@@ -597,14 +600,14 @@ function createWindow(): void {
   });
 
   /** 用系统浏览器打开外部链接（帮助文档等） */
-  ipcMain.handle('app:openExternal', async (_e, url: string) => {
+  ipcHandle(ipcMain, 'app:openExternal', async (_e, url: string) => {
     const u = String(url || '');
     if (!/^https?:\/\//i.test(u)) return { ok: false, error: '非法链接' };
     try { await shell.openExternal(u); return { ok: true }; }
     catch (e: any) { return { ok: false, error: String(e?.message || e) }; }
   });
 
-  ipcMain.handle('window:isFullScreen', (_e) => {
+  ipcHandle(ipcMain, 'window:isFullScreen', (_e) => {
     const w = windowForSender(_e.sender);
     if (playerWin && !playerWin.isDestroyed() && w && w.id === playerWin.id) return !!playerFsSaved;
     return !!w && w.isFullScreen();
@@ -614,7 +617,7 @@ function createWindow(): void {
    * 动态切换标题栏叠加层颜色（暗色/亮色），解决右上角 缩小/放大/关闭 钮底色不跟随主题的问题。
    * 仅 Windows 生效（Mac/Linux 无原生控制钮）；渲染层在主题切换时调用本接口。
    */
-  ipcMain.handle('window:setTitleBarOverlay', (_e, dark: boolean) => {
+  ipcHandle(ipcMain, 'window:setTitleBarOverlay', (_e, dark: boolean) => {
     const w = BrowserWindow.fromWebContents(_e.sender) || getMainWindow();
     if (!w || w.isDestroyed()) return false;
     try {
@@ -637,7 +640,7 @@ function createWindow(): void {
    * - 复用同一份渲染入口（index.html），App.vue 通过 router-view 识别 path: '/details/:id'
    * - 【需求】详情窗口全局只保留一个实例：已存在则复用并跳转到目标视频，不再每次新开窗口
    */
-  ipcMain.handle('window:openDetails', (
+  ipcHandle(ipcMain, 'window:openDetails', (
     _e, videoId: any, opts?: { listQuery?: any; edit?: boolean },
   ) => {
     const vid = String(videoId || '');
@@ -736,7 +739,7 @@ function createWindow(): void {
    * 约定 hash 路由：#/player?path=<编码后的视频路径>&dataId=<库内ID>
    * 与详情窗口同样「全局单实例」：已在播放则复用窗口并切换片源，不重复开窗口。
    */
-  ipcMain.handle('window:openPlayer', (_e, payload: { path: string; dataId?: number | string }) => {
+  ipcHandle(ipcMain, 'window:openPlayer', (_e, payload: { path: string; dataId?: number | string }) => {
     const filePath = String(payload?.path || '');
     if (!filePath) return { ok: false, error: 'path 为空' };
     try {
@@ -831,7 +834,7 @@ function createWindow(): void {
    * 这里改为主进程按增量 setPosition —— 行为完全确定，父窗口移动后
    * createPlayerOverlay 里的 move 监听会把控制层同步过去。
    */
-  ipcMain.handle('window:dragBy', (_e, p: { dx: number; dy: number }) => {
+  ipcHandle(ipcMain, 'window:dragBy', (_e, p: { dx: number; dy: number }) => {
     const w = windowForSender(_e.sender) || getMainWindow();
     if (!w || w.isDestroyed()) return false;
     const inPlayerFs = !!playerWin && !playerWin.isDestroyed() && w.id === playerWin.id && !!playerFsSaved;
@@ -845,7 +848,7 @@ function createWindow(): void {
     }
   });
 
-  ipcMain.handle('window:startDrag', (_e) => {
+  ipcHandle(ipcMain, 'window:startDrag', (_e) => {
     // 【mpv 架构】控制层（overlay）拖标题栏时，实际拖的是播放器主窗口
     // —— overlay 自身 movable:false，不转发的话窗口永远拖不动
     const w = (windowForSender(_e.sender) || getMainWindow()) as any;
@@ -860,7 +863,7 @@ function createWindow(): void {
    * 【修复】此前设为 1000×720（比主界面还高），而启动页内容卡片是 880×560 居中，
    *        四周就空出一圈；注释与实际数值也不一致。改为贴合内容卡片的 900×580。
    */
-  ipcMain.handle('window:resizeStartUp', (_e) => {
+  ipcHandle(ipcMain, 'window:resizeStartUp', (_e) => {
     const w = BrowserWindow.fromWebContents(_e.sender) || getMainWindow();
     if (w) {
       w.setMinimumSize(760, 480);
@@ -874,7 +877,7 @@ function createWindow(): void {
    * 切到主界面：窗口恢复到主界面规格（1280×760）。
    * 与 createWindow 的初始尺寸保持一致，避免「首次进入是 1280、切回来变 1200」的跳版。
    */
-  ipcMain.handle('window:resizeMain', (_e) => {
+  ipcHandle(ipcMain, 'window:resizeMain', (_e) => {
     const w = BrowserWindow.fromWebContents(_e.sender) || getMainWindow();
     if (w) {
       w.setMinimumSize(800, 500);
@@ -956,6 +959,8 @@ function createWindow(): void {
 
   win.on('closed', () => {
     win = null;
+    // 主窗口没了 → JavDB 的 WebContentsView 一起销毁，避免残留隐藏的网页进程
+    try { javDbViewService.destroy(); } catch { /* ignore */ }
   });
 }
 

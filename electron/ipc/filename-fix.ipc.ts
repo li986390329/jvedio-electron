@@ -5,10 +5,11 @@
 import type { IpcMain } from 'electron'
 import { scanFilenameIssues, applyFilenameFix } from '../services/filename-fix-service'
 import { logService } from '../services/log-service'
+import { ipcHandle } from '../utils/ipc-utils'
 
 export function registerFilenameFixIpc(ipcMain: IpcMain): void {
   /** 扫描不一致项；dbId 不传则扫全部库 */
-  ipcMain.handle('filenameFix:scan', async (_e, params?: { dbId?: number }) => {
+  ipcHandle(ipcMain, 'filenameFix:scan', async (_e, params?: { dbId?: number }) => {
     try {
       const dbId = Number(params?.dbId) || undefined
       const list = scanFilenameIssues(dbId)
@@ -22,7 +23,7 @@ export function registerFilenameFixIpc(ipcMain: IpcMain): void {
   })
 
   /** 执行批量改名：改本地文件 + 同步更新库内地址 */
-  ipcMain.handle('filenameFix:apply', async (_e, items?: { dataId: number; oldPath: string; newPath: string }[]) => {
+  ipcHandle(ipcMain, 'filenameFix:apply', async (_e, items?: { dataId: number; oldPath: string; newPath: string }[]) => {
     try {
       const list = Array.isArray(items) ? items : []
       const res = applyFilenameFix(list)

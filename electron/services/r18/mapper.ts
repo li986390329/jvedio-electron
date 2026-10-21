@@ -17,7 +17,7 @@
  * CrawlerResult 每个字段只接受单个字符串，故这里取首选候选（高清优先）。
  */
 
-import type { CrawlerResult } from '../crawler-service'
+import type { CrawlerResult } from '../../crawlers/contract'
 import type { R18VideoDetail } from './models'
 import { bestNamedName, bestPersonName, type R18Language } from './models'
 

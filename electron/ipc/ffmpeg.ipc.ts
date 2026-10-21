@@ -3,7 +3,7 @@ import type { IpcMain } from 'electron'
 import * as fsSync from 'fs'
 import * as path from 'path'
 import {
-  ffmpegService, COMPRESS_PRESETS,
+  ffmpegService, COMPRESS_PRESETS, resolveConfiguredFfmpegPath,
   type ScreenshotOptions as SsOpts, type GifOptions as GfOpts,
 } from '../services/ffmpeg-service'
 import { compressManager, type CompressTaskOptions } from '../services/task/compress-manager'
@@ -13,6 +13,7 @@ import { ConfigService, CONFIG_DEFAULTS, type TrimConfigDefaults } from '../serv
 import { DBConnection } from '../db/connection'
 import { getImageTypeDir } from '../utils/path-resolver'
 import { ImageType } from '../types/enums'
+import { ipcHandle } from '../utils/ipc-utils'
 
 type ScreenshotOptions = Partial<SsOpts> & { videoPath?: string; outputDir?: string }
 type GifOptions = Partial<GfOpts> & { videoPath?: string; outputPath?: string }
@@ -23,7 +24,7 @@ const TRIM_PRESET_WHITELIST = [
 ]
 
 export function registerFfmpegIpc(ipcMain: IpcMain): void {
-  ipcMain.handle('ffmpeg:screenshot', async (_e, params: ScreenshotOptions) => {
+  ipcHandle(ipcMain, 'ffmpeg:screenshot', async (_e, params: ScreenshotOptions) => {
     try {
       const videoPath = params?.videoPath
       const outputDir = params?.outputDir
@@ -40,7 +41,7 @@ export function registerFfmpegIpc(ipcMain: IpcMain): void {
     }
   })
 
-  ipcMain.handle('ffmpeg:gif', async (_e, params: GifOptions) => {
+  ipcHandle(ipcMain, 'ffmpeg:gif', async (_e, params: GifOptions) => {
     try {
       const videoPath = params?.videoPath
       const outputPath = params?.outputPath
@@ -56,7 +57,7 @@ export function registerFfmpegIpc(ipcMain: IpcMain): void {
     }
   })
 
-  ipcMain.handle('ffmpeg:info', async (_e, filePath: string) => {
+  ipcHandle(ipcMain, 'ffmpeg:info', async (_e, filePath: string) => {
     try {
       if (!filePath) return { ok: false, error: 'filePath required' }
       const info = await ffmpegService.getVideoInfo(filePath)
@@ -69,15 +70,13 @@ export function registerFfmpegIpc(ipcMain: IpcMain): void {
   /* ================= 压缩（无损 / 视觉无损） ================= */
 
   /** 环境自检：ffmpeg / ffprobe 路径、版本、可用编码器 */
-  ipcMain.handle('ffmpeg:check', async () => {
+  ipcHandle(ipcMain, 'ffmpeg:check', async () => {
     try {
-      // 设置里指定了自定义路径则优先使用（压缩页 → 下载页的 FFmpeg 配置）
+      // 设置里改了自定义路径要立刻生效：这里显式覆盖一次并让探测缓存失效。
+      // 优先级判断在 ffmpeg-service 的 resolveConfiguredFfmpegPath()，别在这里重写一遍。
       try {
-        const custom =
-          (ConfigService.get('CompressConfig', null) as any)?.FFmpegPath ||
-          (ConfigService.get('FFmpegConfig', null) as any)?.Path ||
-          ''
-        if (custom) ffmpegService.setFFmpegPath(String(custom))
+        const custom = resolveConfiguredFfmpegPath()
+        if (custom) ffmpegService.setFFmpegPath(custom)
       } catch { /* 未配置则用探测结果 */ }
       const env = await ffmpegService.checkEnvironment()
       return { ok: true, data: env }
@@ -87,12 +86,12 @@ export function registerFfmpegIpc(ipcMain: IpcMain): void {
   })
 
   /** 压缩预设列表 */
-  ipcMain.handle('ffmpeg:presets', async () => {
+  ipcHandle(ipcMain, 'ffmpeg:presets', async () => {
     return { ok: true, data: COMPRESS_PRESETS }
   })
 
   /** 探测可用的硬件编码器（带 1 秒冒烟编码验证），force=true 强制重新探测 */
-  ipcMain.handle('ffmpeg:hwencoders', async (_e, force?: boolean) => {
+  ipcHandle(ipcMain, 'ffmpeg:hwencoders', async (_e, force?: boolean) => {
     try {
       const hw = await ffmpegService.detectHwEncoders(!!force)
       return { ok: true, data: hw }
@@ -102,7 +101,7 @@ export function registerFfmpegIpc(ipcMain: IpcMain): void {
   })
 
   /** 单部压缩（加入后台任务队列，立即返回任务 id） */
-  ipcMain.handle('ffmpeg:compress', async (_e, opts: CompressTaskOptions) => {
+  ipcHandle(ipcMain, 'ffmpeg:compress', async (_e, opts: CompressTaskOptions) => {
     try {
       if (!opts?.input) return { ok: false, error: 'input required' }
       // 首次压缩前按硬件/CPU 自适应一次并发（探测结果有缓存，之后零开销）
@@ -115,7 +114,7 @@ export function registerFfmpegIpc(ipcMain: IpcMain): void {
   })
 
   /** 批量压缩 */
-  ipcMain.handle('ffmpeg:compressBatch', async (_e, list: CompressTaskOptions[], concurrency?: number) => {
+  ipcHandle(ipcMain, 'ffmpeg:compressBatch', async (_e, list: CompressTaskOptions[], concurrency?: number) => {
     try {
       const items = Array.isArray(list) ? list.filter(x => x && x.input) : []
       if (!items.length) return { ok: false, error: 'empty list' }
@@ -129,7 +128,7 @@ export function registerFfmpegIpc(ipcMain: IpcMain): void {
   })
 
   /** 单部截断（去掉片头，加入后台任务队列，立即返回任务 id） */
-  ipcMain.handle('ffmpeg:trim', async (_e, opts: TrimTaskOptions) => {
+  ipcHandle(ipcMain, 'ffmpeg:trim', async (_e, opts: TrimTaskOptions) => {
     try {
       if (!opts?.input) return { ok: false, error: 'input required' }
       if (!(Number(opts.startSec) > 0)) return { ok: false, error: 'startSec must be > 0' }
@@ -141,7 +140,7 @@ export function registerFfmpegIpc(ipcMain: IpcMain): void {
   })
 
   /** 批量截断（右键菜单勾选多部 / 批量选择模式下发起） */
-  ipcMain.handle('ffmpeg:trimBatch', async (_e, list: TrimTaskOptions[], concurrency?: number) => {
+  ipcHandle(ipcMain, 'ffmpeg:trimBatch', async (_e, list: TrimTaskOptions[], concurrency?: number) => {
     try {
       const items = Array.isArray(list) ? list.filter(x => x && x.input && Number(x.startSec) > 0) : []
       if (!items.length) return { ok: false, error: 'empty list' }
@@ -154,7 +153,7 @@ export function registerFfmpegIpc(ipcMain: IpcMain): void {
   })
 
   /** 读截断配置（预设秒数 / 默认秒数 / 后缀 / 模式…） */
-  ipcMain.handle('ffmpeg:trimConfig', async () => {
+  ipcHandle(ipcMain, 'ffmpeg:trimConfig', async () => {
     try {
       return { ok: true, data: ConfigService.get('TrimConfig', CONFIG_DEFAULTS.TrimConfig) }
     } catch (e: any) {
@@ -163,7 +162,7 @@ export function registerFfmpegIpc(ipcMain: IpcMain): void {
   })
 
   /** 写截断配置：做类型与范围收敛，避免脏配置把任务打挂 */
-  ipcMain.handle('ffmpeg:setTrimConfig', async (_e, cfg: Partial<TrimConfigDefaults>) => {
+  ipcHandle(ipcMain, 'ffmpeg:setTrimConfig', async (_e, cfg: Partial<TrimConfigDefaults>) => {
     try {
       const cur = ConfigService.get('TrimConfig', CONFIG_DEFAULTS.TrimConfig)
       const next = {
@@ -200,7 +199,7 @@ export function registerFfmpegIpc(ipcMain: IpcMain): void {
    * 批量压缩的候选影片：直接查库，避免前端为了拿路径去翻整张列表
    * 过滤条件：指定库 / 最小体积 / 跳过已是 H.265 的
    */
-  ipcMain.handle('ffmpeg:compressCandidates', async (_e, opts: {
+  ipcHandle(ipcMain, 'ffmpeg:compressCandidates', async (_e, opts: {
     dbId?: number; minSizeMB?: number; skipHevc?: boolean; limit?: number;
   }) => {
     try {
@@ -254,7 +253,7 @@ export function registerFfmpegIpc(ipcMain: IpcMain): void {
   }
 
   /** 生成截图（后台任务）：输出目录/命名与详情页读取截图保持一致；默认随机截 10 张 */
-  ipcMain.handle('ffmpeg:screenshotTask', async (_e, opts: {
+  ipcHandle(ipcMain, 'ffmpeg:screenshotTask', async (_e, opts: {
     dataId?: number; videoPath?: string; count?: number; force?: boolean; random?: boolean;
   }) => {
     try {
@@ -281,7 +280,7 @@ export function registerFfmpegIpc(ipcMain: IpcMain): void {
   })
 
   /** 生成 GIF（后台任务）：输出到 Gif 目录，命名与详情页读取一致 */
-  ipcMain.handle('ffmpeg:gifTask', async (_e, opts: {
+  ipcHandle(ipcMain, 'ffmpeg:gifTask', async (_e, opts: {
     dataId?: number; videoPath?: string; duration?: number; width?: number; height?: number;
   }) => {
     try {
@@ -305,7 +304,7 @@ export function registerFfmpegIpc(ipcMain: IpcMain): void {
   })
 
   /** 设置压缩并发数（1~4） */
-  ipcMain.handle('ffmpeg:compressConcurrency', async (_e, n: number) => {
+  ipcHandle(ipcMain, 'ffmpeg:compressConcurrency', async (_e, n: number) => {
     try {
       compressManager.setConcurrency(Number(n) || 1)
       return { ok: true, data: { concurrency: compressManager.getConcurrency() } }

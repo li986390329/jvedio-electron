@@ -37,7 +37,7 @@
             </el-input>
           </el-form-item>
           <el-form-item label="文件大小">
-            <el-input :model-value="formatSize(form.Size)" readonly />
+            <el-input :model-value="formatBytes(form.Size)" readonly />
           </el-form-item>
         </div>
 
@@ -165,6 +165,7 @@ import {
 } from '@element-plus/icons-vue';
 import TitleBar from '@/components/layout/TitleBar.vue';
 import { useApi } from '@/composables/use-api';
+import { formatBytes } from '@/utils/format';
 
 const route = useRoute();
 const router = useRouter();
@@ -218,11 +219,6 @@ function toggleActor(a: { name: string }) {
   else (form.ActorList = form.ActorList || []).push({ ...a });
 }
 
-function formatSize(bytes: any) {
-  if (!bytes) return '—';
-  const gb = bytes / 1024 / 1024 / 1024;
-  return gb >= 1 ? `${gb.toFixed(2)} GB` : `${(bytes/1024/1024).toFixed(1)} MB`;
-}
 /** 选择本地视频文件：回填「文件路径」（dialog:openFile 已由主进程提供） */
 async function onPickFile(): Promise<void> {
   if (!hasApi || !api?.dialog?.openFile) { ElMessage.info('当前环境不支持选择文件'); return; }

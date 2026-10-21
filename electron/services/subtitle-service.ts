@@ -16,8 +16,8 @@ import * as fs from 'fs'
 import * as path from 'path'
 import * as os from 'os'
 import * as childProcess from 'child_process'
-import { app, net } from 'electron'
 import { ffmpegService } from './ffmpeg-service'
+import { HttpClient } from '../utils/http-client'
 import { ConfigService } from './config-service'
 import { logService } from './log-service'
 import {
@@ -573,10 +573,10 @@ async function translateByCommand(
 // ========== 在线翻译后端 ==========
 
 /**
- * 发一个 HTTPS 请求。
- * 走 Electron 网络栈而不是 node 的 https，是因为这样会自动跟随
- * 系统代理设置 —— 能直连 Google 翻译的用户，机器基本都开着系统代理；
- * 自己读环境变量或手写 CONNECT 隧道都容易在这类机器上失手。
+ * 在线翻译的请求出口。
+ * 统一走 HttpClient：它同样基于 Electron 网络栈（跟随系统/会话代理、浏览器级 TLS
+ * 指纹），另外还带重试、超时、重定向与统一日志。以前这里有一份自写的 net.request
+ * 封装，把这几样又实现了一遍，且缺重试 —— 翻译端点偶发 5xx 就直接失败。
  */
 function httpsText(opts: {
   url: string
@@ -585,38 +585,12 @@ function httpsText(opts: {
   body?: string
   timeoutMs?: number
 }): Promise<{ status: number; text: string }> {
-  return new Promise((resolve, reject) => {
-    let req: any
-    try {
-      const headers: Record<string, string> = {
-        'User-Agent': 'Jvedio/0.1 (+subtitle)',
-        ...(opts.headers || {}),
-      }
-      // Electron 的 net.request 走 POST 时，不带 Content-Length 很可能把 body 丢掉
-      // （服务端收不到 q 参数 → 返回空结果）。这里按字节数显式补上。
-      if (opts.body) headers['Content-Length'] = String(Buffer.byteLength(opts.body, 'utf8'))
-      req = net.request({
-        method: opts.method || 'POST',
-        url: opts.url,
-        headers,
-      })
-    } catch (e: any) {
-      reject(new Error(`无法发起请求：${e?.message || e}`))
-      return
-    }
-    let data = ''
-    req.on('response', (res: any) => {
-      res.setEncoding('utf8')
-      res.on('data', (c: string) => { data += c })
-      res.on('end', () => resolve({ status: Number(res.statusCode) || 0, text: data }))
-    })
-    req.on('error', (e: any) => reject(new Error(String(e?.message || e))))
-    req.setTimeout(opts.timeoutMs || 20_000, () => {
-      req.destroy(new Error(`请求超时（>${opts.timeoutMs || 20000}ms）`))
-    })
-    if (opts.body) req.write(opts.body)
-    req.end()
-  })
+  return HttpClient.post(opts.url, opts.body || '', {
+    headers: opts.headers,
+    timeout: Math.ceil((opts.timeoutMs || 20_000) / 1000),
+    // 翻译端点是免费公开接口，重试 1 次即可；失败要尽快反馈给用户而不是堆积重试
+    retries: 1,
+  }).then(r => ({ status: r.status, text: r.data }))
 }
 
 /**

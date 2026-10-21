@@ -39,25 +39,23 @@ const WORKS_CACHE_MAX = 120
 export type ActorWorksMode = 'comments' | 'all'
 
 /**
+ * 详情 / 作品页缓存**必须落在子目录**：
+ * 榜单的 pruneStale 只扫缓存根目录下的顶层 .json，子目录不受影响；
+ * 若平铺进根目录，每次刷新榜单都会把它们一起清掉。
+ */
+const DETAIL_SUB = 'detail'
+const WORKS_SUB = 'works'
+
+/**
  * 演员作品页返回结构
  * 与榜单同构（list 复用 VideoRankItem：番号/封面/详情页地址一致，
  * 点击后就能直接走影片详情面板），额外带演员名与星级 ID 供面板头部展示。
  */
-export interface ActorWorksPayload {
+export interface ActorWorksPayload extends CacheMeta {
   /** 页面标题（如「林芽依 所演出的影片」） */
   title: string
   /** 来源页地址 */
   sourceUrl: string
-  /** 内容获取时间（epoch ms） */
-  fetchedAt: number
-  /** 内容获取时间（可读文本） */
-  fetchedAtText: string
-  /** true=来自缓存/降级；false=本次实时抓取 */
-  fromCache: boolean
-  /** 网络失败后降级给出旧数据 */
-  stale?: boolean
-  /** 降级原因 */
-  error?: string
   /** 当前筛选模式 */
   mode: ActorWorksMode
   modeLabel: string
@@ -78,18 +76,8 @@ export interface ActorWorksPayload {
  * 【为什么要包一层】详情同样需要「获取时间 / 是否缓存 / 是否降级」这些元信息，
  * 与榜单保持一致后，UI 才能用同一套标记（实时 / 缓存 / 旧缓存）展示。
  */
-export interface VideoDetailPayload {
+export interface VideoDetailPayload extends CacheMeta {
   detail: VideoDetail
-  /** 内容获取时间（epoch ms） */
-  fetchedAt: number
-  /** 内容获取时间（可读文本） */
-  fetchedAtText: string
-  /** true=来自缓存/降级；false=本次实时抓取 */
-  fromCache: boolean
-  /** 网络失败后降级给出旧数据 */
-  stale?: boolean
-  /** 降级原因 */
-  error?: string
 }
 
 export type { VideoDetail }
@@ -107,22 +95,32 @@ function todayKey(ts?: number): string {
   return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`
 }
 
+/**
+ * 所有「带缓存」的返回体都要有的元信息。
+ * 详情 / 作品页 / 榜单三套结构本来各自声明了一遍这五个字段，
+ * 统一成 CacheMeta 后 loadWithCache 才能用同一套逻辑处理缓存与降级。
+ */
+export interface CacheMeta {
+  /** 内容获取时间（epoch ms） */
+  fetchedAt: number
+  /** 内容获取时间（可读文本） */
+  fetchedAtText: string
+  /** true=来自缓存/降级；false=本次实时抓取 */
+  fromCache: boolean
+  /** 网络失败后降级给出旧数据 */
+  stale?: boolean
+  /** 降级原因 */
+  error?: string
+  /** 落盘时打上的当天日期戳（YYYY-MM-DD），仅供 isToday 判定 */
+  cacheDate?: string
+}
+
 /** 榜单条目通用返回结构 */
-export interface DiscoveryPayload<T> {
+export interface DiscoveryPayload<T> extends CacheMeta {
   /** 榜单标题（页面 .boxtitle，如「最受欢迎演员」） */
   title: string
   /** 本次数据来源页地址 */
   sourceUrl: string
-  /** 内容获取时间（epoch ms）——UI 用来标记「本次内容获取时间」 */
-  fetchedAt: number
-  /** 内容获取时间（可读文本 YYYY-MM-DD HH:mm:ss） */
-  fetchedAtText: string
-  /** true=来自缓存/网络失败降级；false=本次实时抓取 */
-  fromCache: boolean
-  /** 网络失败后降级给出旧数据 */
-  stale?: boolean
-  /** 降级原因（stale 时才有） */
-  error?: string
   list: T[]
   /** 影片榜单专用：当前筛选模式（上个月 / 全部） */
   mode?: VideoRankingMode
@@ -190,89 +188,148 @@ export class DiscoveryService {
     return date === todayKey()
   }
 
-  // ==================== 影片详情（应用内查看，替代跳转浏览器） ====================
+  /* ==================== 通用基建（抓取 / 缓存 / 本地库命中） ====================
+     榜单、详情、作品页三类的流程完全一致：「当日缓存 → 实时抓取 → 失败降级 stale」，
+     此前各写一遍（四个方法 × 三十行重复）。抽成 fetchPage + jsonCache + loadWithCache 后，
+     每个业务方法只剩「拼 URL → 解析 → 组装」这一段真正有差异的逻辑。 */
 
   /**
-   * 详情缓存目录：**必须是独立子目录**。
-   * 榜单的 pruneStale 只扫缓存根目录下的顶层 .json，子目录不受影响；
-   * 若把详情平铺进根目录，每次刷新榜单都会把详情缓存一起清掉。
+   * 抓取页面 HTML：统一超时/重试/请求头，并做状态码与空响应校验。
+   * @param tag 日志标识（如「影片详情」）
    */
-  private detailCacheDir(): string {
-    return path.join(this.cacheDir(), 'detail')
+  private async fetchPage(url: string, baseUrl: string, tag: string): Promise<string> {
+    logService.info('Discovery', `抓取${tag}：${url}`)
+    const res = await HttpClient.get(url, {
+      timeout: 20,
+      retries: 1,
+      retryDelay: 800,
+      ignoreCert: true,
+      headers: {
+        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        Referer: this.pageBase(baseUrl),
+        Cookie: 'over18=18',
+      },
+    })
+    if (!res || res.status < 200 || res.status >= 300) {
+      throw new Error(`HTTP ${res?.status ?? '无响应'}`)
+    }
+    const html = res.data || ''
+    if (!html) throw new Error('响应内容为空')
+    return html
   }
 
-  private detailCacheFile(key: string): string {
-    return path.join(this.detailCacheDir(), `${key}.json`)
+  /** 子缓存目录：传空串表示缓存根目录（榜单用） */
+  private cacheDirOf(sub: string): string {
+    return sub ? path.join(this.cacheDir(), sub) : this.cacheDir()
   }
+
+  /** 读缓存：校验函数判定「这份数据是否还认得出」 */
+  private readJsonCache<T>(sub: string, key: string, valid: (o: any) => boolean): T | null {
+    try {
+      const f = path.join(this.cacheDirOf(sub), `${key}.json`)
+      if (!fs.existsSync(f)) return null
+      const obj = JSON.parse(fs.readFileSync(f, 'utf-8')) as T
+      if (!obj || !valid(obj)) return null
+      return obj
+    } catch (e: any) {
+      logService.warn('Discovery', `读取缓存失败(${sub}/${key})：${e?.message || e}`)
+      return null
+    }
+  }
+
+  /**
+   * 写缓存：落盘时打上当天日期戳（供 isToday 判定），随后按需裁剪。
+   * @param opts.max      子目录模式：按数量上限保留最近写入的（详情 / 作品页）
+   * @param opts.keepKey  根目录模式：只保留当日这一份，清掉其它旧 key（榜单）
+   */
+  private writeJsonCache(
+    sub: string, key: string, payload: object,
+    opts: { max?: number; keepKey?: string } = {},
+  ): void {
+    try {
+      const dir = this.cacheDirOf(sub)
+      if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true })
+      const withDate = { ...(payload as any), cacheDate: todayKey((payload as any).fetchedAt || Date.now()) }
+      fs.writeFileSync(path.join(dir, `${key}.json`), JSON.stringify(withDate), 'utf-8')
+      if (opts.max) this.pruneSubCache(dir, opts.max)
+      else if (opts.keepKey) this.pruneStale(opts.keepKey)
+    } catch (e: any) {
+      logService.warn('Discovery', `写入缓存失败(${sub}/${key})：${e?.message || e}`)
+    }
+  }
+
+  /**
+   * 带缓存的取数模板（榜单 / 详情 / 作品页共用）：
+   *   当日缓存直接返回 → 否则抓取并落盘 → 抓取失败且有旧缓存则降级 stale → 都没有才抛错。
+   * @param onHit 命中/降级时对新旧数据做本地回填（如本地库命中、本地头像）
+   */
+  private async loadWithCache<P extends CacheMeta>(o: {
+    key: string
+    sub: string
+    force?: boolean
+    label: string
+    failText: string
+    read: () => (P & { cacheDate?: string }) | null
+    write: (payload: P) => void
+    fetch: () => Promise<P>
+    onHit?: (payload: P) => void
+  }): Promise<P> {
+    const cached = o.read()
+    if (!o.force && cached && this.isToday(cached)) {
+      o.onHit?.(cached)
+      return { ...cached, fromCache: true }
+    }
+    try {
+      const payload = await o.fetch()
+      o.write(payload)
+      return payload
+    } catch (e: any) {
+      const msg = e?.message || String(e)
+      logService.error('Discovery', `${o.label}抓取失败：${msg}`)
+      if (cached) {
+        // 降级：有旧缓存就先给旧的，并标记 stale，UI 提示「重新获取失败」
+        o.onHit?.(cached)
+        return { ...cached, fromCache: true, stale: true, error: msg }
+      }
+      throw new Error(`${o.failText}：${msg}`)
+    }
+  }
+
+  /**
+   * 本地库命中查询：番号 → { dataId, localCoverPath }。
+   * 榜单批量回填与详情单条回填共用一份 SQL（此前两处各写一遍，字段口径容易走偏）。
+   */
+  private lookupLibraryByVids(vids: string[]): Map<string, { dataId: number; localCoverPath: string }> {
+    const out = new Map<string, { dataId: number; localCoverPath: string }>()
+    const list = (vids || []).map(v => (v || '').trim()).filter(Boolean)
+    if (!list.length) return out
+    try {
+      const db = DBConnection.getDatasDB()
+      const ph = list.map(() => '?').join(',')
+      const rows = db.prepare(`
+        SELECT v.VID AS VID, m.DataID AS DataID, v.ImageUrls AS ImageUrls
+        FROM metadata_video v INNER JOIN metadata m ON m.DataID=v.DataID
+        WHERE m.DataType=0 AND UPPER(v.VID) IN (${ph})
+      `).all(...list.map(v => v.toUpperCase())) as { VID: string; DataID: number; ImageUrls?: string }[]
+      for (const r of rows) {
+        out.set(String(r.VID || '').toUpperCase(), {
+          dataId: Number(r.DataID) || 0,
+          localCoverPath: localCoverFrom(r.ImageUrls),
+        })
+      }
+    } catch (e: any) {
+      logService.warn('Discovery', `[本地命中] 查询失败：${e?.message || e}`)
+    }
+    return out
+  }
+
+  // ==================== 影片详情（应用内查看，替代跳转浏览器） ====================
 
   /** 缓存键：有 videoId 用它（可读），否则用 URL 的短哈希 */
   private detailCacheKey(opts: { videoId?: string; url?: string }): string {
     const id = (opts.videoId || '').trim()
     if (id) return id.replace(/[^a-z0-9_-]/gi, '_')
-    try {
-      return crypto.createHash('md5').update((opts.url || '').trim()).digest('hex').slice(0, 16)
-    } catch {
-      return ((opts.url || '').replace(/[^a-z0-9_-]/gi, '_') || 'detail').slice(-48)
-    }
-  }
-
-  private readDetailCache(key: string): VideoDetailPayload | null {
-    try {
-      const f = this.detailCacheFile(key)
-      if (!fs.existsSync(f)) return null
-      const obj = JSON.parse(fs.readFileSync(f, 'utf-8')) as VideoDetailPayload
-      if (!obj || !obj.detail) return null
-      return obj
-    } catch (e: any) {
-      logService.warn('Discovery', `读取详情缓存失败(${key})：${e?.message || e}`)
-      return null
-    }
-  }
-
-  private writeDetailCache(key: string, payload: VideoDetailPayload): void {
-    try {
-      const dir = this.detailCacheDir()
-      if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true })
-      const withDate = { ...(payload as any), cacheDate: todayKey(payload.fetchedAt || Date.now()) }
-      fs.writeFileSync(this.detailCacheFile(key), JSON.stringify(withDate), 'utf-8')
-      this.pruneDetailCache()
-    } catch (e: any) {
-      logService.warn('Discovery', `写入详情缓存失败(${key})：${e?.message || e}`)
-    }
-  }
-
-  /**
-   * 详情缓存裁剪：清掉「不是今天」的，并按数量上限保底。
-   * 【为什么单独一套】详情是按 videoId 存的，用户一天内可能点开几十部，
-   * 只按天清会在单日里堆很多；补一个数量上限（保留最近的 N 份）兜住磁盘占用。
-   */
-  private pruneDetailCache(): void {
-    try {
-      const dir = this.detailCacheDir()
-      if (!fs.existsSync(dir)) return
-      const startOfToday = new Date()
-      startOfToday.setHours(0, 0, 0, 0)
-      const entries = fs.readdirSync(dir)
-        .filter(n => n.endsWith('.json'))
-        .map(n => {
-          const p = path.join(dir, n)
-          let mtime = 0
-          try { mtime = fs.statSync(p).mtimeMs || 0 } catch { /* 读不到就按 0 处理 */ }
-          return { p, mtime }
-        })
-      for (const e of entries) {
-        if (e.mtime && e.mtime < startOfToday.getTime()) {
-          try { fs.unlinkSync(e.p) } catch { /* 删不掉不影响其它 */ }
-        }
-      }
-      // 数量上限：保留最近写入的 N 份
-      const rest = entries.filter(e => fs.existsSync(e.p)).sort((a, b) => b.mtime - a.mtime)
-      for (let i = DETAIL_CACHE_MAX; i < rest.length; i++) {
-        try { fs.unlinkSync(rest[i].p) } catch { /* ignore */ }
-      }
-    } catch (e: any) {
-      logService.warn('Discovery', `清理详情缓存失败：${e?.message || e}`)
-    }
+    return this.hashKey(opts.url || '') || 'detail'
   }
 
   /** 详情页地址：<base>/cn/<videoId>.html */
@@ -282,23 +339,7 @@ export class DiscoveryService {
 
   /** 抓取并解析详情页 */
   private async fetchVideoDetail(url: string, baseUrl: string): Promise<VideoDetail> {
-    logService.info('Discovery', `抓取影片详情：${url}`)
-    const res = await HttpClient.get(url, {
-      timeout: 20,
-      retries: 1,
-      retryDelay: 800,
-      ignoreCert: true,
-      headers: {
-        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-        Referer: `${this.pageBase(baseUrl)}`,
-        Cookie: 'over18=18',
-      },
-    })
-    if (!res || res.status < 200 || res.status >= 300) {
-      throw new Error(`HTTP ${res?.status ?? '无响应'}`)
-    }
-    const html = res.data || ''
-    if (!html) throw new Error('响应内容为空')
+    const html = await this.fetchPage(url, baseUrl, '影片详情')
     const detail = parseVideoDetailHtml(html, baseUrl, url)
     // 判定「真的解析到了」：番号/标题/封面三者至少有一个，否则多半是被反爬挡了
     if (!detail.vid && !detail.title && !detail.coverUrl) {
@@ -311,26 +352,13 @@ export class DiscoveryService {
   private enrichDetail(detail: VideoDetail): VideoDetail {
     const vid = (detail.vid || '').trim()
     if (vid) {
-      try {
-        const db = DBConnection.getDatasDB()
-        const row = db.prepare(`
-          SELECT v.VID AS VID, m.DataID AS DataID, v.ImageUrls AS ImageUrls
-          FROM metadata_video v INNER JOIN metadata m ON m.DataID=v.DataID
-          WHERE m.DataType=0 AND UPPER(v.VID)=? LIMIT 1
-        `).get(vid.toUpperCase()) as { VID: string; DataID: number; ImageUrls?: string } | undefined
-        if (row) {
-          detail.inLibrary = true
-          detail.dataId = Number(row.DataID) || 0
-          try {
-            const o = JSON.parse(row.ImageUrls || '{}')
-            const local = String(o?.bigimage_local || '').trim()
-            if (local && fs.existsSync(local)) detail.localCoverPath = local
-          } catch { /* ImageUrls 非法 JSON 忽略 */ }
-        } else {
-          detail.inLibrary = false
-        }
-      } catch (e: any) {
-        logService.warn('Discovery', `[详情·本地命中] 查询失败：${e?.message || e}`)
+      const hit = this.lookupLibraryByVids([vid]).get(vid.toUpperCase())
+      if (hit) {
+        detail.inLibrary = true
+        detail.dataId = hit.dataId
+        detail.localCoverPath = hit.localCoverPath
+      } else {
+        detail.inLibrary = false
       }
     }
     for (const c of detail.cast || []) {
@@ -357,49 +385,25 @@ export class DiscoveryService {
     if (!url) throw new Error('缺少详情页地址（videoId 与 url 均为空）')
 
     const key = this.detailCacheKey({ videoId, url })
-    const cached = this.readDetailCache(key)
 
-    if (!opts.force && this.isToday(cached) && cached) {
-      this.enrichDetail(cached.detail)
-      return { ...cached, fromCache: true }
-    }
-
-    try {
-      const detail = this.enrichDetail(await this.fetchVideoDetail(url, baseUrl))
-      const fetchedAt = Date.now()
-      const payload: VideoDetailPayload = {
-        detail,
-        fetchedAt,
-        fetchedAtText: formatFetchTime(fetchedAt),
-        fromCache: false,
-      }
-      this.writeDetailCache(key, payload)
-      return payload
-    } catch (e: any) {
-      const msg = e?.message || String(e)
-      logService.error('Discovery', `影片详情(${key})抓取失败：${msg}`)
-      if (cached) {
-        // 降级：有旧缓存就先给旧的，并标记 stale，UI 提示「重新获取失败」
-        this.enrichDetail(cached.detail)
-        return { ...cached, fromCache: true, stale: true, error: msg }
-      }
-      throw new Error(`获取影片详情失败：${msg}`)
-    }
+    return this.loadWithCache<VideoDetailPayload>({
+      key,
+      sub: 'detail',
+      force: opts.force,
+      label: `影片详情(${key})`,
+      failText: '获取影片详情失败',
+      read: () => this.readJsonCache<VideoDetailPayload>('detail', key, o => !!o?.detail),
+      write: p => this.writeJsonCache('detail', key, p, { max: DETAIL_CACHE_MAX }),
+      onHit: p => { this.enrichDetail(p.detail) },
+      fetch: async () => {
+        const detail = this.enrichDetail(await this.fetchVideoDetail(url, baseUrl))
+        const fetchedAt = Date.now()
+        return { detail, fetchedAt, fetchedAtText: formatFetchTime(fetchedAt), fromCache: false }
+      },
+    })
   }
 
   // ==================== 演员作品页（/cn/vl_star.php?s=xxxx） ====================
-
-  /**
-   * 作品页缓存目录：**独立子目录**（与详情同理）。
-   * 榜单的 pruneStale 只扫缓存根目录下的顶层 .json，子目录不受影响。
-   */
-  private worksCacheDir(): string {
-    return path.join(this.cacheDir(), 'works')
-  }
-
-  private worksCacheFile(key: string): string {
-    return path.join(this.worksCacheDir(), `${key}.json`)
-  }
 
   private hashKey(s: string): string {
     try {
@@ -418,31 +422,6 @@ export class DiscoveryService {
     const mode = opts.mode === 'all' ? 'all' : 'comments'
     const page = Math.max(1, Number(opts.page) || 1)
     return `${idPart || 'works'}-${mode}-${page}`
-  }
-
-  private readWorksCache(key: string): ActorWorksPayload | null {
-    try {
-      const f = this.worksCacheFile(key)
-      if (!fs.existsSync(f)) return null
-      const obj = JSON.parse(fs.readFileSync(f, 'utf-8')) as ActorWorksPayload
-      if (!obj || !Array.isArray(obj.list)) return null
-      return obj
-    } catch (e: any) {
-      logService.warn('Discovery', `读取作品页缓存失败(${key})：${e?.message || e}`)
-      return null
-    }
-  }
-
-  private writeWorksCache(key: string, payload: ActorWorksPayload): void {
-    try {
-      const dir = this.worksCacheDir()
-      if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true })
-      const withDate = { ...(payload as any), cacheDate: todayKey(payload.fetchedAt || Date.now()) }
-      fs.writeFileSync(this.worksCacheFile(key), JSON.stringify(withDate), 'utf-8')
-      this.pruneSubCache(dir, WORKS_CACHE_MAX)
-    } catch (e: any) {
-      logService.warn('Discovery', `写入作品页缓存失败(${key})：${e?.message || e}`)
-    }
   }
 
   /**
@@ -492,23 +471,7 @@ export class DiscoveryService {
     baseUrl: string; fallbackName?: string;
   }): Promise<ActorWorksPayload> {
     const sourceUrl = this.actorWorksUrl(opts.baseUrl, opts.starId, opts.mode, opts.page)
-    logService.info('Discovery', `抓取演员作品页：${sourceUrl}`)
-    const res = await HttpClient.get(sourceUrl, {
-      timeout: 20,
-      retries: 1,
-      retryDelay: 800,
-      ignoreCert: true,
-      headers: {
-        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-        Referer: `${this.pageBase(opts.baseUrl)}`,
-        Cookie: 'over18=18',
-      },
-    })
-    if (!res || res.status < 200 || res.status >= 300) {
-      throw new Error(`HTTP ${res?.status ?? '无响应'}`)
-    }
-    const html = res.data || ''
-    if (!html) throw new Error('响应内容为空')
+    const html = await this.fetchPage(sourceUrl, opts.baseUrl, '演员作品页')
 
     const r: ActorWorksResult = parseActorWorksHtml(html, opts.baseUrl, sourceUrl)
     if (!r.list.length) throw new Error('未解析到作品条目（页面结构可能已变化）')
@@ -556,45 +519,36 @@ export class DiscoveryService {
     if (!starId && !url) throw new Error('缺少演员作品页地址（starId 与 url 均为空）')
 
     const key = this.worksCacheKey({ starId, url, mode, page })
-    const cached = this.readWorksCache(key)
-
-    if (!opts.force && this.isToday(cached) && cached) {
-      this.enrichVideos(cached.list)
-      return { ...cached, fromCache: true, actorName: cached.actorName || (opts.name || '') }
-    }
-
     const baseUrl = (opts.baseUrl || '').trim() || this.getLibraryBaseUrl()
-    try {
-      const payload = await this.fetchActorWorks({
-        starId, mode, page, baseUrl, fallbackName: opts.name,
-      })
-      if (!payload.actorName && opts.name) payload.actorName = opts.name
-      this.writeWorksCache(key, payload)
-      return payload
-    } catch (e: any) {
-      const msg = e?.message || String(e)
-      logService.error('Discovery', `演员作品页(${key})抓取失败：${msg}`)
-      if (cached) {
-        this.enrichVideos(cached.list)
-        return { ...cached, fromCache: true, stale: true, error: msg }
-      }
-      throw new Error(`获取演员作品失败：${msg}`)
-    }
+    const fallbackName = (opts.name || '').trim()
+
+    const payload = await this.loadWithCache<ActorWorksPayload>({
+      key,
+      sub: WORKS_SUB,
+      force: opts.force,
+      label: `演员作品页(${key})`,
+      failText: '获取演员作品失败',
+      read: () => this.readJsonCache<ActorWorksPayload>(WORKS_SUB, key, o => Array.isArray(o?.list)),
+      write: p => this.writeJsonCache(WORKS_SUB, key, p, { max: WORKS_CACHE_MAX }),
+      onHit: p => { this.enrichVideos(p.list) },
+      fetch: async () => {
+        const p = await this.fetchActorWorks({ starId, mode, page, baseUrl, fallbackName })
+        if (!p.actorName && fallbackName) p.actorName = fallbackName
+        return p
+      },
+    })
+    // 缓存里可能没存下演员名（老缓存）：用榜单卡片带来的名字兜底
+    if (!payload.actorName && fallbackName) payload.actorName = fallbackName
+    return payload
   }
 
+  /**
+   * 榜单缓存落盘：打上当天日期戳，并只保留这一份。
+   * 【为什么主动清】榜单是大文件（几十 KB 的 JSON + 头像路径），
+   * 跨日重新抓取后其它缓存文件就是上一版了，留着只会占空间。
+   */
   private writeCache<T>(key: string, payload: DiscoveryPayload<T>): void {
-    try {
-      const dir = this.cacheDir()
-      if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true })
-      // 落盘时打上当天的日期戳，供 isToday 判定
-      const withDate = { ...(payload as any), cacheDate: todayKey(payload.fetchedAt || Date.now()) }
-      fs.writeFileSync(this.cacheFile(key), JSON.stringify(withDate), 'utf-8')
-      // 「只保留一份」：跨日重新抓取后，其它缓存文件就是上一版了，
-      // 留着只会占空间并在清缓存时让人分不清哪份是新的 —— 直接清掉。
-      this.pruneStale(key)
-    } catch (e: any) {
-      logService.warn('Discovery', `写入缓存失败(${key})：${e?.message || e}`)
-    }
+    this.writeJsonCache('', key, payload, { keepKey: key })
   }
 
   /**
@@ -651,23 +605,7 @@ export class DiscoveryService {
   /** 抓取并解析 star_mostfav.php */
   private async fetchActorRanking(baseUrl: string): Promise<DiscoveryPayload<ActorRankItem>> {
     const sourceUrl = `${this.pageBase(baseUrl)}star_mostfav.php`
-    logService.info('Discovery', `抓取演员排行榜：${sourceUrl}`)
-    const res = await HttpClient.get(sourceUrl, {
-      timeout: 20,
-      retries: 1,
-      retryDelay: 800,
-      ignoreCert: true,
-      headers: {
-        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-        Referer: `${this.pageBase(baseUrl)}`,
-        Cookie: 'over18=18',
-      },
-    })
-    if (!res || res.status < 200 || res.status >= 300) {
-      throw new Error(`HTTP ${res?.status ?? '无响应'}`)
-    }
-    const html = res.data || ''
-    if (!html) throw new Error('响应内容为空')
+    const html = await this.fetchPage(sourceUrl, baseUrl, '演员排行榜')
 
     const { title, list } = parseActorRankingHtml(html, baseUrl, sourceUrl)
     if (!list.length) throw new Error('未解析到榜单条目（页面结构可能已变化）')
@@ -826,32 +764,23 @@ export class DiscoveryService {
    */
   async getActorRanking(opts: { force?: boolean; baseUrl?: string } = {}): Promise<DiscoveryPayload<ActorRankItem>> {
     const key = 'actor-ranking'
-    const cached = this.readCache<ActorRankItem>(key)
-    const isFresh = this.isToday(cached)
-
-    if (!opts.force && isFresh && cached) {
-      const p = { ...cached, fromCache: true }
-      this.enrichActors(p.list)
-      return p
-    }
-
     const baseUrl = (opts.baseUrl || '').trim() || this.getLibraryBaseUrl()
-    try {
-      const payload = await this.fetchActorRanking(baseUrl)
-      this.enrichActors(payload.list)
-      this.writeCache(key, payload)
-      return payload
-    } catch (e: any) {
-      const msg = e?.message || String(e)
-      logService.error('Discovery', `演员排行榜抓取失败：${msg}`)
-      // 降级：有旧缓存就先给旧的，并标记 stale
-      if (cached) {
-        const p = { ...cached, fromCache: true, stale: true, error: msg }
-        this.enrichActors(p.list)
-        return p
-      }
-      throw new Error(`获取演员排行榜失败：${msg}`)
-    }
+
+    return this.loadWithCache<DiscoveryPayload<ActorRankItem>>({
+      key,
+      sub: '',
+      force: opts.force,
+      label: '演员排行榜',
+      failText: '获取演员排行榜失败',
+      read: () => this.readCache<ActorRankItem>(key),
+      write: p => this.writeCache(key, p),
+      onHit: p => { this.enrichActors(p.list) },
+      fetch: async () => {
+        const payload = await this.fetchActorRanking(baseUrl)
+        this.enrichActors(payload.list)
+        return payload
+      },
+    })
   }
 
   // ==================== 影片榜单（高评价 / 新发行） ====================
@@ -869,23 +798,7 @@ export class DiscoveryService {
     page: string; mode: VideoRankingMode; page2: number; baseUrl: string;
   }): Promise<DiscoveryPayload<VideoRankItem>> {
     const sourceUrl = this.videoRankingUrl(opts.baseUrl, opts.page, opts.mode, opts.page2)
-    logService.info('Discovery', `抓取影片榜单：${sourceUrl}`)
-    const res = await HttpClient.get(sourceUrl, {
-      timeout: 20,
-      retries: 1,
-      retryDelay: 800,
-      ignoreCert: true,
-      headers: {
-        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-        Referer: `${this.pageBase(opts.baseUrl)}`,
-        Cookie: 'over18=18',
-      },
-    })
-    if (!res || res.status < 200 || res.status >= 300) {
-      throw new Error(`HTTP ${res?.status ?? '无响应'}`)
-    }
-    const html = res.data || ''
-    if (!html) throw new Error('响应内容为空')
+    const html = await this.fetchPage(sourceUrl, opts.baseUrl, '影片榜单')
 
     const r = parseVideoRankingHtml(html, opts.baseUrl, sourceUrl)
     if (!r.list.length) throw new Error('未解析到榜单条目（页面结构可能已变化）')
@@ -913,32 +826,14 @@ export class DiscoveryService {
    * 用于在榜单卡片上打「已在库」标记，并让已入库的片子直接显示本地封面（远程图常被墙）
    */
   private enrichVideos(list: VideoRankItem[]): VideoRankItem[] {
-    const vids = (list || []).map(x => (x.vid || '').trim()).filter(Boolean)
-    if (!vids.length) return list
-    try {
-      const db = DBConnection.getDatasDB()
-      const ph = vids.map(() => '?').join(',')
-      const rows = db.prepare(`
-        SELECT v.VID AS VID, m.DataID AS DataID, v.ImageUrls AS ImageUrls
-        FROM metadata_video v INNER JOIN metadata m ON m.DataID=v.DataID
-        WHERE m.DataType=0 AND UPPER(v.VID) IN (${ph})
-      `).all(...vids.map(v => v.toUpperCase())) as { VID: string; DataID: number; ImageUrls?: string }[]
-      const map = new Map<string, { DataID: number; ImageUrls?: string }>()
-      for (const r of rows) map.set(String(r.VID || '').toUpperCase(), r)
-
-      for (const it of list) {
-        const hit = map.get((it.vid || '').toUpperCase())
-        if (!hit) { it.inLibrary = false; continue }
-        it.inLibrary = true
-        it.dataId = Number(hit.DataID) || 0
-        try {
-          const o = JSON.parse(hit.ImageUrls || '{}')
-          const local = String(o?.bigimage_local || '').trim()
-          if (local && fs.existsSync(local)) it.localCoverPath = local
-        } catch { /* ImageUrls 非法 JSON 忽略 */ }
-      }
-    } catch (e: any) {
-      logService.warn('Discovery', `[本地命中] 查询失败：${e?.message || e}`)
+    if (!list || !list.length) return list
+    const hits = this.lookupLibraryByVids(list.map(x => x.vid || ''))
+    for (const it of list) {
+      const hit = hits.get((it.vid || '').toUpperCase())
+      if (!hit) { it.inLibrary = false; continue }
+      it.inLibrary = true
+      it.dataId = hit.dataId
+      if (hit.localCoverPath) it.localCoverPath = hit.localCoverPath
     }
     return list
   }
@@ -961,29 +856,37 @@ export class DiscoveryService {
     const mode: VideoRankingMode = opts.mode === 'all' ? 'all' : 'month'
     const page = Math.max(1, Number(opts.page) || 1)
     const key = `${kind}-${mode}-${page}`
-
-    const cached = this.readCache<VideoRankItem>(key)
-    const isFresh = this.isToday(cached)
-
-    if (!opts.force && isFresh && cached) {
-      this.enrichVideos(cached.list)
-      return { ...cached, fromCache: true }
-    }
-
     const baseUrl = (opts.baseUrl || '').trim() || this.getLibraryBaseUrl()
-    try {
-      const payload = await this.fetchVideoRanking({ page: pageFile, mode, page2: page, baseUrl })
-      this.writeCache(key, payload)
-      return payload
-    } catch (e: any) {
-      const msg = e?.message || String(e)
-      logService.error('Discovery', `影片榜单(${key})抓取失败：${msg}`)
-      if (cached) {
-        this.enrichVideos(cached.list)
-        return { ...cached, fromCache: true, stale: true, error: msg }
-      }
-      throw new Error(`获取榜单失败：${msg}`)
-    }
+
+    return this.loadWithCache<DiscoveryPayload<VideoRankItem>>({
+      key,
+      sub: '',
+      force: opts.force,
+      label: `影片榜单(${key})`,
+      failText: '获取榜单失败',
+      read: () => this.readCache<VideoRankItem>(key),
+      write: p => this.writeCache(key, p),
+      onHit: p => { this.enrichVideos(p.list) },
+      fetch: async () => {
+        const payload = await this.fetchVideoRanking({ page: pageFile, mode, page2: page, baseUrl })
+        this.enrichVideos(payload.list)
+        return payload
+      },
+    })
+  }
+}
+
+/**
+ * metadata_video.ImageUrls（JSON）→ 本地大图绝对路径。
+ * 远程封面常被墙，凡是本地有落盘图的都必须优先用本地，故单独抽出来复用。
+ */
+function localCoverFrom(imageUrls?: string): string {
+  try {
+    const o = JSON.parse(imageUrls || '{}')
+    const local = String(o?.bigimage_local || '').trim()
+    return local && fs.existsSync(local) ? local : ''
+  } catch {
+    return '' // ImageUrls 非法 JSON 时按「无本地图」处理
   }
 }
 

@@ -150,6 +150,7 @@ import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { ElMessage } from 'element-plus';
 import { useApi } from '@/composables/use-api';
 import { useCompressDialog, type CompressCandidate } from '@/composables/use-compress-dialog';
+import { formatBytes } from '@/utils/format';
 
 type HwVendor = 'nvenc' | 'qsv' | 'amf';
 
@@ -222,11 +223,9 @@ const encoderOk = computed(() => {
   return String(p.videoCodec).includes('265') ? encoders.value.libx265 : encoders.value.libx264;
 });
 
+/** 压缩场景只关心 MB 量级的整数字，小数位反而让列宽抖动 */
 function formatSize(n: number): string {
-  if (!n) return '';
-  const gb = n / 1024 / 1024 / 1024;
-  if (gb >= 1) return `${gb.toFixed(2)} GB`;
-  return `${(n / 1024 / 1024).toFixed(0)} MB`;
+  return formatBytes(n, { fallback: '', mbDigits: 0 });
 }
 
 function applyHw(hw: any): void {

@@ -2,6 +2,10 @@
 // - 安全序列化：对返回值做 JSON round-trip，剔除所有不可结构化克隆的字段
 //   （better-sqlite3 原始结果、类方法、循环引用等）
 // - 统一错误归一化
+// - ipcHandle：注册器，保证任何通道都不会把异常变成 invoke 的 rejection
+import type { IpcMain, IpcMainInvokeEvent } from 'electron'
+import { logService } from '../services/log-service'
+
 export type SafeJson =
   | string
   | number
@@ -66,4 +70,33 @@ export function ipcOk<T>(data: T): IpcResult<T> {
 }
 export function ipcErr(error: any): IpcResult<null> {
   return { ok: false, error: errorString(error) }
+}
+
+/**
+ * 注册 invoke 通道，并保证「异常不会变成 rejection」。
+ *
+ * 【为什么需要它】扫描前 193 个 handler 里有 42 个完全没有 try/catch、56 个没有失败
+ * 分支：这些通道一旦抛错，`invoke` 会直接 reject，而不是返回 `{ok:false,error}`。
+ * 于是渲染层必须同时写 `.catch()` 和 `if(!res?.ok)` 两套兜底，漏一处就是静默失败
+ * （界面表现为「列表莫名清空」而不是报错）。
+ *
+ * 【为什么不在成功路径套 ipcOk】绝大多数 handler 自己已经返回 `{ok:true, data}` 信封，
+ * 再包一层会变成 `{ok:true, data:{ok:true}}`，渲染层的 `r.ok` 判断全废。所以成功路径
+ * 原样透传，只把异常归一化成 `{ok:false,error}` —— 迁移是零行为变更的。
+ */
+export function ipcHandle(
+  ipcMain: IpcMain,
+  channel: string,
+  fn: (e: IpcMainInvokeEvent, ...args: any[]) => any,
+): void {
+  ipcMain.handle(channel, async (e, ...args) => {
+    try {
+      return await fn(e, ...args)
+    } catch (err) {
+      // 以前这类异常只会在渲染层的 catch 里出现，主进程日志一行都没有，
+      // 排查时完全看不到现场。这里统一落一条。
+      logService.error('IPC', `${channel} 失败：${errorString(err)}`)
+      return ipcErr(err)
+    }
+  })
 }

@@ -1,3 +1,5 @@
+import type { ApiContract } from '../../electron/shared/api-contract';
+
 /**
  * useApi() - 渲染进程访问 Electron IPC 的统一入口
  *
@@ -75,17 +77,25 @@ function wrapApiObject(obj: any): any {
 
 /* ---------- 对外 API ---------- */
 
-let cachedWrappedApi: any = null;
+let cachedWrappedApi: ApiContract | null = null;
 
-export function useApi() {
-  const raw = (window as any).api;
+/**
+ * 访问 window.api 的唯一入口。
+ *
+ * 【以前这里返回 any】整个渲染层的 IPC 调用因此完全没有类型 —— 调用不存在的方法、
+ * 取错 res.data 上的字段名，编译都发现不了，只能等用户点了那一下才知道。
+ * （契约初版落地时就是靠这一处 any，掩盖了好几个「契约里有、preload 里没实现」的方法。）
+ * 现在返回 ApiContract：api.xxx 拼错、返回值字段写错都会直接在编译时报错。
+ */
+export function useApi(): { api: ApiContract; hasApi: boolean } {
+  const raw = (window as any).api as ApiContract | undefined;
   if (!raw) {
     console.warn('[useApi] window.api not available — running in pure browser?');
-    return { api: null as any, hasApi: false };
+    return { api: null as unknown as ApiContract, hasApi: false };
   }
   // 包装一次即可缓存：window.api 的结构是静态的
   if (!cachedWrappedApi) {
-    cachedWrappedApi = wrapApiObject(raw);
+    cachedWrappedApi = wrapApiObject(raw) as ApiContract;
   }
   return { api: cachedWrappedApi, hasApi: true };
 }

@@ -155,6 +155,7 @@ import { ElMessage } from 'element-plus';
 import { Refresh, Close, Delete, RefreshRight } from '@element-plus/icons-vue';
 import { useTaskStore } from '@/stores/task.store';
 import type { TaskItem } from '@/stores/task.store';
+import { formatElapsed } from '@/utils/format';
 
 const props = withDefaults(defineProps<{
   /** 从 Tab payload 带入的初始分类（如点击状态栏「补全」进入时只看补全任务） */
@@ -326,11 +327,10 @@ function progClass(s: number): string {
   if (s === 4) return 'is-warning';
   return '';
 }
+/** 表格列窄，用紧凑写法（12s / 3m20s），没有耗时就留占位 */
 function fmtElapsed(ms?: number): string {
   if (!ms || ms < 0) return '—';
-  const s = Math.floor(ms / 1000);
-  if (s < 60) return `${s}s`;
-  return `${Math.floor(s / 60)}m${s % 60}s`;
+  return formatElapsed(ms / 1000, { style: 'compact' });
 }
 
 /** 支持「继续」的任务类型：仅这 4 类接入了 task:resume（有持久化载荷可重建）

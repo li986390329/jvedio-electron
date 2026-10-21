@@ -1,0 +1,813 @@
+// api-contract.ts：渲染层 ↔ 主进程之间 window.api 的唯一契约
+//
+// 这份契约以前有两份各自手抄的副本：
+//   - electron/preload.ts 里 exposeInMainWorld('api', {...}) 的对象字面量 —— 运行时的真相
+//   - src/vite-env.d.ts 里手写的 ApiWindow 接口 —— 给渲染层用的类型
+// 两边不同步时**编译不报错**，要到真正调用那一刻才会炸 `window.api.xxx is not a function`，
+// 而且炸在一个跟改动点八竿子打不着的地方。
+//
+// 现在这一份是唯一真源：
+//   - preload.ts 的 api 对象 `satisfies ApiContract`   —— 少实现 / 拼错方法名 = 编译错误
+//   - src/vite-env.d.ts 的 Window.api 直接引用它       —— 渲染层看到的和实现的是同一份类型
+//
+// 新增通道的正确顺序：① 主进程 ipcHandle 注册 ② preload 暴露 ③ 这里补签名。
+// 顺序反过来也没关系 —— 只要契约先落地，satisfies 会立刻把没实现的地方标出来。
+//
+// 注意：这里是纯类型文件，运行期不存在。别在里面放常量或函数。
+
+import type {
+  ActorRankItem, ActorWorksPayload, DiscoveryPayload, VideoDetailPayload, VideoRankItem,
+} from '../../src/types';
+
+// ============================ 载荷类型 ============================
+export type WindowStateChange = { maximized?: boolean; fullscreen?: boolean };
+
+export type IpcResult<T = any> = { ok: boolean; data?: T; error?: string };
+
+/** JavDB 内嵌视图的导航状态 */
+export type JavDbNavState = {
+  url: string;
+  canGoBack: boolean;
+  canGoForward: boolean;
+};
+
+/** JavDB 内嵌视图推给渲染层的事件 */
+export type JavDbViewEvent = {
+  type: 'loading' | 'dom-ready' | 'loaded' | 'navigate'
+  | 'fail' | 'crash' | 'unresponsive' | 'responsive';
+  url?: string;
+  /** 已本地化的错误文案 */
+  text?: string;
+  code?: number;
+  canGoBack?: boolean;
+  canGoForward?: boolean;
+};
+
+/** 单个压缩任务的参数 */
+export type CompressTaskPayload = {
+  input: string;
+  dataId?: number;
+  presetId?: string;
+  /** replace = 压缩后替换原文件；new-file = 保留原文件另存一份 */
+  mode?: 'replace' | 'new-file';
+  keepBackup?: boolean;
+  outputSuffix?: string;
+  threads?: number;
+  /** 硬件解码方式（cuda / qsv / d3d11va）；留空 = 软解 */
+  hwaccel?: string;
+  /** 输出最大高度（只缩不放），0 = 保持原始分辨率 */
+  maxHeight?: number;
+  /** 速度档位 */
+  speed?: 'fast' | 'balanced' | 'quality';
+};
+
+/** 单个截断任务的参数（去掉片头 N 秒，同目录另存新文件） */
+export type TrimTaskPayload = {
+  input: string;
+  dataId?: number;
+  /** 从开头截掉的秒数 */
+  startSec: number;
+  /** copy = 流拷贝（快、无损、起点吸附关键帧）；encode = 重新编码（精确但慢） */
+  mode?: 'copy' | 'encode';
+  /** encode 模式的画质 crf */
+  crf?: number;
+  /** encode 模式的速度档 */
+  preset?: string;
+  threads?: number;
+  /** 输出文件名后缀 */
+  outputSuffix?: string;
+  /** 输出目录（留空 = 与源文件同目录）；指到另一块磁盘可加快机械硬盘的处理 */
+  outputDir?: string;
+  /** 是否把 moov 移到文件头；开启会让大文件耗时翻倍，默认 false */
+  faststart?: boolean;
+  /** 截断后是否覆盖原文件（直接替换源文件），默认 true */
+  overwrite?: boolean;
+};
+
+/** 截断配置（设置保存用） */
+export type TrimConfig = {
+  /** 预设秒数列表（快捷选项） */
+  Presets: number[];
+  DefaultSeconds: number;
+  Mode: 'copy' | 'encode';
+  Suffix: string;
+  Crf: number;
+  Concurrency: number;
+  /** encode 模式编码速度档 */
+  Preset: string;
+  /** 是否把 moov 移到文件头（便于网络边下边播）；开启会让大文件耗时翻倍 */
+  Faststart: boolean;
+  /** 输出目录（null = 与源文件同目录） */
+  OutputDir: string | null;
+  /** 截断后是否覆盖原文件（直接替换源文件），默认 true */
+  Overwrite: boolean;
+};
+
+/** 任务统计（task:stats 返回） */
+export type TaskStatBucket = {
+  total: number; pending: number; running: number;
+  completed: number; failed: number; canceled: number;
+};
+
+export type TaskStats = TaskStatBucket & {
+  byKind: Record<'scan' | 'scrape' | 'download' | 'screenshot' | 'compress' | 'trim', TaskStatBucket>;
+};
+
+/** 演员信息数据源配置项（设置页「演员信息数据源」增删改查模型） */
+export type ActorSourceSetting = {
+  /** 站点标识：minnano / gfriends / theporndb / javdb / wikidata / r18 */
+  name: string;
+  /** 站点根地址（可换镜像） */
+  baseUrl: string;
+  /** 是否参与演员信息同步 */
+  enabled: boolean;
+  /** 源能力：profile=档案字段 / image=头像 */
+  capabilities: ('profile' | 'image')[];
+  /** 需要鉴权站点的 Token（如 theporndb） */
+  apiToken?: string;
+  /** 备注 */
+  note?: string;
+  /** 连通性检测结果：-1 不可用 / 1 可用 / 2 测试中 / 0 未检测（默认） */
+  available?: number;
+  /** 是否设为默认演员源（同步演员信息时优先） */
+  isDefault?: boolean;
+};
+
+/** 外接磁盘在线状态 */
+export interface DriveStatus { root: string; online: boolean; count: number; allRestored?: boolean }
+
+/** 重复影片分组（查重结果） */
+export interface DuplicateItem {
+  DataID: number; DBId: number; Title: string; Path: string;
+  Size: number; Hash: string; VID: string; Scraped: boolean;
+}
+
+export interface DuplicateGroup {
+  key: string; reason: 'vid' | 'hash'; items: DuplicateItem[]; totalSize: number;
+}
+
+  /** 自动扫描状态（后台定时扫描） */
+  export interface AutoScanStatus {
+    enabled: boolean;
+    mode: 'daily' | 'interval';
+    /** daily 模式触发时间 HH:mm */
+    time: string;
+    intervalHours: number;
+    autoSync: boolean;
+    lastRunAt: string;
+    lastResult: string;
+    lastError: string;
+    nextRunAt: string;
+    running: boolean;
+    folderCount: number;
+  }
+
+// ============================ 契约本体 ============================
+// 结构按「一个 IPC 命名空间 = 一个字段」分组，与 preload.ts 的对象字面量逐块对应。
+export interface ApiContract {
+  // ========== 应用级：版本 / 自动更新 / 日志 ==========
+  app: {
+    version: () => Promise<IpcResult<{
+      version: string; packaged: boolean; platform: string;
+      electron: string; chrome: string; node: string;
+    }>>;
+    checkUpdate: () => Promise<IpcResult<{ version: string }>>;
+    downloadUpdate: () => Promise<IpcResult<boolean>>;
+    installUpdate: () => Promise<IpcResult<boolean>>;
+    openLogDir: () => Promise<IpcResult<boolean>>;
+    /** 清理压缩/截断残留的临时文件，返回清理数量 */
+    clearTemp: () => Promise<IpcResult<{ removed: number; failed: number }>>;
+    openExternal: (url: string) => Promise<IpcResult<boolean>>;
+    onUpdateEvent: (callback: (e: {
+      type: 'checking' | 'available' | 'not-available' | 'progress' | 'downloaded' | 'error';
+      version?: string; releaseNotes?: string; percent?: number; message?: string;
+    }) => void) => () => void;
+  };
+  // ========== 外接磁盘（拔盘自动隐藏 / 插回自动恢复）==========
+  drive: {
+    status: () => Promise<IpcResult<DriveStatus[]>>;
+    refresh: () => Promise<IpcResult<DriveStatus[]>>;
+    /** 运行时开关：开启/关闭「外接磁盘自动隐藏」 */
+    setAutoHide: (val: boolean) => Promise<IpcResult<boolean>>;
+    onDriveChanged: (callback: (e: { root: string; online: boolean; count: number; allRestored?: boolean }) => void) => () => void;
+  };
+  // ========== 窗口控制 ==========
+  window: {
+    minimize: () => Promise<boolean>;
+    toggleMaximize: () => Promise<boolean>;
+    /**
+     * 切换全屏。
+     * 注意返回值语义混合：播放器窗口是「手动全屏」，返回切换后的布尔状态；
+     * 主窗口/详情窗口用原生 setFullScreen，返回 false 也可能是 `w.isDestroyed()` 的保底值。
+     */
+    toggleFullScreen: () => Promise<boolean>;
+    isMaximized: () => Promise<boolean>;
+    /** 当前是否已进入播放器全屏（手动全屏：透明窗口的 setFullScreen 不可靠，见 main.ts） */
+    isFullScreen: () => Promise<boolean>;
+    close: () => Promise<boolean>;
+    startDrag: () => Promise<void>;
+    /** 按屏幕增量移动窗口（播放器控制层：transparent 子窗口的可靠拖动方式） */
+    dragBy: (d: { dx: number; dy: number }) => Promise<boolean>;
+    resizeStartUp: () => Promise<boolean>;
+    resizeMain: () => Promise<boolean>;
+    onStateChange: (callback: (state: WindowStateChange) => void) => () => void;
+    /** 播放器续播进度实时推送（主页卡片即时更新，无需刷新页面） */
+    onPlayerProgress: (callback: (p: {
+      Path: string; PositionSec: number; DurationSec: number; Finished: number;
+    }) => void) => () => void;
+    /** 详情窗口点击演员 → 通知主窗口聚焦并筛选该演员作品（send） */
+    showActorFromDetail: (name: string) => void;
+    /** 详情窗口点击导演/系列/工作室/发行商/类型/标签 → 通知主窗口按该值筛选（send） */
+    showFilterFromDetail: (payload: { kind: string; value: string }) => void;
+    /** 主窗口订阅：详情窗口转发的「按演员筛选」指令 */
+    onNavActor: (callback: (payload: { actorId: number | null; name: string }) => void) => () => void;
+    /** 主窗口订阅：详情窗口转发的「按字段筛选」指令（kind 为后端 classify 名） */
+    onNavFilter: (callback: (payload: { kind: string; value: string }) => void) => () => void;
+    /**
+     * 详情窗口订阅：主窗口点击其它影片时切换当前详情（复用同一窗口，不整页重载）。
+     *
+     * 载荷有两种形态，取决于主进程 win.webContents.send('details:navigate', ...) 传的是什么：
+     *   - 裸 vid（string | number）
+     *   - { id, edit: true } —— edit 表示要求详情窗口直接进编辑态
+     * 契约原先只写了裸 vid，照它写的代码会在「带 edit 的跳转」上拿到一个对象当 id 用。
+     */
+    onDetailsNavigate: (
+      callback: (payload: string | number | { id: string | number; edit?: boolean }) => void,
+    ) => () => void;
+    /** 动态切换标题栏叠加层配色（暗色/亮色），让右上角控制钮底色跟随主题 */
+    setTitleBarOverlay: (dark: boolean) => Promise<boolean>;
+    /** 打开视频详情独立窗口（全局单实例，已存在则复用并切换影片）；
+     *  opts.listQuery 带上主窗口网格当前的排序/筛选，详情翻页会严格跟随该顺序 */
+    /**
+     * 打开详情窗口（全局单实例）。
+     * opts.listQuery 让翻页序列复现主窗口网格；opts.edit 打开即进入编辑态。
+     */
+    openDetails: (videoId: string | number, opts?: { listQuery?: any; edit?: boolean }) =>
+      Promise<IpcResult<{ id?: number; reused?: boolean }>>;
+    /** 主窗口同步当前网格的排序/筛选给主进程（供详情窗口翻页定位，send 通道） */
+    setDetailScope: (listQuery: any) => void;
+    /** 打开内置播放器窗口（全局单实例）；payload 为 { path, dataId } */
+    openPlayer: (payload: { path: string; dataId?: number | string }) =>
+      Promise<IpcResult<{ id?: number; reused?: boolean }>>;
+    /** 播放器窗口订阅：复用窗口时切换片源（send 通道） */
+    onPlayerOpen?: (callback: (payload: { path: string; dataId?: number | string }) => void) => () => void;
+  };
+
+  db: {
+    list: () => Promise<any[]>;
+    open: (dbId: string) => Promise<boolean>;
+    create: (c: any) => Promise<IpcResult<string>>;
+    delete: (i: string) => Promise<boolean>;
+    /** 更新库元信息（Name / ScanPath / Hide）；设置页扫描目录落盘用 */
+    update: (i: string | number, fields: { Name?: string; ScanPath?: string | string[]; Hide?: number }) =>
+      Promise<IpcResult<any>>;
+  };
+  video: {
+    list: (p: any) => Promise<IpcResult<{ total: number; list: any[] }>>;
+    get: (i: string) => Promise<IpcResult<any>>;
+    /** 详情页本地图片清单（file:// URL）：海报/缩略图/预览图/截图/GIF */
+    images: (i: string) => Promise<IpcResult<{
+      big: string; small: string; extra: string[]; screenshot: string[]; gif: string;
+    }>>;
+    /** 详情页上一部/下一部 + 当前序号/总数（供顶部翻页器显示进度） */
+    neighbors: (i: string) => Promise<IpcResult<{
+      prev: { DataID: number; VID?: string; Title?: string } | null;
+      next: { DataID: number; VID?: string; Title?: string } | null;
+      index?: number; total?: number;
+      /** true = 顺序来自主窗口网格当前的排序/筛选；false = 回退为「同库按入库顺序」 */
+      scoped?: boolean;
+    }>>;
+    /** 跳至第 N 部（按 DataID 顺序，1-based），返回 { DataID, index } */
+    atIndex: (i: string, index: number) => Promise<IpcResult<{ DataID: number; index: number }>>;
+    update: (i: string, d: any) => Promise<IpcResult<any>>;
+    delete: (i: string | number | (string | number)[]) => Promise<IpcResult>;
+    /** 查重：按番号/Hash 分组返回重复条目（只查不改） */
+    findDuplicates: (p?: { dbId?: number; mode?: 'vid' | 'hash' | 'both' }) =>
+      Promise<IpcResult<DuplicateGroup[]>>;
+    /** 同步切换「hide」标记并刷新视频统计，不做整条 metadata 回写 */
+    setHideSync: (id: string | number, hide: boolean) => Promise<IpcResult<any>>;
+    /** 分类浏览聚合：{ name, count }[]（类型/系列/工作室/导演/标签） */
+    classify: (params: any) => Promise<IpcResult<any>>;
+    insert: (d: any) => Promise<IpcResult<any>>;
+    /** 设置影片的标签（全量覆盖 metadata_to_label） */
+    setLabels: (i: string, labels: string[]) => Promise<IpcResult<any>>;
+    /** 加入「清单」（custom_list 表持久化） */
+    addToList: (i: string, listName: string) => Promise<IpcResult<any>>;
+    /** 移出「清单」 */
+    removeFromList: (i: string, listName: string) => Promise<IpcResult<any>>;
+    /** 库内所有清单：{ name, count }[] */
+    listLists: (p?: { dbId?: number }) => Promise<IpcResult<{ name: string; count: number }[]>>;
+    /** 新建空清单（占一条 DataID=0 的哨兵行） */
+    createList: (name: string) => Promise<IpcResult<any>>;
+    /** 某部影片所在的全部清单名 */
+    listsOf: (i: string) => Promise<IpcResult<string[]>>;
+    /** 重命名清单 */
+    renameList: (oldName: string, newName: string) => Promise<IpcResult<{ changed: number }>>;
+    /** 删除清单（只解除关联，不删影片） */
+    deleteList: (name: string) => Promise<IpcResult<{ removed: number }>>;
+    /** 标记已观看（写入 ViewDate，供「最近观看」使用） */
+    markWatched: (i: string | number) => Promise<IpcResult<any>>;
+    /** 收藏 / 取消收藏（写库，FavoriteCount 作 0/1 标记） */
+    toggleFavorite: (i: string | number, fav: boolean) => Promise<IpcResult<boolean>>;
+  };
+  /** 影片自定义标签（存 metadata_to_label，LabelName 直接存字符串） */
+  label: {
+    /** 库内已有标签（去重 + 各自影片数），供详情页添加标签时复用 */
+    list: (p?: { dbId?: number }) => Promise<IpcResult<{ name: string; count: number }[]>>;
+  };
+  /** 侧栏导航项真实计数（由主进程对整库 SQL 聚合） */
+  stats: {
+    side: (p: { dbId: number }) => Promise<IpcResult<{
+      AllVideoCount: number; FavoriteVideoCount: number; RecentWatchCount: number;
+      AllActorCount: number; AllLabelCount: number; AllGenreCount: number;
+      AllSeriesCount: number; AllStudioCount: number; AllDirectorCount: number;
+    }>>;
+  };
+  /** 演员列表（带每位演员的作品数 _count） */
+  actor: {
+    list: (p: {
+      dbId?: number; keyword?: string; page?: number; pageSize?: number;
+      /** 排序字段：名称 / 作品数 / 年龄 */
+      sortField?: 'name' | 'works' | 'age';
+      /** true = 正序（A→Z / 少→多） */
+      sortAsc?: boolean;
+    }) => Promise<IpcResult<{ total: number; list: any[] }>>;
+    /** 同步演员信息：逐演员抓取资料 → 写库 → 下载头像 */
+    sync: (p: {
+      dbId?: number;
+      actorIds?: number[];
+      site?: string;
+      onlyMissing?: boolean;
+      options?: { site?: string; downloadImage?: boolean; overrideInfo?: boolean };
+    }) => Promise<IpcResult<{
+      total: number; success: number; failed: number; skipped: number;
+      updatedFields: number; imageCount: number; results: any[]; canceled?: boolean;
+    }>>;
+    /** 取消正在进行的演员同步（主循环检测后停止） */
+    cancel: () => Promise<IpcResult<any>>;
+    /** 演员详情：基本信息 + ImagePath（本地头像路径）+ VideoCount */
+    get: (p: { actorId: number; dbId?: number }) => Promise<IpcResult<any>>;
+    /** 新增演员（手动录入，重名时报错并回传已存在的 actorId） */
+    create: (p: Record<string, any>) => Promise<IpcResult<any>>;
+    /** 编辑演员信息（白名单字段） */
+    update: (p: { actorId: number; fields: Record<string, any> }) => Promise<IpcResult<any>>;
+    /** 删除演员（同时解除影片关联） */
+    remove: (p: { actorIds: number[] }) => Promise<IpcResult<{ deleted: number }>>;
+    /** 演员参演影片列表 */
+    videos: (p: { actorId: number; dbId?: number; page?: number; pageSize?: number }) =>
+      Promise<IpcResult<{ total: number; list: any[] }>>;
+    /** 修复本地图片路径：磁盘已有但库里没记录的，补写进库 */
+    syncLocalPaths: (p?: { dbId?: number; dataIds?: number[]; force?: boolean; actors?: boolean }) =>
+      Promise<IpcResult<{
+        videos: { total: number; updated: number; big: number; small: number; actorPaths: number; actorsWithImage: number };
+        actors?: { total: number; updated: number; withImage: number };
+      }>>;
+    /**
+     * 演员信息数据源配置（设置页增删改查）
+     * - sources()：与内置默认项合并后的完整列表
+     * - setSources()：保存后立即对后续同步生效
+     */
+    sources: () => Promise<IpcResult<ActorSourceSetting[]>>;
+    setSources: (list: ActorSourceSetting[]) => Promise<IpcResult<ActorSourceSetting[]>>;
+    /** 演员数据源连通性检测：返回 { ok, status, latencyMs, error } */
+    testSource: (p: { name?: string; baseUrl?: string; cookies?: string }) => Promise<IpcResult<{ ok: boolean; status: number; latencyMs: number; error?: string }>>;
+    /** 订阅演员同步进度事件（真实事件驱动，不轮询） */
+    onSyncProgress: (cb: (p: {
+      phase: 'start' | 'fetch' | 'item' | 'done' | 'error' | 'canceled';
+      current?: number; total?: number; name?: string; ok?: boolean; message?: string;
+    }) => void) => () => void;
+  };
+  scan: {
+    start: (p: any) => Promise<IpcResult<{ taskId?: string }>>;
+    /** 扫描新增：仅库内未同步影片 → 自动同步（无需目录） */
+    new: (p: {
+      dbId: number;
+      site?: string;
+      overrideInfo?: boolean;
+      downloadPreview?: boolean;
+      limit?: number;
+      /** 是否把「已放弃同步（连续失败）但信息仍残缺」的影片重新放回队列 */
+      retryAbandoned?: boolean;
+    }) => Promise<IpcResult<{ syncedQueued?: number }>>;
+    cancel: () => Promise<boolean>;
+    /** 已扫描目录列表（记录扫描过的文件夹） */
+    folders: (p: { dbId: number }) => Promise<IpcResult<any[]>>;
+    /** 移除一条已扫描目录记录 */
+    folderRemove: (p: { dbId: number; folder: string }) => Promise<IpcResult<any>>;
+    /** 批量设置「自动扫描」标记（folders 为空 = 该库全部目录） */
+    folderAuto: (p: { dbId: number; folders: string[]; auto: boolean }) => Promise<IpcResult<{ changed: number }>>;
+    /** 自动扫描状态（配置 + 上次/下次运行 + 是否运行中） */
+    autoStatus: () => Promise<IpcResult<AutoScanStatus>>;
+    /** 某库勾选了「自动扫描」的目录列表（含未扫描过、仅勾选的配置目录） */
+    autoFolders: (p: { dbId: number }) => Promise<IpcResult<string[]>>;
+    /** 更新自动扫描配置 */
+    autoConfig: (p: {
+      enabled?: boolean; mode?: 'daily' | 'interval'; time?: string;
+      intervalHours?: number; autoSync?: boolean;
+    }) => Promise<IpcResult<AutoScanStatus>>;
+    /** 立即执行一次后台自动扫描 */
+    autoRun: () => Promise<IpcResult<AutoScanStatus>>;
+    /** 重复记录：同 VID / 同 Hash 下存在多个不同本地路径的影片 */
+    duplicates: (p: { dbId: number }) => Promise<IpcResult<{ key: string; vid?: string; hash?: string; size: number; candidates: any[]; keepDataId: number }[]>>;
+    /** 选择保留哪个重复项 */
+    resolveDuplicate: (p: { dbId: number; keepDataId: number; otherDataIds: number[]; keepPath?: string }) => Promise<IpcResult<any>>;
+    /** 批量解决重复记录（「应用全部」）：单次事务处理多组 */
+    resolveDuplicates: (p: { dbId: number; items: { keepDataId: number; otherDataIds: number[] }[] }) => Promise<IpcResult<{ resolved?: number }>>;
+    /** 校验本地文件：检查磁盘文件是否还在 */
+    verify: (p: { dbId: number }) => Promise<IpcResult<{ checked: number; exist: number; missing: number; recovered: number }>>;
+    /** 清理失效路径：清空已丢失文件的 Path（信息保留，重新扫描可再次关联） */
+    clearMissing: (p: { dbId: number }) => Promise<IpcResult<{ checked: number; missing: number; cleared: number }>>;
+    onProgress: (cb: (p: any) => void) => () => void;
+    onComplete: (cb: (r: any) => void) => () => void;
+    /** 自动扫描状态推送 */
+    onAutoStatus: (cb: (s: AutoScanStatus) => void) => () => void;
+  };
+  crawler: {
+    fetch: (p: any) => Promise<IpcResult<any>>;
+    batch: (p: any) => Promise<IpcResult<any[]>>;
+    sites: () => Promise<IpcResult<any[]>>;
+    /** 影片刮削站点连通性检测：返回 { ok, status, latencyMs, error } */
+    testServer: (p: { url?: string; cookies?: string }) => Promise<IpcResult<{ ok: boolean; status: number; latencyMs: number; error?: string }>>;
+    onProgress: (cb: (p: any) => void) => () => void;
+  };
+  /**
+   * 刮削全链路：抓取 → 入库 → 下载图片 → 演员 → 预览图
+   * 只抓信息不入库请用 crawler.*
+   */
+  scrape: {
+    /** 单条：{ dataId } 或 { vid, dbId }；返回 { ok, taskId, dataId } */
+    start: (p: {
+      dataId?: number; vid?: string; dbId?: number;
+      site?: string; webType?: string;
+      overrideInfo?: boolean; downloadPreview?: boolean;
+    }) => Promise<IpcResult<{ taskId: string; dataId: number }>>;
+    /** 批量：{ dbId, onlyMissing, site } 或 { dataIds } */
+    batch: (p: {
+      dbId?: number; dataIds?: number[];
+      site?: string; webType?: string;
+      onlyMissing?: boolean; overrideInfo?: boolean;
+      downloadPreview?: boolean; limit?: number;
+    }) => Promise<IpcResult<{ taskIds: string[]; count: number; message?: string }>>;
+    list: () => Promise<IpcResult<any[]>>;
+    cancel: (p: { taskId?: string; all?: boolean }) => Promise<IpcResult<boolean>>;
+    /** 运行中实时调整同步（补全）并发数（1~16） */
+    setConcurrency: (n: number) => Promise<IpcResult<{ concurrency: number }>>;
+    onProgress: (cb: (s: any) => void) => () => void;
+    onInfoSaved: (cb: (p: { dataId: number }) => void) => () => void;
+    onDone: (cb: (s: any) => void) => () => void;
+  };
+  ffmpeg: {
+    screenshot: (p: any) => Promise<IpcResult<string[]>>;
+    gif: (p: any) => Promise<IpcResult<string>>;
+    info: (f: string) => Promise<IpcResult<any>>;
+    /** 环境自检：ffmpeg/ffprobe 路径、来源、版本、可用编码器 */
+    check: () => Promise<IpcResult<{
+      ok: boolean; ffmpeg: string; ffprobe: string;
+      source: 'system' | 'bundled' | 'custom' | 'unknown';
+      version: string;
+      encoders: { libx264: boolean; libx265: boolean; aac: boolean };
+      hw: {
+        declared: Array<'nvenc' | 'qsv' | 'amf'>;
+        available: Array<'nvenc' | 'qsv' | 'amf'>;
+        recommendedPresetId: string;
+        gpuName: string;
+        tested: boolean;
+        failures?: Record<string, string>;
+        driver?: string;
+      };
+      error?: string;
+    }>>;
+    /** 探测可用硬件编码器 */
+    hwencoders: (force?: boolean) => Promise<IpcResult<{
+      declared: Array<'nvenc' | 'qsv' | 'amf'>;
+      available: Array<'nvenc' | 'qsv' | 'amf'>;
+      recommendedPresetId: string;
+      gpuName: string;
+      tested: boolean;
+      failures?: Record<string, string>;
+      driver?: string;
+    }>>;
+    /** 压缩预设 */
+    presets: () => Promise<IpcResult<Array<{
+      id: string; name: string; desc: string; lossless: boolean;
+      videoCodec: string; crf: number;
+      preset: string; audio: 'copy' | 'aac192' | 'aac128'; keepSubtitles: boolean;
+      hw?: 'nvenc' | 'qsv' | 'amf'; group?: 'lossless' | 'cpu' | 'gpu';
+    }>>>;
+    /** 生成截图（后台任务） */
+    screenshotTask: (o?: { dataId?: number; videoPath?: string; count?: number; force?: boolean; random?: boolean }) =>
+      Promise<IpcResult<{ taskId: string; outputDir: string }>>;
+    /** 生成 GIF（后台任务） */
+    gifTask: (o?: { dataId?: number; videoPath?: string; duration?: number; width?: number; height?: number }) =>
+      Promise<IpcResult<{ taskId: string; outputFile: string }>>;
+    /** 单部压缩（后台任务，返回 taskId） */
+    compress: (o: CompressTaskPayload) => Promise<IpcResult<{ taskId: string }>>;
+    /** 批量压缩 */
+    compressBatch: (list: CompressTaskPayload[], concurrency?: number) =>
+      Promise<IpcResult<{ taskIds: string[]; count: number }>>;
+    /** 设置并发（1~4） */
+    compressConcurrency: (n: number) => Promise<IpcResult<{ concurrency: number }>>;
+    /** 批量压缩的候选影片：直接查库返回带路径的条目 */
+    compressCandidates: (o?: { dbId?: number; minSizeMB?: number; limit?: number }) =>
+      Promise<IpcResult<Array<{ DataID: number; VID: string; Title: string; Path: string; Size: number }>>>;
+
+    /** 单部截断：去掉片头 N 秒，同目录另存新文件（后台任务，返回 taskId） */
+    trim: (o: TrimTaskPayload) => Promise<IpcResult<{ taskId: string }>>;
+    /** 批量截断 */
+    trimBatch: (list: TrimTaskPayload[], concurrency?: number) =>
+      Promise<IpcResult<{ taskIds: string[]; count: number }>>;
+    /** 读截断配置 */
+    trimConfig: () => Promise<IpcResult<TrimConfig>>;
+    /** 写截断配置 */
+    setTrimConfig: (cfg: Partial<TrimConfig>) => Promise<IpcResult<TrimConfig>>;
+  };
+  config: {
+    get: (k: string) => Promise<any>;
+    set: (k: string, v: any) => Promise<boolean>;
+    getAll: () => Promise<Record<string, any>>;
+  };
+  /** 离线字幕生成（ASR 转写 + 离线翻译，批量走任务队列） */
+  subtitle: {
+    checkEnv: () => Promise<IpcResult<any>>;
+    /** 一次性体检：缺什么、该怎么办 */
+    diagnose: () => Promise<IpcResult<any>>;
+    /** 模型直链清单 */
+    models: () => Promise<IpcResult<{ catalog: any[]; page: string; dir: string }>>;
+    /** 从本地 whisper 预编译包提取引擎 */
+    installEngine: (p: { zipPath: string }) => Promise<IpcResult<any>>;
+    /** 生成离线翻译脚本并写入配置 */
+    setupTranslate: () => Promise<IpcResult<any>>;
+    /** 在资源管理器中定位文件 */
+    reveal: (filePath: string) => Promise<IpcResult<any>>;
+    /** 弹出文件选择框挑一批本地字幕文件（SubtitlePanel「选择本地字幕」入口） */
+    pickFiles: () => Promise<IpcResult<string[]>>;
+    /** 把选中的字幕文件批量翻译成中文 */
+    translateFiles: (p: { files: string[] }) => Promise<IpcResult<any>>;
+    /** 翻译进度：文件级（subtitle:fileProgress） */
+    onFileProgress: (cb: (data: any) => void) => () => void;
+    /** 翻译进度：行级（subtitle:fileLine） */
+    onFileLine: (cb: (data: any) => void) => () => void;
+    /** 翻译实时日志（subtitle:fileLog） */
+    onFileLog: (cb: (data: any) => void) => () => void;
+    list: () => Promise<IpcResult<any[]>>;
+    generate: (p: { videoPath: string; dataId?: number }) => Promise<IpcResult<any>>;
+    batch: (p: { dataIds?: number[]; videoPaths?: string[] }) => Promise<IpcResult<{ taskIds: string[]; count: number }>>;
+    cancel: (p?: { taskId?: string; all?: boolean }) => Promise<IpcResult<boolean>>;
+    setConcurrency: (n: number) => Promise<IpcResult<{ concurrency: number }>>;
+    outputPath: (videoPath: string) => Promise<IpcResult<string>>;
+    onProgress: (cb: (s: any) => void) => () => void;
+    onDone: (cb: (s: any) => void) => () => void;
+  };
+  /** 文件名规范化：扫描「文件名 ≠ 番号」的条目并批量改名（含库内地址同步） */
+  filenameFix: {
+    scan: (p?: { dbId?: number }) => Promise<IpcResult<any[]>>;
+    apply: (items: { dataId: number; oldPath: string; newPath: string }[]) => Promise<IpcResult<any[]>>;
+  };
+  magnet: {
+    copy: (l: string) => Promise<IpcResult<boolean>>;
+    list: (vidOrDataId: string | number) => Promise<IpcResult<any[]>>;
+    parse: (l: string) => Promise<IpcResult<any>>;
+  };
+  // ========== r18 PostgreSQL 镜像数据源 ==========
+  r18: {
+    test: (cfg?: any) => Promise<{ ok: boolean; schema?: any; stats?: any; error?: string }>;
+    lookup: (vid: string) => Promise<{ ok: boolean; result?: any; error?: string }>;
+  };
+  download: {
+    image: (p: any) => Promise<IpcResult<boolean>>;
+    queue: (p: any) => Promise<IpcResult<{ taskId: string }>>;
+    list: () => Promise<IpcResult<any[]>>;
+    cancel: (taskId: string) => Promise<IpcResult<boolean>>;
+    wait: (p: any) => Promise<IpcResult<boolean>>;
+    onProgress: (cb: (list: any[]) => void) => () => void;
+  };
+  /** 任务状态桶：各状态计数 */
+  task: {
+    list: () => Promise<{ ok: boolean; data?: any[]; error?: string }>;
+    /** 批量移除已完成任务记录（TaskPanel「清除已完成」走的就是它） */
+    remove: (taskIds: string[]) => Promise<{ ok: boolean; error?: string }>;
+    cancel: (i: string) => Promise<{ ok: boolean; error?: string }>;
+    restart: (i: string) => Promise<{ ok: boolean; error?: string }>;
+    /** 继续任务（断点续传 / 重新入队）：kind = scan | scrape | download | screenshot */
+    resume: (kind: string, taskId: string) => Promise<{ ok: boolean; error?: string }>;
+    /** 全量统计 */
+    stats: () => Promise<IpcResult<TaskStats>>;
+    /** 取消全部进行中/等待中的任务 */
+    cancelAll: () => Promise<IpcResult<boolean>>;
+    /** 清空已完成/失败/取消的历史记录 */
+    clearFinished: () => Promise<IpcResult<{ cleared: number }>>;
+    /** 任务日志 */
+    logs: (i: string) => Promise<IpcResult<string[]>>;
+  };
+  // ========== 内置播放器（自研播放器）==========
+  player: {
+    /** 本地视频路径 → 可播放 URL（自定义协议，支持 Range 拖动） */
+    mediaUrl: (filePath: string) => Promise<IpcResult<string>>;
+    getProgress: (filePath: string) => Promise<IpcResult<{
+      Path: string; DataID: number; DBId: number;
+      PositionSec: number; DurationSec: number; Finished: number; UpdateDate: string;
+    } | null>>;
+    saveProgress: (p: {
+      path: string; dataId?: number; dbId?: number;
+      positionSec: number; durationSec: number; finished?: boolean;
+    }) => Promise<IpcResult<boolean>>;
+    addHistory: (p: {
+      path: string; dataId?: number; dbId?: number;
+      title?: string; vid?: string; durationSec?: number;
+    }) => Promise<IpcResult<boolean>>;
+    history: (limit?: number) => Promise<IpcResult<{
+      Id: number; Path: string; DataID: number; DBId: number;
+      Title: string; VID: string; DurationSec: number; PlayDate: string;
+    }[]>>;
+    clearHistory: () => Promise<IpcResult<boolean>>;
+    removeHistory: (id: number) => Promise<IpcResult<boolean>>;
+    /** 批量查询播放进度（列表页一次性取本页续播位置） */
+    progressMap: (paths: string[]) => Promise<IpcResult<Record<string, {
+      PositionSec: number; DurationSec: number; Finished: boolean;
+    }>>>;
+    /** 读本地字幕文本文件（srt/vtt/ass，限 2MB） */
+    readTextFile: (filePath: string) => Promise<IpcResult<string>>;
+    clearProgress: (filePath: string) => Promise<IpcResult<boolean>>;
+    /** 强制用外部播放器打开（降级通路，始终可用） */
+    playExternal: (filePath: string) => Promise<IpcResult<boolean>>;
+  };
+  // ========== mpv 播放内核（内置播放器的画面引擎）==========
+  mpv: {
+    ready: () => Promise<IpcResult<boolean> & { running?: boolean }>;
+    load: (p: {
+      path: string; dataId?: number; dbId?: number;
+      startSec?: number; durationSec?: number;
+    }) => Promise<IpcResult<boolean>>;
+    play: () => Promise<IpcResult<boolean>>;
+    pause: () => Promise<IpcResult<boolean>>;
+    toggle: () => Promise<IpcResult<boolean>>;
+    seek: (sec: number, mode?: 'absolute' | 'relative') => Promise<IpcResult<boolean>>;
+    volume: (v: number) => Promise<IpcResult<boolean>>;
+    mute: (m: boolean) => Promise<IpcResult<boolean>>;
+    speed: (r: number) => Promise<IpcResult<boolean>>;
+    /** 停止并释放文件句柄（截断 / 移动文件前必须调用） */
+    stop: () => Promise<IpcResult<boolean>>;
+    /** 加载外挂字幕（mpv 原生渲染） */
+    subtitle: (file: string) => Promise<IpcResult<boolean>>;
+    /** 主动拉取当前播放状态（UI 挂载后拉一次，避免初始播放态不同步） */
+    state: () => Promise<IpcResult<{
+      paused: boolean; volume?: number; mute: boolean;
+      speed?: number; timePos?: number; duration?: number;
+    }>>;
+    /** 设置字幕属性（白名单 sub-*：visibility/delay/pos/scale/font/color） */
+    setProp: (p: { name: string; value: any }) => Promise<IpcResult<boolean>>;
+    snapshot: () => Promise<IpcResult<{ pos: number; duration: number; ended: boolean }>>;
+    onProp: (callback: (p: { name: string; value: any }) => void) => () => void;
+    onEvent: (callback: (ev: any) => void) => () => void;
+  };
+  // ========== 视频操作 ==========
+  videoOps: {
+    play: (videoPath: string) => Promise<boolean>;
+/** 复制影片文件到系统剪贴板（VideoCard「复制文件」）。文件不存在时退化为复制路径文本 */
+    copyFile: (videoPath: string) => Promise<boolean>;
+    /** 复制字符串（路径等）到剪贴板 */
+    copyPath: (filePath: string) => Promise<IpcResult<any>>;
+/** 在资源管理器里打开该影片的图片目录；找不到图片返回 false 而不是抛错 */
+    openImageFolder: (dataID: string | number) => Promise<boolean>;
+    openPath: (type: number, dataID: string) => Promise<boolean>;
+    openWeb: (url: string) => Promise<boolean>;
+    deleteInfo: (dataID: string | number) => Promise<boolean>;
+    /** 删除视频文件：ok 为结果，error 为可展示的失败原因，trashed 表示已改走回收站 */
+    deleteFile: (filePath: string, dataId?: string | number) => Promise<{
+      ok: boolean; error?: string; code?: string; trashed?: boolean; alreadyGone?: boolean;
+    }>;
+    /** 另存图片：src 支持 file:// URL / 本地路径 / http(s) 远程地址 */
+    saveImage: (src: string, targetPath: string) => Promise<IpcResult<string>>;
+    /** 批量移动视频文件到目标目录并同步更新库内 Path；data.failed 为失败明细 */
+    moveFiles: (items: { dataId: number | string; from: string }[], targetDir: string) =>
+      Promise<IpcResult<{ moved: string[]; failed: { dataId: number | string; from: string; error: string }[] }>>;
+  };
+  // ========== 发现栏目（JavLibrary 在线榜单）==========
+  discovery: {
+    /** 演员排行榜：force=true 忽略缓存强制重新抓取；返回含 fetchedAt（本次内容获取时间） */
+    actorRanking: (p?: { force?: boolean; baseUrl?: string }) =>
+      Promise<IpcResult<DiscoveryPayload<ActorRankItem>>>;
+    /** 影片榜单：高评价 / 新发行；mode=month 上个月 / all 全部；page 从 1 起 */
+    videoRanking: (p?: {
+      kind?: 'bestRated' | 'newRelease';
+      mode?: 'month' | 'all';
+      page?: number;
+      force?: boolean;
+      baseUrl?: string;
+    }) => Promise<IpcResult<DiscoveryPayload<VideoRankItem>>>;
+    /** 影片详情（应用内展示：核心信息 + 预览图 + 下载/预览链接）；videoId 优先，force=true 忽略缓存 */
+    videoDetail: (p?: {
+      videoId?: string; url?: string; force?: boolean; baseUrl?: string;
+    }) => Promise<IpcResult<VideoDetailPayload>>;
+    /** 演员作品页（应用内查看该演员全部作品）；starId 优先，mode=comments/all，page 从 1 起 */
+    actorWorks: (p?: {
+      starId?: string; url?: string; name?: string;
+      mode?: 'comments' | 'all'; page?: number; force?: boolean; baseUrl?: string;
+    }) => Promise<IpcResult<ActorWorksPayload>>;
+    /** 单个演员头像：本地优先，本地缺失则从演员数据源抓取并落盘 */
+    actorAvatar: (p?: { name?: string; remoteUrl?: string }) => Promise<IpcResult<{
+      name: string;
+      localAvatarPath: string;
+      actorId: number;
+      inLibrary: boolean;
+      source: 'local' | 'fetched';
+    }>>;
+    /** 批量补全演员头像（逐项结果 + 事件进度） */
+    actorAvatars: (p?: { names?: { name: string; remoteUrl?: string }[] }) => Promise<IpcResult<{
+      total: number; success: number; failed: number; canceled?: boolean;
+      results: { name: string; ok: boolean; localAvatarPath?: string; actorId?: number; inLibrary?: boolean; error?: string }[];
+    }>>;
+    /** 取消头像批量补全 */
+    cancelAvatars: () => Promise<IpcResult<boolean>>;
+    /** 头像补全进度事件 */
+    onAvatarProgress: (cb: (p: {
+      name?: string; current?: number; total?: number; phase?: 'fetch' | 'item' | 'done' | 'canceled';
+      ok?: boolean; localAvatarPath?: string; actorId?: number; inLibrary?: boolean; error?: string;
+    }) => void) => () => void;
+    /** 当前生效的 JavLibrary 站点根地址 */
+    libraryBaseUrl: () => Promise<IpcResult<string>>;
+  };
+  // ========== 发现 → JavDB 内嵌网页 ==========
+  javdb: {
+    /** 系统配置里的 JavDB 域名与 Cookie */
+    config: () => Promise<IpcResult<{ url: string; cookies: string }>>;
+    /** 挂载 WebContentsView 到主窗口（首次顺带加载站点首页） */
+    attach: (params: {
+      bounds: { x: number; y: number; width: number; height: number };
+      url?: string;
+    }) => Promise<IpcResult<JavDbNavState>>;
+    /** 同步视图矩形（高频，无返回值） */
+    bounds: (b: { x: number; y: number; width: number; height: number }) => void;
+    /** 被弹层遮挡时隐藏视图 */
+    visible: (v: boolean) => void;
+    /** 切走标签页时摘下视图 */
+    detach: () => void;
+    /** 导航到指定地址 */
+    load: (url: string) => Promise<IpcResult<boolean> & { aborted?: boolean }>;
+    /** 工具栏动作：back / forward / reload / stop */
+    command: (action: 'back' | 'forward' | 'reload' | 'stop') => Promise<IpcResult<boolean>>;
+    /** 当前导航状态 */
+    state: () => Promise<IpcResult<JavDbNavState>>;
+    /** 用系统默认浏览器打开（不传则用配置域名） */
+    openExternal: (url?: string) => Promise<IpcResult<boolean>>;
+    /** 订阅视图事件 */
+    onViewEvent: (callback: (e: JavDbViewEvent) => void) => () => void;
+  };
+  // ========== NFO 导入/导出 ==========
+  nfo: {
+    parseFile: (filePath: string) => Promise<any | null>;
+    parseXml: (xml: string) => Promise<any>;
+    save: (filePath: string, data: any) => Promise<boolean>;
+    exportByDataId: (dataID: string) => Promise<boolean>;
+    mapWebType: (source: string) => Promise<string>;
+  };
+  // ========== 重命名 ==========
+  rename: {
+    applyTemplate: (cfg: any, vars: any) => Promise<string>;
+    detectSubsection: (fileNameNoExt: string) => Promise<string>;
+    getDefaultConfig: () => Promise<any>;
+    listVariables: () => Promise<readonly string[]>;
+    previewBatch: (dataIDs: (string | number)[], cfg: any) => Promise<any[]>;
+    executeBatch: (items: any[]) => Promise<any[]>;
+  };
+  // ========== 系统对话框 ==========
+  dialog: {
+    openDirectory: (opts?: { title?: string; defaultPath?: string }) => Promise<IpcResult<string | null>>;
+    openDirectories: (opts?: { title?: string; defaultPath?: string }) => Promise<IpcResult<string[]>>;
+    openFile: (opts?: { title?: string; defaultPath?: string; filters?: any[]; multi?: boolean }) => Promise<IpcResult<any>>;
+    saveFile: (opts?: any) => Promise<IpcResult<string | null>>;
+  };
+  // ========== 旧库导入 ==========
+  importLegacy: {
+    start: (opts: { datasPath: string; configsPath?: string; mode?: 'copy' | 'reference' }) => Promise<IpcResult<any>>;
+  };
+  migrateLegacy: {
+    start: (opts: { datasPath: string; targetDbId?: number }) => Promise<IpcResult<any>>;
+  };
+
+  // ========== 关键资源目录（旧契约漏掉的一块）==========
+  /**
+   * 数据库 / 刮削图片 / 发现缓存 / 日志 四项所在目录。
+   * 默认全挂在 C 盘 userData 下，这里支持改路径并把已有数据搬过去。
+   *
+   * 【补这块的原因】改位置时写 preload 的人忘了同步 vite-env 那份手抄的类型，
+   * 而渲染层拿到的 api 又是 any（见 use-api.ts），于是这一整块早在契约里消失也没人发现。
+   * 迁移到单一契约后，satisfies 立刻把它报了出来。
+   */
+  resource: {
+    /** 当前生效路径 + 各项体积统计；传 { stats: false } 只取路径（大目录时先秒开再补体积） */
+    get: (opts?: { stats?: boolean }) => Promise<IpcResult<any>>;
+    /** 打开系统目录选择框（取消返回 null） */
+    pickDir: (opts?: { title?: string; defaultPath?: string }) => Promise<IpcResult<string | null>>;
+    /** 只改路径、不搬文件 */
+    set: (patch: Record<string, string>) => Promise<IpcResult<any>>;
+    /** 一键设定：四项统一挂到同一个根目录（不搬文件） */
+    setRoot: (root: string) => Promise<IpcResult<any>>;
+    /** 迁移单项：搬运旧目录内容到新目录并持久化 */
+    migrate: (patch: Record<string, string>) => Promise<IpcResult<any>>;
+    /** 一键迁移：四项挂到同一根目录**并把已有数据搬过去**（必须走这个，不能 setRoot + migrate 拼） */
+    migrateRoot: (root: string) => Promise<IpcResult<any>>;
+    /** 在资源管理器里打开某项资源目录 */
+    openDir: (kind: string) => Promise<IpcResult<any>>;
+  };
+}

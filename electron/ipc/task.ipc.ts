@@ -10,6 +10,7 @@ import { scanManager } from '../services/task/scan-manager'
 import { scrapeManager } from '../services/task/scrape-manager'
 import { subtitleManager } from '../services/task/subtitle-manager'
 import { logService } from '../services/log-service'
+import { ipcHandle } from '../utils/ipc-utils'
 
 /** 任务状态：0 等待 1 进行 2 完成 3 失败 4 取消 */
 type StatusKey = 'pending' | 'running' | 'completed' | 'failed' | 'canceled'
@@ -38,7 +39,7 @@ function accumulate(bucket: StatBucket, status: unknown): void {
 
 export function registerTaskIpc(ipcMain: IpcMain, _getMainWindow: () => BrowserWindow | null): void {
   // 汇总「下载 / 截图 / 扫描 / 压缩 / 截断 / 字幕」任务（含历史，任务面板才能看到已结束记录）
-  ipcMain.handle('task:list', async () => {
+  ipcHandle(ipcMain, 'task:list', async () => {
     try {
       const downloads = downloadManager.listDownloads()
       const screenshots = screenshotManager.listTasks()
@@ -53,7 +54,7 @@ export function registerTaskIpc(ipcMain: IpcMain, _getMainWindow: () => BrowserW
   })
 
   /** 全量统计：总数 + 各状态 + 各类型，状态栏/任务面板汇总条用 */
-  ipcMain.handle('task:stats', async () => {
+  ipcHandle(ipcMain, 'task:stats', async () => {
     try {
       const all: any[] = [
         ...(downloadManager.listDownloads() as any[]),
@@ -82,7 +83,7 @@ export function registerTaskIpc(ipcMain: IpcMain, _getMainWindow: () => BrowserW
     }
   })
 
-  ipcMain.handle('task:cancel', async (_e, taskId: string) => {
+  ipcHandle(ipcMain, 'task:cancel', async (_e, taskId: string) => {
     try {
       if (!taskId) return { ok: false, error: 'taskId required' }
       // 扫描任务取消（最高优先级）
@@ -109,7 +110,7 @@ export function registerTaskIpc(ipcMain: IpcMain, _getMainWindow: () => BrowserW
   })
 
   /** 全部取消：扫描 + 刮削 + 下载 + 截图 */
-  ipcMain.handle('task:cancelAll', async () => {
+  ipcHandle(ipcMain, 'task:cancelAll', async () => {
     try {
       if (scanManager.isRunning()) scanManager.cancel()
       scrapeManager.cancelAll()
@@ -126,7 +127,7 @@ export function registerTaskIpc(ipcMain: IpcMain, _getMainWindow: () => BrowserW
   })
 
   /** 清空已完成/失败/取消的历史记录（不影响正在跑的任务） */
-  ipcMain.handle('task:clearFinished', async () => {
+  ipcHandle(ipcMain, 'task:clearFinished', async () => {
     try {
       let cleared = 0
       cleared += scanManager.clearFinished()
@@ -155,7 +156,7 @@ export function registerTaskIpc(ipcMain: IpcMain, _getMainWindow: () => BrowserW
   })
 
   /** 任务日志（任务面板「查看日志」） */
-  ipcMain.handle('task:logs', async (_e, taskId: string) => {
+  ipcHandle(ipcMain, 'task:logs', async (_e, taskId: string) => {
     try {
       if (!taskId) return { ok: false, error: 'taskId required' }
       // 先按「是否真正持有该任务」定位归属管理器，再取日志。
@@ -176,7 +177,7 @@ export function registerTaskIpc(ipcMain: IpcMain, _getMainWindow: () => BrowserW
     }
   })
 
-  ipcMain.handle('task:restart', async (_e, taskId: string) => {
+  ipcHandle(ipcMain, 'task:restart', async (_e, taskId: string) => {
     try {
       if (!taskId) return { ok: false, error: 'taskId required' }
       const ok = await downloadManager.restart(taskId)
@@ -188,7 +189,7 @@ export function registerTaskIpc(ipcMain: IpcMain, _getMainWindow: () => BrowserW
   })
 
   /** 按 id 批量删除任务（从下载/截图/扫描/刮削四类管理器中移除），用于「单独/批量删除失败任务」 */
-  ipcMain.handle('task:remove', async (_e, taskIds: string[]) => {
+  ipcHandle(ipcMain, 'task:remove', async (_e, taskIds: string[]) => {
     try {
       const ids = (Array.isArray(taskIds) ? taskIds : []).map(String).filter(Boolean)
       if (!ids.length) return { ok: false, error: 'taskIds required' }
@@ -207,7 +208,7 @@ export function registerTaskIpc(ipcMain: IpcMain, _getMainWindow: () => BrowserW
   })
 
   /** 继续任务：从历史中按 payload 重建并重新入队（断点续传 / 重新执行） */
-  ipcMain.handle('task:resume', async (_e, kind: string, taskId: string) => {
+  ipcHandle(ipcMain, 'task:resume', async (_e, kind: string, taskId: string) => {
     try {
       if (!kind || !taskId) return { ok: false, error: 'kind & taskId required' }
       let ok = false

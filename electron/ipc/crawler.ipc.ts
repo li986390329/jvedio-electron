@@ -6,9 +6,10 @@ import { logService } from '../services/log-service'
 import { httpPing } from '../utils/net-ping'
 import { getR18Config, testR18Connection } from '../services/r18'
 import { HAS_VID_SQL, INCOMPLETE_INFO_SQL } from '../db/video-scope'
+import { ipcHandle } from '../utils/ipc-utils'
 
 export function registerCrawlerIpc(ipcMain: IpcMain, getMainWindow: () => BrowserWindow | null): void {
-  ipcMain.handle('crawler:fetch', async (_e, params: { vid: string; webType?: WebType; header?: any }) => {
+  ipcHandle(ipcMain, 'crawler:fetch', async (_e, params: { vid: string; webType?: WebType; header?: any }) => {
     const t0 = Date.now()
     logService.info('CrawlerIPC', `[crawler:fetch] 收到请求 vid=${params?.vid} webType=${params?.webType || 'auto'}`)
     try {
@@ -35,7 +36,7 @@ export function registerCrawlerIpc(ipcMain: IpcMain, getMainWindow: () => Browse
    *   2) { dbId, onlyMissing, site } —— 由主进程从库中挑出待刮削的 VID
    * 【修复】此前只认第 1 种，而 SettingsView 一直传第 2 种，导致必然返回 'items required'
    */
-  ipcMain.handle('crawler:batch', async (_e, params: {
+  ipcHandle(ipcMain, 'crawler:batch', async (_e, params: {
     items?: { vid: string; webType?: WebType }[]
     dbId?: number
     onlyMissing?: boolean
@@ -89,7 +90,7 @@ export function registerCrawlerIpc(ipcMain: IpcMain, getMainWindow: () => Browse
     }
   })
 
-  ipcMain.handle('crawler:sites', async () => {
+  ipcHandle(ipcMain, 'crawler:sites', async () => {
     try {
       const sites = crawlerService.listSupportedSites()
       logService.info('CrawlerIPC', `[crawler:sites] 返回 ${sites.length} 个站点`)
@@ -105,7 +106,7 @@ export function registerCrawlerIpc(ipcMain: IpcMain, getMainWindow: () => Browse
    * 对影片刮削站点地址做一次轻量探活，返回 { ok, status, latencyMs, error }。
    * 上层据此映射到 -1 不可用 / 1 可用 / 2 测试中 / 0 未检测。
    */
-  ipcMain.handle('crawler:testServer', async (
+  ipcHandle(ipcMain, 'crawler:testServer', async (
     _e, params?: { url?: string; cookies?: string },
   ): Promise<{ ok: boolean; data?: { ok: boolean; healthy?: boolean; status: number; latencyMs: number; error?: string } }> => {
     const url = (params?.url || '').trim()

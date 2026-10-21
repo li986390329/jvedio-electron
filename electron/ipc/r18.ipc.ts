@@ -8,17 +8,18 @@ import {
   type R18Config,
 } from '../services/r18'
 import { logService } from '../services/log-service'
+import { ipcHandle } from '../utils/ipc-utils'
 
 export function registerR18Ipc(ipcMain: IpcMain): void {
   // 测试连接：可传表单配置临时验证（不污染单例与已保存配置），不传则用已保存配置
-  ipcMain.handle('r18:test', async (_e, cfg?: Partial<R18Config>) => {
+  ipcHandle(ipcMain, 'r18:test', async (_e, cfg?: Partial<R18Config>) => {
     const base = getR18Config()
     const config = { ...base, ...(cfg || {}) } as R18Config
     return testR18Connection(config)
   })
 
   // 试查番号：基于已启用且已配置的数据源，返回映射后的 CrawlerResult
-  ipcMain.handle('r18:lookup', async (_e, vid: string) => {
+  ipcHandle(ipcMain, 'r18:lookup', async (_e, vid: string) => {
     const v = (vid || '').trim()
     if (!v) return { ok: false, error: '番号为空' }
     const db = getR18Database()

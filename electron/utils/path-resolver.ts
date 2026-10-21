@@ -7,6 +7,7 @@ import fs from 'fs'
 import { app } from 'electron'
 import { ImageType, PathType } from '../types/enums'
 import { resourcePaths } from '../services/resource-paths'
+import { PICTURE_EXT_PROBE_ORDER } from './media-extensions'
 
 /** 图片根目录（可在设置页迁移；默认 <userData>/data/pic） */
 export function getPicBaseDir(): string {
@@ -120,8 +121,14 @@ export function buildStoredPath(
   return absPath
 }
 
-/** 给定路径 + 候选扩展名模糊查找（旧版支持 jpg/png/webp） */
-export function findImageWithExt(basePathNoExt: string, candidates = ['.jpg', '.jpeg', '.png', '.webp', '.gif']): string {
+/**
+ * 给定路径 + 候选扩展名模糊查找
+ * 候选顺序见 utils/media-extensions.ts 的 PICTURE_EXT_PROBE_ORDER（按出现概率排，含 webp/tif）
+ */
+export function findImageWithExt(
+  basePathNoExt: string,
+  candidates: readonly string[] = PICTURE_EXT_PROBE_ORDER,
+): string {
   for (const ext of candidates) {
     const p = basePathNoExt + ext
     if (isFileReady(p)) return p

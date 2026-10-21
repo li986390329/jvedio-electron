@@ -170,8 +170,8 @@
                 <div class="ph-main">
                   <span class="ph-title" :title="titleOf(h)">{{ titleOf(h) }}</span>
                   <span class="ph-sub ds-num">
-                    {{ timeOf(h.PlayDate) }}
-                    <template v-if="h.DurationSec"> · {{ dur(h.DurationSec) }}</template>
+                    {{ formatDateTime(h.PlayDate) }}
+                    <template v-if="h.DurationSec"> · {{ formatClock(h.DurationSec) }}</template>
                   </span>
                   <span v-if="progPct(h.Path)" class="ph-bar" :title="progText(h.Path)">
                     <i :style="{ width: progPct(h.Path) + '%' }" />
@@ -287,6 +287,7 @@ import { ElMessage, ElMessageBox } from 'element-plus';
 import TitleBar from '@/components/layout/TitleBar.vue';
 import VideoPlayer from '@/components/player/VideoPlayer.vue';
 import { useApi } from '@/composables/use-api';
+import { basename, formatClock, formatDateTime, formatDayGroup } from '@/utils/format';
 
 interface HistoryItem {
   Id: number; Path: string; DataID: number; DBId: number;
@@ -410,26 +411,9 @@ const searchRef = ref<HTMLInputElement | null>(null);
 const progressMap = ref<Record<string, { pos: number; total: number; finished: boolean }>>({});
 
 const fileName = computed(() => (path.value || '').split(/[\\/]/).pop() || '');
-function fileNameOf(p: string): string {
-  return (p || '').split(/[\\/]/).pop() || '';
-}
 /** 列表标题：优先库内标题，没有就退回文件名（未刮削的片子也有可读的一行） */
 function titleOf(h: HistoryItem): string {
-  return (h.Title || '').trim() || fileNameOf(h.Path);
-}
-/** 播放时间只取「MM-DD HH:mm」：日期部分已由分组标签承担，行内不必重复 */
-function timeOf(d: string): string {
-  const s = String(d || '');
-  return s.length >= 16 ? s.slice(5, 16) : s;
-}
-
-function dur(sec: number): string {
-  const s = Math.max(0, Math.floor(sec || 0));
-  const h = Math.floor(s / 3600);
-  const m = Math.floor((s % 3600) / 60);
-  const ss = s % 60;
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return h > 0 ? `${h}:${pad(m)}:${pad(ss)}` : `${pad(m)}:${pad(ss)}`;
+  return (h.Title || '').trim() || basename(h.Path);
 }
 
 function progOf(p: string): { pos: number; total: number; finished: boolean } | null {
@@ -448,8 +432,8 @@ function progText(p: string): string {
   const r = progOf(p);
   if (!r) return '';
   if (r.finished) return '已看完';
-  if (!(r.total > 0)) return r.pos > 0 ? `续播 ${dur(r.pos)}` : '';
-  return `${dur(r.pos)} / ${dur(r.total)}`;
+  if (!(r.total > 0)) return r.pos > 0 ? `续播 ${formatClock(r.pos)}` : '';
+  return `${formatClock(r.pos)} / ${formatClock(r.total)}`;
 }
 
 async function loadHistory(): Promise<void> {
@@ -487,7 +471,7 @@ async function loadHistory(): Promise<void> {
 /* ---------- 搜索 + 分组 ---------- */
 /** 命中范围：标题、文件名、番号 —— 记录里找片通常只记得其中一个 */
 function haystack(h: HistoryItem): string {
-  return `${h.Title || ''} ${fileNameOf(h.Path)} ${h.VID || ''}`.toLowerCase();
+  return `${h.Title || ''} ${basename(h.Path)} ${h.VID || ''}`.toLowerCase();
 }
 const filtered = computed(() => {
   const q = kw.value.trim().toLowerCase();
@@ -496,25 +480,11 @@ const filtered = computed(() => {
 });
 
 /** 分组标签：今天 / 昨天 / 最近 7 天 / M 月 / YYYY 年（按记录本身的时间倒序展开） */
-function dayLabel(d: string): string {
-  const day = String(d || '').slice(0, 10);
-  if (!day) return '未知时间';
-  const pad2 = (n: number) => String(n).padStart(2, '0');
-  const ymd = (dt: Date) => `${dt.getFullYear()}-${pad2(dt.getMonth() + 1)}-${pad2(dt.getDate())}`;
-  const now = new Date();
-  if (day === ymd(now)) return '今天';
-  const y = new Date(now.getTime() - 86400000);
-  if (day === ymd(y)) return '昨天';
-  const w = new Date(now.getTime() - 7 * 86400000);
-  if (day > ymd(w)) return '最近 7 天';
-  if (day.slice(0, 4) === String(now.getFullYear())) return `${Number(day.slice(5, 7))} 月`;
-  return `${day.slice(0, 4)} 年`;
-}
 /** 分组结果（保持原顺序：history 本身已按时间倒序） */
 const groups = computed(() => {
   const out: Array<{ key: string; items: HistoryItem[] }> = [];
   for (const h of filtered.value) {
-    const key = dayLabel(h.PlayDate);
+    const key = formatDayGroup(h.PlayDate);
     const last = out[out.length - 1];
     if (last && last.key === key) last.items.push(h);
     else out.push({ key, items: [h] });
@@ -794,7 +764,7 @@ async function onTrim(): Promise<void> {
   if (!path.value) return;
   if (!hasApi || !api?.ffmpeg?.trim) { ElMessage.info('当前环境不支持截断'); return; }
   const curSec = Number(playerRef.value?.currentTime ?? 0) || 0;
-  const curText = dur(curSec);
+  const curText = formatClock(curSec);
   let value = '';
   try {
     ({ value } = await ElMessageBox.prompt(

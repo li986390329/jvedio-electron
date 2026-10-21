@@ -193,7 +193,7 @@
           <div class="sub-sec-t">字幕选择</div>
           <div class="sub-row">
             <span class="sub-file" :title="subSettings.file || ''">
-              {{ subSettings.file ? fileNameOf(subSettings.file) : '未加载字幕' }}
+              {{ subSettings.file ? basename(subSettings.file) : '未加载字幕' }}
             </span>
             <button class="sub-btn primary" @click="pickSubtitle">添加字幕</button>
             <button class="sub-btn" :disabled="!subSettings.file" @click="removeSubtitle">移除</button>
@@ -258,6 +258,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus';
 import { Scissor, Setting } from '@element-plus/icons-vue';
 import { useApi } from '@/composables/use-api';
+import { basename, formatClock } from '@/utils/format';
 import {
   loadSubtitleSettings, saveSubtitleSettings,
   DEFAULT_SUBTITLE_SETTINGS, type SubtitleSettings,
@@ -330,10 +331,6 @@ const showSubSettings = ref(false);
 const subSettings = reactive<SubtitleSettings>(loadSubtitleSettings());
 const hasSubtitle = computed(() => !!subSettings.file);
 
-function fileNameOf(p: string): string {
-  return (p || '').split(/[\\/]/).pop() || '';
-}
-
 /** 总进度条已播放百分比，用于 CSS 变量给已播放/未播放分色 */
 const seekPct = computed(() => {
   const d = duration.value || 0;
@@ -393,7 +390,7 @@ async function pickSubtitle(): Promise<void> {
       persistSub();
       try {
         await api.mpv.subtitle(file);
-        ElMessage.success(`已加载字幕：${fileNameOf(file)}`);
+        ElMessage.success(`已加载字幕：${basename(file)}`);
       } catch {
         ElMessage.error('字幕加载失败');
       }
@@ -419,13 +416,9 @@ function onSubtitleBtn(): void {
 }
 
 /* ==================== 播放控制 ==================== */
+/** 时间轴刻度必须等宽：小时恒补零，否则播到 1 小时后整条会左右跳动 */
 function fmt(sec: number): string {
-  const s = Math.max(0, Math.floor(sec || 0));
-  const h = Math.floor(s / 3600);
-  const m = Math.floor((s % 3600) / 60);
-  const ss = s % 60;
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${pad(h)}:${pad(m)}:${pad(ss)}`;
+  return formatClock(sec, 'always');
 }
 
 function showFlash(text: string): void {

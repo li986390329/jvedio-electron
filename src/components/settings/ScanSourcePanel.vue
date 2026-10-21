@@ -238,7 +238,7 @@
           </el-form-item>
           <el-form-item v-if="autoStatus?.lastRunAt" label="上次执行">
             <span class="muted">
-              {{ formatTime(autoStatus.lastRunAt) }}
+              {{ formatDateTime(autoStatus.lastRunAt) }}
               <template v-if="autoStatus.lastResult"> · {{ autoStatus.lastResult }}</template>
               <template v-if="autoStatus.lastError"> · <b class="err-text">{{ autoStatus.lastError }}</b></template>
             </span>
@@ -258,6 +258,8 @@ import {
 } from '@element-plus/icons-vue';
 import { useApi } from '@/composables/use-api';
 import type { ScanConfigDefaults } from '../../../electron/services/config-service';
+import type { AutoScanStatus } from '@/vite-env';
+import { formatDateTime, nowClock } from '@/utils/format';
 
 const props = defineProps<{ scan: ScanConfigDefaults }>();
 const scan = props.scan;
@@ -354,9 +356,7 @@ async function setAuto(auto: boolean): Promise<void> {
 }
 
 function pushLog(text: string): void {
-  const n = new Date();
-  const p = (x: number) => String(x).padStart(2, '0');
-  log.value.push({ time: `${p(n.getHours())}:${p(n.getMinutes())}:${p(n.getSeconds())}`, text });
+  log.value.push({ time: nowClock(), text });
 }
 function clearLog(): void { log.value = []; }
 
@@ -588,12 +588,6 @@ const nextRunText = computed<string>(() => {
   return d.toDateString() === tmr.toDateString() ? `明天 ${hm}` : `${d.getMonth() + 1}/${d.getDate()} ${hm}`;
 });
 
-function formatTime(iso: string): string {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso || '—';
-  const p = (x: number) => String(x).padStart(2, '0');
-  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
-}
 
 async function loadAutoStatus(): Promise<void> {
   if (!hasApi || !api.scan?.autoStatus) return;

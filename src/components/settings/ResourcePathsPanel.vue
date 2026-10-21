@@ -124,6 +124,7 @@ import { computed, onMounted, reactive, ref } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { Folder, FolderOpened, InfoFilled, Loading } from '@element-plus/icons-vue';
 import { useApi } from '@/composables/use-api';
+import { formatBytes } from '@/utils/format';
 
 const { api, hasApi } = useApi();
 
@@ -159,13 +160,9 @@ function isCustom(k: string): boolean {
   return !!paths[k] && !!defaults[k] && paths[k] !== defaults[k];
 }
 
+/** 目录体积：0 要显示成「0 B」而不是占位符（这里表达的是「空目录」，不是「未知」） */
 function fmtSize(b: number): string {
-  const n = Number(b || 0);
-  if (!n) return '0 B';
-  if (n < 1024) return `${n} B`;
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
-  if (n < 1024 * 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} MB`;
-  return `${(n / 1024 / 1024 / 1024).toFixed(2)} GB`;
+  return formatBytes(b, { fallback: '0 B' });
 }
 
 /**

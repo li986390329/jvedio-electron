@@ -2,9 +2,10 @@
 import type { IpcMain } from 'electron'
 import { magnetService } from '../services/magnet-service'
 import { DBConnection } from '../db/connection'
+import { ipcHandle } from '../utils/ipc-utils'
 
 export function registerMagnetIpc(ipcMain: IpcMain): void {
-  ipcMain.handle('magnet:copy', async (_e, magnetLink: string) => {
+  ipcHandle(ipcMain, 'magnet:copy', async (_e, magnetLink: string) => {
     try {
       if (!magnetLink) return { ok: false, error: 'magnetLink required' }
       const ok = magnetService.copyToClipboard(magnetLink)
@@ -14,7 +15,7 @@ export function registerMagnetIpc(ipcMain: IpcMain): void {
     }
   })
 
-  ipcMain.handle('magnet:list', async (_e, vidOrDataId: string | number) => {
+  ipcHandle(ipcMain, 'magnet:list', async (_e, vidOrDataId: string | number) => {
     try {
       const db = DBConnection.getDatasDB()
       if (!db) return { ok: false, error: '数据库未打开' }
@@ -30,7 +31,7 @@ export function registerMagnetIpc(ipcMain: IpcMain): void {
     }
   })
 
-  ipcMain.handle('magnet:parse', async (_e, link: string) => {
+  ipcHandle(ipcMain, 'magnet:parse', async (_e, link: string) => {
     try {
       if (!link) return { ok: false, error: 'link required' }
       return { ok: true, data: magnetService.parseMagnet(link) }

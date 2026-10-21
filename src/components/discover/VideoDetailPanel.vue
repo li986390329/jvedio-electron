@@ -29,10 +29,7 @@
             <div class="head-main">
               <div class="head-line">
                 <span class="vd-vid ds-num">{{ detail?.vid || item?.vid || '—' }}</span>
-                <el-tag v-if="loading" size="small" type="info" effect="plain">获取中…</el-tag>
-                <el-tag v-else-if="payload?.stale" size="small" type="warning" effect="plain">旧缓存</el-tag>
-                <el-tag v-else-if="payload?.fromCache" size="small" effect="plain">缓存</el-tag>
-                <el-tag v-else-if="payload" size="small" type="success" effect="plain">实时</el-tag>
+                <FetchStateTag :loading="loading" :payload="payload" />
                 <el-tag v-if="detail?.inLibrary" size="small" type="success" effect="dark">已在库</el-tag>
               </div>
               <h3 class="vd-title">{{ detail?.title || item?.title || '影片详情' }}</h3>
@@ -91,58 +88,87 @@
                 <span>{{ errorText }}</span>
               </div>
 
-              <!-- 概览：封面 + 信息 -->
-              <section class="vd-hero">
-                <div class="cover-box" :class="{ clickable: !!coverSrc }" @click="openLightbox(0)">
-                  <img
-                    v-if="coverSrc"
-                    :src="coverSrc"
-                    :alt="detail.vid"
-                    referrerpolicy="no-referrer"
-                    @error="onCoverError" />
-                  <div v-else class="cover-fallback">{{ detail.vid || '—' }}</div>
-                  <span v-if="detail.rating" class="score-badge ds-num">{{ detail.rating.toFixed(2) }}</span>
-                  <span v-if="coverSrc" class="cover-zoom" title="点击看大图">
-                    <el-icon><ZoomIn /></el-icon>
-                  </span>
-                </div>
+              <!-- 概览：横向电影感主视觉
+                   构图说明：封面做「模糊铺底 + 前景海报」，海报不再被强制成竖版比例
+                   （站点横版封面居多，强拉 147/200 会压出大片灰边）；右侧用
+                   评分条 + 信息网格 + 数据轨填满横向空间，避免「左边很高、右边很空」。 -->
+              <section class="vd-hero" :class="{ 'no-cover': !coverSrc }">
+                <div
+                  v-if="coverSrc"
+                  class="hero-bg"
+                  :style="{ backgroundImage: `url(&quot;${coverSrc}&quot;)` }"
+                  aria-hidden="true"></div>
+                <div class="hero-scrim" aria-hidden="true"></div>
 
-                <div class="meta-grid">
-                  <div class="meta-item">
-                    <span class="k">识别码</span>
-                    <span class="v ds-num">{{ detail.vid || '—' }}</span>
-                  </div>
-                  <div class="meta-item">
-                    <span class="k">发行日期</span>
-                    <span class="v ds-num">{{ detail.releaseDate || '—' }}</span>
-                  </div>
-                  <div class="meta-item">
-                    <span class="k">时长</span>
-                    <span class="v ds-num">{{ detail.duration ? `${detail.duration} 分钟` : '—' }}</span>
-                  </div>
-                  <div class="meta-item">
-                    <span class="k">导演</span>
-                    <span class="v">{{ detail.director || '—' }}</span>
-                  </div>
-                  <div class="meta-item">
-                    <span class="k">制作商</span>
-                    <span class="v">{{ detail.maker || '—' }}</span>
-                  </div>
-                  <div class="meta-item">
-                    <span class="k">发行商</span>
-                    <span class="v">{{ detail.label || '—' }}</span>
-                  </div>
-                  <div class="meta-item">
-                    <span class="k">使用者评价</span>
-                    <span class="v ds-num score">
-                      {{ detail.rating ? detail.rating.toFixed(2) : '—' }}
+                <div class="hero-inner">
+                  <figure class="cover-box" :class="{ clickable: !!coverSrc }" @click="openLightbox(0)">
+                    <img
+                      v-if="coverSrc"
+                      :src="coverSrc"
+                      :alt="detail.vid"
+                      referrerpolicy="no-referrer"
+                      @error="onCoverError" />
+                    <div v-else class="cover-fallback">{{ detail.vid || '—' }}</div>
+                    <span v-if="coverSrc" class="cover-zoom" title="点击看大图">
+                      <el-icon><ZoomIn /></el-icon>
                     </span>
-                  </div>
-                  <div class="meta-item">
-                    <span class="k">想要 / 看过 / 拥有</span>
-                    <span class="v ds-num">
-                      {{ detail.wanted || 0 }} / {{ detail.watched || 0 }} / {{ detail.owned || 0 }}
-                    </span>
+                  </figure>
+
+                  <div class="hero-info">
+                    <!-- 评分：大数字 + 进度条，成为右侧视觉锚点 -->
+                    <div class="score-line">
+                      <div class="score-num ds-num">{{ detail.rating ? detail.rating.toFixed(2) : '—' }}</div>
+                      <div class="score-side">
+                        <span class="score-k">站内评分</span>
+                        <div class="score-bar" role="presentation">
+                          <i :style="{ width: `${Math.min(100, Math.max(0, (detail.rating || 0) * 10))}%` }"></i>
+                        </div>
+                        <span class="score-sub ds-num">满分 10</span>
+                      </div>
+                    </div>
+
+                    <div class="meta-grid">
+                      <div class="meta-item">
+                        <span class="k">识别码</span>
+                        <span class="v ds-num">{{ detail.vid || '—' }}</span>
+                      </div>
+                      <div class="meta-item">
+                        <span class="k">发行日期</span>
+                        <span class="v ds-num">{{ detail.releaseDate || '—' }}</span>
+                      </div>
+                      <div class="meta-item">
+                        <span class="k">时长</span>
+                        <span class="v ds-num">{{ detail.duration ? `${detail.duration} 分钟` : '—' }}</span>
+                      </div>
+                      <div class="meta-item">
+                        <span class="k">导演</span>
+                        <span class="v">{{ detail.director || '—' }}</span>
+                      </div>
+                      <div class="meta-item">
+                        <span class="k">制作商</span>
+                        <span class="v">{{ detail.maker || '—' }}</span>
+                      </div>
+                      <div class="meta-item">
+                        <span class="k">发行商</span>
+                        <span class="v">{{ detail.label || '—' }}</span>
+                      </div>
+                    </div>
+
+                    <!-- 数据轨：想要 / 看过 / 拥有 -->
+                    <div class="stat-rail">
+                      <div class="stat">
+                        <b class="ds-num">{{ detail.wanted || 0 }}</b>
+                        <span>想要</span>
+                      </div>
+                      <div class="stat">
+                        <b class="ds-num">{{ detail.watched || 0 }}</b>
+                        <span>看过</span>
+                      </div>
+                      <div class="stat">
+                        <b class="ds-num">{{ detail.owned || 0 }}</b>
+                        <span>拥有</span>
+                      </div>
+                    </div>
                   </div>
                 </div>
               </section>
@@ -357,6 +383,8 @@ import {
 } from '@element-plus/icons-vue';
 import { useApi } from '@/composables/use-api';
 import { toFileUrl } from '@/utils/image.utils';
+import { openInBrowser } from '@/utils/open-external';
+import FetchStateTag from './FetchStateTag.vue';
 import type {
   VideoDetail, VideoDetailCast, VideoDetailComment, VideoDetailCommentSegment,
   VideoDetailLink, VideoDetailPayload, VideoRankItem,
@@ -467,10 +495,7 @@ function stepLightbox(step: number): void {
 }
 
 function openCurrentOriginal(): void {
-  const url = currentItem.value?.full || currentItem.value?.thumb;
-  if (!url) return;
-  if (hasApi && api?.videoOps?.openWeb) void api.videoOps.openWeb(url);
-  else window.open(url, '_blank');
+  openInBrowser(currentItem.value?.full || currentItem.value?.thumb);
 }
 
 /* ---------- 评论片段：链接可点 ---------- */
@@ -480,10 +505,7 @@ function segmentsOf(c: VideoDetailComment): VideoDetailCommentSegment[] {
 }
 
 function openSegLink(s: VideoDetailCommentSegment): void {
-  const url = (s.url || '').trim();
-  if (!url) return;
-  if (hasApi && api?.videoOps?.openWeb) void api.videoOps.openWeb(url);
-  else window.open(url, '_blank');
+  openInBrowser(s.url);
 }
 
 /* ---------- 链接分组 ---------- */
@@ -515,15 +537,11 @@ async function copyLink(l: VideoDetailLink): Promise<void> {
 }
 
 function openLink(l: VideoDetailLink): void {
-  if (hasApi && api?.videoOps?.openWeb) void api.videoOps.openWeb(l.url);
-  else window.open(l.url, '_blank');
+  openInBrowser(l.url);
 }
 
 function openSource(): void {
-  const url = detail.value?.sourceUrl || props.item?.detailUrl;
-  if (!url) return;
-  if (hasApi && api?.videoOps?.openWeb) void api.videoOps.openWeb(url);
-  else window.open(url, '_blank');
+  openInBrowser(detail.value?.sourceUrl || props.item?.detailUrl);
 }
 
 function onSearchVid(): void {
@@ -758,32 +776,78 @@ html:not(.dark) .vd-mask {
   background: color-mix(in srgb, var(--el-color-warning) 10%, transparent);
 }
 
-/* 概览：封面放大到能看清海报，右侧信息同步加大字号，避免大片空白 */
+/* ===== 概览：横向电影感主视觉 =====
+   层次（isolation 隔离，避免 backdrop 影响外部）：
+     .hero-bg    封面放大模糊铺满 → 把剩下的横向空间变成「有内容的背景」
+     .hero-scrim 斜向渐变遮罩 → 保证前景文字对比度，亮暗主题自动适配
+     .hero-inner 海报（自然比例）+ 信息区 */
 .vd-hero {
-  display: grid;
-  grid-template-columns: clamp(260px, 34%, 340px) minmax(0, 1fr);
-  gap: var(--sp-5);
-  align-items: start;
+  position: relative;
+  overflow: hidden;
+  border: 1px solid var(--divider-color);
+  border-radius: var(--r-lg);
+  background: var(--card-bg);
+  isolation: isolate;
 }
+.hero-bg {
+  position: absolute;
+  inset: -32%;
+  background-position: center;
+  background-size: cover;
+  background-repeat: no-repeat;
+  filter: blur(46px) saturate(1.3);
+  transform: scale(1.04);
+  opacity: .5;
+  z-index: 0;
+}
+html:not(.dark) .hero-bg { opacity: .3; }
+/* 斜向遮罩：左侧（海报+文字区）压得更实，右侧保留一点画面 */
+.hero-scrim {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  background: linear-gradient(
+    102deg,
+    color-mix(in srgb, var(--window-bg) 94%, transparent) 0%,
+    color-mix(in srgb, var(--window-bg) 82%, transparent) 34%,
+    color-mix(in srgb, var(--window-bg) 52%, transparent) 72%,
+    color-mix(in srgb, var(--window-bg) 34%, transparent) 100%);
+}
+.hero-inner {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  /* display: grid;
+  grid-template-columns: clamp(160px, 23%, 216px) minmax(0, 1fr); */
+  gap: var(--sp-5);
+  padding: var(--sp-4);
+  align-items: start;
+  min-height: 236px;
+}
+
 .cover-box {
   position: relative;
   width: 100%;
-  aspect-ratio: 147 / 200;
+  margin: 0;
   border-radius: var(--r-md);
   overflow: hidden;
-  /* contain：海报完整展示（此前 cover 会把上下/左右裁掉一圈，等于「看不全」） */
-  background: color-mix(in srgb, var(--window-fg) 6%, var(--card-bg));
+  /* 不锁比例：横版/竖版封面都按自身比例显示，不再压出灰边 */
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: center;
+  box-shadow: 0 14px 34px rgba(0, 0, 0, .38);
+  background: color-mix(in srgb, var(--window-fg) 8%, var(--card-bg));
 }
 .cover-box img {
   width: 100%;
-  height: 100%;
-  object-fit: contain;
+  height: auto;
   display: block;
 }
 .cover-box.clickable { cursor: zoom-in; }
+.cover-box img { transition: transform var(--dur-slow) var(--ease-smooth); }
+.cover-box.clickable:hover img { transform: scale(1.03); }
+/* 没封面时给占位一个竖版比例，避免信息块挤成一条 */
+.vd-hero.no-cover .cover-box { aspect-ratio: 147 / 200; align-items: center; }
 .cover-zoom {
   position: absolute;
   right: 6px;
@@ -807,22 +871,88 @@ html:not(.dark) .vd-mask {
   text-align: center;
   word-break: break-all;
 }
-.score-badge {
-  position: absolute;
-  left: 0;
-  bottom: 0;
-  padding: 2px 10px;
-  border-radius: 0 var(--r-sm) 0 0;
-  font-size: var(--fs-md);
+
+/* 右侧信息区：评分条 → 信息网格 → 数据轨，纵向三段填满，不留大片空白 */
+.hero-info {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  min-width: 0;
+}
+.score-line {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+}
+.score-num {
+  font-size: 40px;
+  line-height: 1;
   font-weight: var(--fw-bold);
-  color: #fff;
-  background: color-mix(in srgb, var(--el-color-primary) 88%, #000);
+  letter-spacing: -0.02em;
+  color: var(--fg-warning);
+}
+.score-side {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+.score-k {
+  flex-shrink: 0;
+  font-size: var(--fs-xs);
+  color: var(--window-muted-fg);
+}
+.score-bar {
+  flex: 1 1 auto;
+  height: 6px;
+  border-radius: var(--r-full);
+  overflow: hidden;
+  background: color-mix(in srgb, var(--window-fg) 10%, transparent);
+}
+.score-bar i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, var(--el-color-warning), var(--el-color-warning-light-3));
+  transition: width var(--dur-slow) var(--ease-decelerate);
+}
+.score-sub {
+  flex-shrink: 0;
+  font-size: var(--fs-2xs);
+  color: var(--window-muted-fg);
+}
+
+.stat-rail {
+  display: flex;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+}
+.stat {
+  flex: 1 1 92px;
+  min-width: 84px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: var(--sp-2) var(--sp-3);
+  border-radius: var(--r-md);
+  border: 1px solid var(--divider-color);
+  background: color-mix(in srgb, var(--window-bg) 34%, transparent);
+}
+.stat b {
+  font-size: var(--fs-lg);
+  font-weight: var(--fw-semibold);
+  color: var(--window-fg);
+}
+.stat span {
+  font-size: var(--fs-2xs);
+  color: var(--window-muted-fg);
 }
 
 .meta-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
-  gap: var(--sp-3) var(--sp-4);
+  grid-template-columns: repeat(auto-fit, minmax(148px, 1fr));
+  gap: var(--sp-2) var(--sp-4);
   align-content: start;
 }
 .meta-item {
@@ -1104,8 +1234,15 @@ html:not(.dark) .vd-mask {
   text-align: right;
 }
 
-/* 骨架屏 */
-.sk-hero { display: grid; grid-template-columns: clamp(260px, 34%, 340px) 1fr; gap: var(--sp-5); }
+/* 骨架屏：与真实概览同构，避免加载完成时布局跳一下 */
+.sk-hero {
+  display: grid;
+  grid-template-columns: clamp(160px, 23%, 216px) minmax(0, 1fr);
+  gap: var(--sp-5);
+  padding: var(--sp-4);
+  border: 1px solid var(--divider-color);
+  border-radius: var(--r-lg);
+}
 .sk-cover { width: 100%; aspect-ratio: 147 / 200; border-radius: var(--r-md); }
 .sk-lines { display: flex; flex-direction: column; gap: var(--sp-3); padding-top: var(--sp-2); }
 .sk-line { height: 14px; border-radius: var(--r-sm); }
@@ -1241,15 +1378,25 @@ html:not(.dark) .vd-mask {
 .lb-enter-from, .lb-leave-to { opacity: 0; }
 
 /* ===== 响应式（容器查询：阈值按面板实际宽度定） ===== */
-@container vd (max-width: 760px) {
-  .vd-hero { grid-template-columns: clamp(200px, 38%, 260px) minmax(0, 1fr); gap: var(--sp-4); }
-  .sk-hero { grid-template-columns: clamp(200px, 38%, 260px) 1fr; gap: var(--sp-4); }
-  .meta-grid { grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); }
+@container vd (max-width: 820px) {
+  .score-num { font-size: 34px; }
+  .meta-grid { grid-template-columns: repeat(auto-fit, minmax(132px, 1fr)); }
 }
-@container vd (max-width: 620px) {
-  .vd-hero { grid-template-columns: 1fr; }
-  .sk-hero { grid-template-columns: 1fr; }
-  .cover-box { max-width: 240px; margin: 0 auto; }
+@container vd (max-width: 700px) {
+  .hero-inner { grid-template-columns: clamp(132px, 26%, 180px) minmax(0, 1fr); gap: var(--sp-4); }
+  .sk-hero { grid-template-columns: clamp(132px, 26%, 180px) minmax(0, 1fr); gap: var(--sp-4); }
+  .hero-bg { filter: blur(34px); }
+}
+@container vd (max-width: 560px) {
+  /* 窄面板：改成纵向堆叠，海报居中，信息铺满整宽 */
+  .hero-inner, .sk-hero { grid-template-columns: minmax(0, 1fr); }
+  .cover-box { max-width: 220px; margin: 0 auto; }
+  .hero-scrim {
+    background: linear-gradient(
+      180deg,
+      color-mix(in srgb, var(--window-bg) 92%, transparent) 0%,
+      color-mix(in srgb, var(--window-bg) 74%, transparent) 100%);
+  }
   .head-ops :deep(.el-button span) { display: none; }
   .link-row { flex-wrap: wrap; }
   .link-ops { width: 100%; }

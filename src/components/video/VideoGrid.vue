@@ -104,7 +104,7 @@
             <span class="col-rate">
               <el-rate v-model="it.Rating" disabled size="small" :max="5" />
             </span>
-            <span class="col-release">{{ formatDate(it.ReleaseDate) }}</span>
+            <span class="col-release">{{ dateText(it.ReleaseDate) }}</span>
             <span class="col-fav">
               <el-icon v-if="it.IsFavorite" :color="'var(--jvedio-star-color)'"><Star /></el-icon>
             </span>
@@ -121,7 +121,7 @@
           <el-timeline-item
             v-for="it in renderedList"
             :key="it.Id"
-            :timestamp="formatDate(it.ReleaseDate)"
+            :timestamp="dateText(it.ReleaseDate)"
             placement="top"
             :color="it.IsFavorite ? 'var(--el-color-warning)' : 'var(--el-color-primary)'">
             <div class="tl-row">
@@ -171,6 +171,7 @@ import VideoCard from './VideoCard.vue';
 import EmptyState from './EmptyState.vue';
 import type { VideoItemDetail, VideoViewMode } from '@/types';
 import { VideoUtils } from '@/utils/video.utils';
+import { formatDate, formatElapsed } from '@/utils/format';
 import { useSelectionStore } from '@/stores/selection.store';
 import { useMarquee } from '@/composables/use-marquee';
 import { useCompressDialog } from '@/composables/use-compress-dialog';
@@ -577,7 +578,7 @@ async function onCtxFfMediaInfo(v: VideoItemDetail): Promise<void> {
     const d = r.data;
     const rows: [string, string][] = [
       ['文件', d.fileName || ''],
-      ['时长', d.duration ? `${Math.floor(d.duration / 60)} 分 ${Math.round(d.duration % 60)} 秒` : '—'],
+      ['时长', d.duration ? formatElapsed(d.duration, { hours: false }) : '—'],
       ['分辨率', d.resolution || '—'],
       ['帧率', d.fps ? `${d.fps} fps` : '—'],
       ['视频编码', d.codec || '—'],
@@ -629,13 +630,9 @@ function onCardClick(it: VideoItemDetail): void {
 
 /* ---------- 列表辅助 ---------- */
 function rateRef(it: VideoItemDetail) { return { value: it.Rating || 0 }; }
-function formatDate(d?: number | string): string {
-  if (!d) return '—';
-  const s = String(d);
-  if (s.length === 8) return `${s.slice(0,4)}-${s.slice(4,6)}-${s.slice(6,8)}`;
-  const dt = new Date(Number(d));
-  if (isNaN(dt.getTime())) return s.slice(0, 10);
-  return dt.toISOString().slice(0, 10);
+/** 空值要显示成占位符，和详情/卡片的「空字符串」语义不同 */
+function dateText(d?: number | string): string {
+  return formatDate(d) || '—';
 }
 </script>
 

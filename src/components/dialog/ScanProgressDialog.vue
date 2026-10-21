@@ -189,6 +189,7 @@ import {
   Document, List, Loading, MagicStick, WarnTriangleFilled, WarningFilled,
 } from '@element-plus/icons-vue';
 import { useApi } from '@/composables/use-api';
+import { formatElapsed } from '@/utils/format';
 
 const emit = defineEmits<{ cancel: []; 'open-task': []; close: [] }>();
 const { api, hasApi } = useApi();
@@ -295,18 +296,8 @@ function stepClass(i: number): string {
 }
 
 const elapsedMs = computed(() => ((endTs.value || now.value) - startTs.value));
-const elapsedText = computed(() => fmtDuration(elapsedMs.value));
-const durationText = computed(() => fmtDuration((endTs.value || now.value) - startTs.value));
-
-function fmtDuration(ms: number): string {
-  const s = Math.max(0, Math.floor(ms / 1000));
-  if (s < 60) return `${s} 秒`;
-  const m = Math.floor(s / 60);
-  const rs = s % 60;
-  if (m < 60) return `${m} 分 ${rs} 秒`;
-  const h = Math.floor(m / 60);
-  return `${h} 时 ${m % 60} 分`;
-}
+const elapsedText = computed(() => formatElapsed(elapsedMs.value / 1000));
+const durationText = computed(() => formatElapsed(((endTs.value || now.value) - startTs.value) / 1000));
 
 function startTimer(): void {
   stopTimer();

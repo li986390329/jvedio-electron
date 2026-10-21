@@ -37,10 +37,7 @@
               <div class="actor-txt">
                 <div class="line">
                   <span class="name">{{ actorName || '演员作品' }}</span>
-                  <el-tag v-if="loading" size="small" type="info" effect="plain">获取中…</el-tag>
-                  <el-tag v-else-if="payload?.stale" size="small" type="warning" effect="plain">旧缓存</el-tag>
-                  <el-tag v-else-if="payload?.fromCache" size="small" effect="plain">缓存</el-tag>
-                  <el-tag v-else-if="payload" size="small" type="success" effect="plain">实时</el-tag>
+                  <FetchStateTag :loading="loading" :payload="payload" />
                   <el-tag v-if="actor?.inLibrary" size="small" type="success" effect="dark">已收藏</el-tag>
                 </div>
                 <div class="sub">
@@ -185,8 +182,10 @@ import {
   Refresh, Link, Close, Search, Film, WarningFilled, InfoFilled, ArrowLeft, ArrowRight,
 } from '@element-plus/icons-vue';
 import { useApi } from '@/composables/use-api';
+import { openInBrowser } from '@/utils/open-external';
 import { pickImage } from '@/utils/image.utils';
 import VideoDetailPanel from './VideoDetailPanel.vue';
+import FetchStateTag from './FetchStateTag.vue';
 import type {
   ActorRankItem, ActorWorksMode, ActorWorksPayload, VideoRankItem,
 } from '@/types';
@@ -304,8 +303,7 @@ function onSearchActor(): void {
 function openSource(): void {
   const url = payload.value?.sourceUrl || props.actor?.starUrl;
   if (!url) return;
-  if (hasApi && api?.videoOps?.openWeb) void api.videoOps.openWeb(url);
-  else window.open(url, '_blank');
+  openInBrowser(url);
 }
 
 function close(): void {

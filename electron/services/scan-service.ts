@@ -18,18 +18,10 @@ import { TagstampRepo as _TagstampRepoCls } from '../db/repositories/tagstamp.re
 import { VALID_VIDEO_SQL, HAS_VID_SQL, INCOMPLETE_INFO_SQL } from '../db/video-scope'
 import { AppDatabasesRepo } from '../db/repositories/app-databases.repo'
 
-// ========== 扩展名全量（来源 ScanTask.cs:24-25 DEFAULT_VIDEO_EXT/PICTURE_EXT）==========
-
-export const VIDEO_EXT = new Set([
-  '3g2','3gp','3gp2','3gpp','amr','amv','asf','avi','bdmv','bik','d2v','divx','drc','dsa','dsm','dss','dsv','evo',
-  'f4v','flc','fli','flic','flv','hdmov','ifo','ivf','m1v','m2p','m2t','m2ts','m2v','m4b','m4p','m4v','mkv','mp2v',
-  'mp4','mp4v','mpe','mpeg','mpg','mpls','mpv2','mpv4','mov','mts','ogm','ogv','pss','pva','qt','ram','ratdvd','rm',
-  'rmm','rmvb','roq','rpm','smil','smk','swf','tp','tpr','ts','vob','vp6','webm','wm','wmp','wmv'
-].map(e => '.' + e.toLowerCase()))
-
-export const PICTURE_EXT = new Set(
-  ['png','jpg','jpeg','bmp','jpe','ico','gif'].map(e => '.' + e.toLowerCase())
-)
+// ========== 扩展名全量（单一真源见 utils/media-extensions.ts）==========
+// ScanTask.cs:24-25 的 DEFAULT_VIDEO_EXT / DEFAULT_IMAGE_EXT 两份集合曾直接写在本文件，
+// 与 http-client、path-resolver 各自的那份长期漂移；现由 media-extensions.ts 统一提供。
+import { VIDEO_EXT, PICTURE_EXT } from '../utils/media-extensions'
 
 // ========== NotImportReason 枚举（对应 ScanTask.cs NotImportReason）==========
 export enum NotImportReason {
@@ -100,7 +92,7 @@ export class ScanService {
     try { return fs.existsSync(p) && fs.statSync(p).isDirectory() } catch { return false }
   }
 
-  enumerateFiles(scanPaths: string[], exts: Set<string>, onFile?: (f: string) => void): string[] {
+  enumerateFiles(scanPaths: string[], exts: ReadonlySet<string>, onFile?: (f: string) => void): string[] {
     const results: string[] = []
     const seen = new Set<string>()
     const excludeDirs = new Set(['$RECYCLE.BIN','System Volume Information','@eadir','.thumbnails','node_modules'])
@@ -147,7 +139,7 @@ export class ScanService {
    */
   async enumerateFilesAsync(
     scanPaths: string[],
-    exts: Set<string>,
+    exts: ReadonlySet<string>,
     onFile?: (f: string) => void,
     shouldStop?: () => boolean,
   ): Promise<string[]> {

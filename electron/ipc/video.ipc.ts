@@ -17,6 +17,7 @@ import { ImageType, PathType } from '../types/enums'
 import { ConfigService } from '../services/config-service'
 import { locateInBrowse, browseAt } from '../services/detail-browse.service'
 import type { BrowseRow } from '../services/detail-browse.service'
+import { ipcHandle } from '../utils/ipc-utils'
 
 export function registerVideoIpc(ipcMain: IpcMain): void {
   function getRepos() {
@@ -54,7 +55,7 @@ export function registerVideoIpc(ipcMain: IpcMain): void {
     } catch { /* 补标签失败不影响列表本身 */ }
   }
 
-  ipcMain.handle('video:list', async (_e, params: Partial<VideoListQuery> & {
+  ipcHandle(ipcMain, 'video:list', async (_e, params: Partial<VideoListQuery> & {
     dbId?: number; page?: number; pageSize?: number;
     /** 是否顺带修复缺失的本地图片路径（默认 true） */
     repairLocalPaths?: boolean;
@@ -129,7 +130,7 @@ export function registerVideoIpc(ipcMain: IpcMain): void {
     }
   })
 
-  ipcMain.handle('video:get', async (_e, id: string | number) => {
+  ipcHandle(ipcMain, 'video:get', async (_e, id: string | number) => {
     try {
       const dataId = typeof id === 'string' ? parseInt(id, 10) : id
       if (isNaN(dataId)) return { ok: false, error: 'invalid id' }
@@ -152,7 +153,7 @@ export function registerVideoIpc(ipcMain: IpcMain): void {
    *
    * @returns file:// URL（main.ts 已设 webSecurity:false，渲染层可直接用于 <img src>）
    */
-  ipcMain.handle('video:images', async (_e, id: string | number) => {
+  ipcHandle(ipcMain, 'video:images', async (_e, id: string | number) => {
     const dataId = typeof id === 'string' ? parseInt(id, 10) : id
     if (isNaN(dataId)) return { ok: false, error: 'invalid id' }
     try {
@@ -239,7 +240,7 @@ export function registerVideoIpc(ipcMain: IpcMain): void {
    * 只有没有上下文（从演员窗口打开详情）、或当前影片已不在网格结果里
    * （打开详情后主窗口改了筛选 / 换了库）时，才回退到「同库按 DataID 顺序」的旧逻辑。
    */
-  ipcMain.handle('video:neighbors', async (_e, id: string | number) => {
+  ipcHandle(ipcMain, 'video:neighbors', async (_e, id: string | number) => {
     const dataId = typeof id === 'string' ? parseInt(id, 10) : id
     if (isNaN(dataId)) return { ok: false, error: 'invalid id' }
 
@@ -302,7 +303,7 @@ export function registerVideoIpc(ipcMain: IpcMain): void {
    * 有网格上下文时按网格顺序取第 N 条，否则按同库 DataID 顺序。
    * index 为 1-based，超出范围返回失败（前端会提示并不跳转）。
    */
-  ipcMain.handle('video:atIndex', async (_e, id: string | number, index: number) => {
+  ipcHandle(ipcMain, 'video:atIndex', async (_e, id: string | number, index: number) => {
     const dataId = typeof id === 'string' ? parseInt(id, 10) : id
     if (isNaN(dataId)) return { ok: false, error: 'invalid id' }
     const target = Math.max(1, Math.floor(Number(index) || 1))
@@ -335,7 +336,7 @@ export function registerVideoIpc(ipcMain: IpcMain): void {
     }
   })
 
-  ipcMain.handle('video:update', async (_e, id: string | number, data: Record<string, any>) => {
+  ipcHandle(ipcMain, 'video:update', async (_e, id: string | number, data: Record<string, any>) => {
     try {
       const dataId = typeof id === 'string' ? parseInt(id, 10) : id
       if (isNaN(dataId)) return { ok: false, error: 'invalid id' }
@@ -349,7 +350,7 @@ export function registerVideoIpc(ipcMain: IpcMain): void {
   })
 
   /** 标记/取消标记影片「不需要同步」（右键菜单 → 扫描新增将跳过 HideSync=1 的影片） */
-  ipcMain.handle('video:setHideSync', async (_e, id: string | number, hide: boolean) => {
+  ipcHandle(ipcMain, 'video:setHideSync', async (_e, id: string | number, hide: boolean) => {
     try {
       const dataId = typeof id === 'string' ? parseInt(id, 10) : id
       if (isNaN(dataId)) return { ok: false, error: 'invalid id' }
@@ -362,7 +363,7 @@ export function registerVideoIpc(ipcMain: IpcMain): void {
   })
 
   /** 设置影片标签（全量覆盖 metadata_to_label） */
-  ipcMain.handle('video:setLabels', async (_e, id: string | number, labels: string[]) => {
+  ipcHandle(ipcMain, 'video:setLabels', async (_e, id: string | number, labels: string[]) => {
     try {
       const dataId = typeof id === 'string' ? parseInt(id, 10) : id
       if (isNaN(dataId)) return { ok: false, error: 'invalid id' }
@@ -385,7 +386,7 @@ export function registerVideoIpc(ipcMain: IpcMain): void {
    * 列出库内已存在的标签（去重 + 各自影片数），供详情页「添加标签」时快速复用，
    * 避免同一个标签被打出多种写法。只统计有效影片（DataType=0 且有本地路径）。
    */
-  ipcMain.handle('label:list', async (_e, params?: { dbId?: number }) => {
+  ipcHandle(ipcMain, 'label:list', async (_e, params?: { dbId?: number }) => {
     try {
       const db = DBConnection.getDatasDB()
       const dbId = Number((params as any)?.dbId) || 0
@@ -430,7 +431,7 @@ export function registerVideoIpc(ipcMain: IpcMain): void {
   }
 
   /** 加入自定义「清单」（基于 datas 库自定义表 custom_list 持久化） */
-  ipcMain.handle('video:addToList', async (_e, id: string | number, listName: string) => {
+  ipcHandle(ipcMain, 'video:addToList', async (_e, id: string | number, listName: string) => {
     try {
       const dataId = typeof id === 'string' ? parseInt(id, 10) : id
       const name = (listName || '').trim()
@@ -447,7 +448,7 @@ export function registerVideoIpc(ipcMain: IpcMain): void {
   })
 
   /** 移出自定义清单（取消勾选） */
-  ipcMain.handle('video:removeFromList', async (_e, id: string | number, listName: string) => {
+  ipcHandle(ipcMain, 'video:removeFromList', async (_e, id: string | number, listName: string) => {
     try {
       const dataId = typeof id === 'string' ? parseInt(id, 10) : id
       const name = (listName || '').trim()
@@ -468,7 +469,7 @@ export function registerVideoIpc(ipcMain: IpcMain): void {
    *        用户把影片加进清单后，界面上再也找不到它在哪个清单、也看不回来。
    *        这里给出清单总览，侧栏据此渲染「我的清单」导航组。
    */
-  ipcMain.handle('video:listLists', async (_e, params?: { dbId?: number }) => {
+  ipcHandle(ipcMain, 'video:listLists', async (_e, params?: { dbId?: number }) => {
     try {
       const dbId = Number(params?.dbId) || 0
       const db = DBConnection.getDatasDB()
@@ -496,7 +497,7 @@ export function registerVideoIpc(ipcMain: IpcMain): void {
    * 因此「空清单」用一条 DataID=0 的哨兵行占位 —— DataID 从 1 起自增，
    * 0 永远不会撞上真实影片，计数时自然为 0。
    */
-  ipcMain.handle('video:createList', async (_e, name: string) => {
+  ipcHandle(ipcMain, 'video:createList', async (_e, name: string) => {
     try {
       const n = (name || '').trim()
       if (!n) return { ok: false, error: 'name required' }
@@ -511,7 +512,7 @@ export function registerVideoIpc(ipcMain: IpcMain): void {
   })
 
   /** 某部影片当前所在的全部清单名（供「管理清单」对话框回显勾选） */
-  ipcMain.handle('video:listsOf', async (_e, id: string | number) => {
+  ipcHandle(ipcMain, 'video:listsOf', async (_e, id: string | number) => {
     try {
       const dataId = typeof id === 'string' ? parseInt(id, 10) : id
       if (isNaN(dataId)) return { ok: false, data: [], error: 'invalid id' }
@@ -526,7 +527,7 @@ export function registerVideoIpc(ipcMain: IpcMain): void {
   })
 
   /** 重命名清单（批量改 ListName） */
-  ipcMain.handle('video:renameList', async (_e, oldName: string, newName: string) => {
+  ipcHandle(ipcMain, 'video:renameList', async (_e, oldName: string, newName: string) => {
     try {
       const from = (oldName || '').trim()
       const to = (newName || '').trim()
@@ -541,7 +542,7 @@ export function registerVideoIpc(ipcMain: IpcMain): void {
   })
 
   /** 删除整个清单（只解除关联，不动影片本身） */
-  ipcMain.handle('video:deleteList', async (_e, name: string) => {
+  ipcHandle(ipcMain, 'video:deleteList', async (_e, name: string) => {
     try {
       const n = (name || '').trim()
       if (!n) return { ok: false, error: 'name required' }
@@ -554,7 +555,7 @@ export function registerVideoIpc(ipcMain: IpcMain): void {
     }
   })
 
-  ipcMain.handle('video:delete', async (_e, ids: string | number | (string | number)[]) => {
+  ipcHandle(ipcMain, 'video:delete', async (_e, ids: string | number | (string | number)[]) => {
     try {
       const idArr = Array.isArray(ids) ? ids : [ids]
       const dataIds = idArr.map(i => typeof i === 'string' ? parseInt(i, 10) : i).filter(i => !isNaN(i))
@@ -568,7 +569,7 @@ export function registerVideoIpc(ipcMain: IpcMain): void {
   })
 
   /** 查重：按番号（VID）/ 文件 Hash 找出库内重复条目（只查不改） */
-  ipcMain.handle('video:findDuplicates', async (_e, params?: { dbId?: number; mode?: 'vid' | 'hash' | 'both' }) => {
+  ipcHandle(ipcMain, 'video:findDuplicates', async (_e, params?: { dbId?: number; mode?: 'vid' | 'hash' | 'both' }) => {
     try {
       const dbId = Number(params?.dbId) || 0
       if (!dbId) return { ok: false, error: 'dbId required' }
@@ -580,7 +581,7 @@ export function registerVideoIpc(ipcMain: IpcMain): void {
     }
   })
 
-  ipcMain.handle('video:insert', async (_e, data: { meta: Record<string, any>; video?: Record<string, any> }) => {
+  ipcHandle(ipcMain, 'video:insert', async (_e, data: { meta: Record<string, any>; video?: Record<string, any> }) => {
     try {
       if (!data?.meta || typeof data.meta !== 'object') return { ok: false, error: 'meta required' }
       const { metadataRepo } = getRepos()
@@ -591,7 +592,7 @@ export function registerVideoIpc(ipcMain: IpcMain): void {
     }
   })
 
-  ipcMain.handle('video:toggleFavorite', async (_e, id: string | number, fav: boolean) => {
+  ipcHandle(ipcMain, 'video:toggleFavorite', async (_e, id: string | number, fav: boolean) => {
     try {
       const dataId = typeof id === 'string' ? parseInt(id, 10) : id
       if (isNaN(dataId)) return { ok: false, error: 'invalid id' }
@@ -603,7 +604,7 @@ export function registerVideoIpc(ipcMain: IpcMain): void {
     }
   })
 
-  ipcMain.handle('video:markWatched', async (_e, id: string | number) => {
+  ipcHandle(ipcMain, 'video:markWatched', async (_e, id: string | number) => {
     try {
       const dataId = typeof id === 'string' ? parseInt(id, 10) : id
       if (isNaN(dataId)) return { ok: false, error: 'invalid id' }
@@ -619,7 +620,7 @@ export function registerVideoIpc(ipcMain: IpcMain): void {
    * 分类浏览聚合：返回 { name, count }[]（类型/系列/工作室/导演/标签/出版商）
    * 供 LabelBrowser 展示真实分类（此前因 video.classify 未实现而显示假数据）
    */
-  ipcMain.handle('video:classify', async (_e, params: { dbId?: number; classify?: string }) => {
+  ipcHandle(ipcMain, 'video:classify', async (_e, params: { dbId?: number; classify?: string }) => {
     try {
       const dbId = Number(params?.dbId) || 0
       const classify = params?.classify

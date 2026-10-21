@@ -369,7 +369,7 @@
                 </div>
                 <div class="kv">
                   <span class="kv-k">大小</span>
-                  <span class="kv-v">{{ currentVideo?.Size ? formatSize(currentVideo.Size) : '—' }}</span>
+                  <span class="kv-v">{{ currentVideo?.Size ? formatBytes(currentVideo.Size) : '—' }}</span>
                 </div>
               </div>
 
@@ -461,6 +461,7 @@ import { useCompressDialog } from '@/composables/use-compress-dialog';
 import { useTrimDialog } from '@/composables/use-trim-dialog';
 import type { VideoItemDetail } from '@/types';
 import { VideoUtils } from '@/utils/video.utils';
+import { formatBytes, formatDate, initials } from '@/utils/format';
 // 统一播放入口（内置/外部自动选择 + 降级）
 import { usePlayer } from '@/composables/use-player';
 
@@ -664,30 +665,11 @@ const nextTip = computed(() => {
  */
 const scopeNote = computed(() => (navScoped.value ? '' : '　·　按入库顺序'));
 
-function formatDate(v: any): string {
-  if (!v) return '';
-  if (typeof v === 'number') {
-    const s = String(v);
-    if (s.length === 8) return `${s.slice(0,4)}-${s.slice(4,6)}-${s.slice(6,8)}`;
-  }
-  return String(v).slice(0, 10);
-}
-function formatSize(bytes: any): string {
-  if (bytes == null) return '';
-  const gb = (bytes as number) / 1024 / 1024 / 1024;
-  if (gb >= 1) return `${gb.toFixed(2)} GB`;
-  return `${((bytes as number)/1024/1024).toFixed(1)} MB`;
-}
-
 /** 演员头像没有图时用首字做 monogram，色相由名字派生（同一个人每次打开颜色一致） */
 function avatarHue(name: string): number {
   let h = 0;
   for (let i = 0; i < name.length; i++) h = (h * 31 + name.charCodeAt(i)) % 360;
   return h;
-}
-function initials(name: string): string {
-  const t = String(name || '').trim();
-  return t ? t.slice(0, 1).toUpperCase() : '?';
 }
 
 /* ---------- 加载 ---------- */

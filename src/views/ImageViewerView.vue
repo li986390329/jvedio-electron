@@ -31,7 +31,12 @@
         <div class="iv-img-wrap"
           :style="imgWrapStyle"
           :class="{ 'fit-screen': fitScreen }">
-          <img v-if="src" :src="src" draggable="false" @error="onImgErr" />
+          <!-- TIFF 之类 Chromium 解不了的格式（图片库能扫进来，但 <img> 只会给一张破图）
+               提前拦掉，给出可行动的提示，而不是等 load 失败后弹「加载失败」 -->
+          <img v-if="decodable" :src="src" draggable="false" @error="onImgErr" />
+          <div v-else-if="src" class="iv-unsupported">
+            <el-empty :description="`浏览器不支持直接预览 ${srcExt}，可用「下载」保存后在外部看图软件中打开`" />
+          </div>
           <el-empty v-else description="无图片" />
         </div>
       </div>
@@ -75,13 +80,13 @@ import {
 } from '@element-plus/icons-vue';
 import TitleBar from '@/components/layout/TitleBar.vue';
 import { useApi } from '@/composables/use-api';
+import { hasImageExt, isDecodableImage } from '@/utils/image.utils';
 
 const route = useRoute();
 const router = useRouter();
 const { api, hasApi } = useApi();
 const stageRef = ref<HTMLElement | null>(null);
 
-const src = ref<string>('');
 const list = ref<string[]>([]);
 const curIdx = ref(0);
 const scale = ref(1);
@@ -92,8 +97,18 @@ const panY = ref(0);
 const panning = ref(false);
 const panStart = ref({ x: 0, y: 0 });
 
-watch(curIdx, (i) => {
-  src.value = list.value[i] || '';
+/** 当前显示的地址由列表 + 下标派生，不单独存一份 —— 两处赋值容易漏同步 */
+const src = computed(() => list.value[curIdx.value] || '');
+/** 能否交给 <img>；远程地址无从判断，isDecodableImage 一律放行 */
+const decodable = computed(() => isDecodableImage(src.value));
+/** 不可预览时提示用的扩展名（大写、带点） */
+const srcExt = computed(() => {
+  const m = /\.([a-z0-9]{2,5})$/i.exec(src.value.split(/[?#]/)[0] || '');
+  return m ? '.' + m[1].toUpperCase() : '该格式';
+});
+
+watch(curIdx, () => {
+  // 换图时复位取景，否则上一张的缩放/旋转/平移会糊到下一张上
   scale.value = 1; rotation.value = 0; panX.value = panY.value = 0;
 });
 const imgWrapStyle = computed(() => ({
@@ -131,7 +146,7 @@ async function onDownload(): Promise<void> {
       const noQuery = cur.split(/[?#]/)[0];
       base = decodeURIComponent(noQuery.split(/[\\/]/).pop() || '');
     } catch { base = ''; }
-    if (!/\.(jpe?g|png|gif|webp|bmp)$/i.test(base)) base = base ? `${base}.jpg` : 'image.jpg';
+    if (!hasImageExt(base)) base = base ? `${base}.jpg` : 'image.jpg';
 
     const ext = (base.split('.').pop() || 'jpg').toLowerCase();
     const r: any = await api.dialog.saveFile({
@@ -164,7 +179,6 @@ onMounted(() => {
   list.value = q && !urls.includes(q) ? [q, ...urls] : urls;
   if (list.value.length === 0 && q) list.value = [q];
   curIdx.value = Math.max(0, list.value.indexOf(q));
-  src.value = list.value[curIdx.value] || q || '';
 });
 </script>
 
@@ -212,6 +226,16 @@ onMounted(() => {
   transition: transform var(--dur-base) var(--ease-smooth);
 }
 .iv-img-wrap.fit-screen img { max-width: 96vw; max-height: 70vh; object-fit: contain; }
+
+/* 不支持格式（tif/tiff）的占位：与图片同处居中，但不要阴影 —— 它是一段提示，不是一张图 */
+.iv-unsupported {
+  max-width: 60vw;
+  padding: var(--sp-5, 20px) var(--sp-6, 24px);
+  border: 1px dashed var(--stroke-default, #2a2a2a);
+  border-radius: var(--r-md, 10px);
+  color: var(--window-muted-fg, #656a70);
+}
+.iv-unsupported :deep(.el-empty__description p) { line-height: 1.7; }
 .iv-img-wrap img {
   max-width: 100%; max-height: 100%; object-fit: contain; user-select: none;
   border-radius: var(--r-sm);

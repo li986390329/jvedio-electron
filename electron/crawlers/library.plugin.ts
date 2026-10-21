@@ -4,7 +4,7 @@
 //   - 唯一命中 → 服务端直接返回详情页（含 #video_title）
 //   - 多命中   → 返回 .videothumblist 列表页，取识别码精确匹配（否则首条）后再抓详情页
 import * as cheerio from 'cheerio'
-import type { CrawlerPlugin, CrawlerResult, CrawlerHeader, WebType, ActorCrawlResult } from '../services/crawler-service'
+import type { CrawlerPlugin, CrawlerResult, CrawlerHeader, WebType, ActorCrawlResult } from './contract'
 import { HttpClient } from '../utils/http-client'
 import { logService } from '../services/log-service'
 

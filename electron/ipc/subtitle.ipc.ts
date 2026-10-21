@@ -19,6 +19,7 @@ import {
 import { subtitleManager, markSubtitleGenerated, setFileEventForwarder } from '../services/task/subtitle-manager'
 import { ConfigService } from '../services/config-service'
 import { logService } from '../services/log-service'
+import { ipcHandle } from '../utils/ipc-utils'
 
 function push(win: BrowserWindow | null, channel: string, payload: unknown): void {
   try {
@@ -60,13 +61,13 @@ export function registerSubtitleIpc(ipcMain: IpcMain, getMainWindow: () => Brows
   }
 
   /** 环境自检：ffmpeg / whisper-cli / 模型是否就绪 */
-  ipcMain.handle('subtitle:checkEnv', async () => {
+  ipcHandle(ipcMain, 'subtitle:checkEnv', async () => {
     const env = await checkEnv()
     return { ok: true, data: { ...env, modelDir: modelDir() } }
   })
 
   /** 一次性体检：缺什么、该怎么办，全部给结论 */
-  ipcMain.handle('subtitle:diagnose', async () => {
+  ipcHandle(ipcMain, 'subtitle:diagnose', async () => {
     try {
       return { ok: true, data: engineDiagnostics() }
     } catch (e: any) {
@@ -75,7 +76,7 @@ export function registerSubtitleIpc(ipcMain: IpcMain, getMainWindow: () => Brows
   })
 
   /** 模型直链清单（设置页用） */
-  ipcMain.handle('subtitle:models', async () => {
+  ipcHandle(ipcMain, 'subtitle:models', async () => {
     try {
       return {
         ok: true,
@@ -87,7 +88,7 @@ export function registerSubtitleIpc(ipcMain: IpcMain, getMainWindow: () => Brows
   })
 
   /** 从本地已下好的 whisper 包里提取引擎（一键就绪） */
-  ipcMain.handle('subtitle:installEngine', async (_e, params?: { zipPath?: string }) => {
+  ipcHandle(ipcMain, 'subtitle:installEngine', async (_e, params?: { zipPath?: string }) => {
     try {
       const zipPath = String(params?.zipPath || '').trim()
       if (!zipPath) return { ok: false, error: 'zipPath 必填' }
@@ -106,7 +107,7 @@ export function registerSubtitleIpc(ipcMain: IpcMain, getMainWindow: () => Brows
    * 设置 ASR 根目录 / 模型目录。即时落盘并回读解析结果，
    * 这样用户改完就能「重新体检」看到效果，不必等点保存。
    */
-  ipcMain.handle('subtitle:setPaths', async (_e, params?: { asrRoot?: string; asrModelDir?: string }) => {
+  ipcHandle(ipcMain, 'subtitle:setPaths', async (_e, params?: { asrRoot?: string; asrModelDir?: string }) => {
     try {
       const root = String(params?.asrRoot ?? '').trim()
       const modelDirInput = String(params?.asrModelDir ?? '').trim()
@@ -139,7 +140,7 @@ export function registerSubtitleIpc(ipcMain: IpcMain, getMainWindow: () => Brows
   })
 
   /** 在资源管理器中选中某个文件（引擎 / 脚本定位） */
-  ipcMain.handle('subtitle:reveal', async (_e, filePath: string) => {
+  ipcHandle(ipcMain, 'subtitle:reveal', async (_e, filePath: string) => {
     try {
       if (filePath && fs.existsSync(filePath)) shell.showItemInFolder(filePath)
       else shell.showItemInFolder(app.getPath('userData'))
@@ -150,7 +151,7 @@ export function registerSubtitleIpc(ipcMain: IpcMain, getMainWindow: () => Brows
   })
 
   /** 生成离线翻译脚本并写进配置 */
-  ipcMain.handle('subtitle:setupTranslate', async () => {
+  ipcHandle(ipcMain, 'subtitle:setupTranslate', async () => {
     try {
       const r = setupOfflineTranslate()
       return { ok: r.ok, data: r, error: r.ok ? '' : r.message }
@@ -160,12 +161,12 @@ export function registerSubtitleIpc(ipcMain: IpcMain, getMainWindow: () => Brows
   })
 
   /** 任务列表（进行中 + 历史） */
-  ipcMain.handle('subtitle:list', async () => {
+  ipcHandle(ipcMain, 'subtitle:list', async () => {
     return { ok: true, data: subtitleManager.listSubtitleSnapshots() }
   })
 
   /** 单部生成（直接await结果，用于「给这部影片生成字幕」） */
-  ipcMain.handle('subtitle:generate', async (_e, params: { videoPath: string; dataId?: number }) => {
+  ipcHandle(ipcMain, 'subtitle:generate', async (_e, params: { videoPath: string; dataId?: number }) => {
     try {
       if (!params?.videoPath) return { ok: false, error: 'videoPath 必填' }
       const r = await generateSubtitle({ videoPath: params.videoPath, dataId: params.dataId })
@@ -177,7 +178,7 @@ export function registerSubtitleIpc(ipcMain: IpcMain, getMainWindow: () => Brows
   })
 
   /** 批量生成（入队走任务面板；dataIds 或 videoPaths 二选一） */
-  ipcMain.handle('subtitle:batch', async (_e, params: {
+  ipcHandle(ipcMain, 'subtitle:batch', async (_e, params: {
     dataIds?: number[]; videoPaths?: string[];
   }) => {
     try {
@@ -199,14 +200,14 @@ export function registerSubtitleIpc(ipcMain: IpcMain, getMainWindow: () => Brows
     }
   })
 
-  ipcMain.handle('subtitle:cancel', async (_e, params?: { taskId?: string; all?: boolean }) => {
+  ipcHandle(ipcMain, 'subtitle:cancel', async (_e, params?: { taskId?: string; all?: boolean }) => {
     if (params?.all) { subtitleManager.cancelAll(); return { ok: true } }
     if (!params?.taskId) return { ok: false, error: 'taskId required' }
     return { ok: subtitleManager.cancelTask(params.taskId) }
   })
 
   /** 运行中调整并发（1~4，默认 1） */
-  ipcMain.handle('subtitle:setConcurrency', async (_e, n?: number) => {
+  ipcHandle(ipcMain, 'subtitle:setConcurrency', async (_e, n?: number) => {
     const v = Math.max(1, Math.min(4, Math.floor(Number(n) || 1)))
     subtitleManager.setConcurrency(v)
     try { ConfigService.set('SubtitleConfig.Concurrency', v) } catch { /* 持久化失败不影响本次生效 */ }
@@ -214,7 +215,7 @@ export function registerSubtitleIpc(ipcMain: IpcMain, getMainWindow: () => Brows
   })
 
   /** 生成 NLLB 直连日译中脚本并写进配置（jpn_Jpan → zho_Hans，一步到位） */
-  ipcMain.handle('subtitle:setupNllb', async () => {
+  ipcHandle(ipcMain, 'subtitle:setupNllb', async () => {
     try {
       const r = setupNllbTranslate()
       return { ok: r.ok, data: r, error: r.ok ? '' : r.message, modelDir: resolveNllbModelDir() }
@@ -224,7 +225,7 @@ export function registerSubtitleIpc(ipcMain: IpcMain, getMainWindow: () => Brows
   })
 
   /** 预演输出路径（UI 提示用） */
-  ipcMain.handle('subtitle:outputPath', async (_e, videoPath: string) => {
+  ipcHandle(ipcMain, 'subtitle:outputPath', async (_e, videoPath: string) => {
     try {
       return { ok: true, data: defaultOutputPath(videoPath || '') }
     } catch (e: any) {
@@ -236,7 +237,7 @@ export function registerSubtitleIpc(ipcMain: IpcMain, getMainWindow: () => Brows
    * 选已有的字幕文件（可多选）。
    * 对应「已有字幕转中文」：手上已经有一两份日文字幕，不为它再跑一次 ASR。
    */
-  ipcMain.handle('subtitle:pickFiles', async () => {
+  ipcHandle(ipcMain, 'subtitle:pickFiles', async () => {
     try {
       // 挂在窗口上弹窗才有正确归属（也避免有的平台不弹）
       const win = getMainWindow()
@@ -259,7 +260,7 @@ export function registerSubtitleIpc(ipcMain: IpcMain, getMainWindow: () => Brows
    * 不再内联执行 —— 内联跑出错看不到、任务列表也不显示。改成入队 SubtitleFileTask，
    * 进度 / 日志 / 失败原因都走全局任务面板（subtitle:progress / subtitle:done）。
    */
-  ipcMain.handle('subtitle:translateFiles', async (_e, params?: { files?: string[] }) => {
+  ipcHandle(ipcMain, 'subtitle:translateFiles', async (_e, params?: { files?: string[] }) => {
     const files = (params?.files || []).filter(Boolean)
     if (!files.length) return { ok: false, error: '没有选择文件' }
     try {

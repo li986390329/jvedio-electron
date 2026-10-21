@@ -227,6 +227,7 @@ import { Refresh, FolderOpened, Search, Coin } from '@element-plus/icons-vue';
 import { useApi } from '@/composables/use-api';
 import type { CompressConfigDefaults } from '../../../electron/services/config-service';
 import { useCompressDialog } from '@/composables/use-compress-dialog';
+import { formatBytes } from '@/utils/format';
 
 const props = defineProps<{ compress: CompressConfigDefaults }>();
 const { api, hasApi } = useApi();
@@ -329,7 +330,6 @@ async function pickFfmpeg(): Promise<void> {
     const r: any = await api.dialog.openFile({
       title: '选择 ffmpeg.exe',
       filters: [{ name: '可执行文件', extensions: ['exe'] }],
-      properties: ['openFile'],
     });
     const p = Array.isArray(r?.data) ? r.data[0] : (r?.data ?? r);
     if (p) { form.FFmpegPath = String(p); void checkEnv(); }
@@ -345,12 +345,9 @@ const pickedIds = ref<number[]>([]);
 const minSizeMB = ref(1000);
 const limit = 2000;
 
+/** 同 CompressDialog：MB 档取整数，避免表格列宽随小数位抖动 */
 function formatSize(n: number): string {
-  const v = Number(n || 0);
-  if (!v) return '—';
-  const gb = v / 1024 / 1024 / 1024;
-  if (gb >= 1) return `${gb.toFixed(2)} GB`;
-  return `${(v / 1024 / 1024).toFixed(0)} MB`;
+  return formatBytes(n, { mbDigits: 0 });
 }
 
 async function loadCandidates(): Promise<void> {

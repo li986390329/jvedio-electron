@@ -7,7 +7,7 @@
 //   番號 / 日期 / 時長 / 導演 / 製作商 / 發行商 / 系列 / 類別 / 演員
 // 注意：JavDB 评分为 5 分制，本插件统一折算为 10 分制（与 JavLibrary 一致）
 import * as cheerio from 'cheerio'
-import type { CrawlerPlugin, CrawlerResult, CrawlerHeader, WebType } from '../services/crawler-service'
+import type { CrawlerPlugin, CrawlerResult, CrawlerHeader, WebType } from './contract'
 import { HttpClient } from '../utils/http-client'
 import { logService } from '../services/log-service'
 

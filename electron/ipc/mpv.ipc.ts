@@ -8,6 +8,7 @@
 import type { IpcMain, BrowserWindow } from 'electron';
 import * as Mpv from '../services/mpv-service';
 import { logService } from '../services/log-service';
+import { ipcHandle } from '../utils/ipc-utils'
 
 export function registerMpvIpc(
   ipcMain: IpcMain,
@@ -25,12 +26,12 @@ export function registerMpvIpc(
   // mpv → 控制层：原始事件（播放开始、文件加载、结束等）
   Mpv.onEvent((ev) => push('mpv:event', ev));
 
-  ipcMain.handle('mpv:ready', async () => ({
+  ipcHandle(ipcMain, 'mpv:ready', async () => ({
     ok: Mpv.mpvAvailable(),
     running: Mpv.isRunning(),
   }));
 
-  ipcMain.handle('mpv:load', async (_e, p: {
+  ipcHandle(ipcMain, 'mpv:load', async (_e, p: {
     path: string; dataId?: number; dbId?: number;
     startSec?: number; durationSec?: number;
   }) => {
@@ -53,30 +54,30 @@ export function registerMpvIpc(
     }
   });
 
-  ipcMain.handle('mpv:play', async () => { await Mpv.play(); return { ok: true }; });
-  ipcMain.handle('mpv:pause', async () => { await Mpv.pause(); return { ok: true }; });
-  ipcMain.handle('mpv:toggle', async () => { await Mpv.togglePause(); return { ok: true }; });
+  ipcHandle(ipcMain, 'mpv:play', async () => { await Mpv.play(); return { ok: true }; });
+  ipcHandle(ipcMain, 'mpv:pause', async () => { await Mpv.pause(); return { ok: true }; });
+  ipcHandle(ipcMain, 'mpv:toggle', async () => { await Mpv.togglePause(); return { ok: true }; });
 
-  ipcMain.handle('mpv:seek', async (_e, p: { sec: number; mode?: 'absolute' | 'relative' }) => {
+  ipcHandle(ipcMain, 'mpv:seek', async (_e, p: { sec: number; mode?: 'absolute' | 'relative' }) => {
     await Mpv.seek(Number(p?.sec || 0), p?.mode === 'relative' ? 'relative' : 'absolute');
     return { ok: true };
   });
 
-  ipcMain.handle('mpv:volume', async (_e, v: number) => {
+  ipcHandle(ipcMain, 'mpv:volume', async (_e, v: number) => {
     await Mpv.setVolume(Number(v)); return { ok: true };
   });
-  ipcMain.handle('mpv:mute', async (_e, m: boolean) => {
+  ipcHandle(ipcMain, 'mpv:mute', async (_e, m: boolean) => {
     await Mpv.setMuted(!!m); return { ok: true };
   });
-  ipcMain.handle('mpv:speed', async (_e, r: number) => {
+  ipcHandle(ipcMain, 'mpv:speed', async (_e, r: number) => {
     await Mpv.setSpeed(Number(r)); return { ok: true };
   });
 
   /** 停止播放并释放文件句柄（截断 / 移动文件前必须调用） */
-  ipcMain.handle('mpv:stop', async () => { await Mpv.stop(); return { ok: true }; });
+  ipcHandle(ipcMain, 'mpv:stop', async () => { await Mpv.stop(); return { ok: true }; });
 
   /** 加载外挂字幕（mpv 原生渲染，支持 ASS 特效） */
-  ipcMain.handle('mpv:subtitle', async (_e, file: string) => {
+  ipcHandle(ipcMain, 'mpv:subtitle', async (_e, file: string) => {
     await Mpv.addSubtitle(String(file)); return { ok: true };
   });
 
@@ -87,7 +88,7 @@ export function registerMpvIpc(
    * 启动阶段那批"初始值推送"没有任何接收方，会被直接丢弃。
    * 于是 UI 挂载后永远看不到初始播放态 → 中间那个大播放键一直挂着。
    */
-  ipcMain.handle('mpv:state', async () => {
+  ipcHandle(ipcMain, 'mpv:state', async () => {
     if (!Mpv.isRunning()) return { ok: false, error: 'mpv 未运行' };
     const get = async (n: string): Promise<any> => {
       try { return await Mpv.getProp(n); } catch { return undefined; }
@@ -111,7 +112,7 @@ export function registerMpvIpc(
   });
 
   /** 设置 UI 相关属性（白名单：字幕 sub-* 与视频避让边距 video-margin-ratio-*） */
-  ipcMain.handle('mpv:setProp', async (_e, p: { name: string; value: any }) => {
+  ipcHandle(ipcMain, 'mpv:setProp', async (_e, p: { name: string; value: any }) => {
     const n = String(p?.name || '');
     // 【注意】避让边距的正确属性名是 video-margin-ratio-bottom（0~1，占窗口高度的比例）。
     // 早期版本误用了并不存在的 video-margins-b，mpv 直接拒绝（property not found），
@@ -130,5 +131,5 @@ export function registerMpvIpc(
   });
 
   /** 取当前位置/时长快照（不打扰 mpv，读的是最后一次观察值） */
-  ipcMain.handle('mpv:snapshot', async () => ({ ok: true, data: Mpv.snapshot() }));
+  ipcHandle(ipcMain, 'mpv:snapshot', async () => ({ ok: true, data: Mpv.snapshot() }));
 }

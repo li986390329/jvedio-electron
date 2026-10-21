@@ -14,10 +14,11 @@ import {
 } from '../services/player-service';
 import * as VideoService from '../services/video-service';
 import { ConfigService } from '../services/config-service';
+import { ipcHandle } from '../utils/ipc-utils'
 
 export function registerPlayerIpc(ipcMain: IpcMain): void {
   /** 本地视频路径 → 内置播放器可播放的 URL（jvedio://media/...，支持 Range） */
-  ipcMain.handle('player:mediaUrl', async (_e, filePath: string) => {
+  ipcHandle(ipcMain, 'player:mediaUrl', async (_e, filePath: string) => {
     try {
       if (!filePath) return { ok: false, error: '路径为空' };
       if (!fs.existsSync(filePath)) return { ok: false, error: '文件不存在：' + filePath };
@@ -28,7 +29,7 @@ export function registerPlayerIpc(ipcMain: IpcMain): void {
   });
 
   /** 读取上次播放进度（没有则 data 为 null） */
-  ipcMain.handle('player:getProgress', async (_e, filePath: string) => {
+  ipcHandle(ipcMain, 'player:getProgress', async (_e, filePath: string) => {
     try {
       return { ok: true, data: getProgress(filePath) };
     } catch (e: any) {
@@ -37,7 +38,7 @@ export function registerPlayerIpc(ipcMain: IpcMain): void {
   });
 
   /** 上报播放进度（播放器每隔几秒 + 暂停/关闭时调用） */
-  ipcMain.handle('player:saveProgress', async (_e, p: {
+  ipcHandle(ipcMain, 'player:saveProgress', async (_e, p: {
     path: string; dataId?: number; dbId?: number;
     positionSec: number; durationSec: number; finished?: boolean;
   }) => {
@@ -58,7 +59,7 @@ export function registerPlayerIpc(ipcMain: IpcMain): void {
   });
 
   /** 追加播放记录（每次开始播放调用一次） */
-  ipcMain.handle('player:addHistory', async (_e, p: {
+  ipcHandle(ipcMain, 'player:addHistory', async (_e, p: {
     path: string; dataId?: number; dbId?: number;
     title?: string; vid?: string; durationSec?: number;
   }) => {
@@ -74,7 +75,7 @@ export function registerPlayerIpc(ipcMain: IpcMain): void {
   });
 
   /** 最近播放列表 */
-  ipcMain.handle('player:history', async (_e, limit?: number) => {
+  ipcHandle(ipcMain, 'player:history', async (_e, limit?: number) => {
     try {
       return { ok: true, data: listHistory(limit ?? 100) };
     } catch (e: any) {
@@ -82,24 +83,24 @@ export function registerPlayerIpc(ipcMain: IpcMain): void {
     }
   });
 
-  ipcMain.handle('player:clearHistory', async () => {
+  ipcHandle(ipcMain, 'player:clearHistory', async () => {
     try { clearHistory(); return { ok: true }; }
     catch (e: any) { return { ok: false, error: e?.message || String(e) }; }
   });
 
-  ipcMain.handle('player:removeHistory', async (_e, id: number) => {
+  ipcHandle(ipcMain, 'player:removeHistory', async (_e, id: number) => {
     try { removeHistory(Number(id) || 0); return { ok: true }; }
     catch (e: any) { return { ok: false, error: e?.message || String(e) }; }
   });
 
   /** 清除续播进度（下次从头开始） */
-  ipcMain.handle('player:clearProgress', async (_e, filePath: string) => {
+  ipcHandle(ipcMain, 'player:clearProgress', async (_e, filePath: string) => {
     try { clearProgress(filePath); return { ok: true }; }
     catch (e: any) { return { ok: false, error: e?.message || String(e) }; }
   });
 
   /** 批量查询播放进度（列表页一次拿本页所有影片的续播位置，避免 IPC 风暴） */
-  ipcMain.handle('player:progressMap', async (_e, paths: string[]) => {
+  ipcHandle(ipcMain, 'player:progressMap', async (_e, paths: string[]) => {
     try {
       return { ok: true, data: getProgressMap(Array.isArray(paths) ? paths : []) };
     } catch (e: any) {
@@ -111,7 +112,7 @@ export function registerPlayerIpc(ipcMain: IpcMain): void {
    * 读取文本文件（内置播放器加载**本地字幕**用：srt / vtt / ass）。
    * 只允许读文本、限制 2MB，避免被当成任意文件读取通道。
    */
-  ipcMain.handle('player:readTextFile', async (_e, filePath: string) => {
+  ipcHandle(ipcMain, 'player:readTextFile', async (_e, filePath: string) => {
     try {
       if (!filePath) return { ok: false, error: '路径为空' };
       if (!/\.(srt|vtt|ass|ssa|txt)$/i.test(filePath)) {
@@ -134,7 +135,7 @@ export function registerPlayerIpc(ipcMain: IpcMain): void {
    * 强制用**外部播放器**打开（右键「用外部播放器打开」/ 内置播放器故障时的退路）。
    * 与 videoOps:play 的区别：本接口无视 UseInternalPlayer 设置，一定走外部。
    */
-  ipcMain.handle('player:playExternal', async (_e, filePath: string) => {
+  ipcHandle(ipcMain, 'player:playExternal', async (_e, filePath: string) => {
     try {
       const playerPath = String(ConfigService.get('WindowConfig.Settings.VideoPlayerPath', '') || '').trim();
       const ok = await VideoService.playVideo(filePath, playerPath || undefined);

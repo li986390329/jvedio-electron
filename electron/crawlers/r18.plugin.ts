@@ -5,7 +5,7 @@
 // 但 electron 版用 SQL 直接命中，而非 HTTP 爬 r18.dev。
 //
 // 优雅降级：数据源未启用 / 未配置 / 查询失败都返回 success:false，不抛错打断多源聚合。
-import type { CrawlerPlugin, CrawlerResult, CrawlerHeader, WebType } from '../services/crawler-service'
+import type { CrawlerPlugin, CrawlerResult, CrawlerHeader, WebType } from './contract'
 import { getR18Database, getR18Config, toCrawlerResult } from '../services/r18'
 import { logService } from '../services/log-service'
 

@@ -8,6 +8,7 @@ import { DBConnection } from '../db/connection'
 import { VALID_VIDEO_SQL, splitMultiValue } from '../db/video-scope'
 import { logService } from '../services/log-service'
 import { imagePathService } from '../services/image-path-service'
+import { ipcHandle } from '../utils/ipc-utils'
 
 export interface SideStats {
   AllVideoCount: number
@@ -111,7 +112,7 @@ function distinctFromVideo(db: any, column: string, dbId: number): number {
 
 export function registerStatsIpc(ipcMain: IpcMain): void {
   /** 侧栏各导航项的真实计数 */
-  ipcMain.handle('stats:side', async (_e, params?: { dbId?: number }): Promise<{ ok: boolean; data: SideStats; error?: string }> => {
+  ipcHandle(ipcMain, 'stats:side', async (_e, params?: { dbId?: number }): Promise<{ ok: boolean; data: SideStats; error?: string }> => {
     const dbId = Number(params?.dbId) || 0
     if (!dbId) return { ok: true, data: { ...EMPTY } }
     try {
@@ -154,7 +155,7 @@ export function registerStatsIpc(ipcMain: IpcMain): void {
    * 修复：渲染层原先调 window.api.actor.list，但 preload 从未暴露 api.actor，
    *       所以演员页永远回退到 20 条写死的假数据。
    */
-  ipcMain.handle('actor:list', async (_e, params?: {
+  ipcHandle(ipcMain, 'actor:list', async (_e, params?: {
     dbId?: number; keyword?: string; page?: number; pageSize?: number;
     /** 排序字段：名称 / 作品数 / 年龄 */
     sortField?: 'name' | 'works' | 'age';

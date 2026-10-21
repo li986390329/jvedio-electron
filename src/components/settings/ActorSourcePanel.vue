@@ -311,6 +311,12 @@ function removeAt(i: number): void {
   dirty.value = true;
 }
 
+/** 保留合法能力标记；一个都不剩时按「只能同步档案字段」兜底 */
+function filterCapabilities(list?: string[]): ('profile' | 'image')[] {
+  const kept = (list || []).filter((c): c is 'profile' | 'image' => c === 'profile' || c === 'image');
+  return kept.length ? kept : ['profile'];
+}
+
 async function save(): Promise<void> {
   if (!hasApi || typeof api.actor.setSources !== 'function') {
     ElMessage.warning('当前环境不支持保存演员数据源');
@@ -318,11 +324,13 @@ async function save(): Promise<void> {
   }
   saving.value = true;
   try {
-    const plain = rows.value.map(r => ({
+    // capabilities 只认 'profile' / 'image'：主进程按这两个标记决定这个源能不能同步头像，
+    // 多传一个别的值就会让「有没有能力」的判断失真 —— 所以在渲染层先过滤干净
+    const plain: ActorSourceSetting[] = rows.value.map(r => ({
       name: r.name,
       baseUrl: r.baseUrl,
       enabled: r.enabled !== false,
-      capabilities: r.capabilities?.length ? r.capabilities : ['profile'],
+      capabilities: filterCapabilities(r.capabilities),
       apiToken: r.apiToken || '',
       note: r.note || '',
       available: typeof r.available === 'number' ? r.available : 0,

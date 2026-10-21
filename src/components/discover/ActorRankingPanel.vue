@@ -16,10 +16,7 @@
       <div class="head-left">
         <span class="panel-title">{{ payload?.title || '演员排行榜' }}</span>
 
-        <el-tag v-if="loading" size="small" type="info" effect="plain">获取中…</el-tag>
-        <el-tag v-else-if="payload?.stale" size="small" type="warning" effect="plain">旧缓存</el-tag>
-        <el-tag v-else-if="payload?.fromCache" size="small" effect="plain">缓存</el-tag>
-        <el-tag v-else-if="payload" size="small" type="success" effect="plain">实时</el-tag>
+        <FetchStateTag :loading="loading" :payload="payload" />
 
         <span v-if="payload?.fetchedAtText" class="fetch-time">
           本次内容获取时间：{{ payload.fetchedAtText }}
@@ -155,8 +152,10 @@ import {
   Refresh, Link, User, InfoFilled, WarningFilled, Picture, Loading, Close, Film,
 } from '@element-plus/icons-vue';
 import { useApi } from '@/composables/use-api';
+import { openInBrowser } from '@/utils/open-external';
 import { pickImage } from '@/utils/image.utils';
 import ActorWorksPanel from './ActorWorksPanel.vue';
+import FetchStateTag from './FetchStateTag.vue';
 import type { ActorRankItem, DiscoveryPayload } from '@/types';
 
 const emit = defineEmits<{ searchActor: [name: string]; searchVid: [vid: string] }>();
@@ -335,11 +334,7 @@ function onOpenWorks(item: ActorRankItem): void {
 function openSource(): void {
   const url = payload.value?.sourceUrl;
   if (!url) return;
-  if (hasApi && api?.videoOps?.openWeb) {
-    void api.videoOps.openWeb(url);
-    return;
-  }
-  window.open(url, '_blank');
+  openInBrowser(url);
 }
 
 function initial(name: string): string {

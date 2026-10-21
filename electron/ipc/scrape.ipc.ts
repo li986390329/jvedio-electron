@@ -8,6 +8,7 @@ import { DBConnection } from '../db/connection'
 import { logService } from '../services/log-service'
 import { configService } from '../services/config-service'
 import { HAS_VID_SQL, INCOMPLETE_INFO_SQL } from '../db/video-scope'
+import { ipcHandle } from '../utils/ipc-utils'
 
 // 前端可能传站点显示名（如 'JavBus'），归一化为 webType
 const SITE_ALIAS: Record<string, WebType> = {
@@ -55,7 +56,7 @@ export function registerScrapeIpc(ipcMain: IpcMain, getMainWindow: () => Browser
   }
 
   // ---- 单条刮削 ----
-  ipcMain.handle('scrape:start', async (_e, params: {
+  ipcHandle(ipcMain, 'scrape:start', async (_e, params: {
     dataId?: number
     vid?: string
     dbId?: number
@@ -96,7 +97,7 @@ export function registerScrapeIpc(ipcMain: IpcMain, getMainWindow: () => Browser
 
   // ---- 批量刮削 ----
   // 兼容两种入参：显式 dataIds，或 { dbId, onlyMissing } 由主进程自行挑选
-  ipcMain.handle('scrape:batch', async (_e, params: {
+  ipcHandle(ipcMain, 'scrape:batch', async (_e, params: {
     dbId?: number
     dataIds?: number[]
     site?: string
@@ -141,11 +142,11 @@ export function registerScrapeIpc(ipcMain: IpcMain, getMainWindow: () => Browser
   })
 
   // ---- 列表 / 取消 ----
-  ipcMain.handle('scrape:list', async () => {
+  ipcHandle(ipcMain, 'scrape:list', async () => {
     return { ok: true, data: scrapeManager.listScrapeSnapshots() }
   })
 
-  ipcMain.handle('scrape:cancel', async (_e, params?: { taskId?: string; all?: boolean }) => {
+  ipcHandle(ipcMain, 'scrape:cancel', async (_e, params?: { taskId?: string; all?: boolean }) => {
     if (params?.all) {
       scrapeManager.cancelAll()
       return { ok: true }
@@ -155,7 +156,7 @@ export function registerScrapeIpc(ipcMain: IpcMain, getMainWindow: () => Browser
   })
 
   // 运行中实时调整同步（补全）并发数：立即生效，调度器按新上限补/收任务
-  ipcMain.handle('scrape:setConcurrency', async (_e, n?: number) => {
+  ipcHandle(ipcMain, 'scrape:setConcurrency', async (_e, n?: number) => {
     const v = Math.max(1, Math.min(16, Math.floor(Number(n) || 2)))
     scrapeManager.setConcurrency(v)
     try { configService.set('ScrapeConfig.Concurrency', v) } catch { /* 持久化失败不影响本次生效 */ }

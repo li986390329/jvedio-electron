@@ -6,12 +6,13 @@ import { scrapeManager } from '../services/task/scrape-manager'
 import { scanService } from '../services/scan-service'
 import { autoScanScheduler } from '../services/auto-scan-scheduler'
 import { logService } from '../services/log-service'
+import { ipcHandle } from '../utils/ipc-utils'
 
 /** 防止「扫描新增」并发：它是同步查询+入队，瞬间完成后才允许下一次 */
 let scanningNew = false
 
 export function registerScanIpc(ipcMain: IpcMain, getMainWindow: () => BrowserWindow | null): void {
-  ipcMain.handle('scan:start', async (_event, params: ScanTaskParams & {
+  ipcHandle(ipcMain, 'scan:start', async (_event, params: ScanTaskParams & {
     scanPaths?: string[]; dbId?: number; paths?: string[];
     /** 扫描入库后自动同步未同步影片（默认 false，由前端显式开启） */
     autoSync?: boolean;
@@ -88,7 +89,7 @@ export function registerScanIpc(ipcMain: IpcMain, getMainWindow: () => BrowserWi
     }
   })
 
-  ipcMain.handle('scan:cancel', async () => {
+  ipcHandle(ipcMain, 'scan:cancel', async () => {
     try {
       scanManager.cancel()
       return { ok: true }
@@ -98,7 +99,7 @@ export function registerScanIpc(ipcMain: IpcMain, getMainWindow: () => BrowserWi
   })
 
   /** 已扫描目录列表（记录扫描过的文件夹） */
-  ipcMain.handle('scan:folders', async (_event, params: { dbId: number }) => {
+  ipcHandle(ipcMain, 'scan:folders', async (_event, params: { dbId: number }) => {
     try {
       const dbId = Number(params?.dbId)
       if (!dbId) return { ok: false, error: 'dbId 必填' }
@@ -109,7 +110,7 @@ export function registerScanIpc(ipcMain: IpcMain, getMainWindow: () => BrowserWi
   })
 
   /** 移除一条已扫描目录记录 */
-  ipcMain.handle('scan:folderRemove', async (_event, params: { dbId: number; folder: string }) => {
+  ipcHandle(ipcMain, 'scan:folderRemove', async (_event, params: { dbId: number; folder: string }) => {
     try {
       const dbId = Number(params?.dbId)
       if (!dbId || !params?.folder) return { ok: false, error: 'dbId / folder 必填' }
@@ -121,7 +122,7 @@ export function registerScanIpc(ipcMain: IpcMain, getMainWindow: () => BrowserWi
   })
 
   /** 批量设置「已扫描目录」的自动扫描标记（folders 为空 = 该库全部目录） */
-  ipcMain.handle('scan:folderAuto', async (_event, params: {
+  ipcHandle(ipcMain, 'scan:folderAuto', async (_event, params: {
     dbId: number; folders: string[]; auto: boolean
   }) => {
     try {
@@ -136,10 +137,10 @@ export function registerScanIpc(ipcMain: IpcMain, getMainWindow: () => BrowserWi
   })
 
   /** 自动扫描状态（配置 + 上次/下次运行 + 是否运行中） */
-  ipcMain.handle('scan:autoStatus', async () => ({ ok: true, data: autoScanScheduler.status() }))
+  ipcHandle(ipcMain, 'scan:autoStatus', async () => ({ ok: true, data: autoScanScheduler.status() }))
 
   /** 某库勾选了「自动扫描」的目录列表（含未扫描过、仅勾选的配置目录） */
-  ipcMain.handle('scan:autoFolders', async (_event, params: { dbId: number }) => {
+  ipcHandle(ipcMain, 'scan:autoFolders', async (_event, params: { dbId: number }) => {
     try {
       const dbId = Number(params?.dbId)
       if (!dbId) return { ok: true, data: [] }
@@ -151,7 +152,7 @@ export function registerScanIpc(ipcMain: IpcMain, getMainWindow: () => BrowserWi
   })
 
   /** 更新自动扫描配置：{ enabled?, mode?, time?, intervalHours?, autoSync? } */
-  ipcMain.handle('scan:autoConfig', async (_event, patch: {
+  ipcHandle(ipcMain, 'scan:autoConfig', async (_event, patch: {
     enabled?: boolean; mode?: 'daily' | 'interval'; time?: string;
     intervalHours?: number; autoSync?: boolean;
   }) => {
@@ -169,7 +170,7 @@ export function registerScanIpc(ipcMain: IpcMain, getMainWindow: () => BrowserWi
   })
 
   /** 立即执行一次后台自动扫描 */
-  ipcMain.handle('scan:autoRun', async () => {
+  ipcHandle(ipcMain, 'scan:autoRun', async () => {
     try {
       const r = await autoScanScheduler.runNow('手动')
       return r.ok ? { ok: true, data: autoScanScheduler.status() } : { ok: false, error: r.error }
@@ -179,7 +180,7 @@ export function registerScanIpc(ipcMain: IpcMain, getMainWindow: () => BrowserWi
   })
 
   /** 重复记录：同 VID / 同 Hash 下存在多个不同本地路径的影片 */
-  ipcMain.handle('scan:duplicates', async (_event, params: { dbId: number }) => {
+  ipcHandle(ipcMain, 'scan:duplicates', async (_event, params: { dbId: number }) => {
     try {
       const dbId = Number(params?.dbId)
       if (!dbId) return { ok: false, error: 'dbId 必填' }
@@ -191,7 +192,7 @@ export function registerScanIpc(ipcMain: IpcMain, getMainWindow: () => BrowserWi
   })
 
   /** 选择保留哪个：保留 keepDataId，其余候选清空路径（自动隐藏） */
-  ipcMain.handle('scan:resolveDuplicate', async (_event, params: {
+  ipcHandle(ipcMain, 'scan:resolveDuplicate', async (_event, params: {
     dbId: number; keepDataId: number; otherDataIds: number[]; keepPath?: string
   }) => {
     try {
@@ -206,7 +207,7 @@ export function registerScanIpc(ipcMain: IpcMain, getMainWindow: () => BrowserWi
   })
 
   /** 批量解决重复记录（「应用全部」）：单次事务处理多组，避免逐组 IPC 往返 */
-  ipcMain.handle('scan:resolveDuplicates', async (_event, params: {
+  ipcHandle(ipcMain, 'scan:resolveDuplicates', async (_event, params: {
     dbId: number; items: { keepDataId: number; otherDataIds: number[] }[]
   }) => {
     try {
@@ -222,7 +223,7 @@ export function registerScanIpc(ipcMain: IpcMain, getMainWindow: () => BrowserWi
   })
 
   /** 校验本地文件：检查磁盘文件是否还在，回填 PathExist，返回统计 */
-  ipcMain.handle('scan:verify', async (_event, params: { dbId: number }) => {
+  ipcHandle(ipcMain, 'scan:verify', async (_event, params: { dbId: number }) => {
     try {
       const dbId = Number(params?.dbId)
       if (!dbId) return { ok: false, error: 'dbId 必填' }
@@ -236,7 +237,7 @@ export function registerScanIpc(ipcMain: IpcMain, getMainWindow: () => BrowserWi
    * 清理失效路径：文件已不在磁盘上的记录，清空其 Path（PathExist=0），
    * 使其从列表（默认 hideNoPath=true）中消失；不删记录，信息保留可重新关联。
    */
-  ipcMain.handle('scan:clearMissing', async (_event, params: { dbId: number }) => {
+  ipcHandle(ipcMain, 'scan:clearMissing', async (_event, params: { dbId: number }) => {
     try {
       const dbId = Number(params?.dbId)
       if (!dbId) return { ok: false, error: 'dbId 必填' }
@@ -254,7 +255,7 @@ export function registerScanIpc(ipcMain: IpcMain, getMainWindow: () => BrowserWi
    *  3. 弹窗里配置的是「同步项的参数」（站点 / 覆盖 / 预览图 / 上限）。
    * 进度通过 scan:progress / scan:complete 推送，复用 ScanProgressDialog + 任务面板。
    */
-  ipcMain.handle('scan:new', async (_event, params: {
+  ipcHandle(ipcMain, 'scan:new', async (_event, params: {
     dbId: number;
     site?: string;
     overrideInfo?: boolean;

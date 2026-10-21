@@ -343,6 +343,7 @@ import { useApi } from '@/composables/use-api'
 import { useAppStore } from '@/stores/app.store'
 import { useDatabaseStore } from '@/stores/database.store'
 import { pickImage, parseImageUrls, coverUrl } from '@/utils/image.utils'
+import { initials } from '@/utils/format'
 
 interface ActorRow {
   ActorID: number
@@ -647,11 +648,9 @@ function hueOf(a: ActorRow | null): number {
   const id = Number(a?.ActorID || 0)
   return (id * 47 + String(a?.Name || '').length * 13) % 360
 }
-/** 首字母：走 Array.from 而非 [0]，避免日文/生僻字的代理对被切成半个字符 */
+/** 首字母占位（同名工具已收口到 utils/format，走 Array.from 避免代理对被切半） */
 function initialOf(a: ActorRow | null): string {
-  const n = String(a?.Name || '').trim()
-  if (!n) return '?'
-  return String(Array.from(n)[0] || '?').toUpperCase()
+  return initials(a?.Name)
 }
 function genderText(a: ActorRow | null): string {
   return a?.Gender === 2 ? '男' : a?.Gender === 1 ? '女' : '未知'

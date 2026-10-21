@@ -8,7 +8,7 @@ import { LegacyCleanMigrator as _LegacyCleanMigratorCls } from '../db/migration/
 import log from 'electron-log'
 import * as path from 'path'
 import * as fs from 'fs'
-import { ipcOk, ipcErr, safeSerialize } from '../utils/ipc-utils'
+import {ipcOk, ipcErr, safeSerialize, ipcHandle} from '../utils/ipc-utils'
 
 const TAG = '[DB-IPC]'
 
@@ -18,7 +18,7 @@ export function registerDatabaseIpc(ipcMain: IpcMain): void {
     return new _AppDatabasesRepoCls(db)
   }
 
-  ipcMain.handle('db:list', async () => {
+  ipcHandle(ipcMain, 'db:list', async () => {
     try {
       const db = DBConnection.getDatasDB()
       const repo = getDbRepo()
@@ -50,7 +50,7 @@ export function registerDatabaseIpc(ipcMain: IpcMain): void {
     }
   })
 
-  ipcMain.handle('db:open', async (_e, dbId: string | number) => {
+  ipcHandle(ipcMain, 'db:open', async (_e, dbId: string | number) => {
     try {
       const id = typeof dbId === 'string' ? parseInt(dbId, 10) : dbId
       if (isNaN(id)) return ipcErr('invalid dbId')
@@ -71,7 +71,7 @@ export function registerDatabaseIpc(ipcMain: IpcMain): void {
    *        而扫描任务实际读的是 `app_databases.ScanPath`，两边不一致 → 配好的目录不生效。
    *        这里提供真正的库表更新通道。
    */
-  ipcMain.handle('db:update', async (
+  ipcHandle(ipcMain, 'db:update', async (
     _e,
     dbId: string | number,
     fields: { Name?: string; ScanPath?: string | string[]; Hide?: number },
@@ -101,7 +101,7 @@ export function registerDatabaseIpc(ipcMain: IpcMain): void {
     }
   })
 
-  ipcMain.handle('db:create', async (_e, cfg: { Name: string; ScanPath?: string | string[]; DataType?: number }) => {
+  ipcHandle(ipcMain, 'db:create', async (_e, cfg: { Name: string; ScanPath?: string | string[]; DataType?: number }) => {
     log.info(TAG, 'db:create request cfg=', JSON.stringify(cfg))
     try {
       if (!cfg?.Name?.trim()) return ipcErr('Name required')
@@ -131,7 +131,7 @@ export function registerDatabaseIpc(ipcMain: IpcMain): void {
     }
   })
 
-  ipcMain.handle('db:delete', async (_e, dbId: string | number) => {
+  ipcHandle(ipcMain, 'db:delete', async (_e, dbId: string | number) => {
     try {
       const id = typeof dbId === 'string' ? parseInt(dbId, 10) : dbId
       if (isNaN(id)) return ipcErr('invalid dbId')
@@ -162,7 +162,7 @@ export function registerDatabaseIpc(ipcMain: IpcMain): void {
     }
   })
 
-  ipcMain.handle('db:importLegacy', async (_e, opts: { datasPath: string; configsPath?: string; mode?: 'copy' | 'reference' }) => {
+  ipcHandle(ipcMain, 'db:importLegacy', async (_e, opts: { datasPath: string; configsPath?: string; mode?: 'copy' | 'reference' }) => {
     log.info(TAG, 'db:importLegacy start opts=', JSON.stringify(opts))
     try {
       const datasPath = opts?.datasPath
@@ -189,7 +189,7 @@ export function registerDatabaseIpc(ipcMain: IpcMain): void {
    * 清洗迁移旧版数据（丢弃失效的本地路径与远程图片地址，仅保留影片/演员信息）。
    * 对应启动页「恢复旧版数据 → 清洗迁移（推荐）」。
    */
-  ipcMain.handle('db:migrateLegacy', async (_e, opts: { datasPath: string; targetDbId?: number }) => {
+  ipcHandle(ipcMain, 'db:migrateLegacy', async (_e, opts: { datasPath: string; targetDbId?: number }) => {
     log.info(TAG, 'db:migrateLegacy start opts=', JSON.stringify(opts))
     try {
       const datasPath = opts?.datasPath

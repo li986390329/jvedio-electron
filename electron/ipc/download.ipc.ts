@@ -2,10 +2,11 @@
 import type { BrowserWindow, IpcMain } from 'electron'
 import { downloadService } from '../services/download-service'
 import { downloadManager } from '../services/task/download-manager'
+import { ipcHandle } from '../utils/ipc-utils'
 
 export function registerDownloadIpc(ipcMain: IpcMain, getMainWindow: () => BrowserWindow | null = () => null): void {
   // 下载单张图片（快速）
-  ipcMain.handle('download:image', async (_e, params: {
+  ipcHandle(ipcMain, 'download:image', async (_e, params: {
     url: string; savePath?: string; vid?: string; hash?: string; imageType?: number; skipExist?: boolean;
   }) => {
     try {
@@ -26,7 +27,7 @@ export function registerDownloadIpc(ipcMain: IpcMain, getMainWindow: () => Brows
   })
 
   // 加入下载队列
-  ipcMain.handle('download:queue', async (_e, params: {
+  ipcHandle(ipcMain, 'download:queue', async (_e, params: {
     url: string; savePath?: string; vid?: string; hash?: string; imageType?: number;
   }) => {
     try {
@@ -43,7 +44,7 @@ export function registerDownloadIpc(ipcMain: IpcMain, getMainWindow: () => Brows
   })
 
   // 下载进度广播（轮询 → 事件）
-  ipcMain.handle('download:list', async () => {
+  ipcHandle(ipcMain, 'download:list', async () => {
     try {
       return { ok: true, data: downloadService.listTasks() }
     } catch (e: any) {
@@ -52,7 +53,7 @@ export function registerDownloadIpc(ipcMain: IpcMain, getMainWindow: () => Brows
   })
 
   // 取消任务
-  ipcMain.handle('download:cancel', async (_e, taskId: string) => {
+  ipcHandle(ipcMain, 'download:cancel', async (_e, taskId: string) => {
     try {
       if (!taskId) return { ok: false, error: 'taskId required' }
       const ok = downloadService.cancelTask(taskId)
@@ -63,7 +64,7 @@ export function registerDownloadIpc(ipcMain: IpcMain, getMainWindow: () => Brows
   })
 
   // 等待单个任务完成
-  ipcMain.handle('download:wait', async (_e, params: { taskId: string; timeoutMs?: number }) => {
+  ipcHandle(ipcMain, 'download:wait', async (_e, params: { taskId: string; timeoutMs?: number }) => {
     try {
       if (!params?.taskId) return { ok: false, error: 'taskId required' }
       const ok = await downloadService.waitForTask(params.taskId, params.timeoutMs)

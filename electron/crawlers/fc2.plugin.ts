@@ -5,7 +5,7 @@
 // 说明：FC2 页面结构随站点改版变动较大，故所有字段均做「多选择器兜底」，
 //       解析不到也只是留空，不会让整个刮削失败（有标题或封面即视为成功）。
 import * as cheerio from 'cheerio'
-import type { CrawlerPlugin, CrawlerResult, CrawlerHeader, WebType } from '../services/crawler-service'
+import type { CrawlerPlugin, CrawlerResult, CrawlerHeader, WebType } from './contract'
 import { HttpClient } from '../utils/http-client'
 import { logService } from '../services/log-service'
 

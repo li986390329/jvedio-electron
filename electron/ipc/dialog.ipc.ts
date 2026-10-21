@@ -2,10 +2,11 @@
 import type { IpcMain, BrowserWindow } from 'electron'
 import { dialog } from 'electron'
 import * as path from 'path'
+import { ipcHandle } from '../utils/ipc-utils'
 
 export function registerDialogIpc(ipcMain: IpcMain, getMainWindow: () => BrowserWindow | null = () => null): void {
   // 选择单个目录
-  ipcMain.handle('dialog:openDirectory', async (_e, opts?: { title?: string; defaultPath?: string }) => {
+  ipcHandle(ipcMain, 'dialog:openDirectory', async (_e, opts?: { title?: string; defaultPath?: string }) => {
     try {
       const win = getMainWindow()
       const result = await dialog.showOpenDialog(win as any, {
@@ -20,7 +21,7 @@ export function registerDialogIpc(ipcMain: IpcMain, getMainWindow: () => Browser
   })
 
   // 选择多个目录
-  ipcMain.handle('dialog:openDirectories', async (_e, opts?: { title?: string; defaultPath?: string }) => {
+  ipcHandle(ipcMain, 'dialog:openDirectories', async (_e, opts?: { title?: string; defaultPath?: string }) => {
     try {
       const win = getMainWindow()
       const result = await dialog.showOpenDialog(win as any, {
@@ -35,7 +36,7 @@ export function registerDialogIpc(ipcMain: IpcMain, getMainWindow: () => Browser
   })
 
   // 选择单个文件（可指定扩展名过滤）
-  ipcMain.handle('dialog:openFile', async (_e, opts?: {
+  ipcHandle(ipcMain, 'dialog:openFile', async (_e, opts?: {
     title?: string; defaultPath?: string;
     filters?: { name: string; extensions: string[] }[];
     multi?: boolean
@@ -60,7 +61,7 @@ export function registerDialogIpc(ipcMain: IpcMain, getMainWindow: () => Browser
   })
 
   // 选择保存文件路径
-  ipcMain.handle('dialog:saveFile', async (_e, opts?: {
+  ipcHandle(ipcMain, 'dialog:saveFile', async (_e, opts?: {
     title?: string; defaultPath?: string; defaultName?: string;
     filters?: { name: string; extensions: string[] }[]
   }) => {

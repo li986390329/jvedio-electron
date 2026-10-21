@@ -31,7 +31,7 @@
       <div v-else-if="!groups.length" class="dup-tip ok">未发现重复影片</div>
       <div v-else class="dup-sum">
         共 {{ groups.length }} 组重复，涉及 {{ totalItems }} 条记录，
-        可释放约 {{ formatBytes(releasableBytes) }}
+        可释放约 {{ bytesText(releasableBytes) }}
       </div>
 
       <el-scrollbar v-if="!loading && groups.length" class="dup-body">
@@ -42,7 +42,7 @@
               {{ g.reason === 'vid' ? '同番号' : '同文件' }}
             </el-tag>
             <span class="dg-key">{{ g.reason === 'vid' ? g.key : 'Hash ' + g.key.slice(0, 10) }}</span>
-            <span class="dg-count ds-num">{{ g.items.length }} 条 · {{ formatBytes(g.totalSize) }}</span>
+            <span class="dg-count ds-num">{{ g.items.length }} 条 · {{ bytesText(g.totalSize) }}</span>
             <span class="dup-gap" />
             <el-button size="small" type="danger" plain @click="resolveGroup(g)">
               保留选中，移除其余
@@ -62,7 +62,7 @@
               <div class="di-title">{{ it.Title || '(未刮削)' }}</div>
               <div class="di-path" :title="it.Path">{{ it.Path }}</div>
             </div>
-            <span class="di-size">{{ formatBytes(it.Size) }}</span>
+            <span class="di-size">{{ bytesText(it.Size) }}</span>
             <el-tag v-if="!it.Scraped" size="small" type="info">未刮削</el-tag>
           </div>
         </div>
@@ -90,6 +90,7 @@ import { ElMessage, ElMessageBox } from 'element-plus';
 import { useApi } from '@/composables/use-api';
 import { useAppStore } from '@/stores/app.store';
 import { useVideoStore } from '@/stores/video.store';
+import { formatBytes } from '@/utils/format';
 
 const props = defineProps<{ modelValue: boolean }>();
 const emit = defineEmits<{ 'update:modelValue': [v: boolean] }>();
@@ -126,13 +127,8 @@ const releasableBytes = computed(() => groups.value.reduce((n: number, g: DupGro
   return n + (g.totalSize - (keep ? keep.Size : 0));
 }, 0));
 
-function formatBytes(n: number): string {
-  if (!n || n < 0) return '0 B';
-  const gb = n / 1024 / 1024 / 1024;
-  if (gb >= 1) return `${gb.toFixed(2)} GB`;
-  const mb = n / 1024 / 1024;
-  if (mb >= 1) return `${mb.toFixed(1)} MB`;
-  return `${(n / 1024).toFixed(0)} KB`;
+function bytesText(n: number): string {
+  return formatBytes(n, { fallback: '0 B' });
 }
 
 async function reload(): Promise<void> {

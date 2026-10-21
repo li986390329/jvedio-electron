@@ -3,6 +3,7 @@
 import * as fs from 'fs'
 import * as path from 'path'
 import * as childProcess from 'child_process'
+import { ConfigService } from './config-service'
 
 let ffmpegInstalledPath: string | null = null
 let ffprobeInstalledPath: string | null = null
@@ -13,6 +14,25 @@ try {
   ffmpegInstalledPath = installer?.path ?? null
   ffprobeInstalledPath = installer?.ffprobePath ?? null
 } catch {}
+
+/**
+ * 用户在设置里指定的 ffmpeg 路径。
+ *
+ * 历史上有两个配置段都存这个东西：压缩页写 `CompressConfig.FFmpegPath`，
+ * 早期下载页写 `FFmpegConfig.Path`。这里是唯一一处把两者合并成单一取值的地方
+ * （压缩页优先），别在任何别处再写一遍优先级判断。
+ */
+export function resolveConfiguredFfmpegPath(): string {
+  try {
+    const compress = (ConfigService.get('CompressConfig', null) as any)?.FFmpegPath
+    if (compress) return String(compress)
+    const legacy = (ConfigService.get('FFmpegConfig', null) as any)?.Path
+    return legacy ? String(legacy) : ''
+  } catch {
+    // 配置库还没打开（启动早期）就当没配
+    return ''
+  }
+}
 
 export interface VideoInfo {
   duration: number        // 秒
@@ -591,6 +611,12 @@ export class FFmpegService {
   async resolveExecutables(): Promise<{ ffmpeg: string; ffprobe: string; source: string }> {
     if (this.resolved) {
       return { ffmpeg: this.ffmpegPath, ffprobe: this.ffprobePath, source: this.ffmpegPath === 'ffmpeg' ? 'system' : 'custom' }
+    }
+    // 自定义路径由服务自己读配置。以前只靠 ffmpeg:check 顺手注入一次，
+    // 用户配了路径但没打开过设置页就去压缩/截图的话，配置会被静默忽略、退回系统 ffmpeg。
+    if (!this.customFfmpegPath) {
+      const cfg = resolveConfiguredFfmpegPath()
+      if (cfg) this.customFfmpegPath = cfg
     }
     const ffCandidates = [this.customFfmpegPath, 'ffmpeg', ffmpegInstalledPath]
       .filter((x): x is string => !!x)

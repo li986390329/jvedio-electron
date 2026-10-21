@@ -7,7 +7,10 @@
   "license": "MIT",
   "scripts": {
     "dev": "vite",
-    "build": "vue-tsc --noEmit && vite build",
+    "typecheck:main": "tsc -p tsconfig.electron.json --noEmit",
+    "check:channels": "node scripts/check-ipc-channels.cjs",
+    "check:media": "node scripts/check-media-extensions.cjs",
+  "build": "vue-tsc --noEmit && vite build",
     "preview": "vite preview",
     "electron:dev": "vite",
     "electron:build": "vue-tsc --noEmit && vite build && electron-builder",

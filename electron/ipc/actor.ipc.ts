@@ -23,6 +23,7 @@ import { configService, type ActorSourceSetting } from '../services/config-servi
 import { actorSourceSettings } from '../services/actor'
 import { httpPing } from '../utils/net-ping'
 import { getR18Config, testR18Connection } from '../services/r18'
+import { ipcHandle } from '../utils/ipc-utils'
 
 /** 取消标志：actor:cancel 置位，actor:sync 主循环每次迭代读取，命中即停止后续抓取/写库 */
 let actorSyncAbort = false
@@ -71,7 +72,7 @@ export function registerActorIpc(ipcMain: IpcMain, getMainWindow: () => BrowserW
    * - get：返回已保存配置，并与内置默认项合并（新增内置源不会丢）
    * - set：保存后立即生效，下次同步即使用新地址 / 新的启用状态
    */
-  ipcMain.handle('actor:sources:get', async (): Promise<{ ok: boolean; data?: ActorSourceSetting[]; error?: string }> => {
+  ipcHandle(ipcMain, 'actor:sources:get', async (): Promise<{ ok: boolean; data?: ActorSourceSetting[]; error?: string }> => {
     try {
       actorSourceSettings.load(configService.get('ActorSources') as ActorSourceSetting[] | undefined)
       // 回填一次：库里没存过的内置源补进去，避免设置页看不到
@@ -83,7 +84,7 @@ export function registerActorIpc(ipcMain: IpcMain, getMainWindow: () => BrowserW
     }
   })
 
-  ipcMain.handle('actor:sources:set', async (
+  ipcHandle(ipcMain, 'actor:sources:set', async (
     _e, list: ActorSourceSetting[],
   ): Promise<{ ok: boolean; data?: ActorSourceSetting[]; error?: string }> => {
     try {
@@ -118,7 +119,7 @@ export function registerActorIpc(ipcMain: IpcMain, getMainWindow: () => BrowserW
    * - 其余 HTTP(S) 站点：轻量探活。
    * 返回 { ok, status, latencyMs, error }。
    */
-  ipcMain.handle('actor:testSource', async (
+  ipcHandle(ipcMain, 'actor:testSource', async (
     _e, params?: { name?: string; baseUrl?: string; cookies?: string },
   ): Promise<{ ok: boolean; data?: { ok: boolean; healthy?: boolean; status: number; latencyMs: number; error?: string } }> => {
     const name = String(params?.name || '').trim()
@@ -143,7 +144,7 @@ export function registerActorIpc(ipcMain: IpcMain, getMainWindow: () => BrowserW
     }
   })
 
-  ipcMain.handle('actor:sync', async (
+  ipcHandle(ipcMain, 'actor:sync', async (
     _e,
     params?: {
       dbId?: number
@@ -325,7 +326,7 @@ export function registerActorIpc(ipcMain: IpcMain, getMainWindow: () => BrowserW
   })
 
   /** 取消当前正在进行的演员同步（立即中止在途请求 + 主循环下一轮停止） */
-  ipcMain.handle('actor:cancel', async (): Promise<{ ok: boolean }> => {
+  ipcHandle(ipcMain, 'actor:cancel', async (): Promise<{ ok: boolean }> => {
     actorSyncAbort = true
     actorSyncController?.abort() // 立即中止在途的 net 请求，避免再等数十秒超时
     return { ok: true }
@@ -337,7 +338,7 @@ export function registerActorIpc(ipcMain: IpcMain, getMainWindow: () => BrowserW
    * 演员详情：基本信息 + 作品数 + 关联影片
    * 头像返回 imagePath（本地）/ imageUrl（远程）两份，渲染层优先用本地
    */
-  ipcMain.handle('actor:get', async (
+  ipcHandle(ipcMain, 'actor:get', async (
     _e, params?: { actorId?: number; dbId?: number },
   ): Promise<{ ok: boolean; data?: any; error?: string }> => {
     try {
@@ -377,7 +378,7 @@ export function registerActorIpc(ipcMain: IpcMain, getMainWindow: () => BrowserW
    * 新增演员（手动录入）
    * 同名已存在时返回既有 ID，避免重复建卡
    */
-  ipcMain.handle('actor:create', async (
+  ipcHandle(ipcMain, 'actor:create', async (
     _e, params?: { name?: string } & Record<string, any>,
   ): Promise<{ ok: boolean; data?: any; error?: string }> => {
     try {
@@ -413,7 +414,7 @@ export function registerActorIpc(ipcMain: IpcMain, getMainWindow: () => BrowserW
   })
 
   /** 编辑演员信息（白名单字段） */
-  ipcMain.handle('actor:update', async (
+  ipcHandle(ipcMain, 'actor:update', async (
     _e, params?: { actorId?: number; fields?: Record<string, any> },
   ): Promise<{ ok: boolean; data?: any; error?: string }> => {
     try {
@@ -447,7 +448,7 @@ export function registerActorIpc(ipcMain: IpcMain, getMainWindow: () => BrowserW
   })
 
   /** 删除演员（同时解除与影片的关联） */
-  ipcMain.handle('actor:delete', async (
+  ipcHandle(ipcMain, 'actor:delete', async (
     _e, params?: { actorIds?: number[] },
   ): Promise<{ ok: boolean; data?: { deleted: number }; error?: string }> => {
     try {
@@ -464,7 +465,7 @@ export function registerActorIpc(ipcMain: IpcMain, getMainWindow: () => BrowserW
   })
 
   /** 演员参演影片（用于详情面板「作品列表」） */
-  ipcMain.handle('actor:videos', async (
+  ipcHandle(ipcMain, 'actor:videos', async (
     _e, params?: { actorId?: number; dbId?: number; page?: number; pageSize?: number },
   ): Promise<{ ok: boolean; data?: any; error?: string }> => {
     try {
@@ -508,7 +509,7 @@ export function registerActorIpc(ipcMain: IpcMain, getMainWindow: () => BrowserW
    * 修复本地图片路径：把磁盘上已存在、但库里没记录的图片路径补写进库
    * 用于升级前已下载过的图片 / 手动拷入的图片 / 刮削中断留下的缺口
    */
-  ipcMain.handle('images:syncLocalPaths', async (
+  ipcHandle(ipcMain, 'images:syncLocalPaths', async (
     _e, params?: { dbId?: number; dataIds?: number[]; force?: boolean; actors?: boolean },
   ): Promise<{ ok: boolean; data?: any; error?: string }> => {
     try {

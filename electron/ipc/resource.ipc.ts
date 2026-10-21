@@ -17,6 +17,7 @@ import {
   type ResourceKind,
   type ResourcePathsSnapshot,
 } from '../services/resource-paths'
+import { ipcHandle } from '../utils/ipc-utils'
 
 /**
  * 路径 + 体积，让渲染层能给出「要搬多少」的预期。
@@ -115,7 +116,7 @@ export function registerResourceIpc(
    * `stats: false` 时只回路径（毫秒级），体积由下一段请求补 —— 大图片目录
    * 扫一遍要一两秒，不该让「打开设置页」卡在那里等。
    */
-  ipcMain.handle('resource:get', async (_e, opts?: { stats?: boolean }) => {
+  ipcHandle(ipcMain, 'resource:get', async (_e, opts?: { stats?: boolean }) => {
     try {
       return { ok: true, data: await withStats(resourcePaths.snapshot(), opts?.stats !== false) }
     } catch (e: any) {
@@ -124,7 +125,7 @@ export function registerResourceIpc(
   })
 
   /** 打开系统目录选择框（返回用户选中的路径，取消则 undefined） */
-  ipcMain.handle('resource:pickDir', async (_e, opts?: { title?: string; defaultPath?: string }) => {
+  ipcHandle(ipcMain, 'resource:pickDir', async (_e, opts?: { title?: string; defaultPath?: string }) => {
     try {
       const win = getMainWindow()
       const res = await dialog.showOpenDialog(win || undefined!, {
@@ -140,7 +141,7 @@ export function registerResourceIpc(
   })
 
   /** 只改路径、不搬文件（适合「新目录是空的，我从头开始」） */
-  ipcMain.handle('resource:set', async (_e, patch?: Partial<Record<ResourceKind, string>>) => {
+  ipcHandle(ipcMain, 'resource:set', async (_e, patch?: Partial<Record<ResourceKind, string>>) => {
     try {
       const p = (patch || {}) as Partial<Record<ResourceKind, string>>
       const before = resourcePaths.snapshot()
@@ -154,7 +155,7 @@ export function registerResourceIpc(
   })
 
   /** 一键设定根目录：四项统一挂到同一个根下（不搬文件） */
-  ipcMain.handle('resource:setRoot', async (_e, root?: string) => {
+  ipcHandle(ipcMain, 'resource:setRoot', async (_e, root?: string) => {
     try {
       const before = resourcePaths.snapshot()
       const snap = resourcePaths.setRoot(String(root || ''))
@@ -170,7 +171,7 @@ export function registerResourceIpc(
    * 数据库目录变化涉及已打开的 SQLite 句柄 —— 先 closeAll + 清配置缓存，
    * 搬完由渲染层决定是否重启（needRestart=true 时进程内还有旧路径的缓存状态）。
    */
-  ipcMain.handle('resource:migrate', async (
+  ipcHandle(ipcMain, 'resource:migrate', async (
     _e, patch?: Partial<Record<ResourceKind, string>>,
   ) => {
     try {
@@ -191,7 +192,7 @@ export function registerResourceIpc(
    * 于是每一项都被跳过 —— 表现是「提示迁移成功，但数据一件都没动」。
    * 迁移必须在一个接口里完成：先取旧快照、搬完再写配置。
    */
-  ipcMain.handle('resource:migrateRoot', async (_e, root?: string) => {
+  ipcHandle(ipcMain, 'resource:migrateRoot', async (_e, root?: string) => {
     try {
       const r = String(root || '').trim()
       if (!r) throw new Error('根目录为空')
@@ -206,7 +207,7 @@ export function registerResourceIpc(
   })
 
   /** 在资源管理器里打开某个资源目录（便于用户自己查看/清理） */
-  ipcMain.handle('resource:openDir', async (_e, kind?: ResourceKind) => {
+  ipcHandle(ipcMain, 'resource:openDir', async (_e, kind?: ResourceKind) => {
     try {
       const k = (kind || 'DataDir') as ResourceKind
       const dir = resourcePaths.getDir(k)

@@ -115,22 +115,8 @@ export const VideoUtils = {
     return !!v.HasSubtitleCn;
   },
 
-  /** 字节 -> 人类可读（B/KB/MB/GB） */
-  formatBytes(b?: number): string {
-    if (!b || b <= 0) return '—';
-    const units = ['B', 'KB', 'MB', 'GB', 'TB'];
-    let i = 0; let n = b;
-    while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
-    return `${n.toFixed(n >= 100 || i === 0 ? 0 : 1)} ${units[i]}`;
-  },
-
-  /** 分钟 -> H:MM / MMm */
-  formatDuration(mins?: number): string {
-    if (!mins || mins <= 0) return '—';
-    const h = Math.floor(mins / 60);
-    const m = mins % 60;
-    return h ? `${h}:${String(m).padStart(2, '0')}` : `${m}m`;
-  },
+  // 体积 / 时长的格式化已迁到 @/utils/format（原先这里的 formatBytes /
+  // formatDuration 全项目零调用，各组件各写一份，收口后删除）
 };
 
 function clamp(n: number, min: number, max: number): number {

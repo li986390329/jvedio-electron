@@ -18,10 +18,7 @@
       <div class="head-left">
         <span class="panel-title">{{ payload?.title || titleFallback }}</span>
 
-        <el-tag v-if="loading" size="small" type="info" effect="plain">获取中…</el-tag>
-        <el-tag v-else-if="payload?.stale" size="small" type="warning" effect="plain">旧缓存</el-tag>
-        <el-tag v-else-if="payload?.fromCache" size="small" effect="plain">缓存</el-tag>
-        <el-tag v-else-if="payload" size="small" type="success" effect="plain">实时</el-tag>
+        <FetchStateTag :loading="loading" :payload="payload" />
 
         <span v-if="payload?.fetchedAtText" class="fetch-time">
           本次内容获取时间：{{ payload.fetchedAtText }}
@@ -136,7 +133,9 @@ import { computed, onMounted, ref, watch } from 'vue';
 import { ElMessage } from 'element-plus';
 import { Refresh, Link, InfoFilled, WarningFilled, Trophy } from '@element-plus/icons-vue';
 import VideoDetailPanel from '@/components/discover/VideoDetailPanel.vue';
+import FetchStateTag from '@/components/discover/FetchStateTag.vue';
 import { useApi } from '@/composables/use-api';
+import { openInBrowser } from '@/utils/open-external';
 import { toFileUrl } from '@/utils/image.utils';
 import type { DiscoveryPayload, VideoRankItem } from '@/types';
 
@@ -250,11 +249,7 @@ function onPick(item: VideoRankItem): void {
 function openSource(): void {
   const url = payload.value?.sourceUrl;
   if (!url) return;
-  if (hasApi && api?.videoOps?.openWeb) {
-    void api.videoOps.openWeb(url);
-    return;
-  }
-  window.open(url, '_blank');
+  openInBrowser(url);
 }
 
 /** TOP3 名次高亮 */

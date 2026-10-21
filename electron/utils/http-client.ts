@@ -296,6 +296,12 @@ function oneNetRequest(
     for (const [k, v] of Object.entries(headers)) {
       try { request.setHeader(k, v) } catch { /* 跳过非法头 */ }
     }
+    // Electron 的 net.request 走 POST 时不带 Content-Length 会把 body 丢掉
+    // （服务端收不到参数，表现为返回空结果而不是报错）。调用方通常不会自己算字节数，
+    // 这里统一补上；注意必须用 byteLength 而不是 string.length（UTF-8 中文占 3 字节）。
+    if (body && !hasHeader(headers, 'Content-Length')) {
+      try { request.setHeader('Content-Length', String(Buffer.byteLength(body, 'utf8'))) } catch { /* ignore */ }
+    }
     timer = setTimeout(() => {
       try { request.abort() } catch { /* ignore */ }
       finish(() => reject(new Error(`net 超时 ${timeoutMs}ms`)))
@@ -310,6 +316,12 @@ function oneNetRequest(
     if (body) request.write(body)
     request.end()
   })
+}
+
+/** 头名是否已被调用方设置过（HTTP 头不区分大小写） */
+function hasHeader(headers: Record<string, string>, name: string): boolean {
+  const lower = name.toLowerCase()
+  return Object.keys(headers).some(k => k.toLowerCase() === lower)
 }
 
 /** net 请求 + 跟随重定向（301/302/303 转 GET，307/308 保留方法） */
@@ -401,6 +413,58 @@ export class HttpClient {
       const brief = { url, status: lastStatus, durMs: dur, error: e?.message || String(e), code: e?.code }
       logService.error('HttpClient', `GET 失败 ${url} | 耗时=${dur}ms 最后状态=${lastStatus} 错误=${e?.message || e}`)
       throw Object.assign(new Error(`请求失败 ${url}（${e?.code || e?.message || e}），耗时 ${dur}ms`), brief)
+    })
+  }
+
+  /**
+   * POST 请求（文本，body 由调用方自行编码）。
+   * 与 get 对称：返回原始文本 + 状态码，非 2xx 交给业务侧判断（翻译端点会用 429 表达限额）。
+   */
+  static async post(
+    url: string,
+    body: string,
+    opts: HttpClientOptions = {},
+  ): Promise<{ data: string; status: number; headers: any }> {
+    const retries = opts.retries ?? 1
+    const timeoutMs = (opts.timeout ?? 10) * 1000
+
+    if (useNet(opts)) {
+      if (opts.ignoreCert) ensureCertVerifyDisabled()
+      logService.info('HttpClient', `POST ${url} | 超时=${timeoutMs}ms 重试=${retries} 传输=net 代理=net(浏览器栈)`)
+      const t0 = Date.now()
+      let lastStatus = -1
+      return withRetry(async () => {
+        const r = await netFetch(url, 'POST', netHeaders(opts), body, timeoutMs, 5, opts.signal)
+        lastStatus = r.status
+        logService.debug('HttpClient', `POST ${url} → HTTP ${r.status} (${Date.now() - t0}ms, ${r.data.length}B)`)
+        return { data: r.data.toString('utf-8'), status: r.status, headers: r.headers }
+      }, retries, opts.retryDelay ?? 1000, (e: unknown) => {
+        if (isAbortError(e)) return false
+        logService.warn('HttpClient', `POST ${url} 重试中：${e instanceof Error ? e.message : String(e)}`)
+        return true
+      }).catch((e: any) => {
+        const dur = Date.now() - t0
+        logService.error('HttpClient', `POST 失败 ${url} | 耗时=${dur}ms 最后状态=${lastStatus} 错误=${e?.message || e}`)
+        throw Object.assign(new Error(`请求失败 ${url}（${e?.code || e?.message || e}），耗时 ${dur}ms`), { url, status: lastStatus, durMs: dur, error: e?.message || String(e) })
+      })
+    }
+
+    const cfg = buildAxiosConfig(opts)
+    const t0 = Date.now()
+    let lastStatus = -1
+    return withRetry(async () => {
+      const r: AxiosResponse = await axios.post(url, body, {
+        ...cfg,
+        responseType: 'text',
+        transformResponse: [(d) => d],
+        signal: opts.signal,
+      })
+      lastStatus = r.status
+      return { data: r.data as string, status: r.status, headers: r.headers }
+    }, retries, opts.retryDelay ?? 1000, () => true).catch((e: any) => {
+      const dur = Date.now() - t0
+      logService.error('HttpClient', `POST 失败 ${url} | 耗时=${dur}ms 最后状态=${lastStatus} 错误=${e?.message || e}`)
+      throw Object.assign(new Error(`请求失败 ${url}（${e?.code || e?.message || e}），耗时 ${dur}ms`), { url, status: lastStatus, durMs: dur, error: e?.message || String(e) })
     })
   }
 
@@ -600,24 +664,6 @@ export class HttpClient {
   }
 }
 
-// ========== 视频/图片扩展名（ScanTask.cs:24-25）==========
-export const VIDEO_EXTENSIONS: ReadonlySet<string> = new Set([
-  '3g2','3gp','3gp2','3gpp','amr','amv','asf','avi','bdmv','bik','d2v','divx','drc','dsa','dsm','dss','dsv','evo',
-  'f4v','flc','fli','flic','flv','hdmov','ifo','ivf','m1v','m2p','m2t','m2ts','m2v','m4b','m4p','m4v','mkv','mp2v',
-  'mp4','mp4v','mpe','mpeg','mpg','mpls','mpv2','mpv4','mov','mts','ogm','ogv','pss','pva','qt','ram','ratdvd','rm',
-  'rmm','rmvb','roq','rpm','smil','smk','swf','tp','tpr','ts','vob','vp6','webm','wm','wmp','wmv'
-])
-
-export const IMAGE_EXTENSIONS: ReadonlySet<string> = new Set([
-  'png','jpg','jpeg','bmp','jpe','ico','gif','webp','tiff','tif'
-])
-
-export function isVideoFile(fileName: string): boolean {
-  const ext = path.extname(fileName).slice(1).toLowerCase()
-  return VIDEO_EXTENSIONS.has(ext)
-}
-
-export function isImageFile(fileName: string): boolean {
-  const ext = path.extname(fileName).slice(1).toLowerCase()
-  return IMAGE_EXTENSIONS.has(ext)
-}
+// 视频/图片扩展名的真源在 utils/media-extensions.ts（VIDEO_EXT / PICTURE_EXT / PICTURE_EXT_PROBE_ORDER）。
+// 这里原本有一份同样的集合加 isVideoFile/isImageFile，但全项目零调用 —— 两份集合还
+// 不一致（图片少了 webp/tiff/tif），留着只会让人误以为改这里就能改扫描行为，故删除。

@@ -11,6 +11,18 @@ import {
   type ActorFetchContext, type AggregatedActor,
 } from './actor'
 
+// 爬虫插件契约原先定义在本文件，而插件们又反过来从这里取类型 → 依赖成环。
+// 现由 crawlers/contract.ts 统一提供（零依赖），这里引入后原样转出，
+// 外部 `import type { WebType } from './crawler-service'` 仍然可用。
+import type {
+  WebType, CrawlerHeader, CrawlerResult, ActorCrawlResult, CrawlerPlugin, BatchProgress,
+} from '../crawlers/contract'
+
+export type {
+  WebType, CrawlerHeader, CrawlerResult, ActorCrawlResult, CrawlerPlugin, BatchProgress,
+} from '../crawlers/contract'
+
+
 /**
  * 演员档案源名（与影片插件 WebType 是两套命名空间）。
  * 移植自 amane crawlers/actor：档案站与影片站不是同一批，字段模型也不同。
@@ -48,130 +60,6 @@ function aggregatedToCrawlResult(name: string, agg: AggregatedActor, hits: strin
   }
 }
 
-export type WebType = 'bus' | 'db' | 'library' | 'fc2' | 'r18'
-
-export interface CrawlerHeader {
-  userAgent?: string
-  cookies?: string
-  headers?: Record<string, string>
-  proxy?: {
-    enabled: boolean
-    type: 'http' | 'socks'
-    host: string
-    port: number
-    username?: string
-    password?: string
-  }
-  timeout?: number  // 秒
-  ignoreCert?: boolean
-}
-
-export interface CrawlerResult {
-  success: boolean
-  error?: string
-  logs?: string[]
-  Title?: string
-  Plot?: string
-  ReleaseDate?: string
-  Year?: number
-  Duration?: number
-  Studio?: string
-  Publisher?: string
-  Series?: string
-  Director?: string
-  Genre?: string[]
-  Country?: string
-  Rating?: number
-  ActorNames?: string[]
-  ActorIds?: string[]
-  ActressImageUrl?: string[]
-  BigImageUrl?: string
-  SmallImageUrl?: string
-  ExtraImageUrl?: string[]
-  WebUrl?: string
-  WebType?: string
-  DataCode?: string
-  StatusCode?: number
-  Header?: Record<string, string>
-  Magnets?: { Link: string; Title: string; Size?: number }[]
-}
-
-export interface ActorCrawlResult {
-  success: boolean
-  error?: string
-  logs?: string[]
-  /** 演员名（站点侧标准化后的名字） */
-  name?: string
-  /** 头像远程地址 */
-  imageUrl?: string
-  /** 生日，形如 1990-01-01 */
-  birthday?: string
-  /** 年龄 */
-  age?: number
-  /** 身高 cm */
-  height?: number
-  /** 体重 kg */
-  weight?: number
-  /** 血型，如 A/B/O/AB */
-  bloodType?: string
-  /** 罩杯，单字母 A~Z */
-  cup?: string
-  /** 国家 */
-  country?: string
-  /** 民族 */
-  nation?: string
-  /** 出生地 */
-  birthplace?: string
-  /** 爱好 */
-  hobby?: string
-  /** 性别：1 女 2 男 0 未知（与数据库 Gender 枚举对齐） */
-  gender?: number
-  /** 三围，形如 "B-W-H" */
-  measurements?: string
-  /** 站点演员页 URL */
-  webUrl?: string
-  /** 来源站点（多源聚合时为命中的源，用 + 连接） */
-  webType?: string
-
-  // ===== 以下为多源聚合（移植 amane）新增字段 =====
-  /** 别名（各源 name + aliases 并集） */
-  aliases?: string[]
-  /** 胸围 cm（对应 DB Chest） */
-  bust?: number
-  /** 腰围 cm（对应 DB Waist） */
-  waist?: number
-  /** 臀围 cm（对应 DB Hipline） */
-  hip?: number
-  /** 长简介（维基正文首段） */
-  overview?: string
-  /** 一句话描述（Wikidata description） */
-  tagline?: string
-  /** 头像候选（按源优先级 + 质量降序），调用方取第一个可用者 */
-  imageUrls?: string[]
-  /** 站点 → 详情页 URL */
-  sourceUrls?: Record<string, string>
-  /** 外部站点 ID，如 { wikidata: 'Q123', javdb: 'aBcD' } */
-  providerIds?: Record<string, string>
-  /** 字段 → 来源站点，便于排查「这个值从哪来」 */
-  fieldSources?: Record<string, string>
-  /** 命中的站点列表 */
-  hits?: string[]
-}
-
-export interface CrawlerPlugin {
-  webType: WebType
-  baseUrl: string
-  pluginID: string
-  isAvailable(dataInfo: { vid: string }): string | null
-  getInfo(header: CrawlerHeader, dataInfo: { vid: string }): Promise<CrawlerResult>
-  /**
-   * 按演员名抓取演员资料（头像 + 生平字段）。
-   * 可选实现：未实现的站点不会入选 autoFetch 的演员抓取候选。
-   */
-  getActorInfo?(header: CrawlerHeader, data: { name: string }): Promise<ActorCrawlResult>
-}
-
-export interface BatchProgress { current: number; total: number; currentVid: string }
 
 // ========== 默认 UA & 请求封装（兼容导出，供插件使用）==========
 export const DEFAULT_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'

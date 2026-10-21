@@ -1,7 +1,7 @@
 // JavBus 站点爬虫插件（独立文件，主服务通过 CrawlerPlugin 接口加载）
 // 来源：Document/爬虫插件示例/bus/* + 旧版 crawler-service.ts 中内联实现
 import * as cheerio from 'cheerio'
-import type { CrawlerPlugin, CrawlerResult, CrawlerHeader, WebType, ActorCrawlResult } from '../services/crawler-service'
+import type { CrawlerPlugin, CrawlerResult, CrawlerHeader, WebType, ActorCrawlResult } from './contract'
 import { HttpClient } from '../utils/http-client'
 import { logService } from '../services/log-service'
 

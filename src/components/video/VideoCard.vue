@@ -186,6 +186,7 @@ import {
 } from '@element-plus/icons-vue';
 import type { VideoItemDetail } from '@/types';
 import { VideoUtils } from '@/utils/video.utils';
+import { fileStem, formatClock, formatDate } from '@/utils/format';
 import { useApi } from '@/composables/use-api';
 import { usePlayer } from '@/composables/use-player';
 import { useVideoStore } from '@/stores/video.store';
@@ -296,12 +297,7 @@ const resumeTip = computed(() => {
   const p = String(props.video?.Path || '');
   const rec = videoStore.playbackProgress?.[p];
   if (!rec) return '';
-  const fmt = (s: number) => {
-    const t = Math.max(0, Math.floor(s));
-    const m = Math.floor(t / 60), ss = t % 60;
-    return `${String(m).padStart(2, '0')}:${String(ss).padStart(2, '0')}`;
-  };
-  return `上次播到 ${fmt(rec.PositionSec)} / ${fmt(rec.DurationSec)}，点击播放可续播`;
+  return `上次播到 ${formatClock(rec.PositionSec, 'never')} / ${formatClock(rec.DurationSec, 'never')}，点击播放可续播`;
 });
 const selection = useSelectionStore();
 const ctxMenuRef = ref<InstanceType<typeof VideoContextMenu> | null>(null);
@@ -362,12 +358,7 @@ const rateReadonly = computed({
 });
 const hasSubtitle = computed(() => VideoUtils.hasCnSubtitle(props.video));
 /** 原文件名（从 Path 还原 basename，去掉扩展名）：未刮削/未命名的影片用它兜底展示 */
-const fileBase = computed(() => {
-  const p = (props.video as any).Path || ''
-  if (!p) return ''
-  const base = p.split(/[\\/]/).pop() || ''
-  return base.replace(/\.[^.]+$/, '')
-})
+const fileBase = computed(() => fileStem((props.video as any).Path));
 /** 完整标题（无标题时依次回退 Title2 / 番号 / 原文件名 / 占位），用于卡片展示 + hover 全文本 */
 const fullTitle = computed(() => props.video.Title || props.video.Title2 || props.video.Code || fileBase.value || '未命名视频');
 
@@ -394,14 +385,6 @@ const labelList = computed<string[]>(() => {
 });
 
 /* ---------- 格式化 ---------- */
-function formatDate(d?: number | string): string {
-  if (!d) return '';
-  const s = String(d);
-  if (s.length === 8) return `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}`;
-  const dt = new Date(Number(d));
-  if (isNaN(dt.getTime())) return s.slice(0, 10);
-  return dt.toISOString().slice(0, 10);
-}
 function formatRating(r: number | null | undefined): string {
   if (r == null || isNaN(Number(r))) return '0.0';
   const n = Number(r);
@@ -589,7 +572,9 @@ async function ctxSync(opts?: { downloadPreview?: boolean; force?: boolean }): P
       vid,
       dbId: undefined,
       downloadPreview: opts?.downloadPreview ?? false,
-      force: opts?.force ?? false,
+      // 主进程的参数名是 overrideInfo（覆盖已刮削的信息）；
+      // 这里以前传的是 force —— scrape:start 根本不认这个名字，等于「强制重刮」从来没生效过
+      overrideInfo: opts?.force ?? false,
     });
     if (!r?.ok) {
       settled = true;
