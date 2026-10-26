@@ -10,7 +10,6 @@
 // 对标 C#：原版靠约定路径直接读盘（Video.GetImagePath），没有入库这一步；
 //          Electron 版渲染层无法直接访问文件系统，因此把本地路径落库，由渲染层转 file:// URL。
 
-import * as path from 'path'
 import { DBConnection } from '../db/connection'
 import { ConfigService } from './config-service'
 import { logService } from './log-service'
@@ -283,9 +282,3 @@ export function extFromUrl(url: string, fallback = '.jpg'): string {
   return normalizeExt(m ? '.' + m[1] : '', fallback)
 }
 
-/** 绝对路径 → file:// URL（渲染层可直接用于 <img src>，main.ts 已设 webSecurity:false） */
-export function toFileUrl(absPath: string): string {
-  if (!absPath) return ''
-  if (/^file:\/\//i.test(absPath)) return absPath
-  return 'file:///' + encodeURI(path.resolve(absPath).replace(/\\/g, '/')).replace(/#/g, '%23')
-}

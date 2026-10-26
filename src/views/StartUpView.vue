@@ -322,7 +322,6 @@ async function enterMain(): Promise<void> {
   }
   // 同步 appStore
   appStore.currentDbId = dbStore.currentDbId;
-  appStore.databases = dbStore.databases as any;
   appStore.showSoft = false;
   // 【需求：记住最近库】进入主界面前持久化当前库 ID，下次启动可自动进入
   if (hasApi && api?.config) {

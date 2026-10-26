@@ -13,9 +13,10 @@
 | 依赖环 | ~~7 个~~ **0 个**（2026-10-20 抽 `crawlers/contract.ts` 打破） | 🟢 已清除 |
 | IPC 契约 | 224 通道 → **单一真源 `electron/shared/api-contract.ts`**，双向 `satisfies` 校验 | 🟢 已收口 |
 | 错误处理 | 218 个 handler 全量走 `ipcHandle()`，异常一律归一为 `{ok:false,error}` | 🟢 已收敛 |
-| 复用度 | 格式化收口为 1 份、媒体扩展名收口为 1 份；图片降级 9 处、进程执行 10 处、目录遍历 8 处 | 🟠 重复 |
-| 单文件体积 | 主进程 6 个 >1000 行；渲染层 3 个 >1600 行；`createWindow()` 单函数 627 行 | 🟠 偏大 |
-| 自动化测试 | `*.test.ts` 仍为 0；新增 2 个**可复跑的一致性检查**（`npm run check:channels` / `check:media`），共 84 条断言 | 🟠 有雏形 |
+| 复用度 | 格式化 / 媒体扩展名 / 进程执行 / 任务产物协议 / 硬件编码展示名 / 右键菜单定位 / 图片降级 / **三态块 / 选项表 / SQL 作用域 / 目录递归遍历** 均已收口为 1 份；剩异步样板 ~30 处、`readdirSync` 单层读取 15 处（语义各异，不宜强合） | 🟢 大部分已清 |
+| 单文件体积 | 主进程 5 个 >1000 行（`scan-service` 已 1255 → 938）；渲染层 3 个 >1600 行；`createWindow()` 单函数 627 行 | 🟠 偏大 |
+| 死代码 | 主进程零引用导出 37 → **0**（删 19 个，另外 18 个复查后确认在用）；渲染层 24 个纳入扫描后 → 13。**白名单外 0 个**，新增死导出会被 `check:dead` 拦下 | 🟢 已清 |
+| 自动化测试 | `*.test.ts` 仍为 0；**8 个可复跑检查**（`check:channels` 42 / `check:media` 58 / `check:labels` 28 / `check:sqlscope` 11 / `check:dirwalk` 10 / `check:composables` 22 / `check:dead` 白名单 + `typecheck:main`）合计 171 条断言；重构期另用「改造前后同脚本对照」（累计 43 + 10 项全等） | 🟠 有雏形 |
 
 ### 已落地（2026-10-19 当晚）
 
@@ -52,6 +53,32 @@
 | 5 | `window.onDetailsNavigate` | 契约写 `(id) => void`，实际主进程会发 `{ id, edit: true }`（`main.ts:663`）→ 照契约写代码会在「带 edit 的跳转」上把对象当 id 用 | 契约改为联合载荷 |
 
 > 这几类问题在 `any` 之下**全部不可见**。把它们一次性排掉，是这次收口最大的实际收益。
+
+### 已落地（2026-10-21 ~ 10-22，S3）
+
+| 项 | 内容 | 验证 |
+|---|---|---|
+| S3-1 | 新建 `electron/utils/process-runner.ts`，收口 10 份进程执行实现（详见 P1-1） | process-runner 断言 **27/27**；ffmpeg 前后对照 **13/13**；subtitle 对照 **11/11 + 1 项有意改进** |
+| S3-2 | 新建 `electron/services/task/file-artifact.ts`（任务产物协议）+ `electron/utils/format.ts`（主进程体积格式化），解除 trim/download → compress 的横向依赖（详见 P1-2） | file-artifact 断言 **16/16**；trim/compress 前后对照 **7/7** |
+| S3-3 | 拆 `scan-service.ts`：**1255 → 938 行**，目录历史 → `scan-folder-store.ts`、查重与本地校验 → `scan-duplicate-store.ts`，类上保留同名委托、调用方零改动（详见 P1-3） | 真库副本前后对照 **12/12** |
+
+> **本批的验证方法**：项目仍是 0 个 `*.test.ts`，所以每次重构都用「`git archive HEAD` 导出改造前版本 → 同一份脚本跑两个 bundle → 逐字段 diff」代替单测。
+> 本批累计 **43 项逐字段全等 + 1 项有意改进**（`detectGpuBackend` 的错误提示），另有 43 条独立断言。
+> 全批 `tsc -p tsconfig.electron.json`、`vue-tsc --noEmit`、`check:channels`、`check:media`、`vite build` 均通过。
+
+### 已落地（2026-10-23，S4 第二批 + 补漏）
+
+| 项 | 内容 | 验证 |
+|---|---|---|
+| **P2-2 store 单一真源** | `app.store` 的 `currentDbId` / `databases` 改为**可写 computed 转发**到 `database.store`，真身只剩一份。清掉 4 处 `appStore.databases = dbStore.databases` 自我赋值与 11 处 `appStore.currentDbId \|\| dbStore.currentDbId` 兜底 | `check:composables` **6/6**；双端 tsc 全绿 |
+| **P2-6 展示名四份漂移** | 新建 `electron/shared/hw-labels.ts`（零依赖，主渲共用），收口 `HwVendor` / `SpeedTier` 类型与 3 张中文名表。`ffmpeg-service` 改为「先 import 再 re-export」，调用方零改动 | `check:labels` **18/18**（含文案冻结，确保可见文字一字未变） |
+| **P2-1 右键菜单** | 新建 `src/composables/use-context-menu.ts`，ActorView / PlayerView 两套自建实现改为引用。ActorView 原先**硬编码 176×190 估算菜单尺寸**，菜单更高时会被窗口底边截断 —— 提公共件时顺带修掉 | `check:composables` **8/8** |
+| **P2-4 死代码** | 删掉 **24 个**全仓零引用导出（`buildStoredPath`、`copyPathToClipboard`、`httpGet`、`md5Buffer/md5String`、`toFileUrl`(主)、`rootLabel`、`splitSubSectionPaths`、`saveR18Config`/`isR18Enabled`、6 个 actor 源小写单例别名、`bailIf`/`useAsyncToken`、3 个图片比例探测函数…）+ 5 个随之失效的 import | `check:dead` **PASS**（白名单外 0 个） |
+| **S5 测试网** | 新增 3 个常驻检查并注册为 npm script：`check:labels`、`check:dead`、`check:composables`（esbuild 打包 + element-plus 桩 + **真 Vue**，Node 直跑，不需要浏览器）；`check:all` 串起全部 6 项 | 合计 **148 条断言** |
+
+> **这轮最值得记的一条**：`check:dead` 是把「渲染层 composable 可以脱离浏览器单测」这条路**固化**下来的一次尝试。
+> 之前每次重构都在 `_probe/` 里临时写断言、跑完删掉 —— 断言随临时目录一起消失，下次改同一个
+> composable 不会有任何东西拦你。现在 `npm run check:composables` 常年可跑（~2s）。
 
 ---
 
@@ -126,7 +153,7 @@ services/crawler-service → crawlers/index → r18.plugin → services/r18/inde
 
 ---
 
-### P1-1 · 进程执行层有 10 份各自实现
+### ✅ P1-1 · 进程执行层有 10 份各自实现（**已收口 2026-10-21** → `electron/utils/process-runner.ts`）
 
 **证据**
 | 实现 | 位置 |
@@ -144,13 +171,19 @@ services/crawler-service → crawlers/index → r18.plugin → services/r18/inde
 
 **最明确的重复**：`runOnce`（973–1028）与 `runWithProgress`（1052–1143）近乎逐行同构——同样的 `-progress pipe:1 -nostats`、同样的 400ms `setInterval` 轮询取消 + `SIGKILL`、同样的 stderr 截断 8000、同样的百分比钳制（:1007 vs :1121）。`compress()` 可直接复用 `runWithProgress`。
 
-**建议**：抽 `electron/utils/process-runner.ts`（`exec()` / `spawnWithProgress()` / `parseProgress()` / 取消 / stderr 截断 / 看门狗），各服务复用。**净减约 350 行**，并统一「取消后进程是否真被 kill」这一语义（当前 10 处行为不一致）。
+**已落地**：`electron/utils/process-runner.ts`（259 行）提供五类能力 —— `runFile` / `runFileSync`（永不抛，探测用）/ `canRun`（版本哨兵）/ `spawnStream`（进度·取消·看门狗·行缓冲·stderr 尾剪）/ `runShell`（cmd 引号坑，见文件内注释）。`ffmpeg-service` / `subtitle-service` / `subtitle-engine` 三处已全量迁移，`compress()` 的 `runOnce` 直接委托 `runWithProgress`（节流 0、看门狗 0，保持原语义）。
 
-**影响面**：8 个文件。
+**不适用（有意保留）**：`mpv-service` 的长期驻留进程、`video-service` 的 detached 外部播放器 —— 它们要握住句柄/脱离父进程，已各自加注释说明为什么不走这里。
+
+**验证**：process-runner 沙箱断言 **27/27**；ffmpeg-service 用 `git archive HEAD` 导出改造前版本做同脚本对照，**13 项逐字段全等**（含 compress/取消/截图/GIF/ffprobe/坏输入）；subtitle-service 对照 **11 项全等 + 1 项有意改进**（见下）。
+
+**顺手修的一个 bug**：`subtitle-engine.detectGpuBackend()` 旧实现忽略 `spawnSync` 的启动错误，exe 路径失效时会静默走到空输出、提示「未能确认是否启用 GPU」——比没提示更误导。现在显式区分「路径不存在」与「启动失败」。这是对照里唯一的行为差异。
+
+**净减约 150 行**（比预估的 350 少：`createProgressParser` 属业务解析未搬，spawn 类保留）。
 
 ---
 
-### P1-2 · trim / compress 两个 manager 约 250 行同构复制 + 同层横向依赖
+### ✅ P1-2 · 任务产物协议重复 + 同层横向依赖（**已收口 2026-10-22** → `task/file-artifact.ts`）
 
 **证据**（`electron/services/task/`）
 
@@ -165,13 +198,19 @@ services/crawler-service → crawlers/index → r18.plugin → services/r18/inde
 
 横向依赖：`trim-manager.ts:18` 从 `./compress-manager` 导入 `formatBytes/isOutputWriteError/placeFile/placeFileAsync`；`download-manager.ts:9` 也从 `./compress-manager` 导入 `formatBytes`。这些都是通用文件工具，堵在任务模块之间。
 
-**建议**：抽 `task/file-pipeline.ts`（临时文件命名/续作标记/落盘/容量格式化）+ `utils/file-utils.ts`（`formatBytes`/`placeFile`/`isBusyError`）。
+**已落地**：`electron/services/task/file-artifact.ts`（268 行）——临时文件命名、`.ready.json` 续作标记（写/读/清，读时强制校验体积）、落盘（同盘 rename / 跨盘流式拷贝 + 取消）、`isBusyError` / `isOutputWriteError` / `safeSize`。`tempOutputFor` / `fallbackTempFor` 用 `suffix` + `tmpSubDir` 参数兼容两个 manager 的 `.jvtmp` / `.jvtrim` 与不同回退目录。
+
+`formatBytes` 另落到 **`electron/utils/format.ts`**（主进程与渲染层是两个独立 TS 工程，不能互 import，只能同源各存一份；文件头已写明口径必须与 `src/utils/format.ts` 一致）。横向依赖随之解除：trim / download 不再从 compress-manager 取工具。
+
+**修正一处原判**：报告原写「约 250 行同构复制」，实测两个 manager 整体相似度只有 0.34、没有 ≥12 行的逐字共同块 —— 真正的重复是**协议层**（临时文件命名 + 续作标记 + 落盘），不是业务流程。按实际重复面抽，收益比原估计小但更准。
+
+**验证**：file-artifact 沙箱断言 **16/16**（含跨盘取消不留半成品、标记被篡改时拒绝复用）；trim/compress 两个 manager 用改造前版本做同脚本对照，**7 项全等**（含另存/覆盖/取消/参数非法/断点续作写读自洽，跑的是真 ffmpeg 任务）。
 
 **影响面**：3 个文件（+ 工具类调用方）。
 
 ---
 
-### P1-3 · `scan-service.ts`（1263 行）混入了非扫描业务
+### ✅ P1-3 · `scan-service.ts` 混入非扫描业务（**已拆 2026-10-22**，1255 → 938 行）
 
 **证据**
 | 行区间 | 职责 | 与「扫描入库」的关系 |
@@ -184,9 +223,16 @@ services/crawler-service → crawlers/index → r18.plugin → services/r18/inde
 
 另：`scan-service.ts` 类内 **约 25 处裸 SQL** 绕过 repository（:319,342,463,487,535,603,634,928…）。
 
-**建议**：拆出 `scan-folder-store.ts`（312–652）+ `scrape-queue.ts`（961–1055），删掉 `run()` 的重复编排。文件可降至约 600 行。
+**已落地**：拆出 `scan-folder-store.ts`（175 行，扫描目录历史 CRUD + 自动扫描勾选 + 统计回写）与 `scan-duplicate-store.ts`（249 行，VID/Hash 双线索查重 + 重复解决 + 本地文件校验）。两块都只依赖 `DBConnection`，与文件枚举/入库零耦合。`ScanService` 保留**同名委托方法**、类型 re-export，调用方（`ipc/scan.ipc.ts`、`task/scan-manager.ts`、`auto-scan-scheduler.ts`）**无需改动**。
 
-**影响面**：`scan-service.ts`、`ipc/scan.ipc.ts`（9 处调用）、`task/scan-manager.ts`、`auto-scan-scheduler.ts`。
+顺手收口：`validatePath` 与列表页的目录存在性判断合并为 `scan-folder-store.isExistingDir()`。
+
+**验证**：用**真库副本**（`app_datas.sqlite` 复制件，绝不碰用户库）跑同脚本对照，**12 项全等**（含 recordScanFolders/listScanFolders/自动扫描勾选/统计回写/查重分组/verifyLocalFiles/processFile/clearMissingPaths）。
+
+**尚未拆（下一批）**：
+- **961–1055 刮削队列筛选**（`filterUnsynced` / `resetAbandonedSync`）→ 建议 `scan-scrape-queue.ts`；
+- **1166 附近 `run()` 七阶段编排**与 `task/scan-manager.ts:119–247` 重复（文件内注释已自认「实际应由 scanManager.start 驱动」）—— 删重复编排前要确认 IPC 入口有没有仍在调 `scanService.run()`；
+- 类内约 25 处裸 SQL 绕过 repository。
 
 ---
 
@@ -200,6 +246,14 @@ services/crawler-service → crawlers/index → r18.plugin → services/r18/inde
 **建议**：`useAsyncAction()`（统一 loading / 成功提示 / 失败提示 / 并发令牌），配合 P0-1 之后错误语义就只有一条路径。
 
 **影响面**：45+ 个 `.vue`，纯替换、零 UI 变更，可分批推进。
+
+**进展（2026-10-22，第一批）**：`src/composables/use-async-action.ts`（233 行）已落地，已替换 `ScanSourcePanel.vue`（9 处）、`SubtitlePanel.vue`（4 处）。
+
+> **一个必须先定的语义**：`runAction` **不能**直接返回 `data`。大量 handler 成功时就是
+> `{ ok: true }`（`folderAuto` / `video.delete` / `db.update`…），若返回 `data`，
+> 「成功但没数据」与「失败」都是 `undefined`，`if (!r) return` 会把成功当失败。
+> 因此返回值是 `{ ok, data }`；只想要数据的场景用 `runActionData()` 薄封装。
+> 这个坑是第一批替换时在 `ScanSourcePanel` 上真实撞到的。
 
 ---
 
@@ -226,13 +280,44 @@ services/crawler-service → crawlers/index → r18.plugin → services/r18/inde
 
 **建议**：`<StateBlock>` 三态容器 + `useImageFallback()` 降级 hook + 统一 `useContextMenu()`。
 
+**进展（2026-10-22）**：`src/composables/use-image-fallback.ts`（152 行）已落地，**降级链 9 处收口 8 处**
+（`VideoDetailPanel` 5 条、`ActorWorksPanel` 2 条、`BestRatedPanel`、`ActorRankingPanel`、`ActorView`、
+`VideoCard`、`DetailsView`）。`ImageViewerView` 是「能不能解码」的判定（TIFF 走提示而非换图），
+不是降级链，有意保留。
+
+> **收口过程中修掉的三类既有缺陷**（都是四种手写写法各自的边界不一致导致的）：
+> ① 本地图挂了会一直返回同一个 `file://` 地址，`broken` 计数无限涨、图始终裂着
+> （`BestRatedPanel` / `ActorWorksPanel`）→ 现在会正常退到远程主图；
+> ② 换演员 / 换影片时旧的「图挂了」记录连累新条目（`ActorWorksPanel` 头像、
+> `VideoDetailPanel` 按下标存的记录）→ 候选链变化自动回到第 0 级；
+> ③ `ActorView` 用 `_localBroken` 挂在行对象上，改一次要 `list = [...list]` 重建整表才能触发更新
+> → 改为按行对象存层级，不再动列表本身。
+
+**进展 2（2026-10-23）**：`useContextMenu()` 已落地（`src/composables/use-context-menu.ts`，8 条断言）。
+收口时修掉一个**既有缺陷**：`ActorView.vue` 用硬编码的 176×190 估算菜单尺寸做边界钳制，
+菜单只要比这个高（多一项 / 换行 / 大字号）就会被窗口底边截断且不易察觉；
+`PlayerView.vue` 那一套则是 `nextTick` 后量**真实** `offsetWidth/offsetHeight` 再翻转 ——
+公共件取的是后者，ActorView 顺带修正。
+（`VideoContextMenu.vue` 是带子菜单的独立组件，粒度不同，只复用定位、不合并本体。）
+
+**尚未做**：`<StateBlock>` 三态块（11 处，配套 `.skeleton` CSS 各写一份）。
+
 ---
 
-### P2-2 · store 状态重复：`currentDbId` 存在双真源
+### ✅ P2-2 · store 状态重复：`currentDbId` 存在双真源（**已解决 2026-10-23**）
 
-**证据**：`app.store.ts:40 currentDbId` 与 `database.store.ts:31 currentDbId` 各存一份，`databases` 列表同样双份（:41 / :30）。`ActorView.vue:608` 因此要写 `appStore.currentDbId || dbStore.currentDbId || 0` 兜底。5 个 store 各写一遍 `loading`。
+**证据**：`app.store.ts:40 currentDbId` 与 `database.store.ts:31 currentDbId` 各存一份，`databases` 列表同样双份（:41 / :30）。5 个写入点（SideBar / DataBaseView / MainView / StartUpView / router 守卫）必须**手工双写**，12 个读取点因此要写 `appStore.currentDbId || dbStore.currentDbId` 兜底 —— 连调用方都不确定哪份是准的。
 
-**建议**：以 `database.store` 为唯一真源，`app.store` 改为 getter 代理。
+**风险具体是什么**：这 5 处目前都还记着双写，所以线上没炸。但 `MainView.vue:1122` 的写法是
+`appStore.currentDbId = ...; dbStore.selectDatabase(appStore.currentDbId);`
+—— 顺序一颠倒、`dbStore.selectDatabase` 一漏，就会出现「侧栏显示 A 库、`video.store` 仍按 B 库查」的错位。
+这类 bug 不报错、只是数据不对，极难定位。
+
+**处理**：`app.store` 那两项改为**可写 computed 转发**到 `database.store`。
+关键点：Pinia 的 setup store 是 `reactive` 对象，Vue 的 set 陷阱对「已存在的 ref」会走
+`oldValue.value = value`，所以**可写 computed 的 setter 会被正常调用**，`appStore.currentDbId = v` 照常生效。
+这条不能靠推断，已在 `check:composables` 里用 6 条断言锁死（含「只写 appStore 时读 dbStore 也正确」）。
+同时清掉 4 处自我赋值、11 处 `||` 兜底。5 个 store 各写一遍 `loading` 未动（见 P2-7）。
 
 ---
 
@@ -249,7 +334,10 @@ services/crawler-service → crawlers/index → r18.plugin → services/r18/inde
 - ~~`utils/http-client.ts:604–623`：`VIDEO_EXTENSIONS` / `IMAGE_EXTENSIONS` / `isVideoFile` / `isImageFile` 全项目零调用~~
   **已删**；图片集合的差异（7 项 vs 10 项）已在 `media-extensions.ts` 里并成一份（保留 webp/tif/tiff）。
 - `db/repositories/` 下 **9 个 repo 只有 barrel 导出、无实例化点**：Association / Comic / CommonImage / Game / Label / Magnet / Picture / SearchHistory / Translation（C# 版多 DataType 遗留）。
-- 主进程 **38 个零引用导出**（含 `utils/hash.ts` 的 `md5Buffer`/`md5String`、`types/enums.ts` 6 个枚举、`ffmpeg-service.ts` 的 `SPEED_LABELS`/`HW_VENDOR_LABEL`）。注：`services/actor/sites/*` 的**类**在用（`index.ts:22–29` 注册），只是同名小写单例别名无人引用。
+- ~~主进程 **38 个零引用导出**~~  **已清（2026-10-23）**：逐个在 `electron/** + src/** + scripts/** + tests/** + docs/**`（232 文件）里核实「除自身定义外无任何引用点」后删掉 24 个。其中两个值得单说：
+  - `copyPathToClipboard()` 死了，但 `video-ops.ipc.ts:184` 在 handler 里**内联重写了同一件事** —— 属于「抽出来过但没人用」；
+  - 删 `saveR18Config()` 之后 `resetR18Database()` 才变成零引用（被自己连带孤立的），一并把注释留在原地说明为何不再需要它。
+    剩下 32 个零引用导出**全部登记在 `check:dead` 的白名单里并写明理由**（9 个 C# DataType 对应 repo、6 个领域枚举、`lowerExt` 被回归脚本用等），白名单外为 0。
 - ~~`config-service.ts:41 FFmpegConfig.Path` 与 `:268 CompressConfig.FFmpegPath` 双字段只有一处消费~~
   **勘误**：两个字段其实都消费了（`ffmpeg.ipc.ts:77–78`，压缩页优先、下载页兜底）。
   真正的问题是**这段注入只在 `ffmpeg:check` 里执行**，而 `setFFmpegPath()` 全项目只有这一个调用点 ——
@@ -273,6 +361,47 @@ services/crawler-service → crawlers/index → r18.plugin → services/r18/inde
 
 ---
 
+### ✅ P2-6 · 展示名与类型在主进程 / 渲染层各写一份，且**同一项文案不一致**（2026-10-23 新增并已解决）
+
+**证据**：`HwVendor` 这个联合类型被写了 **3 遍**（`ffmpeg-service.ts` + `VideoCompressPanel.vue:252` + `CompressDialog.vue:155`），配套中文名 **4 份**：
+
+| 来源 | nvenc | qsv | amf |
+|---|---|---|---|
+| `ffmpeg-service.ts` `HW_VENDOR_LABEL`（零引用死代码） | NVIDIA NVENC | Intel 核显 QSV | AMD AMF |
+| `VideoCompressPanel.vue:253` `HW_LABEL` | NVIDIA NVENC | Intel QSV | AMD AMF |
+| `CompressDialog.vue:162` `HW_LABEL` | NVIDIA | Intel 核显 | AMD |
+| `CompressDialog.vue:163` `HWACCEL_NAME` | CUDA | QSV | D3D11VA |
+
+同一个 qsv 有三种写法。这类问题比「重复」更麻烦：**它不报错，只是两个页面的同一个东西叫不同名字**，
+而每次改动都只会改到你当前打开的那一处。
+
+**处理**：新建 `electron/shared/hw-labels.ts`（零依赖，与 `crawlers/contract.ts` 同思路），
+主渲共用一份；`ffmpeg-service` 用「先 import 再 re-export」保持调用方零改动
+（注意 `export ... from` **不会**把名字引入本作用域，而本文件后面还要用 `Record<HwVendor, string>`）。
+
+**取值原则**：以**用户当前实际看到的文案**为准（两个 `.vue` 里在用的值）；主进程那份死代码直接删 ——
+它从未显示过，删掉不改变任何可见行为。`check:labels` 把 9 个文案值冻结成断言，改字必须改脚本。
+
+**同源问题（尚未做，见 P2-7）**：`SEARCH_FIELDS` / `SORT_FIELDS` / `VIEW_MODES` / `VIDEO_VIEW_MODES`
+这几个选项表导出后零引用 —— 说明 UI 是把选项**内联硬编码**的，属于同一类漂移源。
+
+---
+
+### P2-7 · 渲染层仍未收敛的三处（2026-10-23 新增）
+
+| # | 对象 | 现状 | 状态 |
+|---|---|---|---|
+| 1 | 异步样板 | `!res?.ok` 类 **42 处**、`ElMessage.error/warning` **275 处**、`const xxing = ref(false)` **33 个**。公共件已铺 13 处 | ⬜ 待做：按组件分批替换；`useAsyncAction` 就是那 33 个 loading 标志的去处 |
+| 2 | 三态块 | 发现页 4 个面板各写一份「loading 骨架 / 空态 / 错误态」，配套 `.skeleton` / `.empty` / `.aw-error` / `.vd-error` / `.aw-note` / `.vd-note` CSS 也各写一份且不一致 | ✅ 已收口（见下方 S4） |
+| 3 | 选项表内联 | `SEARCH_FIELDS` / `SORT_FIELDS` / `VIDEO_VIEW_MODES` / `VIEW_MODES` 导出零引用 → UI 里另有硬编码副本 | ✅ 已收口（见下方 L8） |
+
+另：`readdirSync` 在主进程有 **17 个调用点**（`resource-paths.ts` 4、`subtitle-engine.ts` 3、`scan-service.ts` 2…）。
+其中**真正重复**的是「递归遍历 + 按扩展名过滤」这 2 份（`scan-service` 的同步递归与异步显式栈，
+业务规则逐行重复）—— 已归一；其余 15 处是各自用途不同的单层读取（列目录、找首张图、拷贝目录），
+强行统一只会把不同语义揉成一个函数，不做。
+
+---
+
 ## 三、重构路线图
 
 | 阶段 | 内容 | 状态 |
@@ -280,11 +409,17 @@ services/crawler-service → crawlers/index → r18.plugin → services/r18/inde
 | **S0 速赢** | `src/utils/format.ts` 收口格式化；删 `http-client` 死扩展名；`httpsText` 走 HttpClient；ffmpeg 配置优先级收进服务 | ✅ 已完成（64/64 + 14/14） |
 | **S1 契约** | `api-contract.ts` + preload `satisfies` + `useApi` 去 any + `ipcHandle()` 218 通道 | ✅ 已完成（顺带修 3 个真 Bug） |
 | **S2 解环** | `crawlers/contract.ts` + 注册表 | ✅ 已完成（7 环 → 0，38/38） |
-| **S3 主进程去重** | `utils/process-runner.ts`；`task/file-pipeline.ts`；拆分 `scan-service` | ⬜ 待做（2 天，中风险） |
-| **S4 渲染层收敛** | `useAsyncAction`、`useImageFallback`、`<StateBlock>`、`useContextMenu`；store 真源归一 | ⬜ 待做（2–3 天，中风险） |
-| **S5 补测试网** | 每抽一个模块补一组沙箱断言 | 🟡 进行中：`scripts/check-ipc-channels.cjs` / `check-media-extensions.cjs` 已可作为回归网跑；**`*.test.ts` 仍为 0**，缺单测框架，建议引入 vitest |
+| **S3 主进程去重** | `utils/process-runner.ts`；`task/file-artifact.ts` + `utils/format.ts`；`scan-service` 拆出两个 store | ✅ 已完成（43 项前后对照全等 + 43 条断言） |
+| **S4 渲染层收敛** | `useAsyncAction`、`useImageFallback`、`<StateBlock>`、`useContextMenu`；store 真源归一 | 🟡 **第三批已完成**：`<StateBlock>` + 三态判定纯函数 + 共用骨架/空态/错误 CSS（8 条断言）+ 选项表收口（10 条断言）。前两批已落地 `useAsyncAction` / `useImageFallback` / `useContextMenu` / store 真源归一。<br>**剩余**：其余 ~30 处异步样板（→ P2-7 #1） |
+| **S3 遗留** | `scan-service` 再拆刮削队列（961–1055）、删 `run()` 与 `scan-manager` 的重复编排；目录遍历归一 | 🟡 **目录遍历已归一**：`utils/dir-walk.ts` 收口同步/异步两套遍历（`check:dirwalk` 10 条断言，含与改造前逐项对照）。<br>**剩余**：刮削队列再拆 + `run()` 与 `scan-manager` 的重复编排（低风险纯搬移） |
+| **P2-3 神函数** | `main.ts` `createWindow()` 627 行 → 拆 `ipc/window.ipc.ts` + `windows/detail-window.ts` / `windows/player-window.ts` | ⬜ 待做（中风险：动窗口生命周期，需完整的手动回归清单） |
+| **S5 补测试网** | 每抽一个模块补一组沙箱断言 | 🟡 进行中：已固化 **8 个可复跑检查**（`npm run check:all`，171 条断言：<br>`check:channels` 42 / `check:media` 58 / `check:labels` 28 / `check:sqlscope` 11 / `check:dirwalk` 10 / `check:composables` 22 + `check:dead` 白名单 + 双端 tsc）。<br>其中 `check:composables` 走「esbuild + element-plus 桩 + 真 Vue，Node 直跑」；<br>`check:dirwalk` 走「esbuild 打包主进程模块 + 与改造前实现逐项对照」。<br>**`*.test.ts` 仍为 0** —— 若要做行为级单测，建议引入 vitest 而不是继续扩 `.cjs` |
 
-**下一步建议的顺序**：先 S3 的 `process-runner.ts`（10 份进程执行去重，收益最大且纯内部重构），再抽 P1-4 的渲染层样板（此时 `useApi` 已有类型，抽 `useAsyncAction` 的签名能落到实处）。
+**下一步建议的顺序**：① S3 遗留的最后两项（`scan-service` 刮削队列再拆、`run()` 与 `scan-manager`
+的重复编排）—— 零风险纯搬移，能把 `scan-service` 再降约 100 行；
+② P2-7 #1 的 ~30 处异步样板（33 个 loading 标志的去处就是 `useAsyncAction`）；
+③ 最后才是 P2-3 的 `createWindow()` 拆分 —— 它动的是窗口生命周期，
+在这个项目「打包一次很贵、0 个自动化测试」的现状下，必须配一份手动回归清单再做。
 
 > 注意 execution order：S3/S4 每一处抽取后，务必先用已有的两个 check 脚本 + 双端 tsc 兜一遍再继续。
 
@@ -298,3 +433,33 @@ services/crawler-service → crawlers/index → r18.plugin → services/r18/inde
 | `base-manager.ts` | 职责单一（任务生命周期 + 持久化），无 DB、无 electron、无业务，设计良好。 |
 | `src/styles/*` | `main.css:1–12` 已用 `@import` 统一收敛（variables / theme / design-system / settings / overlay），无遗漏。 |
 | `use-player.ts` 播放入口 | 已是唯一收口，无需改动。 |
+
+---
+
+## 五、漏项清单：前面几轮**没扫到**的东西
+
+前四节的清单是靠「读代码 + 交叉引用统计」攒出来的，有几个方向当初没覆盖。2026-10-23 补扫后新增如下：
+
+| # | 漏项 | 怎么发现的 | 状态 |
+|---|---|---|---|
+| **L1** | **渲染层也有 24 个零引用导出**，之前的死代码扫描只跑了 `electron/` | 把扫描扩到 `src/**/*.{ts,vue}` | ✅ 已清（删 7 个，其余登记进 `check:dead` 白名单） |
+| **L2** | **公共件自身也会长出死代码**：`use-async-action.ts` 导出 8 个，实际只有 3 个在用（`bailIf` / `useAsyncToken` 纯属「将来可能要用」） | 同上 | ✅ 删掉 2 个投机 API；`useAsyncAction` 因是下一步 33 个 loading 标志的去处，保留并写明理由 |
+| **L3** | **展示名/类型在主渲各写一份** —— 之前只查了「函数重复」，没查「常量表重复」 | 比对 `HwVendor` 的定义点 | ✅ 已收口到 `electron/shared/hw-labels.ts`（P2-6） |
+| **L4** | **「抽出来过但没人用」**：`copyPathToClipboard()` 零引用，而 `video-ops.ipc.ts:184` 在同一件事上内联重写了一遍 | 删之前先查「有没有人把同样的事又写了一遍」 | ✅ 死函数删掉，handler 里的内联保留（它带更多上下文） |
+| **L5** | **删 A 会孤立 B**：删 `saveR18Config()` 之后 `resetR18Database()` 才变成零引用 | 删完立刻复扫 | ✅ 一并处理，并在原地留注释说明为何不再需要 |
+| **L6** | 回归脚本本身会被自己的白名单「救活」：白名单里写着 `AssociationRepo`，语料里就算进脚本自身，所有白名单项都会多一次引用而被判成活的 | `check:dead` 首跑时白名单项全部消失 | ✅ 语料排除 `scripts/`，只被脚本引用的（如 `lowerExt`）在白名单里单列 |
+| **L7** | 同一名字在主渲两个 `enums.ts` 各定义一次 → 「定义两遍」被旧判定当成「被引用一次」 | 复核 | ✅ 判定改为「出现次数 ≤ 声明次数」 |
+| **L8** | **选项表内联**：`SEARCH_FIELDS` 导出零引用，工具栏自己内联了一份**且漏了 `path`**，而 `video.store` 的字段白名单一直放行 `path` —— 后端支持、界面却选不到 | 比对了 store 白名单、下拉默认值、types 导出三处 | ✅ 三处合一（`check:labels` 10 条断言）。顺带删掉 `SORT_FIELDS.sqlField`：它与 `video.store` 里「字段 + 独立排序方向」的写法矛盾（`'v.VID DESC'` 会被拼成 `DESC DESC`），是**又错又没人用**的第二份 |
+| **L9** | **重复 SQL**：「有本地路径」这条业务规则以字面量形式散落 10 处，而 `HAS_PATH_SQL()` 早就在 `video-scope.ts` 里 | 扫 `Path IS NOT NULL` / `Path<>''` | ✅ 全部改为调 `HAS_PATH_SQL` / `HAS_VID_SQL` / `NOT_OFFLINE_SQL`（`check:sqlscope` 11 条断言）。<br>典型一例：`database.ipc.ts` 的 `db:list` 把 `app-databases.repo.updateCount()` 的整条 COUNT **原样复制**了一遍 —— 同库同规则两份代码，现统一走 `repo.countValid()` |
+| **L10** | **目录遍历两份 + 图片扩展名两份**：`scan-service` 的同步递归与异步显式栈业务规则逐行重复（排除目录 / 软链去重 / 扩展名过滤）；`video.ipc.ts` 与 `video-ops.ipc.ts` 各内联一个只含 6 项的图片正则，与 `PICTURE_EXT`（10 项）两套口径 | 扫 `readdirSync` 调用点 + 图片扩展名正则 | ✅ 遍历归一到 `utils/dir-walk.ts`（`check:dirwalk` 10 条断言，含与改造前逐项对照）；图片判定归一到 `hasPictureExt()`（`check:media` 16 条断言） |
+
+### 仍然**没有**覆盖的扫描方向（下一步若要继续深化）
+
+| 方向 | 为什么值得扫 | 现状 |
+|---|---|---|
+| 重复 SQL（其余部分） | 已扫完「作用域字面量」这一类。`SELECT ${FIELDS} FROM actor_info` 之类**列清单**重复 4 次仍散在各 repo | 🟡 作用域已归一；列清单未扫 |
+| CSS 重复 | 三态相关（`.skeleton` / `.empty` / 错误块 / 提示条）已统一到 `.ds-*`；各页面自己的业务样式未全量比对 | 🟡 只做了抽样 |
+| 组件 props/emits 契约 | 大组件（1881 行的 `DetailsView.vue`）内部子组件边界是否清晰 | 未扫 |
+| 主进程 5 个 >1000 行文件 | `ffmpeg-service` 1130、`main.ts` 1107、`subtitle-engine` 1072、`subtitle-service` 1046、`discovery-service` 904 | 只拆了 `scan-service` |
+| `createWindow()` 627 行 | 见 P2-3，动窗口生命周期 | ⬜ 未动（需先备手动回归清单） |
+| 端到端行为回归 | 除了 8 个 check 脚本，**没有任何**东西能验证「点了按钮之后行为对不对」 | `*.test.ts` = 0；CDP 页面探针因 `window.api` 桩缺 `db`/`config` 命名空间暂不可用 |

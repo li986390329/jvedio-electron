@@ -119,4 +119,3 @@ function actorIdFromHref(href: string): string | undefined {
   return slug
 }
 
-export const javDbActorSource = new JavDbActorSource()

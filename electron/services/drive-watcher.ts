@@ -15,8 +15,8 @@
    而且用户的核心诉求是「整块盘拔了」这一种情况）。
    ============================================================ */
 import * as fs from 'fs';
-import * as path from 'path';
 import { DBConnection } from '../db/connection';
+import { HAS_PATH_SQL } from '../db/video-scope';
 import { logService } from './log-service';
 import { configService } from './config-service';
 
@@ -115,7 +115,7 @@ export function refreshDriveState(notify = true): DriveStatus[] {
   let rows: { DataID: number; Path: string }[] = [];
   try {
     rows = db.prepare(
-      `SELECT DataID, Path FROM metadata WHERE Path IS NOT NULL AND Path <> ''`
+      `SELECT DataID, Path FROM metadata WHERE ${HAS_PATH_SQL('')}`
     ).all() as { DataID: number; Path: string }[];
   } catch (e: any) {
     logService.warn('DriveWatcher', `读取影片路径失败：${e?.message || e}`);
@@ -227,13 +227,3 @@ export function stopDriveWatcher(): void {
   onChange = null;
 }
 
-/** 供 UI 展示：把路径转成短盘符名 */
-export function rootLabel(root: string): string {
-  const r = String(root || '');
-  if (/^[a-zA-Z]:\\$/.test(r)) return r.slice(0, 2);
-  if (r.startsWith('\\\\')) {
-    const parts = r.split('\\').filter(Boolean);
-    return `\\\\${parts[parts.length - 1] || ''}`;
-  }
-  return path.basename(r) || r;
-}

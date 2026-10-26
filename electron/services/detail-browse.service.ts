@@ -54,11 +54,6 @@ export function setBrowseScope(q: Partial<VideoListQuery> | null | undefined): v
   cachedRows = null      // 惰性重建：下一次真正翻页时才查库
 }
 
-/** 当前是否有可用的浏览上下文 */
-export function hasBrowseScope(): boolean {
-  return !!scopeQuery
-}
-
 /** 清空上下文（切库 / 退出时调用；也可由 setBrowseScope(null) 触发） */
 export function clearBrowseScope(): void {
   scopeQuery = null

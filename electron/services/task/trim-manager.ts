@@ -10,12 +10,16 @@
 //   3. 先写临时文件再改名就位，失败/取消不会在目录里留下半截视频
 //   4. 输出文件与源文件同目录、文件名加可配置后缀（默认 _cut），不入数据库
 import * as fs from 'fs'
-import * as os from 'os'
 import * as path from 'path'
 import { AbstractTask, TaskDispatcher } from './task-dispatcher'
 import { BaseManager } from './base-manager'
 import { ffmpegService, type FfmpegProgress, type TrimMode, type TrimResult } from '../ffmpeg-service'
-import { formatBytes, isOutputWriteError, placeFile, placeFileAsync } from './compress-manager'
+import { formatBytes } from '../../utils/format'
+import {
+  tempOutputFor, fallbackTempFor, prepareTempFile,
+  writeReadyMarker, readReadyMarker, clearReadyMarker,
+  placeFile, placeFileAsync, isBusyError, isOutputWriteError,
+} from './file-artifact'
 
 export interface TrimTaskOptions {
   /** 影片路径 */
@@ -71,45 +75,8 @@ export function trimOutputFor(input: string, suffix = '_cut', outputDir?: string
   return path.join(dir, `${base}${suffix || '_cut'}${ext || '.mp4'}`)
 }
 
-/**
- * 临时输出文件路径。
- * 必须与**最终输出**同目录，这样最后一步只是原子改名，而不是跨盘复制数 GB。
- */
-function tempOutputFor(input: string, outputDir?: string): string {
-  const ext = path.extname(input)
-  const base = path.basename(input, ext)
-  const dir = outputDir && outputDir.trim() ? outputDir.trim() : path.dirname(input)
-  return path.join(dir, `${base}.jvtrim${ext || '.mp4'}`)
-}
-
-/**
- * 回退输出目录：源目录写不进去（Defender「受控文件夹访问」等）时使用。
- * 优先用指定的输出目录（通常与最终目标同盘），否则退到系统临时目录
- * ——注意后者跨盘时，最后就位会退化成一次完整的复制。
- */
-function fallbackTempFor(input: string, outputDir?: string): string {
-  const ext = path.extname(input) || '.mp4'
-  const base = path.basename(input, ext)
-  const candidates = [
-    outputDir && outputDir.trim() ? outputDir.trim() : '',
-    path.join(os.tmpdir(), 'jvedio-trim'),
-  ].filter(Boolean)
-  for (const dir of candidates) {
-    try {
-      fs.mkdirSync(dir, { recursive: true })
-      fs.accessSync(dir, fs.constants.W_OK)
-      return path.join(dir, `${base}.jvtrim${ext}`)
-    } catch { /* 换下一个候选 */ }
-  }
-  const dir = path.join(os.tmpdir(), 'jvedio-trim')
-  return path.join(dir, `${base}.jvtrim${ext}`)
-}
-
-/** 目标是否被其它进程占用（播放器占着源文件时 rename 会 EPERM/EBUSY） */
-function isBusyError(e: any): boolean {
-  const c = String(e?.code || '')
-  return c === 'EPERM' || c === 'EBUSY' || c === 'EACCES'
-}
+/** 截断临时文件的前缀（与压缩的 .jvtmp 区分，互不干扰） */
+const TRIM_TEMP_SUFFIX = 'jvtrim'
 
 export class TrimTask extends AbstractTask {
   opts: TrimTaskOptions
@@ -145,70 +112,46 @@ export class TrimTask extends AbstractTask {
 
   /** 准备临时输出文件：清掉残留（残留被占用时换个名字，避免 ffmpeg 直接失败） */
   private prepareTemp(target: string): string {
-    try {
-      if (fs.existsSync(target)) fs.unlinkSync(target)
-    } catch {
-      const ext = path.extname(target)
-      target = target.slice(0, target.length - ext.length) + `.${Date.now()}` + ext
-    }
-    this.tmpFile = target
-    return target
+    this.tmpFile = prepareTempFile(target)
+    return this.tmpFile
   }
-
-  /** 「产出已完成」标记的后缀（与临时文件同目录、同名 + 该后缀） */
-  private static readonly READY_SUFFIX = '.ready.json'
 
   /**
    * 尝试复用上次已完成的截断结果：仅当标记存在、参数一致（同一输入 / 同一截断秒数 / 同一模式）
    * 且体积吻合时才复用，避免把上一次其它参数的半成品当成成品直接落盘。
    */
   private tryReuseTemp(tmpPath: string, input: string, startSec: number, mode: TrimMode): TrimResult | null {
-    try {
-      if (!fs.existsSync(tmpPath)) return null
-      const marker = `${tmpPath}${TrimTask.READY_SUFFIX}`
-      if (!fs.existsSync(marker)) return null
-      const m = JSON.parse(fs.readFileSync(marker, 'utf8'))
-      if (!m || m.input !== input || Number(m.startSec) !== startSec || m.mode !== mode) return null
-      const size = fs.statSync(tmpPath).size
-      if (!size || size !== Number(m.size)) return null
-      return {
-        output: tmpPath,
-        inputSize: Number(m.inputSize) || 0,
-        outputSize: size,
-        durationSec: Number(m.durationSec) || 0,
-        startSec,
-        mode,
-        elapsedMs: 0,
-      }
-    } catch {
-      return null
+    const m = readReadyMarker(
+      tmpPath,
+      (mk) => mk.input === input && Number(mk.extra?.startSec) === startSec && mk.extra?.mode === mode
+    )
+    if (!m) return null
+    return {
+      output: tmpPath,
+      inputSize: m.inputSize,
+      outputSize: m.size,
+      durationSec: m.durationSec,
+      startSec,
+      mode,
+      elapsedMs: 0,
     }
   }
 
   /** 标记「该临时文件已是完整成品」，使失败后「继续」能跳过 ffmpeg 直接落盘 */
   private markTempReady(tmp: string, res: TrimResult, input: string, startSec: number, mode: TrimMode): void {
     this.tmpReady = true
-    try {
-      fs.writeFileSync(
-        `${tmp}${TrimTask.READY_SUFFIX}`,
-        JSON.stringify({
-          input, startSec, mode,
-          size: fs.statSync(tmp).size,
-          inputSize: res.inputSize,
-          outputSize: res.outputSize,
-          durationSec: res.durationSec,
-          at: Date.now(),
-        })
-      )
-    } catch { /* 标记写不了不影响主流程，只是失去断点续作能力 */ }
+    writeReadyMarker(tmp, {
+      input,
+      inputSize: res.inputSize,
+      outputSize: res.outputSize,
+      durationSec: res.durationSec,
+      extra: { startSec, mode },
+    })
   }
 
   /** 落盘就位后清掉标记（成品已就位，不再需要续作） */
   private clearTempMarker(tmp: string): void {
-    try {
-      const p = `${tmp}${TrimTask.READY_SUFFIX}`
-      if (fs.existsSync(p)) fs.unlinkSync(p)
-    } catch { /* ignore */ }
+    clearReadyMarker(tmp)
   }
 
   protected async doWork(): Promise<void> {
@@ -250,7 +193,7 @@ export class TrimTask extends AbstractTask {
     }
     this.checkStatus()
 
-    const tmpPath = tempOutputFor(input, outputDir)
+    const tmpPath = tempOutputFor(input, { suffix: TRIM_TEMP_SUFFIX, outputDir })
     let last = 0
     const runTrim = (out: string) => ffmpegService.trim(
       {
@@ -286,7 +229,7 @@ export class TrimTask extends AbstractTask {
       reusedPath = tmpPath
     } else {
       // 上次若走了「目录写入被拒 → 系统临时目录」的回退路径，成品也落在那儿
-      const fb = fallbackTempFor(input, outputDir)
+      const fb = fallbackTempFor(input, { suffix: TRIM_TEMP_SUFFIX, outputDir, tmpSubDir: 'jvedio-trim' })
       const r = fb !== tmpPath ? this.tryReuseTemp(fb, input, startSec, mode) : null
       if (r) { reused = r; reusedPath = fb }
     }
@@ -304,7 +247,7 @@ export class TrimTask extends AbstractTask {
         // 同压缩：源目录写不进去（Defender「受控文件夹访问」等）时退到系统临时目录出片
         if (!isOutputWriteError(e?.message)) throw e
         this.cleanupTemp()
-        const fb = fallbackTempFor(input, outputDir)
+        const fb = fallbackTempFor(input, { suffix: TRIM_TEMP_SUFFIX, outputDir, tmpSubDir: 'jvedio-trim' })
         this.log(`源目录写入被拒绝（${e?.message || e}），改用临时目录出片：${fb}`)
         tmp = this.prepareTemp(fb)
         res = await runTrim(tmp)

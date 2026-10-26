@@ -4,6 +4,7 @@ import * as fs from 'fs'
 import * as path from 'path'
 import { DBConnection } from '../db/connection'
 import { VALID_VIDEO_SQL, splitMultiValue } from '../db/video-scope'
+import { hasPictureExt } from '../utils/media-extensions'
 import { findDuplicates } from '../services/duplicate-service'
 import { MetadataRepo as _MetadataRepoCls } from '../db/repositories/metadata.repo'
 import { MetadataVideoRepo as _MetadataVideoRepoCls } from '../db/repositories/metadata-video.repo'
@@ -193,7 +194,7 @@ export function registerVideoIpc(ipcMain: IpcMain): void {
         try {
           if (!fs.existsSync(dir)) return []
           return fs.readdirSync(dir)
-            .filter(f => /\.(jpg|jpeg|png|webp|gif|bmp)$/i.test(f))
+            .filter(f => hasPictureExt(f))
             .filter(f => !prefix || f.toLowerCase().startsWith(prefix.toLowerCase()))
             .sort((a, b) => a.localeCompare(b, 'en', { numeric: true }))
             .map(f => toUrl(path.join(dir, f)))

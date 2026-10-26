@@ -12,6 +12,7 @@
 import * as path from 'path'
 import * as fs from 'fs'
 import { DBConnection } from '../db/connection'
+import { HAS_PATH_SQL, HAS_VID_SQL, NOT_OFFLINE_SQL } from '../db/video-scope'
 import { detectSubsection } from './rename-service'
 
 /** 一条待修正记录 */
@@ -63,10 +64,10 @@ export function scanFilenameIssues(dbId?: number): FilenameFixItem[] {
   const db = DBConnection.getDatasDB()
   const where = [
     'm.DataType=0',
-    "(m.Path IS NOT NULL AND m.Path<>'')",
-    "(v.VID IS NOT NULL AND v.VID<>'')",
+    HAS_PATH_SQL('m'),
+    HAS_VID_SQL('v'),
     // 外接磁盘已拔掉的先不处理（文件根本读不到）
-    '(m.DriveOffline IS NULL OR m.DriveOffline=0)',
+    NOT_OFFLINE_SQL('m'),
   ]
   const args: any[] = []
   if (typeof dbId === 'number' && dbId > 0) {

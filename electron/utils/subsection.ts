@@ -121,9 +121,3 @@ export function handleSubSection(
   return { isSubSection: true, subSectionList: originPaths, notSubSection: [] }
 }
 
-/** 把 SubSection 字段还原成路径数组（兼容多种分隔符的历史数据） */
-export function splitSubSectionPaths(subSection: string): string[] {
-  const s = String(subSection || '').trim()
-  if (!s) return []
-  return s.split(/[|;,\u0007]/).map(x => x.trim()).filter(Boolean)
-}

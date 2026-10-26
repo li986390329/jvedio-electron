@@ -20,7 +20,6 @@ export function registerDatabaseIpc(ipcMain: IpcMain): void {
 
   ipcHandle(ipcMain, 'db:list', async () => {
     try {
-      const db = DBConnection.getDatasDB()
       const repo = getDbRepo()
       const list = repo.list()
       // 【修复】app_databases.Count 在建库时被初始化为 0，且此前 updateCount() 从未被调用，
@@ -29,12 +28,10 @@ export function registerDatabaseIpc(ipcMain: IpcMain): void {
       // 【P0 修复】只统计有本地路径的有效影片（无路径记录无法播放，不应计入展示数量）。
       const refreshed = (list || []).map((d: any) => {
         try {
-          const row = db.prepare(
-            `SELECT COUNT(*) AS c FROM metadata WHERE DBId=? AND DataType=? AND (Path IS NOT NULL AND Path <> '')`
-          ).get(d.DBId, d.DataType ?? 0) as { c: number }
-          const cnt = Number(row?.c ?? 0)
+          // 口径只在 app-databases.repo.countValid() 定义一次（此前这里内联了
+          // 一份完全相同的 SQL —— 同一条规则两份定义，改一处就会对不上）
+          const cnt = repo.countValid(d.DBId, d.DataType ?? 0)
           if (cnt !== Number(d.Count)) {
-            // updateCount 内部已按「有本地路径」口径统计，直接写入即可
             repo.update(d.DBId, { Count: cnt })
           }
           return { ...d, Count: cnt }

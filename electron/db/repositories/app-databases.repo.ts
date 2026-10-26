@@ -51,15 +51,25 @@ export class AppDatabasesRepo {
   }
 
   /**
-   * 刷新库内数量（COUNT metadata WHERE DBId=?）
-   * 【P0 修复】只统计有本地路径的有效影片。迁移导入的无路径记录无法播放，
+   * 库内「有本地路径的有效影片」条数。
+   * 【P0 修复】只统计有本地路径的影片。迁移导入的无路径记录无法播放，
    * 若计入会出现「启动页显示 1700 条、实际能播放仅 10 条」的失真展示。
+   *
+   * 【为什么单独拆出来】这条口径此前被写了两遍：本文件的 updateCount() 与
+   * `database.ipc.ts` 的 db:list 各自内联了一次同样的 SQL。同一条业务规则两份
+   * 定义，任何一次只改一处都会让「启动页数量」与「写入库里的数量」对不上。
+   * 现在两处都走这里。
    */
-  updateCount(dbId: number, dataType = 0): number {
+  countValid(dbId: number, dataType = 0): number {
     const row = this.db.prepare(
       `SELECT COUNT(*) AS c FROM metadata WHERE DBId=? AND DataType=? AND ${HAS_PATH_SQL('')}`,
     ).get(dbId, dataType) as { c: number }
-    const cnt = row.c
+    return Number(row?.c ?? 0)
+  }
+
+  /** 刷新库内数量并持久化（写入 Count + UpdateDate） */
+  updateCount(dbId: number, dataType = 0): number {
+    const cnt = this.countValid(dbId, dataType)
     this.db.prepare(`UPDATE app_databases SET Count=?, UpdateDate=STRFTIME('%Y-%m-%d %H:%M:%S','NOW','localtime') WHERE DBId=?`).run(cnt, dbId)
     return cnt
   }

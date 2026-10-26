@@ -14,6 +14,12 @@ import { BaseManager } from './base-manager'
 import { ffmpegService, type CompressPreset, getCompressPreset, type CompressResult, type FfmpegProgress, type SpeedTier } from '../ffmpeg-service'
 import { DBConnection } from '../../db/connection'
 import { calcFileHash } from '../../utils/hash'
+import { formatBytes } from '../../utils/format'
+import {
+  tempOutputFor, fallbackTempFor, prepareTempFile,
+  writeReadyMarker, readReadyMarker, clearReadyMarker,
+  placeFileAsync, isBusyError, isOutputWriteError, safeSize,
+} from './file-artifact'
 
 export interface CompressTaskOptions {
   /** 影片路径 */
@@ -51,151 +57,12 @@ export interface CompressTaskResult {
 /** 压完体积至少要比原来小这么多才算有收益（留 2% 余量给封装开销） */
 const MIN_GAIN_RATIO = 0.98
 
-/** 体积格式化（与 UI 保持一致） */
-export function formatBytes(n: number): string {
-  if (!n || n < 0) return '0 B'
-  const gb = n / 1024 / 1024 / 1024
-  if (gb >= 1) return `${gb.toFixed(2)} GB`
-  const mb = n / 1024 / 1024
-  if (mb >= 1) return `${mb.toFixed(1)} MB`
-  return `${(n / 1024).toFixed(0)} KB`
-}
-
-/** 生成临时输出文件路径（同目录，保证 rename 原子） */
-export function tempOutputFor(input: string): string {
-  const dir = path.dirname(input)
-  const ext = path.extname(input)
-  const base = path.basename(input, ext)
-  return path.join(dir, `${base}.jvtmp${ext || '.mp4'}`)
-}
-
 /** new-file 模式的输出路径 */
 export function sideOutputFor(input: string, suffix = '-compressed'): string {
   const dir = path.dirname(input)
   const ext = path.extname(input)
   const base = path.basename(input, ext)
   return path.join(dir, `${base}${suffix || '-compressed'}${ext || '.mp4'}`)
-}
-
-/**
- * 判断 ffmpeg 报错是否属于「输出文件写不进去」。
- * Windows 上最常见的是 Defender「受控文件夹访问」拦住了 ffmpeg.exe，
- * 此时 Node 自己仍然有写权限 → 可以退到系统临时目录出片，再由 Node 搬回去。
- */
-export function isOutputWriteError(msg: string): boolean {
-  return /permission denied|access is denied|read-only|read only|error opening output|error opening output files|invalid argument|no space left|not enough space/i.test(String(msg || ''))
-}
-
-/** 回退输出目录：系统临时目录下的独立子目录 */
-function fallbackTempFor(input: string): string {
-  const ext = path.extname(input) || '.mp4'
-  const base = path.basename(input, ext)
-  const dir = path.join(os.tmpdir(), 'jvedio-compress')
-  try { fs.mkdirSync(dir, { recursive: true }) } catch { /* ignore */ }
-  return path.join(dir, `${base}.jvtmp${ext}`)
-}
-
-/**
- * 把 src 放到 dst：同盘用 rename（原子），跨盘用「先复制到 .jvpart 再改名」。
- * 不直接用 copyFileSync 覆盖目标，避免中途失败留下半截文件。
- */
-export function placeFile(src: string, dst: string): void {
-  try {
-    fs.renameSync(src, dst)
-    return
-  } catch (e: any) {
-    if (e?.code !== 'EXDEV') throw e
-  }
-  const part = `${dst}.jvpart`
-  try { if (fs.existsSync(part)) fs.unlinkSync(part) } catch { /* ignore */ }
-  fs.copyFileSync(src, part)
-  fs.renameSync(part, dst)
-  try { fs.unlinkSync(src) } catch { /* ignore */ }
-}
-
-/**
- * placeFile 的异步版本：同盘仍是瞬间 rename；跨盘时改为**分块流式拷贝 + 进度回调**，
- * 绝不调用会阻塞主进程的 copyFileSync —— 否则数 GB 文件搬移时整个 Electron 主进程被卡死
- * （界面假死、进度条停在 98%）。
- *
- * @param onProgress 跨盘拷贝进度回调，frac ∈ [0,1]
- * @param shouldStop 返回 true 时中断拷贝（取消场景），抛 CancelError
- * @param throttleMs 进度回调最小间隔
- */
-export async function placeFileAsync(
-  src: string, dst: string,
-  onProgress?: (frac: number) => void,
-  shouldStop?: () => boolean,
-  throttleMs = 200,
-): Promise<void> {
-  // 同盘：原子改名，瞬间完成
-  try {
-    fs.renameSync(src, dst)
-    return
-  } catch (e: any) {
-    if (e?.code !== 'EXDEV') throw e
-  }
-  // 跨盘：异步流式拷贝，拷贝期间主线程可继续响应（进度 / 取消）
-  const part = `${dst}.jvpart`
-  try { if (fs.existsSync(part)) fs.unlinkSync(part) } catch { /* ignore */ }
-  const total = safeSize(src)
-  let copied = 0
-  let lastReport = 0
-  let stopped = false
-  await new Promise<void>((resolve, reject) => {
-    const rs = fs.createReadStream(src)
-    const ws = fs.createWriteStream(part)
-    let errored: Error | null = null
-    const fail = (err: Error) => {
-      if (errored) return
-      errored = err
-      try { rs.destroy() } catch { /* ignore */ }
-      try { ws.destroy() } catch { /* ignore */ }
-      reject(err)
-    }
-    rs.on('error', fail)
-    ws.on('error', fail)
-    rs.on('data', (chunk: string | Buffer) => {
-      copied += typeof chunk === 'string' ? Buffer.byteLength(chunk) : chunk.length
-      // 取消：立即中断，留 .jvpart 由调用方清理
-      if (shouldStop && shouldStop()) {
-        stopped = true
-        try { rs.destroy() } catch { /* ignore */ }
-        try { ws.destroy() } catch { /* ignore */ }
-        reject(new Error('CANCELED'))
-        return
-      }
-      const now = Date.now()
-      if (onProgress && total > 0 && now - lastReport >= throttleMs) {
-        lastReport = now
-        onProgress(Math.min(1, copied / total))
-      }
-    })
-    rs.pipe(ws)
-    ws.on('finish', () => {
-      if (errored || stopped) return
-      if (onProgress) onProgress(1)
-      resolve()
-    })
-  })
-  // 拷贝完成 → 改名就位 → 删除源；任一环失败都尽力回滚 .jvpart
-  try {
-    fs.renameSync(part, dst)
-  } catch (e: any) {
-    try { if (fs.existsSync(part)) fs.unlinkSync(part) } catch { /* ignore */ }
-    throw e
-  }
-  try { if (fs.existsSync(src)) fs.unlinkSync(src) } catch { /* ignore */ }
-}
-
-function safeSize(p: string): number {
-  try { return fs.statSync(p).size } catch { return 0 }
-}
-
-/** 目标是否被其它进程占用（播放器占着源文件时 rename 会 EPERM/EBUSY） */
-function isBusyError(e: any): boolean {
-  const c = String(e?.code || '')
-  return c === 'EPERM' || c === 'EBUSY' || c === 'EACCES'
 }
 
 export class CompressTask extends AbstractTask {
@@ -223,21 +90,15 @@ export class CompressTask extends AbstractTask {
 
   get payload(): any { return { kind: 'compress', opts: this.opts } }
 
-  /** 供取消时调用：删除半成品 */
+  /** 供取消时调用：删除半成品（连同「已产出」标记一起清掉） */
   cleanupTemp(): void {
     try { if (this.tmpFile && fs.existsSync(this.tmpFile)) fs.unlinkSync(this.tmpFile) } catch { /* ignore */ }
   }
 
   /** 准备临时输出文件：清掉可能存在的残留（残留被占用时换个名字，避免 ffmpeg 直接失败） */
   private prepareTemp(target: string): string {
-    try {
-      if (fs.existsSync(target)) fs.unlinkSync(target)
-    } catch {
-      const ext = path.extname(target)
-      target = target.slice(0, target.length - ext.length) + `.${Date.now()}` + ext
-    }
-    this.tmpFile = target
-    return target
+    this.tmpFile = prepareTempFile(target)
+    return this.tmpFile
   }
 
   /** 目录可写性预检：Node 都没权限时直接快速失败，并给出可操作的提示 */
@@ -258,53 +119,37 @@ export class CompressTask extends AbstractTask {
    * 校验输入路径、预设、体积三项一致，避免把别的参数的半成品当成品用。
    */
   private tryReuseTemp(tmpPath: string, input: string, presetId: string): CompressResult | null {
-    try {
-      if (!fs.existsSync(tmpPath)) return null
-      const marker = `${tmpPath}${CompressTask.READY_SUFFIX}`
-      if (!fs.existsSync(marker)) return null
-      const m = JSON.parse(fs.readFileSync(marker, 'utf8'))
-      if (!m || m.input !== input || String(m.presetId) !== String(presetId)) return null
-      const size = fs.statSync(tmpPath).size
-      if (!size || size !== Number(m.size)) return null
-      return {
-        output: tmpPath,
-        inputSize: Number(m.inputSize) || 0,
-        outputSize: size,
-        durationSec: Number(m.durationSec) || 0,
-        skippedEncode: !!m.skippedEncode,
-        preset: getCompressPreset(presetId),
-        note: '复用上次已完成的压缩结果',
-      }
-    } catch {
-      return null
+    const m = readReadyMarker(
+      tmpPath,
+      (mk) => mk.input === input && String(mk.extra?.presetId) === String(presetId)
+    )
+    if (!m) return null
+    return {
+      output: tmpPath,
+      inputSize: m.inputSize,
+      outputSize: m.size,
+      durationSec: m.durationSec,
+      skippedEncode: !!m.extra?.skippedEncode,
+      preset: getCompressPreset(presetId),
+      note: '复用上次已完成的压缩结果',
     }
   }
 
   /** 标记「该临时文件已是完整成品」 */
   private markTempReady(tmp: string, res: CompressResult, input: string, presetId: string): void {
     this.tmpReady = true
-    try {
-      fs.writeFileSync(
-        `${tmp}${CompressTask.READY_SUFFIX}`,
-        JSON.stringify({
-          input, presetId,
-          size: fs.statSync(tmp).size,
-          inputSize: res.inputSize,
-          outputSize: res.outputSize,
-          durationSec: res.durationSec,
-          skippedEncode: !!res.skippedEncode,
-          at: Date.now(),
-        })
-      )
-    } catch { /* 标记写不了只失去续作能力，不影响主流程 */ }
+    writeReadyMarker(tmp, {
+      input,
+      inputSize: res.inputSize,
+      outputSize: res.outputSize,
+      durationSec: res.durationSec,
+      extra: { presetId, skippedEncode: !!res.skippedEncode },
+    })
   }
 
   /** 落盘就位后清掉标记 */
   private clearTempMarker(tmp: string): void {
-    try {
-      const p = `${tmp}${CompressTask.READY_SUFFIX}`
-      if (fs.existsSync(p)) fs.unlinkSync(p)
-    } catch { /* ignore */ }
+    clearReadyMarker(tmp)
   }
 
   /**
@@ -391,7 +236,7 @@ export class CompressTask extends AbstractTask {
     let res: CompressResult
     let reused = this.tryReuseTemp(tmpPath, input, preset.id)
     if (!reused) {
-      const fb = fallbackTempFor(input)
+      const fb = fallbackTempFor(input, { tmpSubDir: 'jvedio-compress' })
       if (fb !== tmpPath) reused = this.tryReuseTemp(fb, input, preset.id)
       if (reused) tmp = fb
     }
@@ -411,7 +256,7 @@ export class CompressTask extends AbstractTask {
         // 但 Node 自己往往仍有写权限 → 改用系统临时目录出片，之后由 Node 搬回原位置。
         if (!isOutputWriteError(e?.message)) throw e
         this.cleanupTemp()
-        const fb = fallbackTempFor(input)
+        const fb = fallbackTempFor(input, { tmpSubDir: 'jvedio-compress' })
         this.log(`源目录写入被拒绝（${e?.message || e}），改用临时目录出片：${fb}`)
         tmp = this.prepareTemp(fb)
         res = await runEncode(tmp)

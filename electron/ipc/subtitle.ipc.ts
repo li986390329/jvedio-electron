@@ -6,6 +6,7 @@ import * as fs from 'fs'
 import * as path from 'path'
 import { app } from 'electron'
 import { DBConnection } from '../db/connection'
+import { HAS_PATH_SQL } from '../db/video-scope'
 import {
   generateSubtitle, checkEnv, defaultOutputPath, modelDir,
   resolveAsrExe, resolveAsrModel,
@@ -36,7 +37,7 @@ function pathsOf(dataIds: number[]): { dataId: number; videoPath: string }[] {
     const ph = ids.map(() => '?').join(',')
     const rows = db.prepare(
       `SELECT DataID, Path FROM metadata WHERE DataID IN (${ph})
-         AND Path IS NOT NULL AND Path<>''`,
+         AND ${HAS_PATH_SQL('')}`,
     ).all(...ids) as { DataID: number; Path: string }[]
     return rows.map(r => ({ dataId: Number(r.DataID), videoPath: String(r.Path) }))
   } catch {

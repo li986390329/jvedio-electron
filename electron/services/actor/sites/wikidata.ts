@@ -283,6 +283,5 @@ export function parseWikiPage(htmlText: string): {
   return { overview, birthplace, birthday }
 }
 
-export const wikidataActorSource = new WikidataActorSource()
 /** 导出便于外部复用上下文构造 */
 export type { ActorFetchContext }

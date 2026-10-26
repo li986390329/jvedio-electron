@@ -178,4 +178,3 @@ export function indexFromCache(raw: Record<string, any>): Map<string, GFriendsIm
   return out
 }
 
-export const gFriendsActorSource = new GFriendsActorSource()

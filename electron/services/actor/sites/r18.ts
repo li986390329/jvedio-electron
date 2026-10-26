@@ -67,4 +67,3 @@ export class R18ActorSource extends BaseActorSource {
   }
 }
 
-export const r18ActorSource = new R18ActorSource()

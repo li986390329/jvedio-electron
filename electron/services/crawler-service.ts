@@ -5,7 +5,6 @@ import { getR18Config } from './r18'
 import { downloadService as _downloadService } from './download-service'
 import { ConfigService as _ConfigService } from './config-service'
 import { logService } from './log-service'
-import { HttpClient } from '../utils/http-client'
 import {
   actorProfileService, hasAnyField,
   type ActorFetchContext, type AggregatedActor,
@@ -63,18 +62,6 @@ function aggregatedToCrawlResult(name: string, agg: AggregatedActor, hits: strin
 
 // ========== 默认 UA & 请求封装（兼容导出，供插件使用）==========
 export const DEFAULT_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
-
-export function httpGet(url: string, header: CrawlerHeader = {}): Promise<{ data: string; status: number; headers: any }> {
-  // 统一走 HttpClient（保证代理/超时/重试/日志一致）
-  return HttpClient.get(url, {
-    timeout: header.timeout,
-    headers: header.cookies ? { Cookie: header.cookies, ...(header.headers || {}) } : header.headers,
-    userAgent: header.userAgent,
-    ignoreCert: header.ignoreCert,
-    proxy: header.proxy,
-    retries: 2
-  })
-}
 
 // ========== 服务层 ==========
 export class CrawlerService {

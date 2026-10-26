@@ -2,7 +2,7 @@
 // 来源：Core/FFmpeg/ScreenShot.cs:107,235 + MediaInfoLib (新版改用 ffprobe)
 import * as fs from 'fs'
 import * as path from 'path'
-import * as childProcess from 'child_process'
+import { runFile, canRun, spawnStream } from '../utils/process-runner'
 import { ConfigService } from './config-service'
 
 let ffmpegInstalledPath: string | null = null
@@ -75,36 +75,6 @@ export interface GifOptions {
   autoHeight?: boolean
 }
 
-function execFile(cmd: string, args: string[], timeout = 0): Promise<{ stdout: string; stderr: string }> {
-  return new Promise((resolve, reject) => {
-    try {
-      const opts: childProcess.ExecFileOptions = {
-        maxBuffer: 10 * 1024 * 1024,
-        ...(timeout > 0 ? { timeout } : {})
-      }
-      childProcess.execFile(cmd, args, opts, (err, stdout, stderr) => {
-        if (err) reject(err)
-        else resolve({ stdout: stdout as string, stderr: stderr as string })
-      })
-    } catch (e) { reject(e) }
-  })
-}
-
-/** 探测某个可执行文件能否正常执行（用于选择 ffmpeg/ffprobe） */
-function probeExecutable(cmd: string): Promise<boolean> {
-  return new Promise((resolve) => {
-    if (!cmd) return resolve(false)
-    try {
-      const p = childProcess.spawn(cmd, ['-version'], { windowsHide: true, stdio: 'ignore' })
-      let settled = false
-      const done = (v: boolean) => { if (!settled) { settled = true; resolve(v) } }
-      const timer = setTimeout(() => { try { p.kill() } catch { /* ignore */ } done(false) }, 8000)
-      p.on('error', () => { clearTimeout(timer); done(false) })
-      p.on('close', (code) => { clearTimeout(timer); done(code === 0) })
-    } catch { resolve(false) }
-  })
-}
-
 /* ============================================================
    压缩预设
    ------------------------------------------------------------
@@ -121,17 +91,15 @@ export type CompressVideoCodec =
 
 export type CompressAudioMode = 'copy' | 'aac192' | 'aac128'
 
-/** 硬件编码方案 */
-export type HwVendor = 'nvenc' | 'qsv' | 'amf'
-
-/** 编码速度档位：越快，体积越大 */
-export type SpeedTier = 'fast' | 'balanced' | 'quality'
-
-export const SPEED_LABELS: Record<SpeedTier, string> = {
-  fast: '速度优先（体积略大）',
-  balanced: '均衡',
-  quality: '压缩率优先（明显更慢）',
-}
+// HwVendor / SpeedTier 两个类型与它们的中文展示名已收口到 `shared/hw-labels.ts`
+// （此前本文件、VideoCompressPanel.vue、CompressDialog.vue 各写一份且文案不一致）。
+// 这里原样转出，调用方不需要改 import。
+// 注意：`export ... from` 不会把名字引入本作用域，而本文件后面还要用这两个类型
+// （`Record<HwVendor, string>` 等），所以必须「先 import 再 re-export」，不能只转出。
+import type { HwVendor, SpeedTier } from '../shared/hw-labels'
+import { SPEED_LABELS, HW_VENDOR_LABEL, HWACCEL_LABEL } from '../shared/hw-labels'
+export type { HwVendor, SpeedTier }
+export { SPEED_LABELS, HW_VENDOR_LABEL, HWACCEL_LABEL }
 
 export interface CompressPreset {
   id: string
@@ -174,12 +142,13 @@ const AMF_QUALITY_BY_SPEED: Record<SpeedTier, string> = {
   fast: 'speed', balanced: 'balanced', quality: 'quality',
 }
 
-/** 硬件编码对应的硬件解码方式 */
+/**
+ * 硬件编码对应的硬件解码方式。
+ * 这是传给 ffmpeg `-hwaccel` 的**实参**（小写英文），与 `HWACCEL_LABEL` 的中文展示名
+ * 是两回事 —— 别把展示名塞进命令行。
+ */
 export const HWACCEL_BY_VENDOR: Record<HwVendor, string> = {
   nvenc: 'cuda', qsv: 'qsv', amf: 'd3d11va',
-}
-export const HW_VENDOR_LABEL: Record<HwVendor, string> = {
-  nvenc: 'NVIDIA NVENC', qsv: 'Intel 核显 QSV', amf: 'AMD AMF',
 }
 
 /** 硬件编码探测结果 */
@@ -206,16 +175,16 @@ export function emptyHwInfo(): HwEncoderInfo {
 /** best-effort 取显卡名与驱动版本：NVIDIA 走 nvidia-smi，其余走 WMI */
 async function detectGpu(): Promise<{ name: string; driver: string }> {
   try {
-    const { stdout } = await execFile(
-      'nvidia-smi', ['--query-gpu=name,driver_version', '--format=csv,noheader'], 8000)
+    const { stdout } = await runFile(
+      'nvidia-smi', ['--query-gpu=name,driver_version', '--format=csv,noheader'], { timeoutMs: 8000 })
     const line = String(stdout || '').split('\n').find(x => x.trim()) || ''
     const parts = line.split(',').map(s => s.trim())
     if (parts[0]) return { name: parts[0], driver: parts[1] || '' }
   } catch { /* 没有 NVIDIA */ }
   if (process.platform === 'win32') {
     try {
-      const { stdout } = await execFile('powershell', ['-NoProfile', '-NonInteractive', '-Command',
-        "(Get-CimInstance Win32_VideoController | Select-Object -ExpandProperty Name) -join '; '"], 15000)
+      const { stdout } = await runFile('powershell', ['-NoProfile', '-NonInteractive', '-Command',
+        "(Get-CimInstance Win32_VideoController | Select-Object -ExpandProperty Name) -join '; '"], { timeoutMs: 15000 })
       const s = String(stdout || '').trim()
       if (s) return { name: s.split(';')[0].trim(), driver: '' }
     } catch { /* ignore */ }
@@ -621,12 +590,12 @@ export class FFmpegService {
     const ffCandidates = [this.customFfmpegPath, 'ffmpeg', ffmpegInstalledPath]
       .filter((x): x is string => !!x)
     for (const c of ffCandidates) {
-      if (await probeExecutable(c)) { this.ffmpegPath = c; break }
+      if (await canRun(c, ['-version'])) { this.ffmpegPath = c; break }
     }
     const probeCandidates = [this.customFfprobePath, 'ffprobe', ffprobeInstalledPath]
       .filter((x): x is string => !!x)
     for (const c of probeCandidates) {
-      if (await probeExecutable(c)) { this.ffprobePath = c; break }
+      if (await canRun(c, ['-version'])) { this.ffprobePath = c; break }
     }
     this.resolved = true
     const source = this.ffmpegPath === 'ffmpeg' ? 'system' : (this.ffmpegPath === ffmpegInstalledPath ? 'bundled' : 'custom')
@@ -649,7 +618,7 @@ export class FFmpegService {
       let version = ''
       let encoders = { libx264: false, libx265: false, aac: false }
       try {
-        const { stdout } = await execFile(ffmpeg, ['-version'], 8000)
+        const { stdout } = await runFile(ffmpeg, ['-version'], { timeoutMs: 8000 })
         const line = String(stdout || '').split('\n')[0] || ''
         const m = /ffmpeg version\s+([^\s]+)/i.exec(line)
         version = m ? m[1] : line.slice(0, 40)
@@ -677,7 +646,7 @@ export class FFmpegService {
     if (this.encodersCache) return this.encodersCache
     const out = { libx264: false, libx265: false, aac: false }
     try {
-      const { stdout } = await execFile(this.ffmpegPath, ['-hide_banner', '-encoders'], 15000)
+      const { stdout } = await runFile(this.ffmpegPath, ['-hide_banner', '-encoders'], { timeoutMs: 15000 })
       const s = String(stdout || '')
       out.libx264 = /libx264\b/.test(s)
       out.libx265 = /libx265\b/.test(s)
@@ -693,7 +662,7 @@ export class FFmpegService {
     await this.resolveExecutables()
     const declared: HwVendor[] = []
     try {
-      const { stdout } = await execFile(this.ffmpegPath, ['-hide_banner', '-encoders'], 15000)
+      const { stdout } = await runFile(this.ffmpegPath, ['-hide_banner', '-encoders'], { timeoutMs: 15000 })
       const s = String(stdout || '')
       if (/hevc_nvenc|h264_nvenc/.test(s)) declared.push('nvenc')
       if (/hevc_qsv|h264_qsv/.test(s)) declared.push('qsv')
@@ -730,10 +699,10 @@ export class FFmpegService {
         ? ['-usage', 'transcoding', '-quality', 'speed']
         : ['-preset', 'p1']
     try {
-      await execFile(this.ffmpegPath, [
+      await runFile(this.ffmpegPath, [
         '-y', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc=size=256x144:rate=25:duration=1',
         '-c:v', codec, ...extra, '-f', 'null', '-',
-      ], 30000)
+      ], { timeoutMs: 30000 })
       return { ok: true }
     } catch (e: any) {
       // 取出最有信息量的那行（驱动版本、API 版本、权限等）
@@ -757,7 +726,7 @@ export class FFmpegService {
     ]
     // 关键：ffprobe 必须带超时。某些大文件（moov 在文件尾）或异常封装会让 ffprobe
     // 长时间甚至永久挂起，若无超时则上层截断任务会卡死在「准备截断」阶段 → 表现为主程序无响应。
-    const { stdout } = await execFile(this.ffprobePath, args, 30000)
+    const { stdout } = await runFile(this.ffprobePath, args, { timeoutMs: 30000 })
     const data = JSON.parse(stdout)
     const fmt = data.format || {}
     const vStream = (data.streams || []).find((s: any) => s.codec_type === 'video') || {}
@@ -847,7 +816,7 @@ export class FFmpegService {
     args.push('-f', 'image2', '-frames:v', '1', '-q:v', '2', outFile)
 
     try {
-      await execFile(this.ffmpegPath, args)
+      await runFile(this.ffmpegPath, args)
       return fs.existsSync(outFile)
     } catch (e) {
       return false
@@ -923,7 +892,7 @@ export class FFmpegService {
       '-vf', `fps=10,scale=${width}:${height}:flags=lanczos`,
       '-loop', '0', opts.outputPath
     ]
-    await execFile(this.ffmpegPath, args)
+    await runFile(this.ffmpegPath, args)
     if (!fs.existsSync(opts.outputPath)) {
       throw new Error('GIF generation failed')
     }
@@ -995,63 +964,15 @@ export class FFmpegService {
     const outDir = path.dirname(opts.output)
     if (!fs.existsSync(outDir)) fs.mkdirSync(outDir, { recursive: true })
 
-    // 单次执行；带硬件解码失败时会自动降级为纯软解重试一次
-    const runOnce = (hw: string): Promise<void> => new Promise<void>((resolve, reject) => {
-      const args = buildCompressArgs({
+    // 单次执行；带硬件解码失败时会自动降级为纯软解重试一次。
+    // 直接复用 runWithProgress（节流 0 = 保持即时回调，看门狗 0 = 不限时）。
+    const runOnce = (hw: string): Promise<void> => this.runWithProgress(
+      buildCompressArgs({
         input: opts.input, output: opts.output, preset,
         threads: opts.threads, hwaccel: hw, maxHeight: opts.maxHeight, speed: opts.speed,
-      })
-      // 进度写到 stdout，日志写到 stderr，两者分开避免互相污染
-      const full = ['-progress', 'pipe:1', '-nostats', ...args]
-
-      let stderrTail = ''
-      const parser = createProgressParser()
-      let killed = false
-
-      const proc = childProcess.spawn(this.ffmpegPath, full, {
-        windowsHide: true,
-        stdio: ['ignore', 'pipe', 'pipe'],
-      })
-
-      // 轮询取消标志（ffmpeg 不响应 stdin，只能直接 kill）
-      const stopTimer = setInterval(() => {
-        if (!shouldStop || !shouldStop()) return
-        killed = true
-        try { proc.kill('SIGKILL') } catch { /* ignore */ }
-      }, 400)
-
-      const finish = (err?: Error) => {
-        clearInterval(stopTimer)
-        err ? reject(err) : resolve()
-      }
-
-      proc.stdout?.on('data', (d: Buffer) => {
-        let snapshots: FfmpegProgress[] = []
-        try { snapshots = parser(String(d)) } catch { /* 解析失败忽略 */ }
-        if (!snapshots.length || !onProgress) return
-        const last = snapshots[snapshots.length - 1]
-        const pct = durationSec > 0
-          ? Math.max(0, Math.min(99.9, (last.outTimeSec / durationSec) * 100))
-          : 0
-        onProgress(last, pct)
-      })
-      proc.stderr?.on('data', (d: Buffer) => {
-        stderrTail += String(d)
-        if (stderrTail.length > 8000) stderrTail = stderrTail.slice(-8000)
-      })
-      proc.on('error', (e) => finish(new Error(`无法启动 ffmpeg(${this.ffmpegPath})：${e.message}`)))
-      proc.on('close', (code) => {
-        if (killed) {
-          const err = new Error('CANCELED')
-          err.name = 'TaskCanceledError'
-          finish(err)
-          return
-        }
-        if (code === 0) { finish(); return }
-        const tail = stderrTail.split('\n').filter(Boolean).slice(-4).join(' | ')
-        finish(new Error(`ffmpeg 退出码 ${code}：${tail || '未知错误'}`))
-      })
-    })
+      }),
+      durationSec, onProgress, shouldStop, 0, 0
+    )
 
     try {
       await runOnce(hwaccel)
@@ -1075,7 +996,7 @@ export class FFmpegService {
    * 通用：带进度回调与取消支持的 ffmpeg 执行。
    * 进度走 `-progress pipe:1`，取消靠外部轮询 + kill（ffmpeg 不响应 stdin）。
    */
-  private runWithProgress(
+  private async runWithProgress(
     args: string[],
     totalSec: number,
     onProgress?: (p: FfmpegProgress, percent: number) => void,
@@ -1090,82 +1011,43 @@ export class FFmpegService {
     /** 总执行看门狗（毫秒）。0 = 不限制；防止 ffmpeg 因源异常/磁盘卡死而永久不退出 */
     timeoutMs = 0
   ): Promise<void> {
-    return new Promise<void>((resolve, reject) => {
-      const full = ['-progress', 'pipe:1', '-nostats', ...args]
-      let stderrTail = ''
-      let done = false
-      let watchdog: NodeJS.Timeout | null = null
-      const parser = createProgressParser()
-      let killed = false
+    // 进度写到 stdout，日志写到 stderr，两者分开避免互相污染
+    const full = ['-progress', 'pipe:1', '-nostats', ...args]
+    const parser = createProgressParser()
 
-      let lastEmit = 0
-      let pending: { p: FfmpegProgress; pct: number } | null = null
-      const emit = (p: FfmpegProgress, pct: number, force = false): void => {
-        if (!onProgress) return
-        const now = Date.now()
-        if (!force && now - lastEmit < throttleMs) { pending = { p, pct }; return }
-        lastEmit = now
-        pending = null
-        onProgress(p, pct)
-      }
+    let lastEmit = 0
+    // 用对象包一层：跨 await 的控制流分析会把裸变量收窄成 null，读不到属性
+    const pend: { cur: { p: FfmpegProgress; pct: number } | null } = { cur: null }
+    const emit = (p: FfmpegProgress, pct: number, force = false): void => {
+      if (!onProgress) return
+      const now = Date.now()
+      if (!force && now - lastEmit < throttleMs) { pend.cur = { p, pct }; return }
+      lastEmit = now
+      pend.cur = null
+      onProgress(p, pct)
+    }
 
-      const proc = childProcess.spawn(this.ffmpegPath, full, {
-        windowsHide: true,
-        stdio: ['ignore', 'pipe', 'pipe'],
-      })
-
-      const stopTimer = setInterval(() => {
-        if (!shouldStop || !shouldStop()) return
-        killed = true
-        try { proc.kill('SIGKILL') } catch { /* ignore */ }
-      }, 400)
-
-      const finish = (err?: Error) => {
-        if (done) return
-        done = true
-        if (watchdog) clearTimeout(watchdog)
-        clearInterval(stopTimer)
-        // 收尾：把被节流掉的最后一个进度补发出去
-        if (!err && pending) emit(pending.p, pending.pct, true)
-        err ? reject(err) : resolve()
-      }
-
-      // 总执行看门狗：ffmpeg 长时间不退出（源异常/磁盘卡死）→ 强制终止并上报，避免任务永久挂起
-      if (timeoutMs > 0) {
-        watchdog = setTimeout(() => {
-          killed = true
-          try { proc.kill('SIGKILL') } catch { /* ignore */ }
-          finish(new Error(`ffmpeg 执行超时（约 ${Math.round(timeoutMs / 1000)}s），已强制终止`))
-        }, timeoutMs)
-      }
-
-      proc.stdout?.on('data', (d: Buffer) => {
+    // 收尾回填：进入改用 process-runner 的通用 spawnStream，
+    // 取消轮询 / 看门狗 / stderr 尾剪 / 退出码判定都在那里面统一处理。
+    await spawnStream({
+      cmd: this.ffmpegPath,
+      args: full,
+      label: 'ffmpeg',
+      ...(shouldStop ? { shouldStop } : {}),
+      timeoutMs,
+      onStdout: (text) => {
         let snapshots: FfmpegProgress[] = []
-        try { snapshots = parser(String(d)) } catch { /* 解析失败忽略 */ }
+        try { snapshots = parser(text) } catch { /* 解析失败忽略 */ }
         if (!snapshots.length || !onProgress) return
         const last = snapshots[snapshots.length - 1]
         const pct = totalSec > 0
           ? Math.max(0, Math.min(99.9, (last.outTimeSec / totalSec) * 100))
           : 0
         emit(last, pct)
-      })
-      proc.stderr?.on('data', (d: Buffer) => {
-        stderrTail += String(d)
-        if (stderrTail.length > 8000) stderrTail = stderrTail.slice(-8000)
-      })
-      proc.on('error', (e) => finish(new Error(`无法启动 ffmpeg(${this.ffmpegPath})：${e.message}`)))
-      proc.on('close', (code) => {
-        if (killed) {
-          const err = new Error('CANCELED')
-          err.name = 'TaskCanceledError'
-          finish(err)
-          return
-        }
-        if (code === 0) { finish(); return }
-        const tail = stderrTail.split('\n').filter(Boolean).slice(-4).join(' | ')
-        finish(new Error(`ffmpeg 退出码 ${code}：${tail || '未知错误'}`))
-      })
+      },
     })
+    // 成功结束：把被节流掉的最后一个进度补发出去，保证进度能到尾部
+    if (pend.cur) emit(pend.cur.p, pend.cur.pct, true)
   }
 
   /**

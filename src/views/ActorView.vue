@@ -316,8 +316,8 @@
     <ActorEditDialog v-model="editDialogVisible" :actor="editingActor" @saved="onActorSaved" />
 
     <!-- 右键上下文菜单：查看 / 编辑 / 同步 / 删除 -->
-    <div v-if="ctxMenu" class="ctx-overlay" @click="closeCtx" @contextmenu.prevent="closeCtx" />
-    <div v-if="ctxMenu" class="ctx-menu" :style="{ left: ctxMenu.x + 'px', top: ctxMenu.y + 'px' }">
+    <div v-if="ctxState" class="ctx-overlay" @click="closeCtx" @contextmenu.prevent="closeCtx" />
+    <div v-if="ctxState" ref="ctxMenuEl" class="ctx-menu" :style="ctxStyle">
       <div class="ctx-item" @click="ctxView"><el-icon><View /></el-icon> 查看详情</div>
       <div class="ctx-item" @click="ctxEdit"><el-icon><EditPen /></el-icon> 编辑信息</div>
       <div class="ctx-item" @click="ctxSync"><el-icon><RefreshRight /></el-icon> 同步资料</div>
@@ -329,6 +329,7 @@
 
 <script setup lang="ts">
 import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
+import { useContextMenu } from '@/composables/use-context-menu'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   Search, Refresh, Plus, User, UserFilled, EditPen, VideoPlay, RefreshRight, Check,
@@ -340,6 +341,7 @@ import ActorSyncDialog from '@/components/dialog/ActorSyncDialog.vue'
 import ActorSyncProgressDialog from '@/components/dialog/ActorSyncProgressDialog.vue'
 import ActorEditDialog from '@/components/dialog/ActorEditDialog.vue'
 import { useApi } from '@/composables/use-api'
+import { useImageFallbackGroup } from '@/composables/use-image-fallback'
 import { useAppStore } from '@/stores/app.store'
 import { useDatabaseStore } from '@/stores/database.store'
 import { pickImage, parseImageUrls, coverUrl } from '@/utils/image.utils'
@@ -352,8 +354,6 @@ interface ActorRow {
   ImageUrl?: string
   /** 头像本地落盘路径（展示优先） */
   ImagePath?: string
-  /** 本地图加载失败次数，用于降级到远程 */
-  _localBroken?: boolean
   Gender?: number
   Birthday?: string
   Age?: number
@@ -606,7 +606,7 @@ function payloadToRow(p: Record<string, any>): Partial<ActorRow> {
 const videos = ref<any[]>([])
 const videoTotal = ref(0)
 
-const dbId = computed(() => appStore.currentDbId || dbStore.currentDbId || 0)
+const dbId = computed(() => dbStore.currentDbId || 0)
 
 function norm(raw: any): ActorRow {
   return {
@@ -615,7 +615,6 @@ function norm(raw: any): ActorRow {
     VideoCount: raw._count ?? raw.VideoCount ?? 0,
     ImageUrl: raw.ImageUrl || raw.thumb || '',
     ImagePath: raw.ImagePath || '',
-    _localBroken: false,
     Gender: raw.Gender,
     Birthday: raw.Birthday,
     Age: raw.Age,
@@ -667,21 +666,24 @@ function metaLine(a: ActorRow): string {
   return parts.join(' · ')
 }
 
+/**
+ * 头像降级：本地路径 → 远程 URL。
+ * 以前用 `_localBroken` 标记挂在行对象上，改一次要重建整个 list 才能触发更新
+ * （整表重渲染）。现在按行对象存降级层级，不再动列表本身。
+ */
+const avatars = useImageFallbackGroup<ActorRow>((a) => [
+  a.ImagePath ? pickImage(a.ImagePath, '') : '',
+  a.ImageUrl,
+])
+
 /** 头像地址：本地路径优先，本地缺失（或本地图加载失败）再回落远程 URL */
 function avatarOf(a: ActorRow | null): string {
-  if (!a) return ''
-  if (a._localBroken) return pickImage('', a.ImageUrl)
-  return pickImage(a.ImagePath, a.ImageUrl)
+  return a ? avatars.srcOf(a) : ''
 }
 
 /** 本地头像 404/损坏时降级到远程地址 */
 function onAvatarError(a: ActorRow): void {
-  if (a.ImagePath && !a._localBroken) {
-    a._localBroken = true
-    // 触发响应式更新
-    list.value = [...list.value]
-    if (current.value?.ActorID === a.ActorID) current.value = { ...current.value, _localBroken: true }
-  }
+  avatars.onError(a)
 }
 
 /** 参演作品封面：同样本地优先 */
@@ -813,9 +815,7 @@ async function loadDetail(actorId: number): Promise<void> {
     const r: any = await api.actor.get({ actorId, dbId: dbId.value })
     if (r?.ok && r.data) {
       const d = r.data
-      // 保留用户交互态（本地图是否加载失败）
-      const broken = current.value?._localBroken
-      current.value = { ...norm(d), Name: d.ActorName ?? current.value?.Name ?? '', _localBroken: broken }
+      current.value = { ...norm(d), Name: d.ActorName ?? current.value?.Name ?? '' }
     }
   } catch { /* 详情加载失败不阻塞主流程，沿用列表字段 */ }
 }
@@ -867,33 +867,25 @@ useMarquee({
 })
 
 /* ---------------- 右键上下文菜单：查看 / 编辑 / 同步 / 删除 ---------------- */
-const ctxMenu = ref<{ actor: ActorRow; x: number; y: number } | null>(null)
+const ctx = useContextMenu<ActorRow>()
+const ctxState = ctx.state      // 解构到顶层：模板只会自动解包 setup 顶层的 ref
+const ctxStyle = ctx.style
+const ctxMenuEl = ctx.menuRef
 
-function onCardCtx(a: ActorRow, e: MouseEvent): void {
-  ctxMenu.value = { actor: a, ...clamp(e.clientX, e.clientY) }
-}
-function onRowCtx(row: any, _col: any, e: MouseEvent): void {
-  ctxMenu.value = { actor: row as ActorRow, ...clamp(e.clientX, e.clientY) }
-}
-function clamp(x: number, y: number): { x: number; y: number } {
-  const w = typeof window !== 'undefined' ? window.innerWidth : 1280
-  const h = typeof window !== 'undefined' ? window.innerHeight : 720
-  return { x: Math.max(8, Math.min(x, w - 176)), y: Math.max(8, Math.min(y, h - 190)) }
-}
-function closeCtx(): void { ctxMenu.value = null }
-function ctxView(): void { if (ctxMenu.value) selectActor(ctxMenu.value.actor); closeCtx() }
+function onCardCtx(a: ActorRow, e: MouseEvent): void { ctx.open(e, a) }
+function onRowCtx(row: any, _col: any, e: MouseEvent): void { ctx.open(e, row as ActorRow) }
+function closeCtx(): void { ctx.close() }
+function ctxView(): void { const a = ctx.take(); if (a) selectActor(a) }
 /** 右键「编辑信息」：与卡片上的「编辑」同一条路径 —— 就地修改，不再弹二级窗 */
 function ctxEdit(): void {
-  const a = ctxMenu.value?.actor
-  closeCtx()
+  const a = ctx.take()
   if (!a) return
   selectActor(a)
   void startInlineEdit()
 }
-function ctxSync(): void { if (ctxMenu.value) syncOne(ctxMenu.value.actor); closeCtx() }
+function ctxSync(): void { const a = ctx.take(); if (a) syncOne(a) }
 async function ctxDelete(): Promise<void> {
-  const a = ctxMenu.value?.actor
-  closeCtx()
+  const a = ctx.take()
   if (!a) return
   if (typeof api.actor.remove !== 'function') { ElMessage.warning('当前环境不支持删除演员'); return }
   try {

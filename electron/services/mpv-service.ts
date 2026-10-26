@@ -128,6 +128,8 @@ export async function startMpv(hwnd: number): Promise<boolean> {
   ];
   logService.info('MpvService', `spawn: ${exe} ${args.join(' ')}`);
 
+  // 不走 utils/process-runner：那边面向「跑完就收」的命令，
+  // mpv 是长期驻留进程，句柄要一直握在模块级 proc 上（IPC/退出/重启都靠它）。
   try {
     proc = spawn(exe, args, { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
   } catch (e: any) {

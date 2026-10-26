@@ -195,4 +195,3 @@ function dedupe(values: string[]): string[] {
   return out
 }
 
-export const thePornDbActorSource = new ThePornDbActorSource()

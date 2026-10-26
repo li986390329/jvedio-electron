@@ -251,7 +251,7 @@ function listCountOf(tag: string): number {
 }
 
 async function loadCustomLists(): Promise<void> {
-  const dbId = appStore.currentDbId || dbStore.currentDbId;
+  const dbId = dbStore.currentDbId;
   if (!dbId || !hasApi || !(api as any)?.video?.listLists) { customLists.value = []; return; }
   try {
     const r: any = await (api as any).video.listLists({ dbId });
@@ -331,7 +331,7 @@ const discoverItems: SNItem[] = [
 const sideStats = ref<Partial<Record<keyof SideStats, number>>>({});
 
 async function loadSideStats(): Promise<void> {
-  const dbId = appStore.currentDbId || dbStore.currentDbId;
+  const dbId = dbStore.currentDbId;
   if (!dbId) { sideStats.value = {}; return; }
   if (!hasApi || !api?.stats?.side) return;   // 非 Electron 环境（纯浏览器调试）保持 0
   try {
@@ -382,8 +382,7 @@ watch(() => videoStore.statsVersion, () => {
 /* ---------- 交互 ---------- */
 function onDbChange(newId: number): void {
   dbStore.selectDatabase(newId);
-  appStore.currentDbId = newId;
-  appStore.databases = dbStore.databases as any;
+  appStore.currentDbId = newId;   // 转发到 dbStore，见 app.store 里 currentDbId 的注释
   // 切库后重新加载视频列表
   void videoStore.loadList();
   ElMessage.success(`已切换到：${dbStore.currentDatabase?.Name || '未知库'}`);
@@ -434,7 +433,7 @@ async function onMultiScanStart(cfg: {
 async function onScanNewStart(cfg: {
   site: string; overrideInfo: boolean; downloadPreview: boolean; retryAbandoned: boolean; limit: number;
 }): Promise<void> {
-  const dbId = appStore.currentDbId || dbStore.currentDbId;
+  const dbId = dbStore.currentDbId;
   if (!dbId) { ElMessage.warning('请先选择一个数据库'); return; }
   if (!hasApi || !api?.scan?.new) { ElMessage.warning('当前环境不支持扫描'); return; }
   try {
@@ -470,7 +469,7 @@ async function startScan(
   autoSync = false,
   autoSyncOptions?: any,
 ): Promise<void> {
-  const dbId = appStore.currentDbId || dbStore.currentDbId;
+  const dbId = dbStore.currentDbId;
   if (!dbId) { ElMessage.warning('请先选择一个数据库'); return; }
   const title = scanType === 'byId' ? '扫描新增（ID）' : '多目录扫描';
   try {
@@ -487,7 +486,7 @@ async function startScan(
 }
 
 async function onSettingsMenu(cmd: string): Promise<void> {
-  const dbId = appStore.currentDbId || dbStore.currentDbId;
+  const dbId = dbStore.currentDbId;
   switch (cmd) {
     case 'settings':
       router.push('/settings');

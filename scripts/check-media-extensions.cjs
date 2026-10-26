@@ -10,7 +10,14 @@ function ok(cond, label, extra) {
   else { fail++; console.log('  FAIL ' + label + (extra !== undefined ? '  -> ' + JSON.stringify(extra) : '')) }
 }
 
-async function bundle(entry, out) {
+// 打包产物写到缓存目录而不是 scripts/ 下：早先落在 scripts/_media.bundle.cjs
+// 与 scripts/_img.bundle.cjs，这两个文件还被提交进了仓库，于是每次跑检查都会
+// 在工作区留下一坨与代码无关的 diff。
+const CACHE = path.join(root, 'node_modules', '.cache', 'jv-media')
+fs.mkdirSync(CACHE, { recursive: true })
+
+async function bundle(entry, name) {
+  const out = path.join(CACHE, name)
   await esbuild.build({
     entryPoints: [entry], bundle: true, platform: 'node', format: 'cjs',
     outfile: out, external: ['electron', 'better-sqlite3', 'electron-log'],
@@ -22,8 +29,8 @@ async function bundle(entry, out) {
 
 ;(async () => {
   console.log('=== bundle ===')
-  const media = await bundle('electron/utils/media-extensions.ts', path.join(__dirname, '_media.bundle.cjs'))
-  const img = await bundle('src/utils/image.utils.ts', path.join(__dirname, '_img.bundle.cjs'))
+  const media = await bundle('electron/utils/media-extensions.ts', 'media.bundle.cjs')
+  const img = await bundle('src/utils/image.utils.ts', 'img.bundle.cjs')
   // path-resolver 依赖 electron.app / resource-paths，用 esbuild 打桩成本高；
   // 这里只验证 findImageWithExt 的候选来源（探测顺序数组本身）
   const { VIDEO_EXT, PICTURE_EXT, PICTURE_EXT_PROBE_ORDER, lowerExt } = media
@@ -88,6 +95,40 @@ async function bundle(entry, out) {
   ok(hasImageExt('a.jpg?token=1') === true, '带 query/锚点仍能认出真实扩展名')
   ok(hasImageExt('ABC-123') === false, '纯番号需要补扩展名')
   ok(hasImageExt('noext') === false, '无扩展名需要补')
+
+  console.log('\n=== F. 主进程「是否算图片」唯一入口 ===')
+  const { hasPictureExt, PICTURE_EXT: PIC } = media
+  ok(hasPictureExt('a.jpg') === true, '.jpg 算图片')
+  ok(hasPictureExt('a.JPG') === true, '大写 .JPG 也算（统一转小写）')
+  ok(hasPictureExt('a.mp4') === false, '.mp4 不算图片')
+  ok(hasPictureExt('noext') === false, '无扩展名不算图片')
+  ok(hasPictureExt('') === false, '空串不算图片')
+  // 与 PICTURE_EXT 严格同源（曾经两处各写一个只含 6 项的正则）
+  for (const e of ['.png', '.jpg', '.jpeg', '.bmp', '.jpe', '.ico', '.gif', '.webp', '.tif', '.tiff']) {
+    ok(hasPictureExt('x' + e) === PIC.has(e), `hasPictureExt 与 PICTURE_EXT 对 ${e} 判定一致`)
+  }
+
+  // 主进程里不许再出现内联的图片扩展名正则
+  function walk(dir, out = []) {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (e.name === 'node_modules' || e.name === 'dist' || e.name.startsWith('.')) continue
+      const p = path.join(dir, e.name)
+      if (e.isDirectory()) walk(p, out)
+      else if (/\.ts$/.test(e.name)) out.push(p)
+    }
+    return out
+  }
+  const inlineImg = []
+  for (const f of walk(path.join(root, 'electron'))) {
+    if (/media-extensions\.ts$/.test(f)) continue
+    const rel = path.relative(root, f).replace(/\\/g, '/')
+    fs.readFileSync(f, 'utf8').split('\n').forEach((line, i) => {
+      const t = line.trim()
+      if (t.startsWith('//') || t.startsWith('*') || t.startsWith('/*')) return
+      if (/\.\(jpg\|jpeg\|png/.test(line)) inlineImg.push(`${rel}:${i + 1}`)
+    })
+  }
+  ok(inlineImg.length === 0, '主进程不再内联图片扩展名正则（一律走 hasPictureExt）', inlineImg)
 
   console.log(`\n结果：${pass} 通过 / ${fail} 失败`)
   process.exit(fail ? 1 : 0)

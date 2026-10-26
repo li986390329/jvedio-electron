@@ -219,6 +219,60 @@ html.dark {
   border-radius: var(--r-md);
 }
 
+/* ---------- 三态块（<StateBlock> 共用皮肤） ----------
+   此前 .empty / .skeleton / .aw-error / .vd-error / .aw-note / .vd-note
+   在 4 个发现面板里各写一份，且互相不一致（.skeleton:hover 有的只关 transform、
+   有的还关 box-shadow；.empty 有的 flex 撑满、有的靠 padding 撑开）。
+   统一到这一处，行为以「更严格的那份」为准（骨架卡不该有任何可交互暗示）。 */
+
+/* 骨架卡：复用卡片外形，但必须去掉 hover 的一切反馈 */
+.ds-skeleton-card { cursor: default; }
+.ds-skeleton-card:hover {
+  transform: none;
+  box-shadow: none;
+  border-color: var(--divider-color);
+}
+
+/* 错误独占态：一条数据都没有时，用它替代整个内容区 */
+.ds-error {
+  display: flex;
+  gap: var(--sp-3);
+  padding: var(--sp-4);
+  border-radius: var(--r-md);
+  border: 1px solid color-mix(in srgb, var(--el-color-warning) 40%, transparent);
+  background: color-mix(in srgb, var(--el-color-warning) 10%, transparent);
+  color: var(--fg-warning);
+}
+.ds-error p { margin: 0 0 var(--sp-2); font-size: var(--fs-sm); }
+
+/* 降级提示条：有旧数据可看时，错误降为「提示」而不是「替代」 */
+.ds-note {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+  border-radius: var(--r-sm);
+  font-size: var(--fs-xs);
+  color: var(--fg-warning);
+  background: color-mix(in srgb, var(--el-color-warning) 10%, transparent);
+}
+
+/* 空态 */
+.ds-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-3);
+  padding: var(--sp-6) 0;
+  color: var(--window-muted-fg);
+  font-size: var(--fs-sm);
+  text-align: center;
+}
+.ds-empty p { margin: 0; }
+/* 容器本身是 flex 列且已占满高度时（榜单面板），空态自己撑开而不是靠 padding */
+.ds-empty.is-fill { flex: 1 1 auto; padding: 0; font-size: var(--fs-base); }
+
 /* ============================================================
    无障碍：尊重系统「减少动态效果」设置
    （Awwwards 级作品同样要求可访问性）

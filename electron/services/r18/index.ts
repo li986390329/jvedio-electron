@@ -65,14 +65,6 @@ export function getR18Config(): R18Config {
   }
 }
 
-export function saveR18Config(cfg: Partial<R18Config>): R18Config {
-  const next = { ...getR18Config(), ...cfg }
-  ConfigService.set('R18Config', next)
-  // 立即让旧实例失效，下次 getR18Database() 会按新配置重建
-  resetR18Database()
-  return next
-}
-
 /**
  * 取连接实例。未启用 / 配置不完整时返回 null —— 调用方应据此优雅降级，
  * 不要抛错打断多源聚合。
@@ -90,17 +82,11 @@ export function getR18Database(): R18Database | null {
   return instance
 }
 
-/** 丢弃当前实例（配置变更后调用；下次访问自动重建） */
-export function resetR18Database(): void {
-  if (instance) {
-    const old = instance
-    instance = null
-    instanceKey = ''
-    void old.close()
-  }
-}
+/**
+ * 注：原先这里还有个 `resetR18Database()`（配置变更后手动丢弃实例），随
+ * `saveR18Config()` 一起被清理掉了 —— 它已无人调用，且 `getR18Database()`
+ * 本身就按 `instanceKey` 比对配置、不一致时自动 close 并重建，手动重置是重复的。
+ * 将来要加 R18 设置页时，写入配置走 `ConfigService.set('R18Config', ...)`
+ 即可，不必再补一个 reset。
+ */
 
-/** 是否已启用（供 UI / autoFetch 快速判断，不触发建连） */
-export function isR18Enabled(): boolean {
-  return getR18Config().Enabled
-}

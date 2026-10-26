@@ -7,8 +7,12 @@ import { reactive, ref, computed } from 'vue';
 import type { TabItem, TabType } from '@/types';
 import { applyThemeToDom, readStoredTheme, writeStoredTheme } from '@/utils/theme';
 import type { ThemeAccent } from '@/utils/theme';
+import { useDatabaseStore } from './database.store';
 
 export const useAppStore = defineStore('app', () => {
+  // 当前库由 database.store 独占持有（见下方 currentDbId / databases 的注释）
+  const dbStore = useDatabaseStore();
+
   /* ---------- state ---------- */
   const isLoading = ref(false);
   const appVersion = ref('0.1.0');
@@ -36,9 +40,27 @@ export const useAppStore = defineStore('app', () => {
   const tabItems = ref<TabItem[]>([]);
   const currentTabIndex = ref(-1);
 
-  // 数据库选择
-  const currentDbId = ref<number>(0);
-  const databases = ref<any[]>([]);  // AppDatabase 列表
+  /* ---------- 数据库选择：转发到 database.store（不再自己存一份） ----------
+   * 这两项原本在本 store 与 database.store 里各有一份，靠 5 处写入点手工双写
+   * （SideBar / DataBaseView / MainView / StartUpView / router 守卫），
+   * 读取侧则普遍写 `appStore.currentDbId || dbStore.currentDbId` 兜底 ——
+   * 说明连调用方都不确定哪份是准的。漏掉一次双写就会出现
+   * 「侧栏显示 A 库、video.store 仍按 B 库查」的错位。
+   *
+   * 这里改成可写 computed 转发：写 `appStore.currentDbId = v` 仍然生效，
+   * 但真身只有一个（database.store），不存在同步问题。
+   * Pinia 的 setup store 是 reactive 对象，Vue 对「已存在的 ref 赋值」会走
+   * `oldValue.value = value`，因此可写 computed 的 setter 会被正常调用。
+   */
+  const currentDbId = computed<number>({
+    get: () => dbStore.currentDbId,
+    set: (v: number) => { dbStore.currentDbId = v; },
+  });
+  /** @see currentDbId —— 同样是转发，不是副本 */
+  const databases = computed<any[]>({
+    get: () => dbStore.databases as any[],
+    set: (v: any[]) => { dbStore.databases = (v || []) as any; },
+  });
 
   /* ---------- 设置（Element Plus / WindowConfig.Settings / VideoConfig / FilterConfig 的子集） ---------- */
   /** 供 UI 层快速读取的设置快照（对应 settings.store + IPC 配置） */

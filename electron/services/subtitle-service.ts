@@ -15,9 +15,9 @@
 import * as fs from 'fs'
 import * as path from 'path'
 import * as os from 'os'
-import * as childProcess from 'child_process'
 import { ffmpegService } from './ffmpeg-service'
 import { HttpClient } from '../utils/http-client'
+import { runFile, runShell, spawnStream } from '../utils/process-runner'
 import { ConfigService } from './config-service'
 import { logService } from './log-service'
 import {
@@ -321,7 +321,7 @@ export async function detectEmbeddedSubtitles(videoPath: string): Promise<{ inde
       '-show_entries', 'stream=index:stream_tags=language',
       '-of', 'json', videoPath,
     ]
-    const { stdout } = await execFile(ffprobe, args, 30000)
+    const { stdout } = await runFile(ffprobe, args, { timeoutMs: 30000 })
     const j = JSON.parse(stdout || '{}')
     return (j?.streams || []).map((s: any, i: number) => ({
       index: typeof s?.index === 'number' ? s.index : i,
@@ -333,16 +333,8 @@ export async function detectEmbeddedSubtitles(videoPath: string): Promise<{ inde
 }
 
 // ========== 底层执行封装 ==========
-
-function execFile(cmd: string, args: string[], timeout = 0): Promise<{ stdout: string; stderr: string }> {
-  return new Promise((resolve, reject) => {
-    childProcess.execFile(cmd, args, { timeout: timeout || 0, windowsHide: true, maxBuffer: 32 * 1024 * 1024 },
-      (err, stdout, stderr) => {
-        if (err) reject(Object.assign(err, { stderr }))
-        else resolve({ stdout: String(stdout || ''), stderr: String(stderr || '') })
-      })
-  })
-}
+// 一律走 utils/process-runner：maxBuffer / windowsHide / 错误消息格式在那边统一，
+// 这里不再各写一份 execFile。
 
 /** 抽音：16k 单声道 PCM（whisper.cpp 要求）；可选预处理提升识别率 */
 export async function extractAudio(videoPath: string, outWav: string, preprocess: boolean): Promise<void> {
@@ -353,16 +345,16 @@ export async function extractAudio(videoPath: string, outWav: string, preprocess
     args.push('-af', 'loudnorm,afftdn=nf=-25,highpass=f=80,lowpass=f=8000')
   }
   args.push('-ar', '16000', '-ac', '1', '-c:a', 'pcm_s16le', outWav)
-  await execFile(ffmpeg, args, 0)
+  await runFile(ffmpeg, args, { timeoutMs: 0 })
 }
 
 /** 抽取内封字幕流为 srt */
 export async function extractEmbeddedSubtitle(videoPath: string, streamIndex: number, outSrt: string): Promise<void> {
   const ffmpeg = ffmpegService.getFFmpegPath()
-  await execFile(ffmpeg, [
+  await runFile(ffmpeg, [
     '-y', '-hide_banner', '-loglevel', 'error',
     '-i', videoPath, '-map', `0:${streamIndex}`, outSrt,
-  ], 0)
+  ], { timeoutMs: 0 })
 }
 
 /**
@@ -445,78 +437,57 @@ export async function runWhisper(
   emit(`whisper 参数: -t ${threads}${c?.AsrBeam === false ? ' -bo 1 -bs 1（已关 beam search）' : ''}`)
   const t0 = Date.now()
 
-  await new Promise<void>((resolve, reject) => {
-    const child = childProcess.spawn(exe, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
-    let buf = ''
-    let durationSec = 0
-    let positionSec = 0
-    let segments = 0
-    let gpuWarned = false
-    const flush = (extra?: string) => {
-      if (!onProgress) return
-      const pct = durationSec > 0
-        ? Math.min(99, Math.round((positionSec / durationSec) * 99))
-        : Math.min(99, segments > 0 ? 60 : 0)
-      try {
-        onProgress({
-          progress: pct,
-          positionSec,
-          durationSec,
-          segments,
-          line: extra ?? (segments > 0 ? `已识别 ${segments} 段，进度到 ${positionSec.toFixed(0)}s` : ''),
-        })
-      } catch { /* ignore */ }
-    }
+  let durationSec = 0
+  let positionSec = 0
+  let segments = 0
+  let gpuWarned = false
+  const flush = (extra?: string) => {
+    if (!onProgress) return
+    const pct = durationSec > 0
+      ? Math.min(99, Math.round((positionSec / durationSec) * 99))
+      : Math.min(99, segments > 0 ? 60 : 0)
+    try {
+      onProgress({
+        progress: pct,
+        positionSec,
+        durationSec,
+        segments,
+        line: extra ?? (segments > 0 ? `已识别 ${segments} 段，进度到 ${positionSec.toFixed(0)}s` : ''),
+      })
+    } catch { /* ignore */ }
+  }
 
-    const onLine = (raw: string) => {
-      const line = raw.trim()
-      if (!line) return
-      const len = AUDIO_LEN_RE.exec(line)
-      if (len) { durationSec = parseFloat(len[2]); return }
-      const ts = SEG_TS_RE.exec(line)
-      if (ts) {
-        positionSec = Math.max(positionSec, toSec(ts[5], ts[6], ts[7], ts[8]))
-        segments++
-        flush()
+  const onLine = (raw: string) => {
+    const line = raw.trim()
+    if (!line) return
+    const len = AUDIO_LEN_RE.exec(line)
+    if (len) { durationSec = parseFloat(len[2]); return }
+    const ts = SEG_TS_RE.exec(line)
+    if (ts) {
+      positionSec = Math.max(positionSec, toSec(ts[5], ts[6], ts[7], ts[8]))
+      segments++
+      flush()
+      return
+    }
+    if (!gpuWarned) {
+      // 显卡到底有没有上，以运行时这行为准：
+      // 编译期标志在新版 whisper.cpp 里已经不存在了，只有这里能证明
+      if (GPU_OK_RE.test(line)) {
+        gpuWarned = true
+        emit('whisper 已加载 CUDA 后端，识别走显卡')
         return
       }
-      if (!gpuWarned) {
-        // 显卡到底有没有上，以运行时这行为准：
-        // 编译期标志在新版 whisper.cpp 里已经不存在了，只有这里能证明
-        if (GPU_OK_RE.test(line)) {
-          gpuWarned = true
-          emit('whisper 已加载 CUDA 后端，识别走显卡')
-          return
-        }
-        if (NO_GPU_RE.test(line)) {
-          gpuWarned = true
-          emit('whisper 未启用 GPU（当前 whisper-cli 是 CPU 版，识别明显更慢）')
-          return
-        }
+      if (NO_GPU_RE.test(line)) {
+        gpuWarned = true
+        emit('whisper 未启用 GPU（当前 whisper-cli 是 CPU 版，识别明显更慢）')
+        return
       }
     }
+  }
 
-    if (child.stderr) {
-      child.stderr.setEncoding('utf8')
-      child.stderr.on('data', (chunk: string) => {
-        buf += chunk
-        const parts = buf.split(/\r?\n/)
-        buf = parts.pop() ?? ''
-        for (const p of parts) onLine(p)
-      })
-    }
-    if (child.stdout) {
-      child.stdout.setEncoding('utf8')
-      child.stdout.on('data', (chunk: string) => {
-        buf += chunk
-        const parts = buf.split(/\r?\n/)
-        buf = parts.pop() ?? ''
-        for (const p of parts) onLine(p)
-      })
-    }
-    child.on('error', reject)
-    child.on('close', (code) => (code === 0 ? resolve() : reject(new Error(`whisper-cli 退出码 ${code}`))))
-  })
+  // stdout + stderr 合成一个行流（whisper 的进度与时间戳混在两边），
+  // 行缓冲、退出码判定、错误详情都交给 process-runner。
+  await spawnStream({ cmd: exe, args, label: 'whisper-cli', onLine })
 
   const srtPath = outPrefix + '.srt'
   if (!fs.existsSync(srtPath)) throw new Error('whisper 未产出 SRT 文件')
@@ -542,20 +513,19 @@ async function translateByCommand(
   fs.writeFileSync(inFile, lines.join('\n'), 'utf8')
   const cmd = tpl.replace(/\{in\}/g, `"${inFile}"`).replace(/\{out\}/g, `"${outFile}"`)
   try {
-    // 这里坚持用 exec（而不是 spawn('cmd', ...)）：
-    // cmd 有个经典坑 —— `/c` 之后若以双引号开头，它会剥掉第一对引号，
+    // 为什么必须用 shell  exec（连副本一起见 utils/process-runner.runShell 的注释）：
+    // cmd 在 `/c` 之后若以双引号开头会剥掉第一对引号，
     // 于是 `"C:\...\python.exe" "tr.py" --in ...` 会被解析错，报「不是内部或外部命令」。
-    // exec 内部按 `cmd /d /s /c "<整串引号包住>"` 调用，是安全的；实测 spawn 两种写法都失败。
-    // 代价是 stderr 拿不到流式进度，只能等结束后解析 tr.py 打出的 [jvedio-progress]。
-    const stderrLog = await new Promise<string>((resolve, reject) => {
-      childProcess.exec(cmd, {
-        windowsHide: true, timeout: 40 * 60 * 1000, maxBuffer: 64 * 1024 * 1024,
-      }, (err, _stdout, stderr) => {
-        const s = String(stderr || '')
-        if (err) reject(new Error(s.trim() || String(err?.message || err)))
-        else resolve(s)
-      })
-    })
+    // exec 内部按 `cmd /d /s /c "<整串引号包住>"` 调用才安全；实测 spawn 两种写法都失败。
+    // 代价是 stderr 拿不到流式进度，只能等结束后再回放 tr.py 打出的 [jvedio-progress]。
+    let res: { stderr: string }
+    try {
+      res = await runShell(cmd, { timeoutMs: 40 * 60 * 1000 })
+    } catch (e: any) {
+      // 失败时优先把子进程自己打的原因透出去（原实现就是这个口径）
+      throw new Error(String(e?.stderr || '').trim() || String(e?.message || e))
+    }
+    const stderrLog = res.stderr
     // 回放 tr.py 打出的进度，让任务面板能显示翻译走到哪了
     for (const line of stderrLog.split(/\r?\n/)) {
       const m = /\[jvedio-progress\]\s*(\d+)\s*\/\s*(\d+)/.exec(line.trim())

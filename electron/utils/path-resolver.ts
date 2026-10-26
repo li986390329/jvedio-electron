@@ -108,19 +108,6 @@ export function ensureImageDir(dir: string): void {
   }
 }
 
-/** 将绝对路径转换为 Stored 形式（存入 DB 的相对/绝对形式），对应旧版配置规则 */
-export function buildStoredPath(
-  absPath: string,
-  baseDir: string,
-  dataDir: string,
-  pathType: number,
-): string {
-  if (pathType === PathType.Absolute) return absPath
-  if (pathType === PathType.RelativeToApp) return path.relative(baseDir, absPath)
-  if (pathType === PathType.RelativeToData) return path.relative(dataDir, absPath)
-  return absPath
-}
-
 /**
  * 给定路径 + 候选扩展名模糊查找
  * 候选顺序见 utils/media-extensions.ts 的 PICTURE_EXT_PROBE_ORDER（按出现概率排，含 webp/tif）

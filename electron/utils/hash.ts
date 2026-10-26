@@ -40,12 +40,3 @@ export function calcFullFileHash(filePath: string): string {
   return crypto.createHash('md5').update(fs.readFileSync(filePath)).digest('hex')
 }
 
-/** Buffer MD5 */
-export function md5Buffer(buf: Buffer): string {
-  return crypto.createHash('md5').update(buf).digest('hex')
-}
-
-/** String MD5 */
-export function md5String(str: string): string {
-  return crypto.createHash('md5').update(str, 'utf8').digest('hex')
-}

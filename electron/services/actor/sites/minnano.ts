@@ -179,4 +179,3 @@ function parseFigure(raw: string): {
   }
 }
 
-export const minnanoActorSource = new MinnanoActorSource()

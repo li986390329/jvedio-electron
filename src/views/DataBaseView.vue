@@ -122,7 +122,6 @@ async function reload() { await dbStore.loadDatabases(); }
 function onOpen(row: AppDatabase) {
   dbStore.selectDatabase(row.DBId);
   appStore.currentDbId = row.DBId;
-  appStore.databases = dbStore.databases as any;
   appStore.showSoft = false;
   router.push('/main');
 }

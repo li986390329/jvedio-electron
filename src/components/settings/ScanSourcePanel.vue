@@ -257,6 +257,7 @@ import {
   CircleClose,
 } from '@element-plus/icons-vue';
 import { useApi } from '@/composables/use-api';
+import { bail, runAction, runActionData } from '@/composables/use-async-action';
 import type { ScanConfigDefaults } from '../../../electron/services/config-service';
 import type { AutoScanStatus } from '@/vite-env';
 import { formatDateTime, nowClock } from '@/utils/format';
@@ -310,37 +311,31 @@ function onSelectionChange(rows: DirRow[]): void { selectedPaths.value = (rows |
 /** 读取本库勾选了自动扫描的目录（含未扫描过、仅勾选的配置目录） */
 async function loadAutoFolders(): Promise<void> {
   if (!hasApi || !dbId.value || !api.scan?.autoFolders) { autoFolderSet.value = new Set(); return; }
-  try {
-    const r: any = await api.scan.autoFolders({ dbId: dbId.value });
-    autoFolderSet.value = new Set((r?.ok && Array.isArray(r.data)) ? r.data.map(String) : []);
-  } catch { autoFolderSet.value = new Set(); }
+  const list = await runActionData(() => api.scan.autoFolders({ dbId: dbId.value }), { silent: true });
+  autoFolderSet.value = new Set(Array.isArray(list) ? list.map(String) : []);
 }
 
 /** 单个目录开关：后端 upsert（未扫描过的目录会补一条仅勾选的记录） */
 async function onPathAutoChange(folder: string, auto: boolean): Promise<void> {
   if (!hasApi || !dbId.value) return;
-  try {
-    const r: any = await api.scan.folderAuto({ dbId: dbId.value, folders: [folder], auto });
-    if (!r?.ok) { ElMessage.error('设置失败：' + (r?.error || '未知错误')); return; }
+  const r = await runAction(() => api.scan.folderAuto({ dbId: dbId.value, folders: [folder], auto }), { label: '设置' });
+  if (r.ok) {
     const next = new Set(autoFolderSet.value);
     if (auto) next.add(folder); else next.delete(folder);
     autoFolderSet.value = next;
     // 同步历史行字段，避免两处状态不一致
     const row = scannedFolders.value.find(x => x.Folder === folder);
     if (row) row.AutoScan = auto ? 1 : 0;
-    void loadAutoStatus();
-  } catch (e: any) {
-    ElMessage.error('设置异常：' + (e?.message || e));
   }
+  void loadAutoStatus();
 }
 
 /** 勾选多行后批量开启/关闭自动扫描 */
 async function setAuto(auto: boolean): Promise<void> {
   if (!hasApi || !dbId.value || !selectedPaths.value.length) return;
   const folders = selectedPaths.value.slice();
-  try {
-    const r: any = await api.scan.folderAuto({ dbId: dbId.value, folders, auto });
-    if (!r?.ok) { ElMessage.error('设置失败：' + (r?.error || '未知错误')); return; }
+  const r = await runAction(() => api.scan.folderAuto({ dbId: dbId.value, folders, auto }), { label: '设置' });
+  if (r.ok) {
     const next = new Set(autoFolderSet.value);
     for (const f of folders) { if (auto) next.add(f); else next.delete(f); }
     autoFolderSet.value = next;
@@ -349,10 +344,8 @@ async function setAuto(auto: boolean): Promise<void> {
       if (row) row.AutoScan = auto ? 1 : 0;
     }
     ElMessage.success(auto ? `已开启 ${folders.length} 个目录的自动扫描` : `已关闭 ${folders.length} 个目录的自动扫描`);
-    void loadAutoStatus();
-  } catch (e: any) {
-    ElMessage.error('设置异常：' + (e?.message || e));
   }
+  void loadAutoStatus();
 }
 
 function pushLog(text: string): void {
@@ -506,25 +499,22 @@ const lastScanText = computed(() => {
 
 /* ---------- 重扫 / 移除 ---------- */
 async function rescanSelected(): Promise<void> {
-  if (!dbId.value) { ElMessage.warning('请先选择数据库'); return; }
+  if (bail(dbId.value, '请先选择数据库')) return;
   const folders = selectedPaths.value.filter(Boolean);
-  if (!folders.length) { ElMessage.warning('请先勾选要重扫的目录'); return; }
-  rescanning.value = true;
+  if (bail(folders.length, '请先勾选要重扫的目录')) return;
   pushLog(`重新扫描 ${folders.length} 个目录：${folders.join(' | ')}`);
-  try {
-    const r: any = await api.scan.start({ dbId: dbId.value, scanType: 'byId', paths: folders, reScan: true });
-    if (r?.ok) {
-      ElMessage.success(`已启动 ${folders.length} 个目录的扫描，可在「任务面板」查看进度`);
-      pathTableRef.value?.clearSelection?.();
-    } else {
-      ElMessage.error('扫描启动失败：' + (r?.error || '未知错误'));
-    }
-  } catch (e: any) {
-    ElMessage.error('扫描异常：' + (e?.message || e));
-  } finally {
-    rescanning.value = false;
-    void loadFolders();
+  const r = await runAction(
+    () => api.scan.start({ dbId: dbId.value, scanType: 'byId', paths: folders, reScan: true }),
+    {
+      loading: rescanning,
+      error: (msg, kind) => (kind === 'envelope' ? '扫描启动失败：' + msg : '扫描异常：' + msg),
+    },
+  );
+  if (r.ok) {
+    ElMessage.success(`已启动 ${folders.length} 个目录的扫描，可在「任务面板」查看进度`);
+    pathTableRef.value?.clearSelection?.();
   }
+  void loadFolders();
 }
 
 async function removeSelected(): Promise<void> {
@@ -591,17 +581,14 @@ const nextRunText = computed<string>(() => {
 
 async function loadAutoStatus(): Promise<void> {
   if (!hasApi || !api.scan?.autoStatus) return;
-  try {
-    const r: any = await api.scan.autoStatus();
-    if (r?.ok && r.data) {
-      autoStatus.value = r.data;
-      autoForm.value.enabled = !!r.data.enabled;
-      autoForm.value.mode = r.data.mode === 'interval' ? 'interval' : 'daily';
-      autoForm.value.intervalHours = Number(r.data.intervalHours) || 6;
-      autoForm.value.autoSync = !!r.data.autoSync;
-      if (r.data.time) autoTime.value = String(r.data.time);
-    }
-  } catch { /* ignore */ }
+  const d = await runActionData(() => api.scan.autoStatus(), { silent: true });
+  if (!d) return;
+  autoStatus.value = d;
+  autoForm.value.enabled = !!d.enabled;
+  autoForm.value.mode = d.mode === 'interval' ? 'interval' : 'daily';
+  autoForm.value.intervalHours = Number(d.intervalHours) || 6;
+  autoForm.value.autoSync = !!d.autoSync;
+  if (d.time) autoTime.value = String(d.time);
 }
 
 /**
@@ -618,13 +605,9 @@ async function applyAutoConfig(): Promise<void> {
     intervalHours: autoForm.value.intervalHours,
     autoSync: autoForm.value.autoSync,
   };
-  try {
-    const r: any = await api.scan.autoConfig(patch);
-    if (r?.ok && r.data) autoStatus.value = r.data;
-  } catch (e: any) {
-    ElMessage.error('保存自动扫描设置失败：' + (e?.message || e));
-    return;
-  }
+  const r = await runAction(() => api.scan.autoConfig(patch), { error: (msg) => '保存自动扫描设置失败：' + msg });
+  if (!r.ok) return;
+  if (r.data) autoStatus.value = r.data;
   // 同步回父组件持有的 ScanConfig，避免「保存设置」时回写旧值
   try {
     props.scan.AutoScanEnabled = patch.enabled;
@@ -637,23 +620,15 @@ async function applyAutoConfig(): Promise<void> {
 
 async function runAutoNow(): Promise<void> {
   if (!hasApi || !api.scan?.autoRun) return;
-  autoRunning.value = true;
   pushLog('自动扫描：立即执行');
-  try {
-    const r: any = await api.scan.autoRun();
-    if (r?.ok) {
-      ElMessage.success('后台扫描已启动，可在「任务面板」查看进度');
-      if (r.data) autoStatus.value = r.data;
-    } else {
-      ElMessage.error('启动失败：' + (r?.error || '未知错误'));
-    }
-  } catch (e: any) {
-    ElMessage.error('启动异常：' + (e?.message || e));
-  } finally {
-    autoRunning.value = false;
-    void loadAutoStatus();
-    void loadFolders();
-  }
+  const r = await runAction(() => api.scan.autoRun(), {
+    loading: autoRunning,
+    label: '启动',
+    success: '后台扫描已启动，可在「任务面板」查看进度',
+  });
+  if (r.data) autoStatus.value = r.data;
+  void loadAutoStatus();
+  void loadFolders();
 }
 
 /* ---------- 整库操作 ---------- */
@@ -663,47 +638,33 @@ const cleaning = ref(false);
 
 async function loadFolders(): Promise<void> {
   if (!hasApi || !dbId.value) { scannedFolders.value = []; return; }
-  foldersLoading.value = true;
-  try {
-    const r: any = await api.scan.folders({ dbId: dbId.value });
-    scannedFolders.value = (r?.ok && Array.isArray(r.data)) ? r.data : [];
-  } catch {
-    scannedFolders.value = [];
-  } finally {
-    foldersLoading.value = false;
-  }
+  const list = await runActionData(
+    () => api.scan.folders({ dbId: dbId.value }),
+    { loading: foldersLoading, silent: true },
+  );
+  scannedFolders.value = Array.isArray(list) ? list : [];
 }
 
 async function rescanFolder(folder: string): Promise<void> {
   if (!dbId.value) { ElMessage.warning('请先选择数据库'); return; }
   pushLog(`重新扫描目录：${folder}`);
-  try {
-    const r: any = await api.scan.start({ dbId: dbId.value, scanType: 'byId', paths: [folder], reScan: true });
-    if (r?.ok) ElMessage.success('扫描任务已启动，可在底部状态栏「任务面板」查看进度');
-    else ElMessage.error('扫描启动失败：' + (r?.error || '未知错误'));
-    void loadFolders();
-  } catch (e: any) {
-    ElMessage.error('扫描异常：' + (e?.message || e));
-  }
+  await runAction(
+    () => api.scan.start({ dbId: dbId.value, scanType: 'byId', paths: [folder], reScan: true }),
+    {
+      error: (msg, kind) => (kind === 'envelope' ? '扫描启动失败：' + msg : '扫描异常：' + msg),
+      success: '扫描任务已启动，可在底部状态栏「任务面板」查看进度',
+    },
+  );
+  void loadFolders();
 }
 
 async function checkLocalFiles(): Promise<void> {
   if (!dbId.value) { ElMessage.warning('请先选择数据库'); return; }
-  verifying.value = true;
   verifyResult.value = null;
-  try {
-    const r: any = await api.scan.verify({ dbId: dbId.value });
-    if (r?.ok && r.data) {
-      verifyResult.value = r.data;
-      pushLog(`本地文件校验：共 ${r.data.checked} 个，存在 ${r.data.exist}，丢失 ${r.data.missing}，恢复 ${r.data.recovered}`);
-    } else {
-      ElMessage.error('校验失败：' + (r?.error || '未知错误'));
-    }
-  } catch (e: any) {
-    ElMessage.error('校验异常：' + (e?.message || e));
-  } finally {
-    verifying.value = false;
-  }
+  const d = await runActionData(() => api.scan.verify({ dbId: dbId.value }), { loading: verifying, label: '校验' });
+  if (!d) return;
+  verifyResult.value = d;
+  pushLog(`本地文件校验：共 ${d.checked} 个，存在 ${d.exist}，丢失 ${d.missing}，恢复 ${d.recovered}`);
 }
 
 async function pickOne(): Promise<void> {
@@ -733,50 +694,45 @@ async function pickMulti(): Promise<void> {
 async function savePaths(notify: boolean): Promise<boolean> {
   if (!dbId.value) { if (notify) ElMessage.warning('请先选择数据库'); return false; }
   if (!hasApi) { if (notify) ElMessage.warning('当前环境不支持保存'); return false; }
-  saving.value = true;
-  try {
-    const r: any = await api.db.update(dbId.value, { ScanPath: paths.value.slice() });
-    if (!r?.ok) { if (notify) ElMessage.error('保存失败：' + (r?.error || '未知错误')); return false; }
-    const db = databases.value.find(d => d.DBId === dbId.value);
-    if (db) db.ScanPath = JSON.stringify(paths.value);
-    dirty.value = false;
-    pushLog(`已保存扫描目录：共 ${paths.value.length} 条`);
-    if (notify) ElMessage.success('扫描目录已保存到数据库');
-    return true;
-  } catch (e: any) {
-    if (notify) ElMessage.error('保存异常：' + (e?.message || e));
-    return false;
-  } finally {
-    saving.value = false;
-  }
+  const r = await runAction(
+    () => api.db.update(dbId.value, { ScanPath: paths.value.slice() }),
+    { label: '保存', loading: saving, silent: !notify },
+  );
+  if (!r.ok) return false;
+  const db = databases.value.find(d => d.DBId === dbId.value);
+  if (db) db.ScanPath = JSON.stringify(paths.value);
+  dirty.value = false;
+  pushLog(`已保存扫描目录：共 ${paths.value.length} 条`);
+  if (notify) ElMessage.success('扫描目录已保存到数据库');
+  return true;
 }
 
 async function runScan(kind: 'byId' | 'full'): Promise<void> {
-  if (!dbId.value) { ElMessage.warning('请先选择数据库'); return; }
+  if (bail(dbId.value, '请先选择数据库')) return;
   pushLog(kind === 'full' ? '重新扫描全量：任务已提交' : '扫描新增：任务已提交');
-  try {
-    const r: any = await api.scan.start({
+  await runAction(
+    () => api.scan.start({
       dbId: dbId.value,
       scanType: kind,
       paths: paths.value.slice(),
       reScan: kind === 'full',
-    });
-    if (r?.ok) ElMessage.success('扫描任务已启动，可在底部状态栏「任务面板」查看进度');
-    else ElMessage.error('扫描启动失败：' + (r?.error || '未知错误'));
-  } catch (e: any) {
-    ElMessage.error('扫描异常：' + (e?.message || e));
-  }
+    }),
+    {
+      error: (msg, k2) => (k2 === 'envelope' ? '扫描启动失败：' + msg : '扫描异常：' + msg),
+      success: '扫描任务已启动，可在底部状态栏「任务面板」查看进度',
+    },
+  );
 }
 
 async function runScrape(): Promise<void> {
-  if (!dbId.value) { ElMessage.warning('请先选择数据库'); return; }
-  try {
-    const r: any = await api.scrape.batch({ dbId: dbId.value, onlyMissing: true, downloadPreview: false });
-    if (r?.ok) ElMessage.success('补全任务已入队，可在任务面板查看进度');
-    else ElMessage.error('补全启动失败：' + (r?.error || '未知错误'));
-  } catch (e: any) {
-    ElMessage.error('补全异常：' + (e?.message || e));
-  }
+  if (bail(dbId.value, '请先选择数据库')) return;
+  await runAction(
+    () => api.scrape.batch({ dbId: dbId.value, onlyMissing: true, downloadPreview: false }),
+    {
+      error: (msg, kind) => (kind === 'envelope' ? '补全启动失败：' + msg : '补全异常：' + msg),
+      success: '补全任务已入队，可在任务面板查看进度',
+    },
+  );
 }
 
 async function cleanupMissing(): Promise<void> {
@@ -790,22 +746,12 @@ async function cleanupMissing(): Promise<void> {
       { type: 'warning', confirmButtonText: '确认清理', cancelButtonText: '取消' }
     );
   } catch { return; }
-  cleaning.value = true;
-  try {
-    const r: any = await api.scan.clearMissing({ dbId: dbId.value });
-    if (r?.ok && r.data) {
-      const { checked, missing, cleared } = r.data;
-      ElMessage.success(`已清理 ${cleared} 条失效路径（检查 ${checked} 条，丢失 ${missing} 条）`);
-      pushLog(`清理失效路径：检查 ${checked} 条，丢失 ${missing} 条，已清理 ${cleared} 条`);
-      verifyResult.value = null;
-    } else {
-      ElMessage.error('清理失败：' + (r?.error || '未知错误'));
-    }
-  } catch (e: any) {
-    ElMessage.error('清理异常：' + (e?.message || e));
-  } finally {
-    cleaning.value = false;
-  }
+  const d = await runActionData(() => api.scan.clearMissing({ dbId: dbId.value }), { loading: cleaning, label: '清理' });
+  if (!d) return;
+  const { checked, missing, cleared } = d;
+  ElMessage.success(`已清理 ${cleared} 条失效路径（检查 ${checked} 条，丢失 ${missing} 条）`);
+  pushLog(`清理失效路径：检查 ${checked} 条，丢失 ${missing} 条，已清理 ${cleared} 条`);
+  verifyResult.value = null;
 }
 
 onMounted(() => {

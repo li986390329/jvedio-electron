@@ -614,7 +614,7 @@ async function onPlayVideo(v: VideoItemDetail): Promise<void> {
  */
 async function onFavChange(id: number, isFav: boolean): Promise<void> {
   try {
-    const dbId = appStore.currentDbId || dbStore.currentDbId;
+    const dbId = dbStore.currentDbId;
     // 优先写回当前 store 中的 videoList 对应项，让 UI 立刻刷新（乐观更新）
     const idx = videoStore.videoList.findIndex((v: any) => Number(v.DataID ?? v.Id) === Number(id));
     if (idx >= 0) {
@@ -709,7 +709,7 @@ async function onEmptyCreateDatabase(): Promise<void> {
  * 用户确认后触发 onScanNewStart → 调 scan:new（仅查库内未同步影片 → 自动同步）。
  */
 function onScanNew(): void {
-  const dbId = appStore.currentDbId || dbStore.currentDbId;
+  const dbId = dbStore.currentDbId;
   if (!dbId) { ElMessage.warning('请先选择一个数据库'); return; }
   scanDialogRef.value?.open({ dbName: dbStore.currentDatabase?.Name || '' });
 }
@@ -723,7 +723,7 @@ function onScanNew(): void {
 async function onScanNewStart(cfg: {
   site: string; overrideInfo: boolean; downloadPreview: boolean; retryAbandoned: boolean; limit: number;
 }): Promise<void> {
-  const dbId = appStore.currentDbId || dbStore.currentDbId;
+  const dbId = dbStore.currentDbId;
   if (!dbId) { ElMessage.warning('请先选择一个数据库'); return; }
   if (!hasApi || !api?.scan?.new) { ElMessage.warning('当前环境不支持扫描'); return; }
   cleanupScanSubs();
@@ -796,7 +796,7 @@ function onBatchSync(scope: BatchSyncScope = 'selected'): void {
 async function onBatchSyncConfirm(payload: {
   scope: BatchSyncScope; site: string; overrideInfo: boolean; downloadPreview: boolean; limit: number;
 }): Promise<void> {
-  const dbId = appStore.currentDbId || dbStore.currentDbId;
+  const dbId = dbStore.currentDbId;
   const params: any = {
     dbId,
     site: payload.site,

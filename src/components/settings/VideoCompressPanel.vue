@@ -228,6 +228,8 @@ import { useApi } from '@/composables/use-api';
 import type { CompressConfigDefaults } from '../../../electron/services/config-service';
 import { useCompressDialog } from '@/composables/use-compress-dialog';
 import { formatBytes } from '@/utils/format';
+import type { HwVendor } from '../../../electron/shared/hw-labels';
+import { hwVendorLabel } from '../../../electron/shared/hw-labels';
 
 const props = defineProps<{ compress: CompressConfigDefaults }>();
 const { api, hasApi } = useApi();
@@ -249,8 +251,6 @@ const sourceText = computed(() => {
   return '';
 });
 
-type HwVendor = 'nvenc' | 'qsv' | 'amf';
-const HW_LABEL: Record<HwVendor, string> = { nvenc: 'NVIDIA NVENC', qsv: 'Intel QSV', amf: 'AMD AMF' };
 const hwAvailable = computed<HwVendor[]>(() => env.value?.hw?.available || []);
 const hwGpuName = computed(() => env.value?.hw?.gpuName || '');
 const hwTesting = computed(() => !!checking.value && !env.value?.hw?.tested);
@@ -258,7 +258,7 @@ const hwFailureText = computed(() => {
   const f = env.value?.hw?.failures || {};
   return Object.keys(f).map(k => `${hwLabel(k as HwVendor)}：${f[k]}`).join('　|　');
 });
-function hwLabel(v: HwVendor): string { return HW_LABEL[v] || v; }
+function hwLabel(v: HwVendor): string { return hwVendorLabel(v); }
 const hwDriver = computed(() => env.value?.hw?.driver || '');
 
 /** 根据冒烟失败的具体原因给出针对性处理办法 */

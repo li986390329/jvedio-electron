@@ -151,16 +151,14 @@ import { ElMessage } from 'element-plus';
 import { useApi } from '@/composables/use-api';
 import { useCompressDialog, type CompressCandidate } from '@/composables/use-compress-dialog';
 import { formatBytes } from '@/utils/format';
-
-type HwVendor = 'nvenc' | 'qsv' | 'amf';
+import type { HwVendor } from '../../../electron/shared/hw-labels';
+import { HWACCEL_LABEL, hwVendorLabel } from '../../../electron/shared/hw-labels';
 
 const props = defineProps<{ visible: boolean; videos: CompressCandidate[] }>();
 const emit = defineEmits<{ (e: 'update:visible', v: boolean): void; (e: 'submitted', n: number): void }>();
 
 const { api, hasApi } = useApi();
 
-const HW_LABEL: Record<HwVendor, string> = { nvenc: 'NVIDIA', qsv: 'Intel 核显', amf: 'AMD' };
-const HWACCEL_NAME: Record<HwVendor, string> = { nvenc: 'CUDA', qsv: 'QSV', amf: 'D3D11VA' };
 
 const innerVisible = computed({
   get: () => props.visible,
@@ -194,8 +192,8 @@ const form = reactive({
 
 const currentPreset = computed<any>(() => presets.value.find(x => x.id === form.presetId) || null);
 const isGpuPreset = computed(() => !!currentPreset.value?.hw);
-const hwaccelName = computed(() => HWACCEL_NAME[currentPreset.value?.hw as HwVendor] || '');
-const hwLabels = computed(() => hwAvailable.value.map(v => HW_LABEL[v]).join(' / '));
+const hwaccelName = computed(() => HWACCEL_LABEL[currentPreset.value?.hw as HwVendor] || '');
+const hwLabels = computed(() => hwAvailable.value.map(v => hwVendorLabel(v, true)).join(' / '));
 
 const presetGroups = computed(() => ([
   { key: 'lossless', title: '无损（不重编码）', items: presets.value.filter(p => p.group === 'lossless') },

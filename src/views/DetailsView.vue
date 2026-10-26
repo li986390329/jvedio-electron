@@ -160,7 +160,7 @@
                   class="thumb" :class="{ active: i === curThumbIdx }"
                   @click="onThumbClick(i)"
                   @dblclick="onOpenThumb(src)">
-                  <img :src="src" loading="lazy" @error="onThumbError(i)" />
+                  <img :src="src" loading="lazy" @error="onThumbError(src)" />
                 </div>
               </div>
             </el-scrollbar>
@@ -456,7 +456,8 @@ import {
 import TitleBar from '@/components/layout/TitleBar.vue';
 import DetailsSection from '@/components/details/DetailsSection.vue';
 import LabelManageDialog from '@/components/dialog/LabelManageDialog.vue';
-import { useApi } from '@/composables/use-api';
+import { useApi } from '@/composables/use-api'
+import { useImageFallbackGroup } from '@/composables/use-image-fallback';
 import { useCompressDialog } from '@/composables/use-compress-dialog';
 import { useTrimDialog } from '@/composables/use-trim-dialog';
 import type { VideoItemDetail } from '@/types';
@@ -498,7 +499,8 @@ const images = ref<{ big: string; small: string; extra: string[]; screenshot: st
 });
 const curThumbIdx = ref(0);
 /** 加载失败的图（URL 失效/文件被删）不再占位 */
-const brokenThumbs = ref<Set<string>>(new Set());
+/** 缩略图降级：按 URL 记「这张加载失败」，失败的图从清单里剔掉 */
+const thumbs = useImageFallbackGroup<string>((url) => [url]);
 const stageUrl = ref('');
 /**
  * 图片清单是否已就绪。
@@ -532,7 +534,7 @@ const thumbList = computed(() => {
       : imageMode.value === 2 ? images.value.screenshot
         : imageMode.value === 3 ? (images.value.gif ? [images.value.gif] : [])
           : [];
-  return src.filter(s => !brokenThumbs.value.has(s));
+  return src.filter(s => !thumbs.isBroken(s));
 });
 
 /** 大图区当前显示：封面模式显示海报，否则显示选中的缩略图 */
@@ -681,7 +683,7 @@ async function loadDetail(): Promise<void> {
   const id = String(dataId.value);
   loading.value = true;
   curThumbIdx.value = 0;
-  brokenThumbs.value = new Set();
+  thumbs.reset();
   plotEditing.value = false;
   // 换影片必须退出就地编辑：草稿属于上一部，留着会把它的值写进这一部
   if (editing.value) cancelEdit();
@@ -983,9 +985,8 @@ function onThumbClick(i: number): void {
   curThumbIdx.value = i;
   stageUrl.value = thumbList.value[i] || '';
 }
-function onThumbError(i: number): void {
-  const s = thumbList.value[i];
-  if (s) brokenThumbs.value = new Set(brokenThumbs.value).add(s);
+function onThumbError(src: string): void {
+  if (src) thumbs.onError(src);
 }
 function onOpenThumb(src: string): void {
   router.push({ name: 'ImageViewer', query: { src } });

@@ -218,15 +218,10 @@ export class ScanTask extends AbstractTask {
       this.log(`阶段4/7 跳过 NFO 导入`)
     }
 
-    // 阶段5: 处理未导入 (80-85)
-    this.emitProgress({ phase: 'notimport', progress: 80, message: '记录未导入原因...' })
-    this.log(`阶段5/7 记录未导入原因（${importResult.notImported.length} 条）`)
-    try {
-      scanService.handleNotImport(importResult.notImported, this.params.dbId)
-      this.emitProgress({ phase: 'notimport', progress: 85, message: '未导入记录已保存' })
-    } catch {
-      this.emitProgress({ phase: 'notimport', progress: 85, message: '未导入记录跳过' })
-    }
+    // 阶段5: 未导入原因只随结果返回（ScanService.handleNotImport 是个空实现，已删除）
+    this.emitProgress({ phase: 'notimport', progress: 80, message: '汇总未导入原因...' })
+    this.log(`阶段5/7 未导入 ${importResult.notImported.length} 条（仅随结果返回，不落表）`)
+    this.emitProgress({ phase: 'notimport', progress: 85, message: `未导入 ${importResult.notImported.length} 条` })
 
     // 阶段6: 扫描后自动同步（把未同步影片投进刮削队列）(85-95)
     this.log(`阶段6/7 扫描后自动同步${this.params.autoSync ? '' : '（已关闭）'}`)

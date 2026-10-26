@@ -10,6 +10,7 @@ import * as VideoService from '../services/video-service';
 import { DBConnection } from '../db/connection';
 import { MetadataRepo as _MetadataRepoCls } from '../db/repositories/metadata.repo';
 import { resolveImagePath, findImageWithExt, getImageTypeDir } from '../utils/path-resolver';
+import { hasPictureExt } from '../utils/media-extensions';
 import { ImageType, PathType } from '../types/enums';
 import { ConfigService } from '../services/config-service';
 import { AppDatabasesRepo } from '../db/repositories/app-databases.repo';
@@ -132,7 +133,7 @@ export function registerVideoOpsIpc(ipcMain: IpcMain): void {
       const st = fs.statSync(dir);
       if (st.isFile()) return dir;
       const f = fs.readdirSync(dir)
-        .filter(n => /\.(jpg|jpeg|png|webp|gif|bmp)$/i.test(n))
+        .filter(n => hasPictureExt(n))
         .sort((a, b) => a.localeCompare(b, 'en', { numeric: true }))[0];
       return f ? path.join(dir, f) : '';
     } catch {

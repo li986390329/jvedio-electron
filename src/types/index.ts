@@ -75,17 +75,22 @@ export interface SearchField {
   icon?: string;
 }
 
+/**
+ * 搜索字段选项 —— UI 下拉与 `video.store` 的白名单**同一份**。
+ * 此前 VideoToolbar 自己内联了一份（漏了 path），store 又写了一个 Set，
+ * 三处各改各的：store 放行 path，下拉里却没有这一项，用户根本选不到。
+ */
 export const SEARCH_FIELDS: SearchField[] = [
-  { key: 'code',      label: '番号 / VID',  hint: 'SSNI-001',   icon: 'CreditCard' },
-  { key: 'title',     label: '标题',        hint: '中日英匹配', icon: 'Document' },
-  { key: 'actor',     label: '演员',        hint: '演员名模糊', icon: 'User' },
-  { key: 'director',  label: '导演',        hint: '导演名',     icon: 'EditPen' },
-  { key: 'studio',    label: '制作组',      hint: '制作公司',   icon: 'OfficeBuilding' },
-  { key: 'publisher', label: '发行商',      hint: '发行公司',   icon: 'Briefcase' },
-  { key: 'label',     label: '标签',        hint: '自定义标签', icon: 'CollectionTag' },
-  { key: 'series',    label: '系列',        hint: '所属系列',   icon: 'Link' },
-  { key: 'plot',      label: '剧情简介',    hint: '全文搜索',   icon: 'Reading' },
-  { key: 'path',      label: '文件路径',    hint: '路径包含',   icon: 'FolderOpened' },
+  { key: 'code',      label: '番号 / VID',  hint: '例如 SSNI-001', icon: 'CreditCard' },
+  { key: 'title',     label: '标题',        hint: '中日英匹配',    icon: 'Document' },
+  { key: 'actor',     label: '演员',        hint: '支持模糊名',    icon: 'User' },
+  { key: 'director',  label: '导演',        hint: '导演名',        icon: 'EditPen' },
+  { key: 'studio',    label: '制作组',      hint: '制作公司',      icon: 'OfficeBuilding' },
+  { key: 'publisher', label: '发行商',      hint: '发行公司',      icon: 'Briefcase' },
+  { key: 'label',     label: '标签',        hint: '自定义标签',    icon: 'CollectionTag' },
+  { key: 'series',    label: '系列',        hint: '所属系列',      icon: 'Link' },
+  { key: 'plot',      label: '剧情简介',    hint: '全文搜索',      icon: 'Reading' },
+  { key: 'path',      label: '文件路径',    hint: '路径包含',      icon: 'FolderOpened' },
 ];
 
 /* ============================================================
@@ -100,41 +105,42 @@ export type SortFieldKey =
 export interface SortField {
   key: SortFieldKey | string;
   label: string;
-  /** 可选：对应数据库排序字段（IPC 直接下发） */
-  sqlField?: string;
 }
 
+/**
+ * 排序选项 —— UI 下拉的唯一真源（VideoToolbar 以前内联了一份，文案各不相同）。
+ *
+ * 【这里刻意不带 sqlField】此前每张票都挂了一个 `sqlField`（如 'v.VID DESC'），
+ * 但真正的排序 SQL 在 `video.store.buildQuery()` 里，且方向是**独立的**
+ * `sortDescending` 标志（拼出 'v.VID' + ' DESC'）。两份不仅重复，还互相矛盾：
+ * 谁若照这份里的 'v.VID DESC' 去拼，就会得到 'v.VID DESC DESC'。
+ * 删掉这份死数据，只留 UI 用的 key / label。
+ */
 export const SORT_FIELDS: SortField[] = [
-  { key: 'default',    label: '默认排序（番号）',  sqlField: 'v.VID DESC' },
-  { key: 'release',    label: '发行日期（倒序）',  sqlField: 'm.ReleaseDate DESC' },
-  { key: 'id',         label: '录入 ID',           sqlField: 'm.DataID' },
-  { key: 'rating',     label: '评分（高→低）',     sqlField: 'm.Rating DESC' },
-  { key: 'hits',       label: '热度/观看数',       sqlField: 'm.ViewCount DESC' },
-  { key: 'duration',   label: '时长',              sqlField: 'm.Duration' },
-  { key: 'filesize',   label: '文件大小',          sqlField: 'm.Size DESC' },
-  { key: 'actorCount', label: '演员数量',          sqlField: 'm.DataID' },
-  { key: 'title',      label: '标题（拼音/字母）', sqlField: 'm.Title' },
-  { key: 'random',     label: '随机排序',          sqlField: 'RANDOM()' },
+  { key: 'default',    label: '默认排序' },
+  { key: 'release',    label: '发行日期' },
+  { key: 'id',         label: '录入 ID' },
+  { key: 'rating',     label: '评分' },
+  { key: 'hits',       label: '热度（点击量）' },
+  { key: 'duration',   label: '时长' },
+  { key: 'filesize',   label: '文件大小' },
+  { key: 'actorCount', label: '演员数量' },
+  { key: 'title',      label: '标题（拼音）' },
+  { key: 'random',     label: '随机排序' },
 ];
 
 /* ============================================================
    视图模式：4 种（对齐 VideoToolbar.vue）
+   ------------------------------------------------------------
+   【为什么这里没有 VIDEO_VIEW_MODES / VIEW_MODES 常量表】
+   原先各定义了一份，但**零引用** —— 工具栏的 4 个视图按钮是自己硬编码的，
+   MainView 另有 IMAGE_MODE_TO_VIEW / VIEW_TO_IMAGE_MODE 两张映射表。
+   常量表与真正在用的两份文案已经漂移（这里是 C# 时期的「海报/缩略图/表格/GIF」，
+   界面上实际是「网格/紧凑网格/列表/时间线」）。
+   与其再造第三份，不如让「在用的那份」保持唯一：类型留着，常量表删掉。
    ============================================================ */
 export type VideoViewMode = 'grid' | 'compact-grid' | 'list' | 'timeline';
-export const VIDEO_VIEW_MODES: { key: VideoViewMode; label: string; icon: string }[] = [
-  { key: 'grid',         label: '网格视图',   icon: 'Grid' },
-  { key: 'compact-grid', label: '紧凑网格',   icon: 'Menu' },
-  { key: 'list',         label: '列表视图',   icon: 'Tickets' },
-  { key: 'timeline',     label: '时间线',     icon: 'Clock' },
-];
-
 export type ShowImageMode = 1 | 2 | 3 | 4;  // 向后兼容
-export const VIEW_MODES: { key: ShowImageMode; label: string; icon: string }[] = [
-  { key: 1, label: '海报视图',   icon: 'Grid' },
-  { key: 2, label: '缩略图视图', icon: 'Picture' },
-  { key: 3, label: '表格视图',   icon: 'List' },
-  { key: 4, label: 'GIF视图',    icon: 'Film' },
-];
 
 /* ============================================================
    StatusChip 主题色

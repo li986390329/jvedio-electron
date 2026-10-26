@@ -6,6 +6,7 @@ import { defineStore } from 'pinia';
 import { reactive, ref, computed } from 'vue';
 import type { Video, VideoListQuery } from '@/types/video';
 import type { SearchFieldKey, SortFieldKey, ShowImageMode, VideoItemDetail, VideoFilterState } from '@/types';
+import { SEARCH_FIELDS } from '@/types';
 import { useApi } from '@/composables/use-api';
 import { ElMessage } from 'element-plus';
 import { useDatabaseStore } from './database.store';
@@ -253,9 +254,9 @@ export const useVideoStore = defineStore('video', () => {
     // 此前这里把 code 映射成 'VID'，后端拼成 m.VID='ipx'
     // ——VID 实际在 metadata_video 上（应为 v.VID），且是精确匹配，
     // 结果就是主窗口搜 "ipx" 这类内容永远搜不到。
-    const SUPPORTED_SEARCH_FIELDS = new Set([
-      'code','title','path','director','studio','publisher','series','plot','label','actor',
-    ]);
+    // 与工具栏下拉同一份（@/types 的 SEARCH_FIELDS）：内联过一版，
+    // 两边各自增删一次就对不上了（下拉有的这里没有、或反过来）。
+    const SUPPORTED_SEARCH_FIELDS = new Set(SEARCH_FIELDS.map(f => String(f.key)));
 
     const kw = filters.keyword.trim();
     // 演员名搜索走专门的 actorName 过滤（metadata 没有 m.ActorName 列）

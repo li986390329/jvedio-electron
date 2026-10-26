@@ -277,6 +277,7 @@ import {
   Refresh, Camera, PriceTag, Star, Delete, Close,
 } from '@element-plus/icons-vue';
 import type { SortField, VideoViewMode, SearchField } from '@/types';
+import { SEARCH_FIELDS, SORT_FIELDS } from '@/types';
 
 const props = withDefaults(defineProps<{
   viewMode?: VideoViewMode;
@@ -335,29 +336,10 @@ const props = withDefaults(defineProps<{
   unsyncedCount: 0,
   keyword: '',
   searchField: 'code',
-  sortFields: () => ([
-    { key: 'default',     label: '默认排序' },
-    { key: 'release',     label: '发行日期' },
-    { key: 'id',          label: '录入 ID' },
-    { key: 'rating',      label: '评分' },
-    { key: 'hits',        label: '热度（点击量）' },
-    { key: 'duration',    label: '时长' },
-    { key: 'filesize',    label: '文件大小' },
-    { key: 'actorCount',  label: '演员数量' },
-    { key: 'title',       label: '标题（拼音）' },
-    { key: 'random',      label: '随机排序' },
-  ]) as SortField[],
-  fields: () => ([
-    { key: 'code',      label: '番号 / VID', hint: '例如 SSNI-001', icon: 'CreditCard' },
-    { key: 'title',     label: '标题',       hint: '中日英匹配',   icon: 'Document' },
-    { key: 'actor',     label: '演员',       hint: '支持模糊名',   icon: 'User' },
-    { key: 'director',  label: '导演',       hint: '导演名',       icon: 'EditPen' },
-    { key: 'studio',    label: '制作组',     hint: '制作公司',     icon: 'OfficeBuilding' },
-    { key: 'publisher', label: '发行商',     hint: '发行公司',     icon: 'Briefcase' },
-    { key: 'label',     label: '标签',       hint: '自定义标签',   icon: 'CollectionTag' },
-    { key: 'series',    label: '系列',       hint: '所属系列',     icon: 'Link' },
-    { key: 'plot',      label: '剧情简介',   hint: '全文搜索',     icon: 'Reading' },
-  ]) as SearchField[],
+  // 选项表不再内联：与 video.store 的搜索字段白名单同一份（@/types）。
+  // 内联过一版，结果 store 放行 path、下拉里却没有这一项 —— 用户根本选不到。
+  sortFields: () => SORT_FIELDS as SortField[],
+  fields: () => SEARCH_FIELDS as SearchField[],
 });
 
 const emit = defineEmits<{

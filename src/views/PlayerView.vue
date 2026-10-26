@@ -206,7 +206,7 @@
          所以色板挂在 :root（见上面全局 style），这里不能引用 .pv-root 定义的变量。 -->
     <Teleport to="body">
       <div
-        v-if="ctxMenu"
+        v-if="ctxState"
         class="pv-ctx-overlay"
         @click="closeCtx"
         @contextmenu.prevent="closeCtx">
@@ -214,7 +214,7 @@
           ref="ctxRef"
           class="pv-ctx"
           role="menu"
-          :style="{ left: ctxMenu.x + 'px', top: ctxMenu.y + 'px' }"
+          :style="ctxStyle"
           @click.stop>
           <div class="pv-ctx-item" role="menuitem" @click="ctxAct('external')">
             <svg class="pv-ctx-ico" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
@@ -282,6 +282,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { useContextMenu } from '@/composables/use-context-menu';
 import { useRoute } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import TitleBar from '@/components/layout/TitleBar.vue';
@@ -348,37 +349,17 @@ async function closePlayerWindow(): Promise<void> {
 }
 
 /* ---------- 窗口右键菜单 ---------- */
-const ctxMenu = ref<{ x: number; y: number } | null>(null);
-/** 菜单元素：渲染后量一次真实尺寸，用于靠边时翻转，避免被窗口截断 */
-const ctxRef = ref<HTMLElement | null>(null);
+// 定位/靠边翻转/弹层豁免统一走 useContextMenu（本件正是从这里的正确做法提炼的）
+const ctx = useContextMenu({ ignore: ['.el-dialog', '.el-overlay'] });
+const ctxState = ctx.state;
+const ctxStyle = ctx.style;
+const ctxRef = ctx.menuRef;
 
 function onContextMenu(e: MouseEvent): void {
-  const t = e.target as HTMLElement | null;
-  // 字幕设置等弹层内右键不拦（保留系统行为）
-  if (t?.closest('.el-dialog') || t?.closest('.el-overlay')) return;
-  e.preventDefault();
-  ctxMenu.value = { x: e.clientX, y: e.clientY };
-  // 等菜单渲染出来再按实际尺寸纠偏（靠右/靠下时向左/向上翻转）
-  void nextTick(clampCtxMenu);
-}
-
-/** 把菜单收回窗口可视范围内：右侧不够就往左翻，下方不够就往上翻 */
-function clampCtxMenu(): void {
-  const el = ctxRef.value;
-  const pos = ctxMenu.value;
-  if (!el || !pos) return;
-  const mw = el.offsetWidth || 180;
-  const mh = el.offsetHeight || 200;
-  const vw = window.innerWidth;
-  const vh = window.innerHeight;
-  let x = pos.x;
-  let y = pos.y;
-  if (x + mw > vw - 6) x = Math.max(6, x - mw);
-  if (y + mh > vh - 6) y = Math.max(6, y - mh);
-  if (x !== pos.x || y !== pos.y) ctxMenu.value = { x, y };
+  ctx.open(e);
 }
 function closeCtx(): void {
-  ctxMenu.value = null;
+  ctx.close();
 }
 async function ctxAct(action: string): Promise<void> {
   closeCtx();
@@ -728,7 +709,7 @@ function onStageClick(): void {
 /** Esc：先收菜单，再收抽屉；并阻止冒泡，避免同时把全屏也退掉 */
 function onEsc(e: KeyboardEvent): void {
   if (e.key !== 'Escape') return;
-  if (ctxMenu.value) { closeCtx(); e.stopPropagation(); return; }
+  if (ctxState.value) { closeCtx(); e.stopPropagation(); return; }
   if (showHistory.value) { closeHistory(); e.stopPropagation(); }
 }
 /** 搜索框内按 Esc：先清关键词，已经空了才收起整个抽屉 */

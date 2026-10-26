@@ -139,7 +139,7 @@ async function doScan(): Promise<void> {
   }
   loading.value = true;
   try {
-    const dbId = appStore.currentDbId || (dbStore as any).currentDbId;
+    const dbId = dbStore.currentDbId;
     const r: any = await (api as any).filenameFix.scan({ dbId: Number(dbId) || undefined });
     const list = (r?.ok && Array.isArray(r.data) ? r.data : []) as any[];
     rows.value = list;

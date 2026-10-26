@@ -6,7 +6,7 @@ import * as path from 'path'
 import axios from 'axios'
 import { AbstractTask, TaskDispatcher } from './task-dispatcher'
 import { BaseManager } from './base-manager'
-import { formatBytes } from './compress-manager'
+import { formatBytes } from '../../utils/format'
 
 export interface DownloadTaskOptions {
   url: string

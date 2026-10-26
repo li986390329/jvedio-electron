@@ -10,11 +10,11 @@
 import * as fs from 'fs'
 import * as path from 'path'
 import * as os from 'os'
-import * as childProcess from 'child_process'
 import { inflateRawSync } from 'zlib'
 import { app } from 'electron'
 import { ConfigService } from './config-service'
 import { logService } from './log-service'
+import { runFileSync } from '../utils/process-runner'
 
 // ========== ggml 模型目录（官方 + 国内镜像）==========
 
@@ -191,10 +191,15 @@ export function detectGpuBackend(exe: string): GpuProbe {
   const empty: GpuProbe = { has: false, note: '未定位到 whisper-cli，无法判断', devices: 0, vramMB: 0, evidence: '' }
   if (!exe) return empty
   try {
-    const r = childProcess.spawnSync(exe, ['--help'], {
-      encoding: 'utf8', windowsHide: true, timeout: 30_000, maxBuffer: 8 * 1024 * 1024,
-    })
-    const text = `${String(r.stdout || '')}\n${String(r.stderr || '')}`
+    const r = runFileSync(exe, ['--help'], { timeoutMs: 30_000 })
+    // 旧实现忽略了 spawnSync 的启动错误：exe 路径失效时会静默走到空输出，
+    // 于是提示「未能确认是否启用 GPU」，比没提示更误导。这里显式区分。
+    if (r.error) {
+      const code = (r.error as NodeJS.ErrnoException).code
+      const why = code === 'ENOENT' ? '路径不存在' : (r.error.message || '启动失败')
+      return { ...empty, note: `无法执行 whisper-cli（${why}），请到设置里重新指定路径` }
+    }
+    const text = `${r.stdout}\n${r.stderr}`
     const pick = (re: RegExp) => {
       const m = re.exec(text)
       return m ? m[0].trim() : ''
@@ -406,12 +411,8 @@ export function findPython(): string {
       // 机器上有多个 Python 很常见：py / Python314 装了 argos，
       // 而 PATH 里的 python 没装 —— 只看 --version 会挑错那个，
       // 结果生成出来的命令一跑就 ModuleNotFoundError。
-      childProcess.execFileSync(
-        c,
-        ['-c', 'import argostranslate'],
-        { stdio: 'ignore', windowsHide: true, timeout: 15_000 },
-      )
-      return c
+      const r = runFileSync(c, ['-c', 'import argostranslate'], { timeoutMs: 15_000 })
+      if (!r.error && r.status === 0) return c
     } catch { /* 继续找下一个 */ }
   }
   return ''
@@ -713,10 +714,9 @@ export function probeTranslateDevice(pythonOverride?: string): TranslateDevicePr
     'print(json.dumps({"devices": n, "cublas": has, "dir": d}))',
   ].join('\n')
   try {
-    const r = childProcess.execFileSync(exe, ['-c', code], {
-      encoding: 'utf8', windowsHide: true, timeout: 30_000, maxBuffer: 4 * 1024 * 1024,
-    })
-    const j = JSON.parse(String(r || '{}'))
+    const r = runFileSync(exe, ['-c', code], { timeoutMs: 30_000 })
+    if (r.error) throw r.error
+    const j = JSON.parse(String(r.stdout || '{}'))
     const devices = Number(j?.devices) || 0
     const cublas = !!j?.cublas
     if (devices === 0) {

@@ -45,33 +45,43 @@
       </div>
     </div>
 
-    <!-- 提示条 -->
-    <div v-if="errorText" class="alert-line err">
-      <el-icon><WarningFilled /></el-icon>
-      <span>{{ errorText }}</span>
-    </div>
-    <div v-else-if="!loading && payload" class="alert-line">
-      <el-icon><InfoFilled /></el-icon>
-      <span>
-        共 {{ payload.list.length }} 部 · 本地已收录 {{ inLibraryCount }} 部 ·
-        {{ currentModeLabel }} · 第 {{ payload.page || 1 }}{{ payload.pageCount ? ` / ${payload.pageCount}` : '' }} 页
-      </span>
-    </div>
+    <!-- 三态块：错误提示条 / 骨架 / 空态 / 主体，判据统一走 view-state.ts -->
+    <StateBlock
+      :loading="loading"
+      :error="errorText"
+      :has-data="!!payload?.list?.length"
+      :blocking="false"
+      fill
+      empty-text="暂无榜单数据，点击「刷新」重新获取">
+      <template #empty-icon>
+        <el-icon :size="36"><Trophy /></el-icon>
+      </template>
 
-    <!-- 骨架屏：与全应用一致的 shimmer 语言 -->
-    <div v-if="loading && !payload" class="grid">
-      <div v-for="n in 10" :key="n" class="card skeleton">
-        <div class="ph-img ds-skeleton"></div>
-        <div class="ph-line ds-skeleton"></div>
-        <div class="ph-line short ds-skeleton"></div>
+      <!-- 概览行：与错误提示条互斥（报错时统计数字没有意义） -->
+      <div v-if="!loading && !errorText" class="alert-line">
+        <el-icon><InfoFilled /></el-icon>
+        <span>
+          共 {{ payload?.list?.length ?? 0 }} 部 · 本地已收录 {{ inLibraryCount }} 部 ·
+          {{ currentModeLabel }} · 第 {{ payload?.page || 1 }}{{ payload?.pageCount ? ` / ${payload.pageCount}` : '' }} 页
+        </span>
       </div>
-    </div>
 
-    <!-- 列表 -->
-    <el-scrollbar v-else-if="payload && payload.list.length" class="panel-body">
+      <!-- 骨架屏：与全应用一致的 shimmer 语言 -->
+      <template #skeleton>
+        <div class="grid">
+          <div v-for="n in 10" :key="n" class="card ds-skeleton-card">
+            <div class="ph-img ds-skeleton"></div>
+            <div class="ph-line ds-skeleton"></div>
+            <div class="ph-line short ds-skeleton"></div>
+          </div>
+        </div>
+      </template>
+
+      <!-- 列表 -->
+      <el-scrollbar class="panel-body">
       <div class="grid">
         <div
-          v-for="(item, i) in payload.list"
+          v-for="(item, i) in payload?.list ?? []"
           :key="item.videoId || item.vid"
           class="card ds-enter"
           :class="{ owned: item.inLibrary }"
@@ -98,13 +108,8 @@
           <div class="title clamp-2">{{ item.title }}</div>
         </div>
       </div>
-    </el-scrollbar>
-
-    <!-- 空态 -->
-    <div v-else-if="!loading" class="empty">
-      <el-icon :size="36"><Trophy /></el-icon>
-      <p>暂无榜单数据，点击「刷新」重新获取</p>
-    </div>
+      </el-scrollbar>
+    </StateBlock>
 
     <!-- 影片详情（应用内查看，替代跳转浏览器） -->
     <VideoDetailPanel
@@ -131,12 +136,14 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
 import { ElMessage } from 'element-plus';
-import { Refresh, Link, InfoFilled, WarningFilled, Trophy } from '@element-plus/icons-vue';
+import { Refresh, Link, InfoFilled, Trophy } from '@element-plus/icons-vue';
 import VideoDetailPanel from '@/components/discover/VideoDetailPanel.vue';
 import FetchStateTag from '@/components/discover/FetchStateTag.vue';
 import { useApi } from '@/composables/use-api';
+import { useImageFallbackGroup } from '@/composables/use-image-fallback';
 import { openInBrowser } from '@/utils/open-external';
 import { toFileUrl } from '@/utils/image.utils';
+import StateBlock from '@/components/common/StateBlock.vue';
 import type { DiscoveryPayload, VideoRankItem } from '@/types';
 
 const props = defineProps<{ kind?: 'bestRated' | 'newRelease' }>();
@@ -148,8 +155,16 @@ const loading = ref(false);
 const payload = ref<DiscoveryPayload<VideoRankItem> | null>(null);
 const errorText = ref('');
 const mode = ref<'month' | 'all'>('month');
-/** 封面加载失败记录：1=主图挂了（试镜像），2=镜像也挂了 */
-const broken = ref<Record<string, number>>({});
+/**
+ * 封面降级：本地已入库 → 远程主图 → onerror 镜像。
+ * 以前本地图挂了会一直返回同一个 file:// 地址（broken 计数涨到天上去、图始终裂着），
+ * 现在本地失败会正常退到远程主图。
+ */
+const covers = useImageFallbackGroup<VideoRankItem>((item) => [
+  item.localCoverPath ? toFileUrl(item.localCoverPath) : '',
+  item.coverUrl,
+  item.coverFallbackUrl,
+]);
 /** 详情面板：点击卡片后在应用内打开（此前是跳外部浏览器） */
 const detailVisible = ref(false);
 const detailItem = ref<VideoRankItem | null>(null);
@@ -182,16 +197,11 @@ const inLibraryCount = computed(() => (payload.value?.list || []).filter(x => x.
 
 /** 封面：本地已入库 → 远程主图 → onerror 镜像 */
 function coverSrc(item: VideoRankItem): string {
-  if (item.localCoverPath) return toFileUrl(item.localCoverPath);
-  const lvl = broken.value[item.videoId || item.vid] || 0;
-  if (lvl === 0 && item.coverUrl) return item.coverUrl;
-  if (lvl <= 1 && item.coverFallbackUrl) return item.coverFallbackUrl;
-  return '';
+  return covers.srcOf(item);
 }
 
 function onCoverError(item: VideoRankItem): void {
-  const key = item.videoId || item.vid;
-  broken.value[key] = (broken.value[key] || 0) + 1;
+  covers.onError(item);
 }
 
 async function load(force = false, page = payload.value?.page || 1): Promise<void> {
@@ -210,7 +220,7 @@ async function load(force = false, page = payload.value?.page || 1): Promise<voi
     });
     if (r?.ok && r.data) {
       payload.value = r.data;
-      broken.value = {};
+      covers.reset();
       if (r.data.stale) {
         errorText.value = `重新获取失败，当前展示上次缓存内容：${r.data.error || '网络错误'}`;
       } else if (force) {
@@ -268,7 +278,7 @@ watch(
   () => props.kind,
   () => {
     payload.value = null;
-    broken.value = {};
+    covers.reset();
     errorText.value = '';
     mode.value = 'month';
     void load(false, 1);
@@ -335,9 +345,6 @@ defineExpose({ load });
   font-size: var(--fs-xs);
   color: var(--window-muted-fg);
   flex-shrink: 0;
-}
-.alert-line.err {
-  color: var(--fg-warning);
 }
 
 .panel-body {
@@ -480,9 +487,7 @@ defineExpose({ load });
   flex-shrink: 0;
 }
 
-/* 骨架屏 */
-.skeleton { cursor: default; }
-.skeleton:hover { transform: none; box-shadow: none; border-color: var(--divider-color); }
+/* 骨架屏：卡片外形的 hover 屏蔽由 .ds-skeleton-card 统一负责，这里只留几何 */
 .ph-img {
   width: 100%;
   aspect-ratio: 147 / 200;
@@ -497,16 +502,4 @@ defineExpose({ load });
   background: var(--sidebar-hover-bg);
 }
 .ph-line.short { width: 55%; }
-
-.empty {
-  flex: 1 1 auto;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: var(--sp-3);
-  color: var(--window-muted-fg);
-  font-size: var(--fs-base);
-}
-.empty p { margin: 0; }
 </style>

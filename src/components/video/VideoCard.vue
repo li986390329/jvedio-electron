@@ -188,6 +188,7 @@ import type { VideoItemDetail } from '@/types';
 import { VideoUtils } from '@/utils/video.utils';
 import { fileStem, formatClock, formatDate } from '@/utils/format';
 import { useApi } from '@/composables/use-api';
+import { useImageFallback } from '@/composables/use-image-fallback';
 import { usePlayer } from '@/composables/use-player';
 import { useVideoStore } from '@/stores/video.store';
 import { useSelectionStore } from '@/stores/selection.store';
@@ -316,7 +317,19 @@ function computeCover(v: any): string | undefined {
   if (cover) return cover
   return v?.BigPicUrl || v?.SmallPicUrl ||undefined
 }
-const coverUrl = ref<string | undefined>(computeCover(props.video));
+/**
+ * 封面降级：大图 → 小图 → 占位块。
+ * 以前是一个 ref + 手写 if/else 换地址，`computeCover` 已经返回小图时会
+ * 再赋一次同样的地址（等于白加载一次）。候选链天然去重，且字段变化会自动回到第 0 级。
+ */
+const { src: coverUrl, onError: onCoverError } = useImageFallback(() => {
+  const big = computeCover(props.video);
+  const small = props.video.SmallPicUrl;
+  const out: string[] = [];
+  if (big) out.push(big);
+  if (small && small !== big) out.push(small);
+  return out;
+});
 
 /* ---------- 封面构图 ----------
  * 一律 cover 满铺：图片等比放大到「短边贴合框」后居中，多出来的部分由框的
@@ -325,20 +338,8 @@ const coverUrl = ref<string | undefined>(computeCover(props.video));
  * 每张两边/上下都挂着两块不同质感的底色，比裁掉 10% 的画面难看得多。
  * object-position 必须保持居中：曾经写过 `center bottom`，横图被压到下半部、
  * 上方露出框底，就是「下半才有图、上面是黑的」的来源。 */
-watch(
-  () => [(props.video as any).ImageUrls, props.video.BigPicUrl, props.video.SmallPicUrl] as const,
-  () => {
-    coverUrl.value = computeCover(props.video);
-  },
-);
-function onCoverError(): void {
-  // 大图加载失败就降级小图；再失败留占位
-  if (coverUrl.value && props.video.SmallPicUrl && coverUrl.value !== props.video.SmallPicUrl) {
-    coverUrl.value = props.video.SmallPicUrl;
-  } else {
-    coverUrl.value = undefined;
-  }
-}
+/* 图源字段变化 → 候选链自动回到第 0 级（useImageFallback 内部 watch），
+   不需要再手写 watch 把地址改回去。 */
 
 /* ---------- 状态 ---------- */
 /**

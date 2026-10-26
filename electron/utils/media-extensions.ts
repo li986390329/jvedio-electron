@@ -57,3 +57,15 @@ export function lowerExt(fileName: string): string {
   if (!fileName) return ''
   return path.extname(fileName).toLowerCase()
 }
+
+/**
+ * 文件名是否算图片（按扩展名判定）。
+ *
+ * 之前 `video.ipc.ts` 与 `video-ops.ipc.ts` 各内联了一个只含 6 项的正则
+ * `/\.(jpg|jpeg|png|webp|gif|bmp)$/i` 来「列出目录里的图片」，与这里的集合
+ * 是两套口径：往 PICTURE_EXT 里加格式时那两处不会跟着变，于是同一个目录
+ * 「扫描认为有 10 张图、界面只列出 6 张」。统一走这里。
+ */
+export function hasPictureExt(fileName: string): boolean {
+  return PICTURE_EXT.has(lowerExt(fileName))
+}

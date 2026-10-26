@@ -5,7 +5,7 @@
 import * as path from 'path';
 import * as fs from 'fs';
 import { spawn } from 'child_process';
-import { shell, clipboard } from 'electron';
+import { shell } from 'electron';
 import { logService } from './log-service';
 
 /** 删除失败时落日志，便于事后定位（{userData}/data/log/{日期}.log） */
@@ -22,6 +22,9 @@ function logDelete(level: 'warn' | 'error', msg: string): void {
 /**
  * 用外部播放器进程打开视频（detached + unref：不阻塞主进程，也不随本应用退出被杀）。
  * 仅支持可执行文件；.lnk 快捷方式需由 shell 解析，交给调用方回退。
+ *
+ * 不走 utils/process-runner：那边面向「跑完就收」的命令，
+ * 这里要的是 detached + unref 的独立进程，且失败只能在 'error' 事件里异步感知。
  */
 function launchPlayer(playerPath: string, videoPath: string): boolean {
   try {
@@ -206,12 +209,3 @@ export async function deleteFile(filePath: string): Promise<DeleteFileResult> {
   return { ok: false, error: friendlyError(r.err), code: r.err?.code };
 }
 
-/** 复制文件路径到剪贴板（常用快捷操作） */
-export function copyPathToClipboard(filePath: string): boolean {
-  try {
-    clipboard.writeText(filePath || '');
-    return true;
-  } catch {
-    return false;
-  }
-}

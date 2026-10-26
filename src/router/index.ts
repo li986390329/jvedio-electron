@@ -102,7 +102,6 @@ function bootstrapLastDb(): Promise<boolean> {
         if (last > 0 && dbStore.databases.some((d) => d.DBId === last)) {
           dbStore.selectDatabase(last);
           appStore.currentDbId = last;
-          appStore.databases = dbStore.databases as any;
           return true;
         }
       } catch { /* 读取失败则回退启动页 */ }

@@ -373,6 +373,7 @@ import { computed, onMounted, onUnmounted, ref } from 'vue';
 import { ElMessage } from 'element-plus';
 import { CircleCheck, WarningFilled } from '@element-plus/icons-vue';
 import { useApi } from '@/composables/use-api';
+import { runAction } from '@/composables/use-async-action';
 import type { SubtitleConfigDefaults } from '../../../electron/services/config-service';
 
 /** whisper.cpp releases 页面 */
@@ -549,18 +550,17 @@ async function applyRoot(v: string): Promise<void> {
     sub.AsrRoot = v
     return;
   }
-  try {
-    const r: any = await st().subtitle.setPaths({ asrRoot: v });
-    if (!r?.ok) {
-      ElMessage.error(r?.error || '设置失败');
-      rootInput.value = String(diag.value?.asrRoot || '');
-      return;
-    }
+  const r = await runAction(() => st().subtitle.setPaths({ asrRoot: v }), {
+    fallback: '设置失败',
+    // 主进程拒绝时原样转述它的原因；本地异常才加「设置失败」前缀
+    error: (msg, kind) => (kind === 'envelope' ? msg : '设置失败：' + msg),
+  });
+  if (!r.ok) {
+    rootInput.value = String(diag.value?.asrRoot || '');
+  } else {
     sub.AsrRoot = v;
     rootInput.value = v;
     ElMessage.success(v ? '已按该目录查找引擎与模型' : '已恢复内置目录');
-  } catch (e: any) {
-    ElMessage.error('设置失败：' + (e?.message || String(e)));
   }
   await check();
 }
@@ -608,54 +608,43 @@ async function installFromPick(): Promise<void> {
 }
 
 async function doInstall(zipPath: string): Promise<void> {
-  installing.value = true;
   installMsg.value = '';
-  try {
-    const r: any = await st().subtitle.installEngine({ zipPath });
-    if (r?.ok) {
-      ElMessage.success(r?.data?.message || '引擎已安装');
-      installMsg.value = r?.data?.message || '';
-    } else {
-      ElMessage.error(r?.error || '安装失败');
-      installMsg.value = r?.error || '安装失败';
-    }
-  } catch (e: any) {
-    ElMessage.error('安装失败：' + (e?.message || String(e)));
-  } finally {
-    installing.value = false;
-    await check();
-  }
+  const r = await runAction(() => st().subtitle.installEngine({ zipPath }), {
+    loading: installing,
+    fallback: '安装失败',
+    error: (msg, kind) => (kind === 'envelope' ? msg : '安装失败：' + msg),
+    success: (d: any) => d?.message || '引擎已安装',
+    onError: (msg) => { installMsg.value = msg; },
+  });
+  if (r.ok) installMsg.value = (r.data as any)?.message || '';
+  await check();
 }
 
 async function setupTranslate(): Promise<void> {
   if (!hasApi) return;
-  settingTranslate.value = true;
   translateMsg.value = '';
-  try {
-    const r: any = await st().subtitle.setupTranslate();
-    if (r?.ok) {
-      // 后端已把配置写进 ConfigService，同步回 props 让父级看到
-      if (r?.data?.ok) {
-        if (typeof sub.TranslateCommand === 'string') sub.TranslateCommand = r.data.command
-        // 这个按钮属于离线分支，点它就是想用离线翻译；但用户如果在界面上已经
-        // 切到了「在线」，不要把他刚选的后端改回去。
-        if (sub.TranslateBackend !== 'online') sub.TranslateBackend = 'command'
-        setupDevice.value = r?.data?.device || null
-      }
-      translateMsg.value = r?.data?.message || '已配置';
-      // 把「离线」后端也一并落盘，免得用户点了生成脚本却没保存后端
-      await saveSub();
-      ElMessage.success('翻译脚本已生成，按下方命令装完 argos 即可');
-    } else {
-      ElMessage.error(r?.error || '生成失败');
-      translateMsg.value = r?.error || '生成失败';
+  const r = await runAction(() => st().subtitle.setupTranslate(), {
+    loading: settingTranslate,
+    fallback: '生成失败',
+    error: (msg, kind) => (kind === 'envelope' ? msg : '失败：' + msg),
+    onError: (msg) => { translateMsg.value = msg; },
+  });
+  if (r.ok) {
+    const d: any = r.data;
+    // 后端已把配置写进 ConfigService，同步回 props 让父级看到
+    if (d?.ok) {
+      if (typeof sub.TranslateCommand === 'string') sub.TranslateCommand = d.command
+      // 这个按钮属于离线分支，点它就是想用离线翻译；但用户如果在界面上已经
+      // 切到了「在线」，不要把他刚选的后端改回去。
+      if (sub.TranslateBackend !== 'online') sub.TranslateBackend = 'command'
+      setupDevice.value = d?.device || null
     }
-  } catch (e: any) {
-    ElMessage.error('失败：' + (e?.message || String(e)));
-  } finally {
-    settingTranslate.value = false;
-    await check();
+    translateMsg.value = d?.message || '已配置';
+    // 把「离线」后端也一并落盘，免得用户点了生成脚本却没保存后端
+    await saveSub();
+    ElMessage.success('翻译脚本已生成，按下方命令装完 argos 即可');
   }
+  await check();
 }
 
 const settingNllb = ref(false);
@@ -663,25 +652,21 @@ const settingNllb = ref(false);
 /** 生成 NLLB 直连日译中脚本（jpn_Jpan → zho_Hans，一步到位） */
 async function setupNllb(): Promise<void> {
   if (!hasApi) return;
-  settingNllb.value = true;
   translateMsg.value = '';
-  try {
-    const r: any = await st().subtitle.setupNllb?.();
-    if (r?.ok) {
-      if (typeof sub.TranslateCommand === 'string' && r?.data?.command) sub.TranslateCommand = r.data.command
-      await saveSub();
-      translateMsg.value = r?.data?.message || '已生成直连脚本';
-      ElMessage.success('直连脚本已生成，日→中一步到位');
-    } else {
-      translateMsg.value = String(r?.error || '生成失败');
-      ElMessage.error(String(r?.error || '生成失败'));
-    }
-  } catch (e: any) {
-    ElMessage.error('失败：' + (e?.message || String(e)));
-  } finally {
-    settingNllb.value = false;
-    await check();
+  const r = await runAction(() => st().subtitle.setupNllb?.(), {
+    loading: settingNllb,
+    fallback: '生成失败',
+    error: (msg, kind) => (kind === 'envelope' ? msg : '失败：' + msg),
+    onError: (msg) => { translateMsg.value = msg; },
+  });
+  if (r.ok) {
+    const d: any = r.data;
+    if (typeof sub.TranslateCommand === 'string' && d?.command) sub.TranslateCommand = d.command
+    await saveSub();
+    translateMsg.value = d?.message || '已生成直连脚本';
+    ElMessage.success('直连脚本已生成，日→中一步到位');
   }
+  await check();
 }
 
 async function copyUrl(url: string): Promise<void> {

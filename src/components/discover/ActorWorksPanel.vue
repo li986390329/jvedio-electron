@@ -108,57 +108,54 @@
 
           <!-- ===== 主体 ===== -->
           <el-scrollbar class="aw-body">
-            <div v-if="errorText && payload" class="aw-note">
-              <el-icon><InfoFilled /></el-icon>
-              <span>{{ errorText }}</span>
-            </div>
-
-            <div v-if="errorText && !payload" class="aw-error">
-              <el-icon><WarningFilled /></el-icon>
-              <div>
-                <p>{{ errorText }}</p>
+            <!-- 三态块：错误块 / 提示条 / 骨架 / 空态 / 主体，判据统一走 view-state.ts -->
+            <StateBlock
+              :loading="loading"
+              :error="errorText"
+              :has-data="!!payload?.list?.length"
+              empty-text="没有解析到作品，点击「刷新」重试或改用浏览器打开">
+              <template #error-action>
                 <el-button size="small" :icon="Link" @click="openSource">改为浏览器打开</el-button>
-              </div>
-            </div>
-
-            <div v-if="loading && !payload" class="grid">
-              <div v-for="n in 12" :key="n" class="card skeleton">
-                <div class="ph-img ds-skeleton"></div>
-                <div class="ph-line ds-skeleton"></div>
-              </div>
-            </div>
-
-            <div v-else-if="payload && payload.list.length" class="grid">
-              <div
-                v-for="(item, i) in payload.list"
-                :key="item.videoId || item.vid"
-                class="card ds-enter"
-                :class="{ owned: item.inLibrary }"
-                :style="{ '--i': i }"
-                :title="item.title"
-                @click="onPick(item)">
-                <div class="cover-box">
-                  <img
-                    v-if="coverSrc(item)"
-                    :src="coverSrc(item)"
-                    :alt="item.vid"
-                    loading="lazy"
-                    referrerpolicy="no-referrer"
-                    @error="onCoverError(item)" />
-                  <div v-else class="cover-fallback">{{ item.vid || '—' }}</div>
-
-                  <span v-if="item.inLibrary" class="owned-flag">已在库</span>
-                  <span class="cover-hint">查看详情</span>
+              </template>
+              <template #empty-icon>
+                <el-icon :size="34"><Film /></el-icon>
+              </template>
+              <template #skeleton>
+                <div class="grid">
+                  <div v-for="n in 12" :key="n" class="card ds-skeleton-card">
+                    <div class="ph-img ds-skeleton"></div>
+                    <div class="ph-line ds-skeleton"></div>
+                  </div>
                 </div>
-                <div class="vid text-ellipsis">{{ item.vid }}</div>
-                <div class="title clamp-2">{{ item.title }}</div>
-              </div>
-            </div>
+              </template>
 
-            <div v-else-if="!loading" class="empty">
-              <el-icon :size="34"><Film /></el-icon>
-              <p>没有解析到作品，点击「刷新」重试或改用浏览器打开</p>
-            </div>
+              <div class="grid">
+                <div
+                  v-for="(item, i) in payload?.list ?? []"
+                  :key="item.videoId || item.vid"
+                  class="card ds-enter"
+                  :class="{ owned: item.inLibrary }"
+                  :style="{ '--i': i }"
+                  :title="item.title"
+                  @click="onPick(item)">
+                  <div class="cover-box">
+                    <img
+                      v-if="coverSrc(item)"
+                      :src="coverSrc(item)"
+                      :alt="item.vid"
+                      loading="lazy"
+                      referrerpolicy="no-referrer"
+                      @error="onCoverError(item)" />
+                    <div v-else class="cover-fallback">{{ item.vid || '—' }}</div>
+
+                    <span v-if="item.inLibrary" class="owned-flag">已在库</span>
+                    <span class="cover-hint">查看详情</span>
+                  </div>
+                  <div class="vid text-ellipsis">{{ item.vid }}</div>
+                  <div class="title clamp-2">{{ item.title }}</div>
+                </div>
+              </div>
+            </StateBlock>
 
             <p v-if="payload?.sourceUrl" class="aw-foot">来源：{{ payload.sourceUrl }}</p>
           </el-scrollbar>
@@ -179,11 +176,13 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { ElMessage } from 'element-plus';
 import {
-  Refresh, Link, Close, Search, Film, WarningFilled, InfoFilled, ArrowLeft, ArrowRight,
+  Refresh, Link, Close, Search, Film, ArrowLeft, ArrowRight,
 } from '@element-plus/icons-vue';
 import { useApi } from '@/composables/use-api';
+import { useImageFallback, useImageFallbackGroup } from '@/composables/use-image-fallback';
 import { openInBrowser } from '@/utils/open-external';
 import { pickImage } from '@/utils/image.utils';
+import StateBlock from '@/components/common/StateBlock.vue';
 import VideoDetailPanel from './VideoDetailPanel.vue';
 import FetchStateTag from './FetchStateTag.vue';
 import type {
@@ -200,40 +199,39 @@ const payload = ref<ActorWorksPayload | null>(null);
 const errorText = ref('');
 const mode = ref<ActorWorksMode>('comments');
 const page = ref(1);
-/** 封面降级：key=videoId/vid，1=主图挂了试镜像，2=放弃 */
-const broken = ref<Record<string, number>>({});
-const avatarBroken = ref(false);
-
 const actorName = computed(() => payload.value?.actorName || props.actor?.name || '');
 const modes = computed(() => payload.value?.modes || []);
 const libraryCount = computed(() => (payload.value?.list || []).filter(x => x.inLibrary).length);
 
 /* ---------- 演员头像：本地优先（与排行榜卡片一致） ---------- */
-const avatarSrc = computed<string>(() => {
+/**
+ * 以前这里有个分支写出来两个分支干同一件事（`avatarBroken = true`），
+ * 且切换演员时不重置 —— 上一个演员头像挂了，下一个演员的本地头像也被判失效。
+ * 现在候选链换了数据会自动回到第 0 级。
+ */
+const avatar = useImageFallback(() => {
   const a = props.actor;
-  if (!a) return '';
-  if (a.localAvatarPath && !avatarBroken.value) return pickImage(a.localAvatarPath, '');
-  return avatarBroken.value ? '' : (a.avatarUrl || '');
+  if (!a) return [];
+  return [a.localAvatarPath ? pickImage(a.localAvatarPath, '') : '', a.avatarUrl];
 });
+const avatarSrc = computed<string>(() => avatar.src.value);
+
 function onAvatarError(): void {
-  const a = props.actor;
-  if (a?.localAvatarPath && !avatarBroken.value) avatarBroken.value = true;
-  else avatarBroken.value = true;
+  avatar.onError();
 }
 
 /* ---------- 作品封面：本地大图 → 远程主图 → onerror 镜像 ---------- */
+const covers = useImageFallbackGroup<VideoRankItem>((item) => [
+  item.localCoverPath ? pickImage(item.localCoverPath, '') : '',
+  item.coverUrl,
+  item.coverFallbackUrl,
+]);
+
 function coverSrc(item: VideoRankItem): string {
-  const key = item.videoId || item.vid;
-  const lv = broken.value[key] || 0;
-  if (item.localCoverPath) return pickImage(item.localCoverPath, '');
-  if (lv === 0) return item.coverUrl || item.coverFallbackUrl || '';
-  if (lv === 1) return item.coverFallbackUrl || '';
-  return '';
+  return covers.srcOf(item);
 }
 function onCoverError(item: VideoRankItem): void {
-  const key = item.videoId || item.vid;
-  const cur = broken.value[key] || 0;
-  if (cur < 2) broken.value = { ...broken.value, [key]: cur + 1 };
+  covers.onError(item);
 }
 
 /* ---------- 详情面板 ---------- */
@@ -268,7 +266,7 @@ async function load(force = false): Promise<void> {
     });
     if (r?.ok && r.data) {
       payload.value = r.data;
-      broken.value = {};
+      covers.reset();
       if (r.data.stale) {
         errorText.value = `重新获取失败，当前展示上次缓存内容：${r.data.error || '网络错误'}`;
       }
@@ -330,7 +328,6 @@ watch(() => props.actor?.starId || props.actor?.name, () => {
   if (!props.visible) return;
   page.value = 1;
   mode.value = 'comments';
-  avatarBroken.value = false;
   void load(false);
 });
 
@@ -562,40 +559,8 @@ html:not(.dark) .aw-mask {
   color: var(--window-muted-fg);
 }
 
-.aw-note {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-2);
-  margin-bottom: var(--sp-3);
-  padding: var(--sp-2) var(--sp-3);
-  border-radius: var(--r-sm);
-  font-size: var(--fs-xs);
-  color: var(--fg-warning);
-  background: color-mix(in srgb, var(--el-color-warning) 10%, transparent);
-}
-
-.aw-error {
-  display: flex;
-  gap: var(--sp-3);
-  padding: var(--sp-4);
-  border-radius: var(--r-md);
-  border: 1px solid color-mix(in srgb, var(--el-color-warning) 40%, transparent);
-  background: color-mix(in srgb, var(--el-color-warning) 10%, transparent);
-  color: var(--fg-warning);
-}
-.aw-error p { margin: 0 0 var(--sp-2); font-size: var(--fs-sm); }
-
-.empty {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: var(--sp-2);
-  padding: var(--sp-6) 0;
-  color: var(--window-muted-fg);
-  font-size: var(--fs-sm);
-}
-.empty p { margin: 0; }
+/* 提示条 / 错误块 / 空态：统一走 design-system 的 .ds-note / .ds-error / .ds-empty */
+.aw-body :deep(.ds-note) { margin-bottom: var(--sp-3); }
 
 .aw-foot {
   margin: var(--sp-5) 0 0;
@@ -605,9 +570,7 @@ html:not(.dark) .aw-mask {
   word-break: break-all;
 }
 
-/* 骨架 */
-.skeleton { cursor: default; }
-.skeleton:hover { transform: none; }
+/* 骨架：卡片外形的 hover 屏蔽由 .ds-skeleton-card 统一负责，这里只留几何 */
 .ph-img {
   width: 100%;
   aspect-ratio: 147 / 200;

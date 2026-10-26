@@ -57,33 +57,43 @@
       </div>
     </div>
 
-    <!-- 提示条 -->
-    <div v-if="errorText" class="alert-line err">
-      <el-icon><WarningFilled /></el-icon>
-      <span>{{ errorText }}</span>
-    </div>
-    <div v-else-if="!loading && payload" class="alert-line">
-      <el-icon><InfoFilled /></el-icon>
-      <span>
-        共 {{ payload.list.length }} 位演员 ·
-        本地头像 {{ localCount }} / {{ payload.list.length }} ·
-        点击卡片在本地库中搜索该演员的作品，点「全部作品」查看站点上的全部作品
-      </span>
-    </div>
+    <!-- 三态块：错误提示条 / 骨架 / 空态 / 主体，判据统一走 view-state.ts -->
+    <StateBlock
+      :loading="loading"
+      :error="errorText"
+      :has-data="!!payload?.list?.length"
+      :blocking="false"
+      fill
+      empty-text="暂无榜单数据，点击「刷新」重新获取">
+      <template #empty-icon>
+        <el-icon :size="36"><User /></el-icon>
+      </template>
 
-    <!-- 骨架屏：与全应用一致的 shimmer 语言 -->
-    <div v-if="loading && !payload" class="rank-grid">
-      <div v-for="n in 12" :key="n" class="rank-card skeleton">
-        <div class="ph-img ds-skeleton"></div>
-        <div class="ph-line ds-skeleton"></div>
+      <!-- 概览行：与错误提示条互斥（报错时统计数字没有意义） -->
+      <div v-if="!loading && !errorText" class="alert-line">
+        <el-icon><InfoFilled /></el-icon>
+        <span>
+          共 {{ payload?.list?.length ?? 0 }} 位演员 ·
+          本地头像 {{ localCount }} / {{ payload?.list?.length ?? 0 }} ·
+          点击卡片在本地库中搜索该演员的作品，点「全部作品」查看站点上的全部作品
+        </span>
       </div>
-    </div>
 
-    <!-- 榜单主体 -->
-    <el-scrollbar v-else-if="payload && payload.list.length" class="rank-body">
+      <!-- 骨架屏：与全应用一致的 shimmer 语言 -->
+      <template #skeleton>
+        <div class="rank-grid">
+          <div v-for="n in 12" :key="n" class="rank-card ds-skeleton-card">
+            <div class="ph-img ds-skeleton"></div>
+            <div class="ph-line ds-skeleton"></div>
+          </div>
+        </div>
+      </template>
+
+      <!-- 榜单主体 -->
+      <el-scrollbar class="rank-body">
       <div class="rank-grid">
         <div
-          v-for="(item, i) in payload.list"
+          v-for="(item, i) in payload?.list ?? []"
           :key="item.starId || item.name"
           class="rank-card ds-enter"
           :style="{ '--i': i }"
@@ -127,13 +137,8 @@
           </button>
         </div>
       </div>
-    </el-scrollbar>
-
-    <!-- 空态 -->
-    <div v-else-if="!loading" class="empty">
-      <el-icon :size="36"><User /></el-icon>
-      <p>暂无榜单数据，点击「刷新」重新获取</p>
-    </div>
+      </el-scrollbar>
+    </StateBlock>
 
     <!-- 演员作品页（应用内查看，点作品再进影片详情） -->
     <ActorWorksPanel
@@ -149,11 +154,13 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
 import { ElMessage } from 'element-plus';
 import {
-  Refresh, Link, User, InfoFilled, WarningFilled, Picture, Loading, Close, Film,
+  Refresh, Link, User, InfoFilled, Picture, Loading, Close, Film,
 } from '@element-plus/icons-vue';
 import { useApi } from '@/composables/use-api';
+import { useImageFallbackGroup } from '@/composables/use-image-fallback';
 import { openInBrowser } from '@/utils/open-external';
 import { pickImage } from '@/utils/image.utils';
+import StateBlock from '@/components/common/StateBlock.vue';
 import ActorWorksPanel from './ActorWorksPanel.vue';
 import FetchStateTag from './FetchStateTag.vue';
 import type { ActorRankItem, DiscoveryPayload } from '@/types';
@@ -167,7 +174,6 @@ const payload = ref<DiscoveryPayload<ActorRankItem> | null>(null);
 const errorText = ref('');
 
 /** 头像加载失败的条目：local=本地图坏了，remote=远程图也坏了 */
-const brokenImgs = reactive<Record<string, 'local' | 'remote'>>({});
 /** 头像补全状态：loading / done / failed */
 const avatarStates = reactive<Record<string, 'loading' | 'done' | 'failed'>>({});
 const avatarRunning = ref(false);
@@ -188,29 +194,22 @@ const missingAvatars = computed(() =>
 const autoTargets = computed(() =>
   missingAvatars.value.filter(x => avatarStates[x.name] !== 'failed'));
 
+/** 头像降级：本地头像 → 远程头像（都挂了返回 '' 走首字母占位） */
+const avatars = useImageFallbackGroup<ActorRankItem>((item) => [
+  item.localAvatarPath ? pickImage(item.localAvatarPath, '') : '',
+  item.avatarUrl,
+]);
+
 /** 头像地址：本地优先 → 远程兜底 */
 function avatarSrc(item: ActorRankItem): string {
-  const key = item.starId || item.name;
-  const broken = brokenImgs[key];
-  if (item.localAvatarPath && broken !== 'local') {
-    return pickImage(item.localAvatarPath, '');
-  }
-  if (item.avatarUrl && broken !== 'remote') return item.avatarUrl;
-  return '';
+  return avatars.srcOf(item);
 }
 
 /** 图片加载失败：本地坏了试远程；远程也坏了则加入补全队列 */
 function onImgError(item: ActorRankItem): void {
-  const key = item.starId || item.name;
-  if (item.localAvatarPath && brokenImgs[key] !== 'local') {
-    brokenImgs[key] = 'local';
-    return;
-  }
-  if (item.avatarUrl && brokenImgs[key] !== 'remote') {
-    brokenImgs[key] = 'remote';
-  }
-  // 远程也不通 → 单个主动抓取（有节流，不会重复打）
-  if (avatarStates[item.name] !== 'loading' && avatarStates[item.name] !== 'failed') {
+  avatars.onError(item);
+  // 整条链都断了 → 单个主动抓取（有节流，不会重复打）
+  if (avatars.isBroken(item) && avatarStates[item.name] !== 'loading' && avatarStates[item.name] !== 'failed') {
     void fillAvatars([item]);
   }
 }
@@ -289,7 +288,7 @@ function applyAvatarResult(name: string, path: string, ok: boolean): void {
   for (const it of list) {
     if (it.name === name) {
       it.localAvatarPath = path;
-      delete brokenImgs[it.starId || it.name];
+      avatars.resetOne(it);
     }
   }
 }
@@ -417,9 +416,6 @@ defineExpose({ load });
   font-size: var(--fs-xs);
   color: var(--window-muted-fg);
   flex-shrink: 0;
-}
-.alert-line.err {
-  color: var(--fg-warning);
 }
 
 .rank-body {
@@ -563,9 +559,7 @@ defineExpose({ load });
   background: color-mix(in srgb, var(--el-color-primary) 10%, transparent);
 }
 
-/* 骨架屏 */
-.skeleton { cursor: default; }
-.skeleton:hover { transform: none; box-shadow: none; border-color: var(--divider-color); }
+/* 骨架屏：卡片外形的 hover 屏蔽由 .ds-skeleton-card 统一负责，这里只留几何 */
 .ph-img {
   width: 84px;
   height: 84px;
@@ -580,16 +574,4 @@ defineExpose({ load });
   border-radius: var(--r-sm);
   background: var(--sidebar-hover-bg);
 }
-
-.empty {
-  flex: 1 1 auto;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: var(--sp-3);
-  color: var(--window-muted-fg);
-  font-size: var(--fs-base);
-}
-.empty p { margin: 0; }
 </style>

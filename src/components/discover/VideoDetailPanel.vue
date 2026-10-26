@@ -62,32 +62,29 @@
 
           <!-- ===== 主体 ===== -->
           <el-scrollbar class="vd-body">
-            <!-- 错误 -->
-            <div v-if="errorText && !detail" class="vd-error">
-              <el-icon><WarningFilled /></el-icon>
-              <div class="err-text">
-                <p>{{ errorText }}</p>
+            <!-- 三态块：错误块 / 提示条 / 骨架 / 空态 / 主体，判据统一走 view-state.ts -->
+            <StateBlock
+              :loading="loading"
+              :error="errorText"
+              :has-data="!!detail"
+              empty-text="没有解析到影片详情">
+              <template #error-action>
                 <el-button size="small" :icon="Link" @click="openSource">改为浏览器打开</el-button>
-              </div>
-            </div>
+              </template>
 
-            <!-- 骨架 -->
-            <div v-if="loading && !detail" class="vd-skeleton">
-              <div class="sk-hero">
-                <div class="ds-skeleton sk-cover"></div>
-                <div class="sk-lines">
-                  <div v-for="n in 8" :key="n" class="ds-skeleton sk-line" :style="{ width: `${90 - n * 6}%` }"></div>
+              <!-- 骨架：几何是本页特有的（横版电影感构图），留在本地 CSS -->
+              <template #skeleton>
+                <div class="vd-skeleton">
+                  <div class="sk-hero">
+                    <div class="ds-skeleton sk-cover"></div>
+                    <div class="sk-lines">
+                      <div v-for="n in 8" :key="n" class="ds-skeleton sk-line" :style="{ width: `${90 - n * 6}%` }"></div>
+                    </div>
+                  </div>
                 </div>
-              </div>
-            </div>
+              </template>
 
-            <template v-if="detail">
-              <!-- 缓存降级提示 -->
-              <div v-if="errorText" class="vd-note">
-                <el-icon><InfoFilled /></el-icon>
-                <span>{{ errorText }}</span>
-              </div>
-
+              <template v-if="detail">
               <!-- 概览：横向电影感主视觉
                    构图说明：封面做「模糊铺底 + 前景海报」，海报不再被强制成竖版比例
                    （站点横版封面居多，强拉 147/200 会压出大片灰边）；右侧用
@@ -217,10 +214,10 @@
                     :key="`${t.full}-${i}`"
                     type="button"
                     class="thumb-tile"
-                    :class="{ broken: brokenThumbs[i] }"
+                    :class="{ broken: thumbBroken(i) }"
                     @click="openLightbox(i + 1)">
                     <img
-                      v-if="!brokenThumbs[i]"
+                      v-if="!thumbBroken(i)"
                       :src="t.thumb"
                       :alt="`预览图 ${i + 1}`"
                       loading="lazy"
@@ -298,7 +295,8 @@
               <p v-if="payload?.fetchedAtText" class="vd-foot">
                 本次内容获取时间：{{ payload.fetchedAtText }}
               </p>
-            </template>
+              </template>
+            </StateBlock>
           </el-scrollbar>
         </aside>
 
@@ -354,7 +352,7 @@
                 :title="g.label"
                 @click="lb.index = i">
                 <img
-                  v-if="g.thumb && !stripBroken[i]"
+                  v-if="!stripBroken(i)"
                   :src="g.thumb"
                   :alt="g.label"
                   loading="lazy"
@@ -379,11 +377,13 @@ import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue';
 import { ElMessage } from 'element-plus';
 import {
   Refresh, Link, Close, Search, DocumentCopy, ZoomIn, PictureFilled,
-  WarningFilled, InfoFilled, ArrowLeft, ArrowRight,
+  ArrowLeft, ArrowRight,
 } from '@element-plus/icons-vue';
 import { useApi } from '@/composables/use-api';
+import { useImageFallback, useImageFallbackGroup } from '@/composables/use-image-fallback';
 import { toFileUrl } from '@/utils/image.utils';
 import { openInBrowser } from '@/utils/open-external';
+import StateBlock from '@/components/common/StateBlock.vue';
 import FetchStateTag from './FetchStateTag.vue';
 import type {
   VideoDetail, VideoDetailCast, VideoDetailComment, VideoDetailCommentSegment,
@@ -398,46 +398,51 @@ const { api, hasApi } = useApi();
 const loading = ref(false);
 const payload = ref<VideoDetailPayload | null>(null);
 const errorText = ref('');
-/** 封面降级层级：0=本地/主图，1=镜像，2=放弃 */
-const coverLevel = ref(0);
-/** 预览图加载失败的下标 */
-const brokenThumbs = ref<Record<number, boolean>>({});
-/** 演员头像加载失败记录 */
-const brokenCast = ref<Record<string, boolean>>({});
+/**
+ * 图片降级统一走候选链 —— 以前这里散着 5 个 broken Map
+ * （coverLevel / brokenThumbs / brokenCast / lbLevels / stripBroken），
+ * 每种的边界都不一样（有的少一级就放弃，有的到底了还在加计数）。
+ */
 const showAll = ref(false);
 
 const detail = computed<VideoDetail | null>(() => payload.value?.detail || null);
 
 /* ---------- 封面：本地已入库 → 主图 → 镜像 ---------- */
-const coverSrc = computed<string>(() => {
+const { src: coverSrc, onError: onCoverError } = useImageFallback(() => {
   const d = detail.value;
-  if (!d) return '';
-  if (d.localCoverPath) return toFileUrl(d.localCoverPath);
-  if (coverLevel.value === 0) return d.coverUrl || d.coverFallbackUrl || '';
-  return d.coverFallbackUrl || '';
+  if (!d) return [];
+  return [
+    d.localCoverPath ? toFileUrl(d.localCoverPath) : '',
+    d.coverUrl,
+    d.coverFallbackUrl,
+  ];
 });
 
-function onCoverError(): void {
-  if (coverLevel.value < 2) coverLevel.value += 1;
-}
+/* ---------- 演员头像：本地优先（key 用演员对象，换影片自动重来） ---------- */
+const castImgs = useImageFallbackGroup<VideoDetailCast>((c) => [
+  c.localAvatarPath ? toFileUrl(c.localAvatarPath) : '',
+]);
 
-/* ---------- 演员头像：本地优先 ---------- */
 function castSrc(c: VideoDetailCast): string {
-  if (brokenCast.value[c.name]) return '';
-  return c.localAvatarPath ? toFileUrl(c.localAvatarPath) : '';
+  return castImgs.srcOf(c);
 }
 function onCastError(c: VideoDetailCast): void {
-  brokenCast.value = { ...brokenCast.value, [c.name]: true };
+  castImgs.onError(c);
 }
 
 /* ---------- 预览图 ---------- */
+const thumbImgs = useImageFallbackGroup<number>((i) => [detail.value?.thumbs?.[i]?.thumb || '']);
+
+function thumbBroken(i: number): boolean {
+  return thumbImgs.isBroken(i);
+}
 function onThumbError(i: number): void {
-  brokenThumbs.value = { ...brokenThumbs.value, [i]: true };
+  thumbImgs.onError(i);
 }
 const thumbsAllBroken = computed(() => {
   const d = detail.value;
   if (!d || !d.thumbs.length) return false;
-  return d.thumbs.every((_, i) => brokenThumbs.value[i]);
+  return d.thumbs.every((_, i) => thumbImgs.isBroken(i));
 });
 
 /* ---------- 大图浏览 ----------
@@ -457,31 +462,35 @@ const gallery = computed<GalleryItem[]>(() => {
 });
 
 const lb = reactive({ open: false, index: 0 });
-/** 大图降级层级：0=原图(full) → 1=缩略图(thumb) → 2=放弃 */
-const lbLevels = ref<Record<number, number>>({});
-/** 胶片条缩略图失败记录 */
-const stripBroken = ref<Record<number, boolean>>({});
+/** 大图降级：原图(full) → 缩略图(thumb) → 放弃 */
+const lbImgs = useImageFallbackGroup<number>((i) => {
+  const it = gallery.value[i];
+  return it ? [it.full, it.thumb] : [];
+});
+/** 胶片条缩略图降级 */
+const stripImgs = useImageFallbackGroup<number>((i) => [gallery.value[i]?.thumb || '']);
 
 const currentItem = computed<GalleryItem | null>(() => gallery.value[lb.index] || null);
 const currentLabel = computed(() => currentItem.value?.label || '预览图');
 
-const lbSrc = computed<string>(() => {
-  const it = currentItem.value;
-  if (!it) return '';
-  const lv = lbLevels.value[lb.index] || 0;
-  if (lv === 0) return it.full || it.thumb;
-  if (lv === 1) return it.thumb;
-  return '';
-});
+const lbSrc = computed<string>(() => lbImgs.srcOf(lb.index));
 
 function onLbError(): void {
-  const i = lb.index;
-  const cur = lbLevels.value[i] || 0;
-  if (cur < 2) lbLevels.value = { ...lbLevels.value, [i]: cur + 1 };
+  lbImgs.onError(lb.index);
 }
 function onStripError(i: number): void {
-  stripBroken.value = { ...stripBroken.value, [i]: true };
+  stripImgs.onError(i);
 }
+function stripBroken(i: number): boolean {
+  return stripImgs.isBroken(i);
+}
+
+/** 换了一部影片：按数字下标存的降级记录要清掉，否则上一部的"图挂了"会连累下一部 */
+watch(detail, () => {
+  thumbImgs.reset();
+  stripImgs.reset();
+  lbImgs.reset();
+});
 
 function openLightbox(i: number): void {
   if (!gallery.value.length) return;
@@ -576,11 +585,7 @@ async function load(force = false): Promise<void> {
     });
     if (r?.ok && r.data) {
       payload.value = r.data;
-      coverLevel.value = 0;
-      brokenThumbs.value = {};
-      brokenCast.value = {};
-      lbLevels.value = {};
-      stripBroken.value = {};
+      // 图片降级记录由 watch(detail) 统一清，不用在这里逐个 reset
       showAll.value = false;
       if (r.data.stale) {
         errorText.value = `重新获取失败，当前展示上次缓存内容：${r.data.error || '网络错误'}`;
@@ -753,28 +758,8 @@ html:not(.dark) .vd-mask {
 }
 .vd-body :deep(.el-scrollbar__wrap) { padding: var(--sp-4) var(--sp-4) var(--sp-6); }
 
-.vd-error {
-  display: flex;
-  gap: var(--sp-3);
-  padding: var(--sp-4);
-  border-radius: var(--r-md);
-  border: 1px solid color-mix(in srgb, var(--el-color-warning) 40%, transparent);
-  background: color-mix(in srgb, var(--el-color-warning) 10%, transparent);
-  color: var(--fg-warning);
-}
-.err-text p { margin: 0 0 var(--sp-2); font-size: var(--fs-sm); }
-
-.vd-note {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-2);
-  margin-bottom: var(--sp-3);
-  padding: var(--sp-2) var(--sp-3);
-  border-radius: var(--r-sm);
-  font-size: var(--fs-xs);
-  color: var(--fg-warning);
-  background: color-mix(in srgb, var(--el-color-warning) 10%, transparent);
-}
+/* 错误块 / 提示条：统一走 design-system 的 .ds-error / .ds-note，这里只补间距 */
+.vd-body :deep(.ds-note) { margin-bottom: var(--sp-3); }
 
 /* ===== 概览：横向电影感主视觉 =====
    层次（isolation 隔离，避免 backdrop 影响外部）：
