@@ -369,15 +369,12 @@ async function loadDatabases(): Promise<void> {
   if (!hasApi) return;
   loading.value = true;
   try {
-    const r: any = await api.db.list();
-    const list: DbRow[] = Array.isArray(r) ? r : (r?.data || []);
-    databases.value = list;
+    const list = await runActionData(() => api.db.list(), { label: '读取数据库列表' }) || [];
+    databases.value = list as DbRow[];
     if (!dbId.value) {
-      const first = list[0]?.DBId || 0;
-      if (first) { dbId.value = first; applyDb(list.find(d => d.DBId === first)); }
+      const first = databases.value[0]?.DBId || 0;
+      if (first) { dbId.value = first; applyDb(databases.value.find(d => d.DBId === first)); }
     }
-  } catch (e: any) {
-    ElMessage.error('读取数据库列表失败：' + (e?.message || e));
   } finally {
     loading.value = false;
   }

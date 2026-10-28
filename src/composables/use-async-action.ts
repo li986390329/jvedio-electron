@@ -1,8 +1,10 @@
 /* ============================================================
    use-async-action —— 渲染层「调 IPC → 判 ok → 提示」的唯一写法
    ------------------------------------------------------------
-   抽它之前，项目里每个异步动作都要手写同一段样板（全库 34 处显式 !ok 判断 +
-   85 处 catch→ElMessage + 178 次 ElMessage.error）：
+   抽它之前，项目里每个异步动作都要手写同一段样板（一度有 32 处显式 !ok 判断 +
+   74 处 catch→ElMessage + 178 次 ElMessage.error）。
+   截至 2026-10 已全量收口：`npm run check:asyncstyle` 的棘轮基线是 0，
+   仍在手写的地方（文件选择框 / 扁平信封老通道）都在该脚本里登记了豁免理由。
 
      try {
        const r = await api.xxx(...)
@@ -20,6 +22,14 @@
 
    这里把它们收成一条路径：**失败 = 抛异常（带 message），提示由框架统一发**。
    调用方只写「做什么」和「说什么」，不再自己判 ok、自己 try/catch。
+
+   ⚠️ 两种调用**不要**套 runAction：
+     ① 文件/目录选择框（api.dialog.openFile / openDirectory / saveFile）
+        —— 用户点「取消」时主进程回的是 `{ ok:false, data:null }`，
+        套上去会把「取消」弹成一条错误。取消不是失败，保持手写 `if (r?.ok && r.data)`。
+        （scripts/check-async-style.cjs 会自动拦这一类误用）
+     ② 返回**扁平信封**的老通道（如 r18:lookup 回 `{ ok, result, error }` 而不是
+        `{ ok, data }`）—— runAction 只认 `data`，会把 `result` 整个丢掉。
    ============================================================ */
 import { ref, type Ref } from 'vue'
 import { ElMessage, type MessageHandler } from 'element-plus'

@@ -135,6 +135,7 @@ import { onMounted, ref } from 'vue';
 import { ElMessage } from 'element-plus';
 import { Refresh, Plus, EditPen, Delete, Check, Connection } from '@element-plus/icons-vue';
 import { useApi } from '@/composables/use-api';
+import { runAction, runActionData } from '@/composables/use-async-action';
 import type { ActorSourceSetting } from '@/vite-env';
 
 const { api, hasApi } = useApi();
@@ -179,27 +180,28 @@ async function testOne(i: number): Promise<void> {
   const r = rows.value[i];
   if (!r || !r.baseUrl) return;
   r.available = 2;
-  try {
-    if (!hasApi || typeof api.actor?.testSource !== 'function') {
-      ElMessage.warning('当前环境不支持连通性检测');
-      r.available = 0;
-      return;
-    }
-    const res: any = await api.actor.testSource({ name: r.name, baseUrl: r.baseUrl });
-    const d = res?.data || res;
-    // ok=主机可达（含 4xx/5xx）；healthy=2xx/3xx 健康；r18 走 PG 检测已在主进程分流
-    r.available = d?.ok ? (d?.healthy ? 1 : 3) : -1;
-    if (d?.ok && !d?.healthy && d?.status) {
-      ElMessage.warning(`「${r.name}」主机可达，但接口返回 ${d.status}，请检查地址路径/鉴权`);
-    } else if (!d?.ok && d?.error) {
-      ElMessage.warning(`「${r.name}」连通性检测失败：${d.error}`);
-    }
-  } catch (e: any) {
-    r.available = -1;
-    ElMessage.error('连通性检测异常：' + (e?.message || e));
-  } finally {
+  if (!hasApi || typeof api.actor?.testSource !== 'function') {
+    ElMessage.warning('当前环境不支持连通性检测');
+    r.available = 0;
     markDirty();
+    return;
   }
+  const d: any = await runActionData(() => api.actor.testSource({ name: r.name, baseUrl: r.baseUrl }), {
+    // 保留原来的两级语义：主进程回「不健康」→ warning 说清原因；整条调用挂了 → error
+    silent: true,
+    onError: (msg, kind) => {
+      r.available = -1;
+      if (kind === 'throw') ElMessage.error('连通性检测异常：' + msg);
+    },
+  }) || {};
+  // ok=主机可达（含 4xx/5xx）；healthy=2xx/3xx 健康；r18 走 PG 检测已在主进程分流
+  r.available = d.ok ? (d.healthy ? 1 : 3) : -1;
+  if (d.ok && !d.healthy && d.status) {
+    ElMessage.warning(`「${r.name}」主机可达，但接口返回 ${d.status}，请检查地址路径/鉴权`);
+  } else if (!d.ok && d.error) {
+    ElMessage.warning(`「${r.name}」连通性检测失败：${d.error}`);
+  }
+  markDirty();
 }
 
 async function testRow(i: number): Promise<void> {
@@ -241,16 +243,12 @@ function normalize(list: any): ActorSourceSetting[] {
 
 async function load(): Promise<void> {
   if (!hasApi || typeof api.actor.sources !== 'function') return;
-  loading.value = true;
-  try {
-    const r: any = await api.actor.sources();
-    rows.value = normalize(r?.ok ? r.data : r);
-    dirty.value = false;
-  } catch (e: any) {
-    ElMessage.error('读取演员数据源失败：' + (e?.message || e));
-  } finally {
-    loading.value = false;
-  }
+  const r = await runAction(() => api.actor.sources(), {
+    loading, label: '读取演员数据源',
+  });
+  if (!r.ok) return;   // 失败保留原有行，不要把界面清成空
+  rows.value = normalize(r.data);
+  dirty.value = false;
 }
 
 function openCreate(): void {
@@ -322,30 +320,25 @@ async function save(): Promise<void> {
     ElMessage.warning('当前环境不支持保存演员数据源');
     return;
   }
-  saving.value = true;
-  try {
-    // capabilities 只认 'profile' / 'image'：主进程按这两个标记决定这个源能不能同步头像，
-    // 多传一个别的值就会让「有没有能力」的判断失真 —— 所以在渲染层先过滤干净
-    const plain: ActorSourceSetting[] = rows.value.map(r => ({
-      name: r.name,
-      baseUrl: r.baseUrl,
-      enabled: r.enabled !== false,
-      capabilities: filterCapabilities(r.capabilities),
-      apiToken: r.apiToken || '',
-      note: r.note || '',
-      available: typeof r.available === 'number' ? r.available : 0,
-      isDefault: r.isDefault === true,
-    }));
-    const r: any = await api.actor.setSources(plain);
-    if (!r?.ok) { ElMessage.error('保存失败：' + (r?.error || '未知错误')); return; }
-    rows.value = normalize(r.data);
-    dirty.value = false;
-    ElMessage.success('演员数据源已保存，下次同步即生效');
-  } catch (e: any) {
-    ElMessage.error('保存异常：' + (e?.message || e));
-  } finally {
-    saving.value = false;
-  }
+  // capabilities 只认 'profile' / 'image'：主进程按这两个标记决定这个源能不能同步头像，
+  // 多传一个别的值就会让「有没有能力」的判断失真 —— 所以在渲染层先过滤干净
+  const plain: ActorSourceSetting[] = rows.value.map(r => ({
+    name: r.name,
+    baseUrl: r.baseUrl,
+    enabled: r.enabled !== false,
+    capabilities: filterCapabilities(r.capabilities),
+    apiToken: r.apiToken || '',
+    note: r.note || '',
+    available: typeof r.available === 'number' ? r.available : 0,
+    isDefault: r.isDefault === true,
+  }));
+  const r = await runAction(() => api.actor.setSources(plain), {
+    loading: saving, label: '保存', success: '演员数据源已保存，下次同步即生效',
+  });
+  if (!r.ok) return;
+  // 主进程会把清洗后的结果回传（capabilities 被过滤过），用它刷新界面
+  rows.value = normalize(r.data);
+  dirty.value = false;
 }
 
 onMounted(() => void load());

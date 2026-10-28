@@ -163,6 +163,8 @@ function onAccentChange(key: ThemeAccent): void {
 
 async function onPickPlayer(): Promise<void> {
   if (!hasApi) return;
+  // 注意：文件选择框**不要**用 runAction —— 用户点「取消」时 handler 回的是
+  // { ok:false, data:null }，会被统一提示当成失败弹一条错误。取消不是错误。
   try {
     const r: any = await api.dialog.openFile({
       title: '选择视频播放器可执行文件',

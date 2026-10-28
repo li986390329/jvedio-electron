@@ -188,6 +188,7 @@ import type { VideoItemDetail } from '@/types';
 import { VideoUtils } from '@/utils/video.utils';
 import { fileStem, formatClock, formatDate } from '@/utils/format';
 import { useApi } from '@/composables/use-api';
+import { runAction, runActionData } from '@/composables/use-async-action';
 import { useImageFallback } from '@/composables/use-image-fallback';
 import { usePlayer } from '@/composables/use-player';
 import { useVideoStore } from '@/stores/video.store';
@@ -509,16 +510,15 @@ async function ctxSubtitle(): Promise<void> {
     ElMessage.info('当前环境不支持字幕生成');
     return;
   }
-  try {
-    const r: any = await (api as any).subtitle.batch({ videoPaths: [videoPath] });
-    if (r?.ok && r.count > 0) {
-      ElMessage.success(`已加入字幕生成任务，进度见任务面板`);
-    } else {
-      ElMessage.info('该影片已有字幕生成任务，未重复添加');
-    }
-  } catch (e: any) {
-    ElMessage.error('字幕生成入队失败：' + (e?.message || String(e)));
-  }
+  // 原实现把「入队失败」和「已有任务（count=0）」都提示成「未重复添加」——
+  // 前者是真的没提交成功，用户却被告知「已经有了」，不会再试第二次。这里分开。
+  const d = await runActionData(
+    () => (api as any).subtitle.batch({ videoPaths: [videoPath] }),
+    { label: '字幕生成入队' },
+  );
+  if (!d) return;
+  if (d.count > 0) ElMessage.success(`已加入字幕生成任务，进度见任务面板`);
+  else ElMessage.info('该影片已有字幕生成任务，未重复添加');
 }
 
 /**
@@ -567,37 +567,29 @@ async function ctxSync(opts?: { downloadPreview?: boolean; force?: boolean }): P
     try { offDone?.() } catch {}
   }
 
-  try {
-    const r = await api.scrape.start({
-      dataId: myDataId || undefined,
-      vid,
-      dbId: undefined,
-      downloadPreview: opts?.downloadPreview ?? false,
-      // 主进程的参数名是 overrideInfo（覆盖已刮削的信息）；
-      // 这里以前传的是 force —— scrape:start 根本不认这个名字，等于「强制重刮」从来没生效过
-      overrideInfo: opts?.force ?? false,
-    });
-    if (!r?.ok) {
-      settled = true;
-      cleanup();
-      loadingMsg.close();
-      ElMessage.error('同步启动失败：' + (r?.error || '未知错误'));
-      return;
-    }
-    // 兜底：60s 后无论是否收到 done 事件都收掉提示，防止事件丢失时卡住
-    setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      loadingMsg.close();
-      ElMessage.warning(`同步 ${vid} 仍在进行中，请在任务面板查看进度`);
-    }, 60000);
-  } catch (e: any) {
+  const r = await runAction(() => api.scrape.start({
+    dataId: myDataId || undefined,
+    vid,
+    dbId: undefined,
+    downloadPreview: opts?.downloadPreview ?? false,
+    // 主进程的参数名是 overrideInfo（覆盖已刮削的信息）；
+    // 这里以前传的是 force —— scrape:start 根本不认这个名字，等于「强制重刮」从来没生效过
+    overrideInfo: opts?.force ?? false,
+  }), { label: '同步' });
+  if (!r.ok) {
     settled = true;
     cleanup();
     loadingMsg.close();
-    ElMessage.error('同步异常：' + (e?.message || e));
+    return;
   }
+  // 兜底：60s 后无论是否收到 done 事件都收掉提示，防止事件丢失时卡住
+  setTimeout(() => {
+    if (settled) return;
+    settled = true;
+    cleanup();
+    loadingMsg.close();
+    ElMessage.warning(`同步 ${vid} 仍在进行中，请在任务面板查看进度`);
+  }, 60000);
 }
 /**
  * 右键「修改信息」：以前只是把详情窗口打开，用户还得再点一次「编辑」。
@@ -782,12 +774,13 @@ async function ctxDeleteFile(): Promise<void> {
     );
   } catch { return; }
   if (hasApi && api?.videoOps?.deleteFile) {
+    // ⚠ 扁平信封通道（契约声明 { ok, error?, trashed?, alreadyGone? }，没有 data 层），
+    // 不能套 runAction —— 它只认 data，会把 trashed / alreadyGone 整个丢掉。
     let r: { ok: boolean; error?: string; trashed?: boolean; alreadyGone?: boolean } | undefined;
     try {
       r = await api.videoOps.deleteFile(p, dataId.value);
     } catch (e: any) {
-      ElMessage.error('删除文件失败：' + (e?.message || e));
-      return;
+      r = { ok: false, error: e?.message || String(e) };
     }
     if (r?.ok) {
       // 主进程已清空该条的本地路径（Path=''），列表默认隐藏无路径记录，刷新后卡片消失

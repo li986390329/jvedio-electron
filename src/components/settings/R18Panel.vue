@@ -108,6 +108,7 @@
 import { onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { useApi } from '@/composables/use-api'
+import { runAction } from '@/composables/use-async-action'
 import { R18_CONFIG_DEFAULT, type R18Config } from '../../../electron/services/r18/types'
 
 const { api, hasApi } = useApi()
@@ -138,40 +139,37 @@ async function onTest(): Promise<void> {
   if (!hasApi || !api?.r18) return
   testing.value = true
   testResult.value = null
-  try {
-    const r = await api.r18.test({ ...cfg })
-    testResult.value = r
-    if (!r?.ok) {
-      ElMessage.error(`连接失败：${r?.error || '未知错误'}`)
-      return
-    }
-    // 连接成功：自动开启数据源并持久化，避免「导入了库却仍提示未启用」的陷阱
-    if (!cfg.Enabled) {
-      cfg.Enabled = true
-      try {
-        if (api?.config) {
-          await api.config.set('R18Config', { ...cfg })
-          ElMessage.success('连接成功，已自动启用 R18 数据源')
-          return
-        }
-      } catch { /* 保存失败不阻断，仍提示成功 */ }
-    }
-    ElMessage.success('连接成功')
-  } catch (e: any) {
-    ElMessage.error(`测试异常：${e?.message || String(e)}`)
-  } finally {
-    testing.value = false
+  // ⚠ r18:test 是扁平信封（{ ok, schema, stats, error }，没有 data 层），
+  // 不能套 runAction —— 它只认 data，会把 schema / stats 整个丢掉。这里把异常
+  // 折成一个 ok:false 的对象，让「连接失败」与「测试异常」走同一条提示路径。
+  let r: any
+  try { r = await api.r18.test({ ...cfg }) }
+  catch (e: any) { r = { ok: false, error: e?.message || String(e) } }
+  testing.value = false
+  testResult.value = r
+  if (!r?.ok) {
+    ElMessage.error(`连接失败：${r?.error || '未知错误'}`)
+    return
   }
+  // 连接成功：自动开启数据源并持久化，避免「导入了库却仍提示未启用」的陷阱
+  if (!cfg.Enabled) {
+    cfg.Enabled = true
+    try {
+      if (api?.config) {
+        await api.config.set('R18Config', { ...cfg })
+        ElMessage.success('连接成功，已自动启用 R18 数据源')
+        return
+      }
+    } catch { /* 保存失败不阻断，仍提示成功 */ }
+  }
+  ElMessage.success('连接成功')
 }
 
 async function onSave(): Promise<void> {
   if (!hasApi || !api?.config) { ElMessage.warning('当前环境不支持保存'); return }
-  try {
-    await api.config.set('R18Config', { ...cfg })
-    ElMessage.success('已保存 R18 配置')
-  } catch (e: any) {
-    ElMessage.error(`保存失败：${e?.message || String(e)}`)
-  }
+  await runAction(() => api.config.set('R18Config', { ...cfg }), {
+    label: '保存', success: '已保存 R18 配置',
+  })
 }
 
 async function onLookup(): Promise<void> {
@@ -179,15 +177,14 @@ async function onLookup(): Promise<void> {
   const vid = probeVid.value.trim()
   if (!vid) { ElMessage.warning('请输入番号'); return }
   looking.value = true
-  lookupResult.value = null
-  try {
-    const r = await api.r18.lookup(vid)
-    lookupResult.value = r
-  } catch (e: any) {
-    ElMessage.error(`试查异常：${e?.message || String(e)}`)
-  } finally {
-    looking.value = false
-  }
+  // ⚠ r18:lookup 返回扁平信封 { ok, result, error }（不是 { ok, data }），
+  // 不能用 runAction —— 它只认 data，会把 result 整个丢掉。
+  let r: any
+  try { r = await api.r18.lookup(vid) }
+  catch (e: any) { r = { ok: false, error: e?.message || String(e) } }
+  looking.value = false
+  lookupResult.value = r
+  if (!r?.ok) ElMessage.error(`试查失败：${r?.error || '未知错误'}`)
 }
 </script>
 

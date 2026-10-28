@@ -88,6 +88,7 @@
 import { computed, ref, watch } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { useApi } from '@/composables/use-api';
+import { runAction, runActionData } from '@/composables/use-async-action';
 import { useAppStore } from '@/stores/app.store';
 import { useVideoStore } from '@/stores/video.store';
 import { formatBytes } from '@/utils/format';
@@ -137,14 +138,14 @@ async function reload(): Promise<void> {
   if (!hasApi || !api?.video?.findDuplicates) { ElMessage.info('当前环境不支持查重'); return; }
   loading.value = true;
   try {
-    const r: any = await api.video.findDuplicates({ dbId: Number(dbId), mode: mode.value });
-    const list = (r?.data || []) as DupGroup[];
-    groups.value = list;
+    const list = await runActionData(
+      () => api.video.findDuplicates({ dbId: Number(dbId), mode: mode.value }),
+      { label: '查重' },
+    ) || [];
+    groups.value = list as DupGroup[];
     const km: Record<string, number> = {};
-    for (const g of list) if (g.items.length) km[g.key] = g.items[0].DataID;
+    for (const g of groups.value) if (g.items.length) km[g.key] = g.items[0].DataID;
     keepMap.value = km;
-  } catch (e: any) {
-    ElMessage.error('查重失败：' + String(e?.message || e));
   } finally {
     loading.value = false;
   }
@@ -157,19 +158,19 @@ async function applyGroup(g: DupGroup): Promise<number> {
   if (!others.length) return 0;
   let done = 0;
   for (const it of others) {
-    try {
-      if (alsoDeleteFile.value && api?.videoOps?.deleteFile) {
-        const r: any = await api.videoOps.deleteFile(it.Path, it.DataID);
-        if (r?.ok === false && !r?.alreadyGone) {
-          ElMessage.warning(`文件删除失败，仅移除库内记录：${it.Path}`);
-          await api.videoOps?.deleteInfo?.(it.DataID);
-        }
-      } else {
+    // ⚠ videoOps:deleteFile 是扁平信封（顶层就带 ok/alreadyGone，没有 data 层），
+    // 不能套 runAction —— 它只认 data。失败也不是异常，所以不需要 try/catch。
+    if (alsoDeleteFile.value && api?.videoOps?.deleteFile) {
+      const r: any = await api.videoOps.deleteFile(it.Path, it.DataID).catch(() => ({ ok: false }));
+      if (!r?.ok && !r?.alreadyGone) {
+        ElMessage.warning(`文件删除失败，仅移除库内记录：${it.Path}`);
         await api.videoOps?.deleteInfo?.(it.DataID);
       }
       done++;
-    } catch (e: any) {
-      ElMessage.error(`移除失败（${it.Path}）：${String(e?.message || e)}`);
+    } else {
+      // deleteInfo 返回的是裸 boolean（不是信封），保持原样直接判
+      await api.videoOps?.deleteInfo?.(it.DataID);
+      done++;
     }
   }
   return done;

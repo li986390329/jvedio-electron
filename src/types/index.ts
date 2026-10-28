@@ -43,7 +43,7 @@ export interface TabItem {
 export interface SideNavItem {
   tag: 'All' | 'Favorite' | 'RecentWatch' | 'Actor' | 'Label'
      | 'Genre' | 'Series' | 'Studio' | 'Director'
-     | 'ActorRank' | 'BestRated' | 'NewRelease' | 'JavDb'
+     | 'ActorRank' | 'BestRated' | 'NewRelease' | 'Wishlist' | 'JavDb'
      /** 自定义清单：tag 形如 List:{清单名}（清单是用户随时增删的动态分组） */
      | (string & {});
   label: string;         // 显示文本（AllVideo/Favorites/...）
@@ -258,8 +258,71 @@ export interface VideoFilterState {
    数据来自 JavLibrary 榜单页，由主进程 discovery-service 抓取+解析
    ============================================================ */
 
-/** 发现栏目子栏目：演员排行榜 / 高评价 / 新发行 / JavDB（内嵌网页） */
-export type DiscoverKind = 'actorRanking' | 'bestRated' | 'newRelease' | 'javdb';
+/** 发现栏目子栏目：演员排行榜 / 高评价 / 新发行 / 意向收藏 / JavDB（内嵌网页） */
+export type DiscoverKind =
+  | 'actorRanking' | 'bestRated' | 'newRelease' | 'wishlist' | 'javdb';
+
+/* ========== 意向收藏（远程影片的「想看」清单） ==========
+   落盘在 <userData>/discovery-wishlist.json（跨影片库），
+   inLibrary / dataId / localCoverPath 是每次列清单时现算的，不落盘。 */
+
+/** 新增收藏所需的最小信息 */
+export interface WishInput {
+  /** 站内影片 ID（详情页文件名） */
+  videoId?: string;
+  /** 番号（与 videoId 二选一即可，两者都给更好） */
+  vid?: string;
+  title?: string;
+  coverUrl?: string;
+  coverFallbackUrl?: string;
+  sourceUrl?: string;
+  releaseDate?: string;
+  /** 时长（分钟，0=未知） */
+  duration?: number;
+  /** 评分 0~10 */
+  rating?: number;
+  director?: string;
+  maker?: string;
+  label?: string;
+  genres?: string[];
+  /** 演员名 */
+  cast?: string[];
+  note?: string;
+}
+
+/** 意向收藏条目（= 收藏那一刻的快照 + 实时入库状态） */
+export interface WishItem {
+  /** 站内影片 ID（详情页文件名） */
+  videoId: string;
+  /** 番号 */
+  vid: string;
+  title: string;
+  coverUrl: string;
+  coverFallbackUrl: string;
+  /** 详情页地址 */
+  sourceUrl: string;
+  releaseDate: string;
+  /** 时长（分钟，0=未知） */
+  duration: number;
+  /** 评分 0~10 */
+  rating: number;
+  director: string;
+  maker: string;
+  label: string;
+  genres: string[];
+  /** 演员名 */
+  cast: string[];
+  /** 收藏时间（epoch ms） */
+  addedAt: number;
+  updatedAt: number;
+  note: string;
+  /** 本地库中是否已有该番号（每次列清单实时判定） */
+  inLibrary: boolean;
+  /** 命中时的 DataID */
+  dataId: number;
+  /** 本地封面路径（入库且本地有大图时） */
+  localCoverPath: string;
+}
 
 /** 榜单条目通用返回结构 */
 export interface DiscoveryPayload<T> {

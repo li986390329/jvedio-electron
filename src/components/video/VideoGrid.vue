@@ -166,6 +166,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { useApi } from '@/composables/use-api';
+import { runAction, runActionData } from '@/composables/use-async-action';
 import { EditPen, VideoCamera, Star, Select, MagicStick, Refresh, PriceTag, Delete, Camera } from '@element-plus/icons-vue';
 import VideoCard from './VideoCard.vue';
 import EmptyState from './EmptyState.vue';
@@ -511,25 +512,32 @@ function withPaths(picked: VideoItemDetail[], action: string): VideoItemDetail[]
   return ok;
 }
 
+/**
+ * 逐个提交 ffmpeg 后台任务并统计成功数。
+ * 批量提交不能因为某一部失败就整批停 —— 每部单独提示原因，成功的照常入队。
+ */
+async function submitEach(
+  list: VideoItemDetail[],
+  submit: (it: VideoItemDetail) => Promise<any>,
+): Promise<number> {
+  let okCount = 0;
+  for (const it of list) {
+    const name = it.Code || it.Title || '影片';
+    const r = await runAction(() => submit(it), { error: (m) => `${name}：${m}` });
+    if (r.ok) okCount++;
+  }
+  return okCount;
+}
+
 /** 批量提交截图任务（edit-banner 批量截图 / 右键多选截图复用） */
 async function submitScreenshotTasks(items: VideoItemDetail[], actionName = '生成截图'): Promise<number> {
   if (!hasApi) { ElMessage.info('当前环境不支持'); return 0; }
   const list = withPaths(items, actionName);
   if (!list.length) return 0;
-  let okCount = 0;
-  for (const it of list) {
-    try {
-      const r: any = await api.ffmpeg.screenshotTask({
-        dataId: Number(it.DataID ?? it.Id),
-        videoPath: String((it as any).Path || ''),
-      });
-      if (r?.ok) okCount++;
-      else ElMessage.error(`${it.Code || it.Title || '影片'}：${r?.error || '提交失败'}`);
-    } catch (e: any) {
-      ElMessage.error(`${it.Code || it.Title || '影片'}：${e?.message || e}`);
-    }
-  }
-  return okCount;
+  return submitEach(list, (it) => api.ffmpeg.screenshotTask({
+    dataId: Number(it.DataID ?? it.Id),
+    videoPath: String((it as any).Path || ''),
+  }));
 }
 
 /** 生成截图：走后台任务（screenshotManager），不阻塞界面 */
@@ -551,19 +559,10 @@ async function onCtxFfGif(v: VideoItemDetail): Promise<void> {
   if (!hasApi) { ElMessage.info('当前环境不支持'); return; }
   const list = withPaths(targetsOf(v), '生成 GIF');
   if (!list.length) return;
-  let okCount = 0;
-  for (const it of list) {
-    try {
-      const r: any = await api.ffmpeg.gifTask({
-        dataId: Number(it.DataID ?? it.Id),
-        videoPath: String((it as any).Path || ''),
-      });
-      if (r?.ok) okCount++;
-      else ElMessage.error(`${it.Code || it.Title || '影片'}：${r?.error || '提交失败'}`);
-    } catch (e: any) {
-      ElMessage.error(`${it.Code || it.Title || '影片'}：${e?.message || e}`);
-    }
-  }
+  const okCount = await submitEach(list, (it) => api.ffmpeg.gifTask({
+    dataId: Number(it.DataID ?? it.Id),
+    videoPath: String((it as any).Path || ''),
+  }));
   if (okCount) ElMessage.success(`已提交 ${okCount} 个 GIF 任务，可在任务面板查看进度`);
 }
 
@@ -572,10 +571,8 @@ async function onCtxFfMediaInfo(v: VideoItemDetail): Promise<void> {
   if (!hasApi) { ElMessage.info('当前环境不支持'); return; }
   const p = String((v as any).Path || '');
   if (!p) { ElMessage.warning('没有本地文件路径，无法读取媒体信息'); return; }
-  try {
-    const r: any = await api.ffmpeg.info(p);
-    if (!r?.ok || !r?.data) { ElMessage.error('读取失败：' + (r?.error || '未知错误')); return; }
-    const d = r.data;
+  const d = await runActionData(() => api.ffmpeg.info(p), { label: '读取媒体信息' });
+  if (d) {
     const rows: [string, string][] = [
       ['文件', d.fileName || ''],
       ['时长', d.duration ? formatElapsed(d.duration, { hours: false }) : '—'],
@@ -592,8 +589,6 @@ async function onCtxFfMediaInfo(v: VideoItemDetail): Promise<void> {
       `媒体信息 · ${v.Code || v.Title || ''}`,
       { dangerouslyUseHTMLString: true, confirmButtonText: '关闭' }
     );
-  } catch (e: any) {
-    ElMessage.error('读取异常：' + (e?.message || e));
   }
 }
 function clearSelection(): void { selection.clear(); }

@@ -76,6 +76,7 @@ import { computed, nextTick, ref, watch } from 'vue';
 import { ElMessage } from 'element-plus';
 import { Plus, InfoFilled } from '@element-plus/icons-vue';
 import { useApi } from '@/composables/use-api';
+import { runAction, runActionData } from '@/composables/use-async-action';
 import { useAppStore } from '@/stores/app.store';
 
 const emit = defineEmits<{ done: [] }>();
@@ -124,20 +125,15 @@ async function open(payload: { dataId: number; title?: string }): Promise<void> 
 async function load(): Promise<void> {
   if (!hasApi || !api?.video) return;
   const dbId = appStore.currentDbId;
-  try {
-    const [all, mine] = await Promise.all([
-      api.video.listLists({ dbId }).catch(() => null),
-      api.video.listsOf(String(dataId.value)).catch(() => null),
-    ]);
-    const arr = (all as any)?.data;
-    if (Array.isArray(arr)) lists.value = arr;
-    const mineArr = (mine as any)?.data;
-    if (Array.isArray(mineArr)) {
-      origin.value = new Set(mineArr.map(String));
-      picked.value = new Set(origin.value);
-    }
-  } catch (e: any) {
-    ElMessage.error('读取清单失败：' + (e?.message || e));
+  // 静默读取：清单读不到就按「空清单」渲染，不该因为读失败弹一条错把弹窗盖住
+  const [all, mine] = await Promise.all([
+    runActionData(() => api.video.listLists({ dbId }), { silent: true }),
+    runActionData(() => api.video.listsOf(String(dataId.value)), { silent: true }),
+  ]);
+  if (Array.isArray(all)) lists.value = all;
+  if (Array.isArray(mine)) {
+    origin.value = new Set(mine.map(String));
+    picked.value = new Set(origin.value);
   }
 }
 
@@ -153,40 +149,50 @@ async function addNew(): Promise<void> {
   if (!n) return;
   if (lists.value.some(l => l.name === n)) { picked.value = new Set(picked.value).add(n); newName.value = ''; return; }
   if (!hasApi || !api?.video?.addToList) { ElMessage.info('当前环境不支持'); return; }
-  try {
-    const r: any = await api.video.addToList(String(dataId.value), n);
-    if (!r?.ok) { ElMessage.error('新建清单失败：' + (r?.error || '未知错误')); return; }
-    lists.value = [...lists.value, { name: n, count: 1 }];
-    const next = new Set(picked.value); next.add(n);
-    picked.value = next; origin.value = new Set(next);
-    newName.value = '';
-    ElMessage.success(`已新建清单「${n}」`);
-    emit('done');
-  } catch (e: any) {
-    ElMessage.error('新建清单异常：' + (e?.message || e));
-  }
+  const r = await runAction(() => api.video.addToList(String(dataId.value), n), {
+    label: '新建清单', success: `已新建清单「${n}」`,
+  });
+  if (!r.ok) return;
+  lists.value = [...lists.value, { name: n, count: 1 }];
+  const next = new Set(picked.value); next.add(n);
+  picked.value = next; origin.value = new Set(next);
+  newName.value = '';
+  emit('done');
 }
 
 async function save(): Promise<void> {
   if (!hasApi || !api?.video) { visible.value = false; return; }
   saving.value = true;
-  try {
-    const toAdd = [...picked.value].filter(n => !origin.value.has(n));
-    const toDel = [...origin.value].filter(n => !picked.value.has(n));
-    for (const n of toAdd) await api.video.addToList(String(dataId.value), n);
-    for (const n of toDel) await api.video.removeFromList(String(dataId.value), n);
-    const parts: string[] = [];
-    if (toAdd.length) parts.push(`加入 ${toAdd.length} 个`);
-    if (toDel.length) parts.push(`移出 ${toDel.length} 个`);
-    ElMessage.success(parts.length ? `已更新：${parts.join('、')}` : '没有变化');
-    origin.value = new Set(picked.value);
-    emit('done');
-    visible.value = false;
-  } catch (e: any) {
-    ElMessage.error('保存失败：' + (e?.message || e));
-  } finally {
-    saving.value = false;
+  const toAdd = [...picked.value].filter(n => !origin.value.has(n));
+  const toDel = [...origin.value].filter(n => !picked.value.has(n));
+  // 逐个提交并判 ok：原实现完全不判成败，加入/移出失败会被静默吞掉，
+  // 表现为「勾了、保存了，下次打开还是没在清单里」。失败即中止并保留弹窗，
+  // 让用户看到是哪一项没成功，而不是关掉弹窗假装成功。
+  let allOk = true;
+  for (const n of toAdd) {
+    const r = await runAction(() => api.video.addToList(String(dataId.value), n), {
+      error: (m) => `加入清单「${n}」失败：${m}`,
+    });
+    if (!r.ok) { allOk = false; break; }
   }
+  if (allOk) {
+    for (const n of toDel) {
+      const r = await runAction(() => api.video.removeFromList(String(dataId.value), n), {
+        error: (m) => `移出清单「${n}」失败：${m}`,
+      });
+      if (!r.ok) { allOk = false; break; }
+    }
+  }
+  saving.value = false;
+  if (!allOk) return;
+
+  const parts: string[] = [];
+  if (toAdd.length) parts.push(`加入 ${toAdd.length} 个`);
+  if (toDel.length) parts.push(`移出 ${toDel.length} 个`);
+  ElMessage.success(parts.length ? `已更新：${parts.join('、')}` : '没有变化');
+  origin.value = new Set(picked.value);
+  emit('done');
+  visible.value = false;
 }
 
 function close(): void { visible.value = false; }

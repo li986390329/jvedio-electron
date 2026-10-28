@@ -162,6 +162,7 @@ import SyncPanel from '@/components/settings/SyncPanel.vue';
 import FilenameFixPanel from '@/components/settings/FilenameFixPanel.vue';
 import SubtitlePanel from '@/components/settings/SubtitlePanel.vue';
 import { useApi } from '@/composables/use-api';
+import { runAction, runActionData } from '@/composables/use-async-action';
 import type {
   ScanConfigDefaults, DownloadConfigDefaults, FFmpegConfigDefaults,
   ProxyConfigDefaults, WindowSettingsConfig, RenameConfigDefaults,
@@ -343,12 +344,11 @@ const windowSettings = reactive<WindowSettingsConfig>({
 async function loadAll(): Promise<void> {
   if (!hasApi || !api?.config) return;
   try {
-    // 【关键】config:getAll 和 config:get 一样返回 { ok, data } 信封（见 settings.ipc.ts），
-    // 必须取 .data。之前直接把信封当配置表用，all.ScanConfig 之类恒为 undefined，
+    // config:getAll 返回 { ok, data } 信封（见 settings.ipc.ts），必须取 data。
+    // 之前直接把信封当配置表用，all.ScanConfig 之类恒为 undefined，
     // 于是所有面板加载到的都是默认值；更糟的是点「保存设置」会把这些默认值写回数据库，
     // 把用户真正保存过的配置覆盖掉 —— 表现就是「保存了，下次进来还要重新填」。
-    const resp: any = await api.config.getAll();
-    const all = (resp?.ok ? resp.data : resp) as Record<string, any>;
+    const all = await runActionData(() => api.config.getAll(), { label: '加载配置' }) || {};
     if (all?.ScanConfig) Object.assign(scanCfg, all.ScanConfig);
     if (all?.DownloadConfig) Object.assign(dlCfg, all.DownloadConfig);
     if (all?.FFmpegConfig) Object.assign(ffCfg, all.FFmpegConfig);
@@ -362,8 +362,6 @@ async function loadAll(): Promise<void> {
       Object.assign(windowSettings, all['WindowConfig.Settings']);
       uiState.general.CurrentLanguage = windowSettings.CurrentLanguage || 'zh-CN';
     }
-  } catch (e: any) {
-    ElMessage.error(`加载配置失败：${e?.message || String(e)}`);
   } finally {
     loaded.value = true;
     showSkeleton.value = false;
@@ -425,14 +423,16 @@ async function onSave(): Promise<void> {
       ['WindowConfig.Settings', plain(windowSettings)]
     ];
     for (const [k, v] of batch) {
-      await api.config.set(k, v);
+      // 逐项保存：失败立刻停（避免 halfway 状态），并指明是哪一段配置没写进去
+      const r = await runAction(() => api.config.set(k, v), {
+        label: `保存 ${k}`, success: false,
+      });
+      if (!r.ok) return;
     }
     // 让「外接磁盘自动隐藏」开关立即生效（关闭时清空离线标记并恢复影片）
     try { await api.drive.setAutoHide(driveCfg.AutoHide); } catch { /* ignore */ }
     markBaseline();
     ElMessage.success('设置已保存');
-  } catch (e: any) {
-    ElMessage.error(`保存失败：${e?.message || String(e)}`);
   } finally {
     saving.value = false;
   }

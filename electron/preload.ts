@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type { ApiContract } from './shared/api-contract';
+import type { WishInput } from '../src/types';
 
 /**
  * 订阅型方法的回调载荷一律从契约里取，不在这里重抄一遍。
@@ -391,6 +392,19 @@ const api = {
     },
     /** 当前生效的 JavLibrary 站点根地址 */
     libraryBaseUrl: () => invokeSafe('discovery:libraryBaseUrl'),
+    // ---- 意向收藏：远程影片的「想看」清单 ----
+    /** 清单（收藏时间倒序），已回填本地库命中 */
+    wishlistList: () => invokeSafe('discovery:wishlistList'),
+    /** 某番号是否已收藏：{ has, key } */
+    wishlistHas: (params?: WishInput) => invokeSafe('discovery:wishlistHas', params || {}),
+    /** 加入收藏（已存在则刷新快照）：{ item, added } */
+    wishlistAdd: (params?: WishInput) => invokeSafe('discovery:wishlistAdd', params || {}),
+    /** 取消收藏：{ removed } */
+    wishlistRemove: (params?: WishInput) => invokeSafe('discovery:wishlistRemove', params || {}),
+    /** 改备注：{ updated } */
+    wishlistNote: (params?: WishInput & { note?: string }) => invokeSafe('discovery:wishlistNote', params || {}),
+    /** 清空清单：{ cleared } */
+    wishlistClear: () => invokeSafe('discovery:wishlistClear'),
   },
 
   // ========== 发现 → JavDB 内嵌网页（主进程 WebContentsView 渲染）==========

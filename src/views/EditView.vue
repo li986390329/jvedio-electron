@@ -165,6 +165,7 @@ import {
 } from '@element-plus/icons-vue';
 import TitleBar from '@/components/layout/TitleBar.vue';
 import { useApi } from '@/composables/use-api';
+import { runAction } from '@/composables/use-async-action';
 import { formatBytes } from '@/utils/format';
 
 const route = useRoute();
@@ -260,18 +261,15 @@ async function loadById(id: number) {
 async function onSave() {
   saving.value = true;
   try {
-    if (hasApi && currentId.value > 0) {
-      const r = await api.video.update(String(currentId.value), { ...form });
-      if (typeof r === 'object' && r && !r.ok) throw new Error((r as any)?.error || '保存失败');
-    } else if (hasApi) {
-      const r = await api.video.insert({ meta: { ...form, DBId: 1 }, video: { ...form } });
-      if (typeof r === 'object' && r && (r as any).ok) {
-        currentId.value = (r as any).data?.DataID || currentId.value;
-      }
-    }
+    if (!hasApi) { ElMessage.warning('当前环境不支持保存'); return; }
+    const newId = currentId.value <= 0;
+    const r = newId
+      ? await runAction(() => api.video.insert({ meta: { ...form, DBId: 1 }, video: { ...form } }), { label: '保存' })
+      : await runAction(() => api.video.update(String(currentId.value), { ...form }), { label: '保存' });
+    if (!r.ok) return;
+    // 新增成功后拿到正式的 DataID，之后再次保存就是「更新」而不是再插一条
+    if (newId) currentId.value = r.data?.DataID || currentId.value;
     ElMessage.success('已保存');
-  } catch (e: any) {
-    ElMessage.error(e?.message || '保存失败');
   } finally { saving.value = false; }
 }
 function onReset() { ElMessage.info('重置为初始值'); }

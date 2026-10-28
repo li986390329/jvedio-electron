@@ -216,6 +216,7 @@ import { useAppStore } from '@/stores/app.store';
 import { useDatabaseStore } from '@/stores/database.store';
 import { useVideoStore } from '@/stores/video.store';
 import { useApi } from '@/composables/use-api';
+import { runAction, runActionData } from '@/composables/use-async-action';
 import { Switch, Setting } from '@element-plus/icons-vue';
 
 import TitleBar from '@/components/layout/TitleBar.vue';
@@ -371,6 +372,7 @@ const DISCOVER_TITLES: Record<DiscoverKind, string> = {
   actorRanking: '演员排行榜',
   bestRated: '高评价',
   newRelease: '新发行',
+  wishlist: '意向收藏',
   javdb: 'JavDB',
 };
 
@@ -585,17 +587,13 @@ async function openDetailWindow(v: VideoItemDetail, edit: boolean): Promise<void
   // 先走 IPC：api.window.openDetails(videoId) 打开独立窗口；
   // 非 Electron 环境(无 API) 兜底用路由跳转，保证纯浏览器预览可运行
   if (hasApi) {
-    try {
-      // 带上网格当前的排序/筛选条件：详情窗口的翻页序列据此复现，
-      // 于是「下一部」就是网格里的下一个，而不是按入库顺序跳到无关的片子
-      let listQuery: any = undefined;
-      try { listQuery = videoStore.buildQuery(); } catch { listQuery = undefined; }
-      const r = await api.window.openDetails(v.Id, { listQuery, edit });
-      if (r && r.ok) return;
-      ElMessage.error('打开详情窗口失败：' + (r?.error || '未知错误'));
-    } catch (e) {
-      ElMessage.error('打开详情窗口失败：' + ((e as any)?.message || String(e)));
-    }
+    // 带上网格当前的排序/筛选条件：详情窗口的翻页序列据此复现，
+    // 于是「下一部」就是网格里的下一个，而不是按入库顺序跳到无关的片子
+    let listQuery: any = undefined;
+    try { listQuery = videoStore.buildQuery(); } catch { listQuery = undefined; }
+    // 独立窗口打开失败也不该退回路由（否则会变成「主页里又叠一个详情页」），
+    // 所以这里只提示、不跳路由。
+    await runAction(() => api.window.openDetails(v.Id, { listQuery, edit }), { label: '打开详情窗口' });
     return;
   }
   // Fallback：纯浏览器环境 → 路由跳转（保持演示可用）
@@ -613,55 +611,47 @@ async function onPlayVideo(v: VideoItemDetail): Promise<void> {
  *   2) 同步写回 videoStore.videoList[i].IsFavorite → UI 卡片的星标实时响应式更新
  */
 async function onFavChange(id: number, isFav: boolean): Promise<void> {
-  try {
-    const dbId = dbStore.currentDbId;
-    // 优先写回当前 store 中的 videoList 对应项，让 UI 立刻刷新（乐观更新）
-    const idx = videoStore.videoList.findIndex((v: any) => Number(v.DataID ?? v.Id) === Number(id));
-    if (idx >= 0) {
-      const item: any = videoStore.videoList[idx];
-      item.IsFavorite = isFav ? 1 : 0;
-      // Grade 字段对齐旧版本：收藏常和 Grade 绑定（旧系统 FavoriteCount+Grade 并用）
-      // 收藏：无评分则补默认 Grade=4；取消：若此前为了收藏补的 Grade 则清零（避免假收藏残留计数）
-      if (isFav) {
-        item.FavoriteCount = 1;
-        if (!item.Grade) item.Grade = 4;
-      } else {
-        item.FavoriteCount = 0;
-        // 若此前 Grade 正是收藏默认的 4，则取消收藏后清零，避免侧栏计数仍然算收藏
-        if (item.Grade === 4) item.Grade = 0;
-      }
+  const dbId = dbStore.currentDbId;
+  // 优先写回当前 store 中的 videoList 对应项，让 UI 立刻刷新（乐观更新）
+  const idx = videoStore.videoList.findIndex((v: any) => Number(v.DataID ?? v.Id) === Number(id));
+  const applyLocal = (fav: boolean): void => {
+    if (idx < 0) return;
+    const item: any = videoStore.videoList[idx];
+    item.IsFavorite = fav ? 1 : 0;
+    // Grade 字段对齐旧版本：收藏常和 Grade 绑定（旧系统 FavoriteCount+Grade 并用）
+    // 收藏：无评分则补默认 Grade=4；取消：若此前为了收藏补的 Grade 则清零（避免假收藏残留计数）
+    if (fav) {
+      item.FavoriteCount = 1;
+      if (!item.Grade) item.Grade = 4;
+    } else {
+      item.FavoriteCount = 0;
+      // 若此前 Grade 正是收藏默认的 4，则取消收藏后清零，避免侧栏计数仍然算收藏
+      if (item.Grade === 4) item.Grade = 0;
     }
-    // 真实持久化到 IPC（dataID → DB 表的主键）
-    if (hasApi && api?.video?.update && dbId) {
-      const payload: any = {
-        IsFavorite: isFav ? 1 : 0,
-        FavoriteCount: isFav ? 1 : 0,
-      };
-      // 若存在 Grade 字段为 0 且设置收藏，则补个默认 Grade
-      if (isFav) payload.Grade = 4;
-      else payload.Grade = 0; // 取消收藏时也把 Grade 同步为 0，保持 UI/DB 计数一致
-      const r = await api.video.update(String(id), payload);
-      if (!r || !r.ok) {
-        // 持久化失败：回滚 UI 乐观更新
-        if (idx >= 0) {
-          const item: any = videoStore.videoList[idx];
-          item.IsFavorite = isFav ? 0 : 1;
-          item.FavoriteCount = isFav ? 0 : 1;
-          if (isFav && item.Grade === 4) item.Grade = 0;
-          else if (!isFav) item.Grade = 4;
-        }
-        ElMessage.error('收藏持久化失败：' + (r?.error || '未知错误'));
-        return;
-      }
-    }
-    ElMessage.success(isFav ? '已添加收藏' : '已取消收藏');
-    // 收藏数变了 → 侧栏「我的收藏」要跟着变，否则只有切到收藏页才刷新
-    // （用户反馈：点了收藏，左侧数量不动）。这里只失效统计，不重取列表 ——
-    // 重取会产出一个新的列表数组，网格当成「换了一批数据」把滚动弹回顶部。
-    videoStore.bumpStats();
-  } catch (e: any) {
-    ElMessage.error('收藏操作失败：' + (e?.message || String(e)));
+  };
+  applyLocal(isFav);
+
+  // 真实持久化到 IPC（dataID → DB 表的主键）。
+  // 乐观更新是纯内存赋值、不会抛，所以这里不需要 try/catch —— 唯一会失败的就是 IPC，
+  // 交给 runAction 统一处理，失败时回滚刚刚那次本地改动。
+  if (hasApi && api?.video?.update && dbId) {
+    const payload: any = {
+      IsFavorite: isFav ? 1 : 0,
+      FavoriteCount: isFav ? 1 : 0,
+      // 存在 Grade 字段为 0 且设置收藏时补个默认 Grade；取消时同步为 0，保持 UI/DB 计数一致
+      Grade: isFav ? 4 : 0,
+    };
+    const r = await runAction(() => api.video.update(String(id), payload), {
+      error: (m) => `收藏持久化失败：${m}`,
+      onError: () => applyLocal(!isFav),   // 回滚乐观更新
+    });
+    if (!r.ok) return;
   }
+  ElMessage.success(isFav ? '已添加收藏' : '已取消收藏');
+  // 收藏数变了 → 侧栏「我的收藏」要跟着变，否则只有切到收藏页才刷新
+  // （用户反馈：点了收藏，左侧数量不动）。这里只失效统计，不重取列表 ——
+  // 重取会产出一个新的列表数组，网格当成「换了一批数据」把滚动弹回顶部。
+  videoStore.bumpStats();
 }
 
 /* ---------- 批量/扫描 ---------- */
@@ -750,23 +740,16 @@ async function onScanNewStart(cfg: {
     });
   }
   // ② 再发起扫描新增（无需目录，只同步库内未同步影片）
-  try {
-    const resp: any = await api.scan.new({
-      dbId,
-      site: cfg.site,
-      overrideInfo: cfg.overrideInfo,
-      downloadPreview: cfg.downloadPreview,
-      retryAbandoned: cfg.retryAbandoned,
-      limit: cfg.limit,
-    });
-    if (!resp?.ok) {
-      ElMessage.error('扫描新增启动失败：' + (resp?.error || '未知错误'));
-      cleanupScanSubs();
-    }
-  } catch (e: any) {
-    ElMessage.error('扫描新增异常：' + (e?.message || String(e)));
-    cleanupScanSubs();
-  }
+  const r = await runAction(() => api.scan.new({
+    dbId,
+    site: cfg.site,
+    overrideInfo: cfg.overrideInfo,
+    downloadPreview: cfg.downloadPreview,
+    retryAbandoned: cfg.retryAbandoned,
+    limit: cfg.limit,
+  }), { label: '扫描新增启动' });
+  // 入队失败就没有后续进度事件了，订阅必须撤掉；成功时由 scan:complete 那边清理
+  if (!r.ok) cleanupScanSubs();
 }
 
 /** 清理扫描进度事件订阅，避免内存泄漏 */
@@ -815,20 +798,13 @@ async function onBatchSyncConfirm(payload: {
   } else {
     params.onlyMissing = true;
   }
-  try {
-    const r: any = await api.scrape.batch(params);
-    if (r?.ok) {
-      const cnt = r.count ?? (params.dataIds?.length || 0);
-      ElMessage.success(cnt > 0
-        ? `已加入 ${cnt} 条同步任务，信息写库后列表会自动刷新`
-        : '没有需要刮削的影片');
-      selection.clear();
-      return;
-    }
-    ElMessage.error('批量同步启动失败：' + (r?.error || '未知错误'));
-  } catch (e: any) {
-    ElMessage.error('批量同步异常：' + (e?.message || String(e)));
-  }
+  const d = await runActionData(() => api.scrape.batch(params), { label: '批量同步启动' });
+  if (!d) return;
+  const cnt = d.count ?? (params.dataIds?.length || 0);
+  ElMessage.success(cnt > 0
+    ? `已加入 ${cnt} 条同步任务，信息写库后列表会自动刷新`
+    : '没有需要刮削的影片');
+  selection.clear();
 }
 
 /** 批量收藏：逐条写 FavoriteCount/Grade（对齐单条收藏 onFavChange 的落库口径） */
@@ -883,8 +859,8 @@ async function onBatchDelete(): Promise<void> {
       '批量删除', { type: 'warning' });
   } catch { return; }
   if (hasApi && api?.video?.delete) {
-    const r: any = await api.video.delete(ids.map(String));
-    if (!r?.ok) { ElMessage.error('删除失败：' + (r?.error || '未知错误')); return; }
+    const r = await runAction(() => api.video.delete(ids.map(String)), { label: '批量删除' });
+    if (!r.ok) return;
   }
   ElMessage.success(`已删除 ${ids.length} 条`);
   videoGridRef.value?.clearSelection?.();

@@ -149,6 +149,7 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { ElMessage } from 'element-plus';
 import { useApi } from '@/composables/use-api';
+import { runAction } from '@/composables/use-async-action';
 import { useCompressDialog, type CompressCandidate } from '@/composables/use-compress-dialog';
 import { formatBytes } from '@/utils/format';
 import type { HwVendor } from '../../../electron/shared/hw-labels';
@@ -301,13 +302,13 @@ async function onSubmit(): Promise<void> {
       maxHeight: form.maxHeight || 0,
       hwaccel: hw && form.hwaccel ? (hw === 'nvenc' ? 'cuda' : hw === 'qsv' ? 'qsv' : 'd3d11va') : '',
     }));
-    const r: any = await api.ffmpeg.compressBatch(payload, form.concurrency);
-    if (!r?.ok) { ElMessage.error('提交失败：' + (r?.error || '未知错误')); return; }
+    const r = await runAction(() => api.ffmpeg.compressBatch(payload, form.concurrency), {
+      label: '提交压缩任务', success: false,
+    });
+    if (!r.ok) return;
     ElMessage.success(`已提交 ${payload.length} 个压缩任务，可在任务面板查看进度`);
     emit('submitted', payload.length);
     innerVisible.value = false;
-  } catch (e: any) {
-    ElMessage.error('提交异常：' + (e?.message || e));
   } finally {
     submitting.value = false;
   }

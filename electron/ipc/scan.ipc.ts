@@ -83,7 +83,7 @@ export function registerScanIpc(ipcMain: IpcMain, getMainWindow: () => BrowserWi
         }
       })
 
-      return { ok: true, taskId: scanManager.getCurrentTask()?.id }
+      return { ok: true, data: { taskId: scanManager.getCurrentTask()?.id } }
     } catch (e: any) {
       return { ok: false, error: e?.message || String(e) }
     }
@@ -214,9 +214,9 @@ export function registerScanIpc(ipcMain: IpcMain, getMainWindow: () => BrowserWi
       const dbId = Number(params?.dbId)
       const items = Array.isArray(params?.items) ? params!.items : []
       if (!dbId) return { ok: false, error: 'dbId 必填' }
-      if (!items.length) return { ok: true, resolved: 0 }
+      if (!items.length) return { ok: true, data: { resolved: 0 } }
       const r = scanService.resolveDuplicates(dbId, items)
-      return r.ok ? { ok: true, resolved: r.resolved } : { ok: false, error: r.error }
+      return r.ok ? { ok: true, data: { resolved: r.resolved } } : { ok: false, error: r.error }
     } catch (e: any) {
       return { ok: false, error: e?.message || String(e) }
     }
@@ -302,7 +302,10 @@ export function registerScanIpc(ipcMain: IpcMain, getMainWindow: () => BrowserWi
           if (win && !win.isDestroyed()) {
             win.webContents.send('scan:complete', { ok: true, result: { newAdded: 0, skipped: 0, syncedQueued: 0 } })
           }
-          return { ok: true, syncedQueued: 0 }
+          // 标准信封 { ok, data }：此前这里返回扁平的 { ok, syncedQueued }，
+          // 渲染层却按契约读 data.syncedQueued（SideBar 一度读 result.syncedQueued），
+          // 两条路都取不到值 —— 表现为「明明入队了 100 部，却提示没有需要同步的影片」。
+          return { ok: true, data: { syncedQueued: 0 } }
         }
 
         // 阶段2: 自动同步（投进刮削队列，进度在任务面板实时可见）
@@ -322,7 +325,7 @@ export function registerScanIpc(ipcMain: IpcMain, getMainWindow: () => BrowserWi
         if (win && !win.isDestroyed()) {
           win.webContents.send('scan:complete', { ok: true, result: { newAdded: 0, skipped: 0, syncedQueued: taskIds.length } })
         }
-        return { ok: true, syncedQueued: taskIds.length }
+        return { ok: true, data: { syncedQueued: taskIds.length } }
       } finally {
         scanningNew = false
       }

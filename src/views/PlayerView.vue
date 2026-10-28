@@ -288,6 +288,7 @@ import { ElMessage, ElMessageBox } from 'element-plus';
 import TitleBar from '@/components/layout/TitleBar.vue';
 import VideoPlayer from '@/components/player/VideoPlayer.vue';
 import { useApi } from '@/composables/use-api';
+import { runAction, runActionData } from '@/composables/use-async-action';
 import { basename, formatClock, formatDateTime, formatDayGroup } from '@/utils/format';
 
 interface HistoryItem {
@@ -419,34 +420,29 @@ function progText(p: string): string {
 
 async function loadHistory(): Promise<void> {
   if (!hasApi || !api?.player?.history) return;
-  try {
-    const r: any = await api.player.history(50);
-    const list = (r?.data || []) as HistoryItem[];
-    history.value = list;
-    // 并发取每条的续播进度（条数有限，开销可忽略）
-    if (api?.player?.getProgress) {
-      const entries = await Promise.all(
-        list.map(async (h) => {
-          try {
-            const pr: any = await api.player.getProgress(h.Path);
-            const p = pr?.data;
-            if (!p || !p.PositionSec) return [h.Path, null] as const;
-            return [h.Path, {
-              pos: Number(p.PositionSec) || 0,
-              total: Number(p.DurationSec) || h.DurationSec || 0,
-              finished: !!p.Finished,
-            }] as const;
-          } catch {
-            return [h.Path, null] as const;
-          }
-        })
-      );
-      // 过滤掉空值：留着 null 会让「无进度」被当成一条记录渲染
-      progressMap.value = Object.fromEntries(entries.filter(e => e[1]) as Array<[string, any]>);
-    }
-  } catch (e: any) {
-    ElMessage.error('读取播放记录失败：' + String(e?.message || e));
-  }
+  // 此前 ok:false 时静默吞掉（history 变空、不给任何说明），改成明确提示失败原因
+  const list = (await runActionData(() => api.player.history(50), { label: '读取播放记录' }) || []) as HistoryItem[];
+  history.value = list;
+  if (!api?.player?.getProgress) return;
+  // 并发取每条的续播进度（条数有限，开销可忽略）
+  const entries = await Promise.all(
+    list.map(async (h) => {
+      try {
+        const pr: any = await api.player.getProgress(h.Path);
+        const p = pr?.data;
+        if (!p || !p.PositionSec) return [h.Path, null] as const;
+        return [h.Path, {
+          pos: Number(p.PositionSec) || 0,
+          total: Number(p.DurationSec) || h.DurationSec || 0,
+          finished: !!p.Finished,
+        }] as const;
+      } catch {
+        return [h.Path, null] as const;
+      }
+    })
+  );
+  // 过滤掉空值：留着 null 会让「无进度」被当成一条记录渲染
+  progressMap.value = Object.fromEntries(entries.filter(e => e[1]) as Array<[string, any]>);
 }
 
 /* ---------- 搜索 + 分组 ---------- */
@@ -773,23 +769,15 @@ async function onTrim(): Promise<void> {
 
   // 1) 停止播放，释放视频句柄（避免截断时文件被占用）
   try { playerRef.value?.stop(); } catch { /* ignore */ }
-  // 2) 提交覆盖截断任务（后台执行）
-  try {
-    const r: any = await api.ffmpeg.trim({
-      input: path.value,
-      dataId: dataId.value,
-      startSec,
-      mode: 'copy',
-      overwrite: true,
-    });
-    if (r && r.ok === false && r.error) {
-      ElMessage.error('提交截断任务失败：' + r.error);
-      return;
-    }
-  } catch (e: any) {
-    ElMessage.error('提交截断任务失败：' + String(e?.message || e));
-    return;
-  }
+  // 2) 提交覆盖截断任务（后台执行）。失败即中止：不要关掉播放器让人以为提交成功了
+  const r = await runAction(() => api.ffmpeg.trim({
+    input: path.value,
+    dataId: dataId.value,
+    startSec,
+    mode: 'copy',
+    overwrite: true,
+  }), { label: '提交截断任务' });
+  if (!r.ok) return;
   // 3) 关闭播放器（任务后台跑，进度见任务面板）
   // 【mpv 架构】本页面运行在控制层 overlay 窗口里，要关的是播放器主窗口
   // → 走 window:close IPC，主进程 windowForSender 会把它落到 playerWin
@@ -862,32 +850,26 @@ async function loadSrc(): Promise<void> {
   // 播同一部片子时 path 不变、组件的 watch 不会触发 —— 只有这里能复位，
   // 漏了它就出现「第二次点播放，已停止的提示还挂着」。
   try { (playerRef.value as any)?.resetPlaybackState?.(); } catch { /* ignore */ }
-  try {
-    // 续播：读上次进度，mpv 加载时直接 seek 过去（mpv 直接读本地文件，无需 URL）
-    let startSec = 0;
-    let durSec = 0;
-    if (hasApi && api?.player?.getProgress) {
-      try {
-        const pr: any = await api.player.getProgress(path.value);
-        const p = pr?.data;
-        if (p && !p.Finished && Number(p.PositionSec) > 5) startSec = Number(p.PositionSec) || 0;
-        durSec = Number(p.DurationSec) || 0;
-      } catch { /* 读不到进度就从头播 */ }
-    }
-    if (hasApi && api?.mpv?.load) {
-      const r: any = await api.mpv.load({
-        path: path.value,
-        dataId: dataId.value ? Number(dataId.value) : 0,
-        startSec,
-        durationSec: durSec,
-      });
-      if (r && r.ok === false) ElMessage.error(r?.error || 'mpv 加载失败');
-    } else {
-      ElMessage.info('当前环境不支持内置播放器');
-    }
-  } catch (e: any) {
-    ElMessage.error(String(e?.message || e));
-  } finally {
+  // 续播：读上次进度，mpv 加载时直接 seek 过去（mpv 直接读本地文件，无需 URL）
+  let startSec = 0;
+  let durSec = 0;
+  if (hasApi && api?.player?.getProgress) {
+    try {
+      const pr: any = await api.player.getProgress(path.value);
+      const p = pr?.data;
+      if (p && !p.Finished && Number(p.PositionSec) > 5) startSec = Number(p.PositionSec) || 0;
+      durSec = Number(p.DurationSec) || 0;
+    } catch { /* 读不到进度就从头播 */ }
+  }
+  if (hasApi && api?.mpv?.load) {
+    await runAction(() => api.mpv.load({
+      path: path.value,
+      dataId: dataId.value ? Number(dataId.value) : 0,
+      startSec,
+      durationSec: durSec,
+    }), { label: '加载播放器', loading });
+  } else {
+    ElMessage.info('当前环境不支持内置播放器');
     loading.value = false;
   }
   // 切片后若记录面板开着，顺带刷新进度显示
@@ -901,12 +883,7 @@ async function openExternal(): Promise<void> {
     ElMessage.info('当前环境不支持外部播放');
     return;
   }
-  try {
-    const r: any = await api.player.playExternal(path.value);
-    if (!r?.ok) ElMessage.error(r?.error || '打开外部播放器失败');
-  } catch (e: any) {
-    ElMessage.error(String(e?.message || e));
-  }
+  await runAction(() => api.player.playExternal(path.value), { label: '打开外部播放器' });
 }
 
 let stopPlayerOpen: (() => void) | null = null;

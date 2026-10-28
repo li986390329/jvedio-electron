@@ -8,6 +8,7 @@
    这样即便内置播放器尚未完善或某个格式不支持，也随时能走外部通路播放。
    ============================================================ */
 import { useApi } from './use-api';
+import { runAction } from './use-async-action';
 
 export function usePlayer() {
   const { api, hasApi } = useApi();
@@ -29,12 +30,9 @@ export function usePlayer() {
   /** 用内置播放器打开（失败返回 false，由调用方回退） */
   async function openInternal(path: string, dataId?: number | string): Promise<boolean> {
     if (!hasApi || !(api as any)?.window?.openPlayer) return false;
-    try {
-      const r: any = await (api as any).window.openPlayer({ path, dataId });
-      return !!r?.ok;
-    } catch {
-      return false;
-    }
+    // 失败只是「回退到外部播放器」的信号，不需要提示用户
+    const r = await runAction(() => (api as any).window.openPlayer({ path, dataId }), { silent: true });
+    return r.ok;
   }
 
   /** 用外部播放器打开（系统默认或设置里指定的播放器） */

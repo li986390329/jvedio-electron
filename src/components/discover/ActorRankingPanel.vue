@@ -157,6 +157,7 @@ import {
   Refresh, Link, User, InfoFilled, Picture, Loading, Close, Film,
 } from '@element-plus/icons-vue';
 import { useApi } from '@/composables/use-api';
+import { runActionData } from '@/composables/use-async-action';
 import { useImageFallbackGroup } from '@/composables/use-image-fallback';
 import { openInBrowser } from '@/utils/open-external';
 import { pickImage } from '@/utils/image.utils';
@@ -260,22 +261,19 @@ async function fillAvatars(items?: ActorRankItem[]): Promise<void> {
   avatarTotal.value = targets.length;
   for (const t of targets) avatarStates[t.name] = 'loading';
 
-  try {
-    const r = await api.discovery.actorAvatars({
-      names: targets.map(t => ({ name: t.name, remoteUrl: t.avatarUrl })),
-    });
-    const results = r?.data?.results || [];
-    for (const res of results) {
+  // 失败语义按原样保留：整批失败才把头像逐个标 failed；批量内部的失败由 results[].ok 决定
+  const d = await runActionData(() => api.discovery.actorAvatars({
+    names: targets.map(t => ({ name: t.name, remoteUrl: t.avatarUrl })),
+  }), { silent: true });
+  avatarRunning.value = false;
+  if (d) {
+    for (const res of (d.results || [])) {
       applyAvatarResult(res.name || '', (res.ok && res.localAvatarPath) ? res.localAvatarPath : '', !!res.ok);
     }
-    if (r?.data?.failed) {
-      ElMessage.warning(`头像补全完成：成功 ${r.data.success}，失败 ${r.data.failed}`);
-    }
-  } catch (e: any) {
-    ElMessage.error('头像补全失败：' + (e?.message || String(e)));
+    if (d.failed) ElMessage.warning(`头像补全完成：成功 ${d.success}，失败 ${d.failed}`);
+  } else {
+    ElMessage.error('头像补全失败');
     for (const t of targets) avatarStates[t.name] = 'failed';
-  } finally {
-    avatarRunning.value = false;
   }
 }
 

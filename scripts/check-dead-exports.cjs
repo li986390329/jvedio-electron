@@ -27,8 +27,6 @@ const ALLOW = new Set([
   'ViewMode', 'WindowState',
   // 这轮新抽出的类型别名，暂无引用但属于对外 API 面
   'RenameVariable', 'ScalarField',
-  // 只被回归脚本 check:media 引用（语料不含 scripts/，故在此单列）
-  'lowerExt',
 
   // ---- 渲染层 ----
   // 异步样板还有 30+ 处没迁完，useAsyncAction 就是剩下 33 个
@@ -37,7 +35,9 @@ const ALLOW = new Set([
   // 播放器字幕解析：当前走的是另一条路径，这两个是留给外挂字幕的
   'findSubtitle',
   // 选项/枚举表：UI 目前是内联硬编码的（与 HW_LABEL 同类问题，见 P2-6）
-  'TAG_ID_NEW_ADD', 'SEARCH_FIELDS', 'SORT_FIELDS', 'VIDEO_VIEW_MODES', 'VIEW_MODES',
+  // SEARCH_FIELDS / SORT_FIELDS 已于 P2-7 收口为唯一真源（VideoToolbar + video.store 都从这里取），
+  // VIDEO_VIEW_MODES / VIEW_MODES 是零引用的第三份副本，已删。
+  'TAG_ID_NEW_ADD',
   // 主题模式类型：与 src/utils/theme 的实现同文件，作为对外类型保留
   'ThemeMode',
 ]);

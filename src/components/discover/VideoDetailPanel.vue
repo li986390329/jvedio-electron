@@ -27,11 +27,18 @@
           <!-- ===== 头部 ===== -->
           <header class="vd-head">
             <div class="head-main">
-              <div class="head-line">
-                <span class="vd-vid ds-num">{{ detail?.vid || item?.vid || '—' }}</span>
-                <FetchStateTag :loading="loading" :payload="payload" />
-                <el-tag v-if="detail?.inLibrary" size="small" type="success" effect="dark">已在库</el-tag>
-              </div>
+            <div class="head-line">
+              <span class="vd-vid ds-num">{{ detail?.vid || item?.vid || '—' }}</span>
+              <FetchStateTag :loading="loading" :payload="payload" />
+              <!--
+                入库状态三种：**必须在 succeeded 之后才判定**。
+                加载中说「未收录」会闪一下错误的颜色，所以只有 succeeded 出现未命中才给「未收录」。
+              -->
+              <el-tag v-if="detail?.inLibrary" size="small" type="success" effect="dark">已在库</el-tag>
+              <el-tag v-else-if="detail" size="small" type="info" effect="plain">
+                {{ detail.vid ? '本地未收录' : '无番号，无法比对本地库' }}
+              </el-tag>
+            </div>
               <h3 class="vd-title">{{ detail?.title || item?.title || '影片详情' }}</h3>
             </div>
 
@@ -43,6 +50,15 @@
                 :icon="Search"
                 @click="onSearchVid">
                 在库中查看
+              </el-button>
+              <el-button
+                size="small"
+                :type="wished ? 'warning' : 'default'"
+                :icon="wished ? StarFilled : Star"
+                :loading="wishPending"
+                :title="wished ? '取消意向收藏' : '加入意向收藏（发现 → 意向收藏可查看清单）'"
+                @click="onToggleWish">
+                {{ wished ? '已收藏' : '收藏' }}
               </el-button>
               <el-button size="small" :icon="Refresh" :loading="loading" @click="() => load(true)">
                 刷新
@@ -204,6 +220,10 @@
                 <h4 class="sec-title">
                   预览图
                   <span class="sec-count ds-num">{{ detail.thumbs.length }}</span>
+                  <!-- 预加载进度：看不到这一行时说明图已经全在本地缓存里了 -->
+                  <span v-if="preload.running" class="sec-load ds-num">
+                    预加载 {{ preload.done }}/{{ preload.total }}
+                  </span>
                 </h4>
                 <p v-if="thumbsAllBroken" class="sec-hint">
                   站点预览图在当前网络下不可达（多为图床被墙），可点「浏览器打开」在网页中查看
@@ -373,25 +393,27 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue';
 import { ElMessage } from 'element-plus';
 import {
   Refresh, Link, Close, Search, DocumentCopy, ZoomIn, PictureFilled,
-  ArrowLeft, ArrowRight,
+  ArrowLeft, ArrowRight, Star, StarFilled,
 } from '@element-plus/icons-vue';
 import { useApi } from '@/composables/use-api';
+import { runActionData } from '@/composables/use-async-action';
 import { useImageFallback, useImageFallbackGroup } from '@/composables/use-image-fallback';
 import { toFileUrl } from '@/utils/image.utils';
 import { openInBrowser } from '@/utils/open-external';
+import { preloadImages } from '@/utils/image-preload';
 import StateBlock from '@/components/common/StateBlock.vue';
 import FetchStateTag from './FetchStateTag.vue';
 import type {
   VideoDetail, VideoDetailCast, VideoDetailComment, VideoDetailCommentSegment,
-  VideoDetailLink, VideoDetailPayload, VideoRankItem,
+  VideoDetailLink, VideoDetailPayload, VideoRankItem, WishInput,
 } from '@/types';
 
 const props = defineProps<{ visible: boolean; item?: VideoRankItem | null }>();
-const emit = defineEmits<{ close: []; searchVid: [vid: string] }>();
+const emit = defineEmits<{ close: []; searchVid: [vid: string]; wishChanged: [] }>();
 
 const { api, hasApi } = useApi();
 
@@ -492,15 +514,70 @@ watch(detail, () => {
   lbImgs.reset();
 });
 
+/* ---------- 图片预加载 ----------
+   详情 panel 里十几张远程预览图，纯靠 <img loading="lazy"> 是「滚到哪才下载」，
+   于是每滚一格都白块很久。这里在详情到手的第一时间把图拉进浏览器缓存，
+   滚动时直接命中 —— 顺序也有讲究：封面（立刻要看）→ 预览图。 */
+const preload = reactive({ running: false, done: 0, total: 0 });
+/** 上一批预加载的取消器：换片 / 关面板时掐掉，别让旧请求抢新图的带宽 */
+let preloadCtrl: AbortController | null = null;
+
+function cancelPreload(): void {
+  try { preloadCtrl?.abort() } catch { /* ignore */ }
+  preloadCtrl = null;
+  preload.running = false;
+}
+
+async function startPreload(): Promise<void> {
+  cancelPreload();
+  const d = detail.value;
+  if (!d) return;
+  // 过滤掉空串：进度条分母要等于「真的要下的图」，不能把没有封面也算进去
+  const urls = [coverSrc.value, ...(d.thumbs || []).map(t => t.thumb || '')].filter(Boolean) as string[];
+  if (!urls.length) return;
+  const ctrl = new AbortController();
+  preloadCtrl = ctrl;
+  preload.running = true;
+  preload.done = 0;
+  preload.total = urls.length;
+  // 封面先单发（并发 1），再拉预览图：第一屏要尽快可看
+  await preloadImages([urls[0]], { concurrency: 1, timeoutMs: 15_000, signal: ctrl.signal });
+  if (ctrl.signal.aborted) return;
+  preload.done = 1;
+  await preloadImages(urls.slice(1), {
+    concurrency: 4,
+    timeoutMs: 20_000,
+    signal: ctrl.signal,
+    onProgress: p => { preload.done = Math.min(urls.length, p.done + 1) },
+  });
+  if (ctrl.signal.aborted) return;
+  preload.running = false;
+}
+
+watch(detail, () => { void startPreload(); });
+
+/** 大图浏览：把当前 + 相邻两张的大图提前拉下来，左右翻页才不会每张都等。
+    只预热相邻 —— 全部大图动辄几十 MB，没必要也没意义。 */
+function preloadNeighbors(): void {
+  const g = gallery.value;
+  if (g.length < 2) return;
+  const n = g.length;
+  const idx = [(lb.index + n - 1) % n, lb.index, (lb.index + 1) % n];
+  const urls = idx.map(i => g[i]?.full || g[i]?.thumb || '');
+  void preloadImages(urls.filter(Boolean), { concurrency: 2, timeoutMs: 25_000 });
+}
+
 function openLightbox(i: number): void {
   if (!gallery.value.length) return;
   lb.index = Math.min(Math.max(0, i), gallery.value.length - 1);
   lb.open = true;
+  nextTick(() => { preloadNeighbors(); });
 }
 function stepLightbox(step: number): void {
   const n = gallery.value.length;
   if (!n) return;
   lb.index = (lb.index + step + n) % n;
+  preloadNeighbors();
 }
 
 function openCurrentOriginal(): void {
@@ -552,6 +629,70 @@ function openLink(l: VideoDetailLink): void {
 function openSource(): void {
   openInBrowser(detail.value?.sourceUrl || props.item?.detailUrl);
 }
+
+/* ---------- 意向收藏 ----------
+   详情属于「应用内查看」入口，片子未必在本地库里。收藏把当时能拿到的信息
+   整份存快照（番号/封面/评分/…），清单页离线也能看到收藏的是什么。 */
+const wished = ref(false);
+const wishPending = ref(false);
+
+function wishPayload(): WishInput {
+  const d = detail.value;
+  const it = props.item;
+  return {
+    videoId: d?.videoId || it?.videoId || '',
+    vid: d?.vid || it?.vid || '',
+    title: d?.title || it?.title || '',
+    coverUrl: d?.coverUrl || it?.coverUrl || '',
+    coverFallbackUrl: d?.coverFallbackUrl || it?.coverFallbackUrl || '',
+    sourceUrl: d?.sourceUrl || it?.detailUrl || '',
+    releaseDate: d?.releaseDate || '',
+    duration: Number(d?.duration) || 0,
+    rating: Number(d?.rating) || 0,
+    director: d?.director || '',
+    maker: d?.maker || '',
+    label: d?.label || '',
+    genres: Array.isArray(d?.genres) ? [...d.genres] : [],
+    cast: (d?.cast || []).map(c => c?.name).filter(Boolean) as string[],
+  };
+}
+
+async function refreshWishState(): Promise<void> {
+  const p = wishPayload();
+  if (!p.videoId && !p.vid) { wished.value = false; return; }
+  const r = await runActionData(() => api.discovery.wishlistHas(p), { silent: true });
+  wished.value = !!r?.has;
+}
+
+async function onToggleWish(): Promise<void> {
+  const p = wishPayload();
+  if (!p.videoId && !p.vid) {
+    ElMessage.warning('这部片子没有番号/影片 ID，无法加入收藏');
+    return;
+  }
+  wishPending.value = true;
+  try {
+    if (wished.value) {
+      const r = await runActionData(() => api.discovery.wishlistRemove(p), { label: '取消收藏' });
+      if (r?.removed) {
+        wished.value = false;
+        ElMessage.success('已从意向收藏移除');
+        emit('wishChanged');
+      }
+    } else {
+      const r = await runActionData(() => api.discovery.wishlistAdd(p), { label: '加入意向收藏' });
+      if (r) {
+        wished.value = true;
+        ElMessage.success(r.added ? '已加入意向收藏，可在「发现 → 意向收藏」查看' : '已在意向收藏中（已刷新信息）');
+        emit('wishChanged');
+      }
+    }
+  } finally {
+    wishPending.value = false;
+  }
+}
+
+watch(detail, () => { void refreshWishState(); });
 
 function onSearchVid(): void {
   const vid = detail.value?.vid || props.item?.vid;
@@ -624,6 +765,9 @@ watch(() => props.visible, v => {
   } else {
     window.removeEventListener('keydown', onKey);
     lb.open = false;
+    // 面板关了，还在排队的图没必要继续下载（用户在看别的）
+    cancelPreload();
+    wished.value = false;
   }
 });
 
@@ -632,7 +776,10 @@ watch(() => props.item?.videoId || props.item?.vid, () => {
   if (props.visible) void load(false);
 });
 
-onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onKey);
+  cancelPreload();
+});
 
 defineExpose({ load });
 </script>
@@ -991,6 +1138,16 @@ html:not(.dark) .hero-bg { opacity: .3; }
   line-height: 15px;
   color: var(--window-sub-fg);
   background: var(--sidebar-hover-bg);
+}
+/* 预加载进度：一眼区分「正在拉图」和「图全部就位」 */
+.sec-load {
+  flex-shrink: 0;
+  padding: 0 6px;
+  border-radius: var(--r-full);
+  font-size: var(--fs-2xs);
+  line-height: 15px;
+  color: var(--el-color-primary);
+  background: color-mix(in srgb, var(--el-color-primary) 12%, transparent);
 }
 .sec-hint {
   margin: var(--sp-2) 0 0;

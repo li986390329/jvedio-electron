@@ -91,6 +91,7 @@ import { computed, ref } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { Search, Check } from '@element-plus/icons-vue';
 import { useApi } from '@/composables/use-api';
+import { runActionData } from '@/composables/use-async-action';
 import { useAppStore } from '@/stores/app.store';
 import { useDatabaseStore } from '@/stores/database.store';
 
@@ -140,14 +141,14 @@ async function doScan(): Promise<void> {
   loading.value = true;
   try {
     const dbId = dbStore.currentDbId;
-    const r: any = await (api as any).filenameFix.scan({ dbId: Number(dbId) || undefined });
-    const list = (r?.ok && Array.isArray(r.data) ? r.data : []) as any[];
-    rows.value = list;
+    const list = await runActionData(
+      () => (api as any).filenameFix.scan({ dbId: Number(dbId) || undefined }),
+      { label: '扫描' },
+    ) || [];
+    rows.value = Array.isArray(list) ? list : [];
     sel.value = [];
     scanned.value = true;
-    ElMessage.success(`扫描完成：需修正 ${list.filter((i: any) => i.status === 'ok').length} 条`);
-  } catch (e: any) {
-    ElMessage.error('扫描失败：' + (e?.message || String(e)));
+    ElMessage.success(`扫描完成：需修正 ${rows.value.filter((i: any) => i.status === 'ok').length} 条`);
   } finally {
     loading.value = false;
   }
@@ -172,15 +173,15 @@ async function doApply(): Promise<void> {
     const payload = sel.value.map(r => ({
       dataId: r.dataId, oldPath: r.oldPath, newPath: r.newPath,
     }));
-    const r: any = await (api as any).filenameFix.apply(payload);
-    const list = (r?.ok && Array.isArray(r.data) ? r.data : []) as any[];
-    const ok = list.filter(i => i.ok).length;
-    const failed = list.length - ok;
+    const applied = await runActionData(() => (api as any).filenameFix.apply(payload), {
+      label: '修正', success: false,
+    });
+    if (!applied) return;
+    const ok = applied.filter((i: any) => i.ok).length;
+    const failed = applied.length - ok;
     if (failed === 0) ElMessage.success(`已修正 ${ok} 个文件名并同步库内地址`);
     else ElMessage.warning(`修正完成：成功 ${ok} 个，失败 ${failed} 个（失败项见列表提示）`);
     await doScan();
-  } catch (e: any) {
-    ElMessage.error('修正失败：' + (e?.message || String(e)));
   } finally {
     applying.value = false;
   }

@@ -23,6 +23,9 @@ import { parseActorRankingHtml, parseVideoRankingHtml, parseActorWorksHtml } fro
 import type { ActorRankItem, ActorWorksResult, VideoRankItem } from './discovery-parser'
 import { parseVideoDetailHtml } from './discovery-detail-parser'
 import type { VideoDetail } from './discovery-detail-parser'
+import {
+  findLibraryHit, localCoverFrom, lookupLibraryByVids, type LibraryHit,
+} from './discovery-library'
 
 /** 影片榜单筛选模式：month=上个月（mode=1/空） / all=全部（mode=2） */
 export type VideoRankingMode = 'month' | 'all'
@@ -297,30 +300,12 @@ export class DiscoveryService {
 
   /**
    * 本地库命中查询：番号 → { dataId, localCoverPath }。
-   * 榜单批量回填与详情单条回填共用一份 SQL（此前两处各写一遍，字段口径容易走偏）。
+   *
+   * 实现已抽到 discovery-library.ts —— 意向收藏也要用它判断
+   * 「收藏后又入库了没有」，抽出来两边才用得上同一套宽松比对口径。
    */
-  private lookupLibraryByVids(vids: string[]): Map<string, { dataId: number; localCoverPath: string }> {
-    const out = new Map<string, { dataId: number; localCoverPath: string }>()
-    const list = (vids || []).map(v => (v || '').trim()).filter(Boolean)
-    if (!list.length) return out
-    try {
-      const db = DBConnection.getDatasDB()
-      const ph = list.map(() => '?').join(',')
-      const rows = db.prepare(`
-        SELECT v.VID AS VID, m.DataID AS DataID, v.ImageUrls AS ImageUrls
-        FROM metadata_video v INNER JOIN metadata m ON m.DataID=v.DataID
-        WHERE m.DataType=0 AND UPPER(v.VID) IN (${ph})
-      `).all(...list.map(v => v.toUpperCase())) as { VID: string; DataID: number; ImageUrls?: string }[]
-      for (const r of rows) {
-        out.set(String(r.VID || '').toUpperCase(), {
-          dataId: Number(r.DataID) || 0,
-          localCoverPath: localCoverFrom(r.ImageUrls),
-        })
-      }
-    } catch (e: any) {
-      logService.warn('Discovery', `[本地命中] 查询失败：${e?.message || e}`)
-    }
-    return out
+  private lookupLibraryByVids(vids: string[]): Map<string, LibraryHit> {
+    return lookupLibraryByVids(vids)
   }
 
   // ==================== 影片详情（应用内查看，替代跳转浏览器） ====================
@@ -348,11 +333,17 @@ export class DiscoveryService {
     return detail
   }
 
-  /** 回填本地库命中（番号）+ 演员本地头像 */
+  /**
+   * 回填本地库命中（番号）+ 演员本地头像
+   *
+   * 【番号写法不一致】同一个番号可能写作 ABC-123 / ABC123（见 discovery-library.ts），
+   * 命中判定统一走 `findLibraryHit`（先精确后宽松）；直接按字符串取值会把
+   * 「库里其实有」判成没收录。
+   */
   private enrichDetail(detail: VideoDetail): VideoDetail {
     const vid = (detail.vid || '').trim()
     if (vid) {
-      const hit = this.lookupLibraryByVids([vid]).get(vid.toUpperCase())
+      const hit = findLibraryHit(this.lookupLibraryByVids([vid]), vid)
       if (hit) {
         detail.inLibrary = true
         detail.dataId = hit.dataId
@@ -829,7 +820,7 @@ export class DiscoveryService {
     if (!list || !list.length) return list
     const hits = this.lookupLibraryByVids(list.map(x => x.vid || ''))
     for (const it of list) {
-      const hit = hits.get((it.vid || '').toUpperCase())
+      const hit = findLibraryHit(hits, it.vid || '')
       if (!hit) { it.inLibrary = false; continue }
       it.inLibrary = true
       it.dataId = hit.dataId
@@ -880,16 +871,6 @@ export class DiscoveryService {
  * metadata_video.ImageUrls（JSON）→ 本地大图绝对路径。
  * 远程封面常被墙，凡是本地有落盘图的都必须优先用本地，故单独抽出来复用。
  */
-function localCoverFrom(imageUrls?: string): string {
-  try {
-    const o = JSON.parse(imageUrls || '{}')
-    const local = String(o?.bigimage_local || '').trim()
-    return local && fs.existsSync(local) ? local : ''
-  } catch {
-    return '' // ImageUrls 非法 JSON 时按「无本地图」处理
-  }
-}
-
 /** 从 URL 取扩展名（默认 .jpg） */
 function extFromUrl(url: string, fallback = '.jpg'): string {
   try {

@@ -143,6 +143,7 @@ import { computed, ref, watch } from 'vue';
 import { ElMessage } from 'element-plus';
 import { Plus, Right } from '@element-plus/icons-vue';
 import { useApi } from '@/composables/use-api';
+import { runAction } from '@/composables/use-async-action';
 import type { TrimCandidate } from '@/composables/use-trim-dialog';
 
 /** 截断配置（结构与主进程 TrimConfig 一致） */
@@ -298,16 +299,13 @@ async function onSubmit(): Promise<void> {
   submitting.value = true;
   try {
     void persistConfig();
-    const r = await api.ffmpeg.trimBatch(list, concurrency.value);
-    if (!r?.ok) {
-      ElMessage.error(r?.error || '提交截断任务失败');
-      return;
-    }
+    const r = await runAction(() => api.ffmpeg.trimBatch(list, concurrency.value), {
+      label: '提交截断任务', success: false,
+    });
+    if (!r.ok) return;
     ElMessage.success(`已提交 ${list.length} 个截断任务，可在任务面板查看进度`);
     emit('submitted');
     vis.value = false;
-  } catch (e: any) {
-    ElMessage.error(e?.message || String(e));
   } finally {
     submitting.value = false;
   }

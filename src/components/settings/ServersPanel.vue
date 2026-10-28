@@ -130,6 +130,7 @@ import { computed, onMounted, ref } from 'vue';
 import { ElMessage } from 'element-plus';
 import { Refresh, Plus, EditPen, Delete, Check, Download, Connection } from '@element-plus/icons-vue';
 import { useApi } from '@/composables/use-api';
+import { runAction, runActionData } from '@/composables/use-async-action';
 import type { CrawlerServerConfig } from '../../../electron/services/config-service';
 
 const { api, hasApi } = useApi();
@@ -175,28 +176,29 @@ async function testOne(i: number): Promise<void> {
   const r = rows.value[i];
   if (!r || !r.url) return;
   r.available = 2;
-  try {
-    if (!hasApi || typeof api.crawler?.testServer !== 'function') {
-      ElMessage.warning('当前环境不支持连通性检测');
-      r.available = 0;
-      return;
-    }
-    const res: any = await api.crawler.testServer({ url: r.url, cookies: r.cookies });
-    const d = res?.data || res;
-    // ok=主机可达（含 4xx/5xx）；healthy=2xx/3xx 健康；非 http 的 postgres:// 源（如 r18）已在 testServer 内走 PG 检测
-    r.available = d?.ok ? (d?.healthy ? 1 : 3) : -1;
-    if (d?.ok && !d?.healthy && d?.status) {
-      ElMessage.warning(`「${r.pluginID}」主机可达，但接口返回 ${d.status}，请检查地址路径/鉴权`);
-    } else if (!d?.ok && d?.error) {
-      ElMessage.warning(`「${r.pluginID}」连通性检测失败：${d.error}`);
-    }
-    r.lastRefreshDate = new Date().toISOString().slice(0, 19).replace('T', ' ');
-  } catch (e: any) {
-    r.available = -1;
-    ElMessage.error('连通性检测异常：' + (e?.message || e));
-  } finally {
+  if (!hasApi || typeof api.crawler?.testServer !== 'function') {
+    ElMessage.warning('当前环境不支持连通性检测');
+    r.available = 0;
     markDirty();
+    return;
   }
+  const d: any = await runActionData(() => api.crawler.testServer({ url: r.url, cookies: r.cookies }), {
+    // 保留原来的两级语义：主进程回「不健康」→ warning 说清原因；整条调用挂了 → error
+    silent: true,
+    onError: (msg, kind) => {
+      r.available = -1;
+      if (kind === 'throw') ElMessage.error('连通性检测异常：' + msg);
+    },
+  }) || {};
+  // ok=主机可达（含 4xx/5xx）；healthy=2xx/3xx 健康；非 http 的 postgres:// 源（如 r18）已在 testServer 内走 PG 检测
+  r.available = d.ok ? (d.healthy ? 1 : 3) : -1;
+  if (d.ok && !d.healthy && d.status) {
+    ElMessage.warning(`「${r.pluginID}」主机可达，但接口返回 ${d.status}，请检查地址路径/鉴权`);
+  } else if (!d.ok && d.error) {
+    ElMessage.warning(`「${r.pluginID}」连通性检测失败：${d.error}`);
+  }
+  r.lastRefreshDate = new Date().toISOString().slice(0, 19).replace('T', ' ');
+  markDirty();
 }
 
 async function testRow(i: number): Promise<void> {
@@ -238,16 +240,12 @@ function normalize(list: any): CrawlerServerConfig[] {
 
 async function load(): Promise<void> {
   if (!hasApi) return;
-  loading.value = true;
-  try {
-    const v: any = await api.config.get('Servers');
-    rows.value = normalize(v);
-    dirty.value = false;
-  } catch (e: any) {
-    ElMessage.error('读取地址配置失败：' + (e?.message || e));
-  } finally {
-    loading.value = false;
-  }
+  const r = await runAction(() => api.config.get('Servers'), {
+    loading, label: '读取地址配置',
+  });
+  if (!r.ok) return;   // 失败保留原有行，不要把界面清成空
+  rows.value = normalize(r.data);
+  dirty.value = false;
 }
 
 async function loadBuiltin(): Promise<void> {
@@ -339,28 +337,22 @@ function fillBuiltin(): void {
 
 async function save(): Promise<void> {
   if (!hasApi) { ElMessage.warning('当前环境不支持保存'); return; }
-  saving.value = true;
-  try {
-    const plain = rows.value
-      .filter(r => /^https?:\/\//i.test(r.url)) // 兜底：剔除非 http(s) 占位条目（如 r18 的 postgres://）
-      .map(r => ({
-        pluginID: r.pluginID,
-        url: r.url,
-        cookies: r.cookies || '',
-        enabled: r.enabled !== false,
-        headers: r.headers || {},
-        available: typeof r.available === 'number' ? r.available : 0,
-        isDefault: r.isDefault === true,
-        lastRefreshDate: r.lastRefreshDate || '',
-      }));
-    await api.config.set('Servers', plain);
-    dirty.value = false;
-    ElMessage.success('地址配置已保存');
-  } catch (e: any) {
-    ElMessage.error('保存失败：' + (e?.message || e));
-  } finally {
-    saving.value = false;
-  }
+  const plain = rows.value
+    .filter(r => /^https?:\/\//i.test(r.url)) // 兜底：剔除非 http(s) 占位条目（如 r18 的 postgres://）
+    .map(r => ({
+      pluginID: r.pluginID,
+      url: r.url,
+      cookies: r.cookies || '',
+      enabled: r.enabled !== false,
+      headers: r.headers || {},
+      available: typeof r.available === 'number' ? r.available : 0,
+      isDefault: r.isDefault === true,
+      lastRefreshDate: r.lastRefreshDate || '',
+    }));
+  const r = await runAction(() => api.config.set('Servers', plain), {
+    loading: saving, label: '保存', success: '地址配置已保存',
+  });
+  if (r.ok) dirty.value = false;
 }
 
 onMounted(async () => {

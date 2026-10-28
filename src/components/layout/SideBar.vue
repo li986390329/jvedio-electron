@@ -138,6 +138,7 @@ import { useAppStore } from '@/stores/app.store';
 import { useDatabaseStore } from '@/stores/database.store';
 import { useVideoStore } from '@/stores/video.store';
 import { useApi } from '@/composables/use-api';
+import { runAction, runActionData } from '@/composables/use-async-action';
 import SideNavItem from './SideNavItem.vue';
 import MultiScanDialog from '@/components/dialog/MultiScanDialog.vue';
 import ScanDialog from '@/components/dialog/ScanDialog.vue';
@@ -220,6 +221,8 @@ const ACCENTS: Record<string, string> = {
   BestRated: '#F4803C',
   NewRelease: '#F4803C',
   JavDb: '#F4803C',
+  // 意向收藏是「我自己留下的」，不是外部数据源 → 用收藏语义色
+  Wishlist: 'var(--el-color-warning)',
 };
 /** 取强调色；未登记的项回落到中性灰（而不是主色，避免默认项被误读为「推荐」） */
 function accentOf(tag: string): string {
@@ -272,16 +275,13 @@ async function onDeleteList(it: SNItem): Promise<void> {
     );
   } catch { return; }
   if (!hasApi || !(api as any)?.video?.deleteList) { ElMessage.info('当前环境不支持'); return; }
-  try {
-    const r: any = await (api as any).video.deleteList(name);
-    if (!r?.ok) { ElMessage.error('删除失败：' + (r?.error || '未知错误')); return; }
-    customLists.value = customLists.value.filter(l => l.name !== name);
-    if (activeTag.value === it.tag) activeTag.value = '';
-    ElMessage.success(`已删除清单「${name}」`);
-    videoStore.bumpStats();
-  } catch (e: any) {
-    ElMessage.error('删除异常：' + (e?.message || e));
-  }
+  const r = await runAction(() => (api as any).video.deleteList(name), {
+    label: '删除', success: `已删除清单「${name}」`,
+  });
+  if (!r.ok) return;
+  customLists.value = customLists.value.filter(l => l.name !== name);
+  if (activeTag.value === it.tag) activeTag.value = '';
+  videoStore.bumpStats();
 }
 
 /** 新建清单：清单是「先有名再装片」的，允许从侧栏空手建一个 */
@@ -301,15 +301,12 @@ async function onCreateList(): Promise<void> {
     ElMessage.info('当前环境不支持清单');
     return;
   }
-  try {
-    const r: any = await (api as any).video.createList(name);
-    if (!r?.ok) { ElMessage.error('创建失败：' + (r?.error || '未知错误')); return; }
-    customLists.value = [...customLists.value, { name, count: 0 }];
-    ElMessage.success(`已创建清单「${name}」`);
-    videoStore.bumpStats();
-  } catch (e: any) {
-    ElMessage.error('创建异常：' + (e?.message || e));
-  }
+  const r = await runAction(() => (api as any).video.createList(name), {
+    label: '创建', success: `已创建清单「${name}」`,
+  });
+  if (!r.ok) return;
+  customLists.value = [...customLists.value, { name, count: 0 }];
+  videoStore.bumpStats();
 }
 
 /** 发现组：JavLibrary 在线榜单（数据由主进程 discovery-service 抓取） */
@@ -317,6 +314,7 @@ const discoverItems: SNItem[] = [
   { tag: 'ActorRank',  label: '演员排行榜', icon: 'Trophy',     group: 'discover', openTab: 'GeoDiscover', tabPayload: { kind: 'actorRanking' } },
   { tag: 'BestRated',  label: '高评价',     icon: 'StarFilled', group: 'discover', openTab: 'GeoDiscover', tabPayload: { kind: 'bestRated' } },
   { tag: 'NewRelease', label: '新发行',     icon: 'Promotion',  group: 'discover', openTab: 'GeoDiscover', tabPayload: { kind: 'newRelease' } },
+  { tag: 'Wishlist',   label: '意向收藏',   icon: 'Star',       group: 'discover', openTab: 'GeoDiscover', tabPayload: { kind: 'wishlist' } },
   { tag: 'JavDb',      label: 'JavDB',      icon: 'ChromeFilled', group: 'discover', openTab: 'GeoDiscover', tabPayload: { kind: 'javdb' } },
 ];
 
@@ -334,12 +332,9 @@ async function loadSideStats(): Promise<void> {
   const dbId = dbStore.currentDbId;
   if (!dbId) { sideStats.value = {}; return; }
   if (!hasApi || !api?.stats?.side) return;   // 非 Electron 环境（纯浏览器调试）保持 0
-  try {
-    const r = await api.stats.side({ dbId });
-    if (r?.ok && r.data) sideStats.value = r.data;
-  } catch (e: any) {
-    console.warn('[SideBar] 侧栏统计加载失败：', e?.message || e);
-  }
+  // 静默读取：侧栏计数取不到就各显示 0，不该为此弹一条错误打断正在浏览的人
+  const d = await runActionData(() => api.stats.side({ dbId }), { silent: true });
+  if (d) sideStats.value = d;
 }
 
 const COUNT_KEYS: Record<string, keyof SideStats> = {
@@ -436,29 +431,23 @@ async function onScanNewStart(cfg: {
   const dbId = dbStore.currentDbId;
   if (!dbId) { ElMessage.warning('请先选择一个数据库'); return; }
   if (!hasApi || !api?.scan?.new) { ElMessage.warning('当前环境不支持扫描'); return; }
-  try {
-    const resp: any = await api.scan.new({
-      dbId,
-      site: cfg.site,
-      overrideInfo: cfg.overrideInfo,
-      downloadPreview: cfg.downloadPreview,
-      retryAbandoned: cfg.retryAbandoned,
-      limit: cfg.limit,
-    });
-    if (resp?.ok) {
-      const q = Number(resp?.result?.syncedQueued ?? 0);
-      if (q > 0) {
-        ElMessage.success(`扫描新增完成，已自动加入 ${q} 条同步任务，进度见任务面板`);
-        // 自动跳转到任务面板的「补全」标签，让自动同步结果立刻可见
-        appStore.addTab('GeoTask', '补全任务', { filterKind: 'scrape' });
-      } else {
-        ElMessage.info('没有需要同步的影片（库内影片均已同步）');
-      }
-    } else {
-      ElMessage.error('扫描新增启动失败：' + (resp?.error || '未知错误'));
-    }
-  } catch (e: any) {
-    ElMessage.error('扫描新增异常：' + (e?.message || String(e)));
+  const d = await runActionData(() => api.scan.new({
+    dbId,
+    site: cfg.site,
+    overrideInfo: cfg.overrideInfo,
+    downloadPreview: cfg.downloadPreview,
+    retryAbandoned: cfg.retryAbandoned,
+    limit: cfg.limit,
+  }), { label: '扫描新增启动' });
+  if (!d) return;
+
+  const q = Number(d.syncedQueued ?? 0);
+  if (q > 0) {
+    ElMessage.success(`扫描新增完成，已自动加入 ${q} 条同步任务，进度见任务面板`);
+    // 自动跳转到任务面板的「补全」标签，让自动同步结果立刻可见
+    appStore.addTab('GeoTask', '补全任务', { filterKind: 'scrape' });
+  } else {
+    ElMessage.info('没有需要同步的影片（库内影片均已同步）');
   }
 }
 
@@ -472,17 +461,15 @@ async function startScan(
   const dbId = dbStore.currentDbId;
   if (!dbId) { ElMessage.warning('请先选择一个数据库'); return; }
   const title = scanType === 'byId' ? '扫描新增（ID）' : '多目录扫描';
-  try {
-    const resp: any = await api.scan.start({
-      dbId, scanType, paths, reScan: false,
-      autoSync,
-      autoSyncOptions: autoSync ? (autoSyncOptions || {}) : undefined,
-    });
-    if (resp?.ok) ElMessage.success(`${title} 任务已启动，请在任务面板查看进度`);
-    else ElMessage.error(`${title} 启动失败：${resp?.error || '未知错误'}`);
-  } catch (e: any) {
-    ElMessage.error(`${title} 启动失败：${e?.message || String(e)}`);
-  }
+  // 原实现两种失败来源都报「…启动失败」，这里同样固定措辞，不让用户区分「被拒」与「异常」
+  await runAction(() => api.scan.start({
+    dbId, scanType, paths, reScan: false,
+    autoSync,
+    autoSyncOptions: autoSync ? (autoSyncOptions || {}) : undefined,
+  }), {
+    error: (m) => `${title} 启动失败：${m}`,
+    success: `${title} 任务已启动，请在任务面板查看进度`,
+  });
 }
 
 async function onSettingsMenu(cmd: string): Promise<void> {
@@ -569,15 +556,10 @@ async function onSettingsMenu(cmd: string): Promise<void> {
         );
       } catch { return; }
       if (!hasApi || !(api as any)?.app?.clearTemp) { ElMessage.info('当前环境不支持'); return; }
-      try {
-        const r: any = await (api as any).app.clearTemp();
-        if (r?.ok) {
-          const d = r.data || {};
-          ElMessage.success(`已清理 ${d.removed || 0} 个临时文件${d.failed ? `（${d.failed} 个删除失败）` : ''}`);
-        } else ElMessage.error(r?.error || '清理失败');
-      } catch (e: any) {
-        ElMessage.error(String(e?.message || e));
-      }
+      await runAction(() => (api as any).app.clearTemp(), {
+        error: (m) => `清理失败：${m}`,
+        success: (d: any) => `已清理 ${d?.removed || 0} 个临时文件${d?.failed ? `（${d.failed} 个删除失败）` : ''}`,
+      });
       break;
     }
 

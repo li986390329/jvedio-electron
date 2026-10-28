@@ -282,6 +282,7 @@ import {
 import { useAppStore } from '@/stores/app.store';
 import { useDatabaseStore } from '@/stores/database.store';
 import { useApi, toPlain } from '@/composables/use-api';
+import { runAction } from '@/composables/use-async-action';
 import TitleBar from '@/components/layout/TitleBar.vue';
 import type { AppDatabase } from '@/types/database';
 
@@ -491,46 +492,47 @@ async function doRestoreLegacy(): Promise<void> {
 
     if (restoreForm.value.mode === 'clean') {
       // 清洗迁移：自动识别旧库类型，增量融合进当前选中的库
-      const resp: any = await api.migrateLegacy.start({
-        datasPath: restoreForm.value.datasPath,
-        targetDbId: dbStore.currentDbId || undefined,
-      });
+      const r = await runAction(
+        () => api.migrateLegacy.start({
+          datasPath: restoreForm.value.datasPath,
+          targetDbId: dbStore.currentDbId || undefined,
+        }),
+        { label: '迁移', onError: (msg) => { restoreResult.value = { ok: false, message: msg }; } },
+      );
       restoreProgress.value = 100;
-      if (resp?.ok && resp?.data?.ok) {
-        const r = resp.data as { message: string; dbId?: number };
-        restoreResult.value = { ok: true, message: r.message };
-        if (r.dbId) {
+      // 信封 ok 只代表「调用成功」：业务是否成功还要看 data.ok（失败时主进程仍回 ok:true）
+      const d = r.data as { ok?: boolean; message?: string; dbId?: number } | undefined;
+      if (r.ok && d?.ok !== false) {
+        restoreResult.value = { ok: true, message: d?.message || '迁移完成' };
+        if (d?.dbId) {
           await dbStore.loadDatabases();
-          dbStore.selectDatabase(r.dbId);
+          dbStore.selectDatabase(d.dbId);
         }
         ElMessage.success('清洗迁移完成，已合并进当前库；无路径影片请在「主界面 → 扫描」重新关联');
-      } else {
-        const msg = resp?.data?.message || resp?.error || '未知错误';
-        restoreResult.value = { ok: false, message: msg };
-        ElMessage.error(`迁移失败：${msg}`);
+        return;
+      }
+      if (r.ok) {
+        restoreResult.value = { ok: false, message: d?.message || '未知错误' };
+        ElMessage.error(`迁移失败：${d?.message || '未知错误'}`);
       }
     } else {
       // 完整恢复（旧）：复制原文件
       if (!api?.importLegacy) { ElMessage.warning('当前环境不支持导入'); return; }
-      const resp: any = await api.importLegacy.start({
-        datasPath: restoreForm.value.datasPath,
-        configsPath: restoreForm.value.configsPath || undefined,
-        mode: 'copy',
-      });
+      const r = await runAction(
+        () => api.importLegacy.start({
+          datasPath: restoreForm.value.datasPath,
+          configsPath: restoreForm.value.configsPath || undefined,
+          mode: 'copy',
+        }),
+        { label: '恢复', onError: (msg) => { restoreResult.value = { ok: false, message: msg }; } },
+      );
       restoreProgress.value = 100;
-      if (resp?.ok) {
+      if (r.ok) {
         restoreResult.value = { ok: true, message: '已完整恢复（复制旧库文件）' };
         ElMessage.success('恢复成功，已刷新列表');
         await reload();
-      } else {
-        const msg = resp?.error || '未知错误';
-        restoreResult.value = { ok: false, message: msg };
-        ElMessage.error(`恢复失败：${msg}`);
       }
     }
-  } catch (e: any) {
-    restoreResult.value = { ok: false, message: e?.message || String(e) };
-    ElMessage.error(`恢复失败：${e?.message || String(e)}`);
   } finally {
     restoreRunning.value = false;
     setTimeout(() => { restoreProgress.value = 0; }, 800);

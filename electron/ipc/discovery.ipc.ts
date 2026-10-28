@@ -3,6 +3,8 @@
 import type { BrowserWindow, IpcMain } from 'electron'
 import { discoveryService } from '../services/discovery-service'
 import { logService } from '../services/log-service'
+import { discoveryWishlist } from '../services/discovery-wishlist'
+import type { WishInput } from '../services/discovery-wishlist'
 import { ipcHandle } from '../utils/ipc-utils'
 
 /** 头像批量补全的取消控制器 */
@@ -191,6 +193,80 @@ export function registerDiscoveryIpc(
   ipcHandle(ipcMain, 'discovery:cancelAvatars', async (): Promise<{ ok: boolean }> => {
     avatarController?.abort()
     return { ok: true }
+  })
+
+  /* ==================== 意向收藏 ====================
+     远程影片的「想看」清单：存在 <userData>/discovery-wishlist.json，
+     跨影片库（与当前选中的 datas 库无关），详见 discovery-wishlist.ts。 */
+
+  /** 清单（收藏时间倒序），已实时回填本地库命中 */
+  ipcHandle(ipcMain, 'discovery:wishlistList', async (): Promise<{ ok: boolean; data?: any; error?: string }> => {
+    try {
+      const items = discoveryWishlist.list()
+      return { ok: true, data: { items, total: items.length } }
+    } catch (e: any) {
+      logService.warn('DiscoveryIPC', `[wishlistList] 失败：${e?.message || e}`)
+      return { ok: false, error: e?.message || String(e) }
+    }
+  })
+
+  /** 某番号是否已收藏（详情页据此切换「加入 / 取消」按钮） */
+  ipcHandle(ipcMain, 'discovery:wishlistHas', async (
+    _e, params?: WishInput,
+  ): Promise<{ ok: boolean; data?: any; error?: string }> => {
+    try {
+      return { ok: true, data: discoveryWishlist.has(params || {}) }
+    } catch (e: any) {
+      return { ok: false, error: e?.message || String(e) }
+    }
+  })
+
+  /** 加入收藏（已存在则刷新快照，added=false） */
+  ipcHandle(ipcMain, 'discovery:wishlistAdd', async (
+    _e, params?: WishInput,
+  ): Promise<{ ok: boolean; data?: any; error?: string }> => {
+    try {
+      const r = discoveryWishlist.add(params || {})
+      return { ok: true, data: r }
+    } catch (e: any) {
+      logService.warn('DiscoveryIPC', `[wishlistAdd] 失败：${e?.message || e}`)
+      return { ok: false, error: e?.message || String(e) }
+    }
+  })
+
+  /** 取消收藏 */
+  ipcHandle(ipcMain, 'discovery:wishlistRemove', async (
+    _e, params?: WishInput,
+  ): Promise<{ ok: boolean; data?: any; error?: string }> => {
+    try {
+      const removed = discoveryWishlist.remove(params || {})
+      return { ok: true, data: { removed } }
+    } catch (e: any) {
+      return { ok: false, error: e?.message || String(e) }
+    }
+  })
+
+  /** 改备注 */
+  ipcHandle(ipcMain, 'discovery:wishlistNote', async (
+    _e, params?: WishInput & { note?: string },
+  ): Promise<{ ok: boolean; data?: any; error?: string }> => {
+    try {
+      const note = String((params as any)?.note || '')
+      const updated = discoveryWishlist.setNote(params || {}, note)
+      return { ok: true, data: { updated } }
+    } catch (e: any) {
+      return { ok: false, error: e?.message || String(e) }
+    }
+  })
+
+  /** 清空清单 */
+  ipcHandle(ipcMain, 'discovery:wishlistClear', async (): Promise<{ ok: boolean; data?: any; error?: string }> => {
+    try {
+      const cleared = discoveryWishlist.clear()
+      return { ok: true, data: { cleared } }
+    } catch (e: any) {
+      return { ok: false, error: e?.message || String(e) }
+    }
   })
 
   /** 当前生效的 JavLibrary 站点地址（供 UI 展示来源） */

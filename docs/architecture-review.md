@@ -13,10 +13,10 @@
 | 依赖环 | ~~7 个~~ **0 个**（2026-10-20 抽 `crawlers/contract.ts` 打破） | 🟢 已清除 |
 | IPC 契约 | 224 通道 → **单一真源 `electron/shared/api-contract.ts`**，双向 `satisfies` 校验 | 🟢 已收口 |
 | 错误处理 | 218 个 handler 全量走 `ipcHandle()`，异常一律归一为 `{ok:false,error}` | 🟢 已收敛 |
-| 复用度 | 格式化 / 媒体扩展名 / 进程执行 / 任务产物协议 / 硬件编码展示名 / 右键菜单定位 / 图片降级 / **三态块 / 选项表 / SQL 作用域 / 目录递归遍历** 均已收口为 1 份；剩异步样板 ~30 处、`readdirSync` 单层读取 15 处（语义各异，不宜强合） | 🟢 大部分已清 |
+| 复用度 | 格式化 / 媒体扩展名 / 进程执行 / 任务产物协议 / 硬件编码展示名 / 右键菜单定位 / 图片降级 / **三态块 / 选项表 / SQL 作用域 / 目录递归遍历 / 扫描入库去重 / 异步样板（已清零，棘轮钉在 0）** 均已收口为 1 份；剩 `readdirSync` 单层读取 15 处（语义各异，不宜强合） | 🟢 基本已清 |
 | 单文件体积 | 主进程 5 个 >1000 行（`scan-service` 已 1255 → 938）；渲染层 3 个 >1600 行；`createWindow()` 单函数 627 行 | 🟠 偏大 |
 | 死代码 | 主进程零引用导出 37 → **0**（删 19 个，另外 18 个复查后确认在用）；渲染层 24 个纳入扫描后 → 13。**白名单外 0 个**，新增死导出会被 `check:dead` 拦下 | 🟢 已清 |
-| 自动化测试 | `*.test.ts` 仍为 0；**8 个可复跑检查**（`check:channels` 42 / `check:media` 58 / `check:labels` 28 / `check:sqlscope` 11 / `check:dirwalk` 10 / `check:composables` 22 / `check:dead` 白名单 + `typecheck:main`）合计 171 条断言；重构期另用「改造前后同脚本对照」（累计 43 + 10 项全等） | 🟠 有雏形 |
+| 自动化测试 | `*.test.ts` 仍为 0；**10 个可复跑检查**（`check:channels` 42 / `check:media` 58 / `check:labels` 28 / `check:sqlscope` 11 / `check:dirwalk` 10 / `check:scanimport` 27 / `check:composables` 22 / `check:asyncstyle` 3 / `check:dead` 白名单 + `typecheck:main`）合计 159 条断言；重构期另用「改造前后同脚本对照」（累计 43 + 10 + 19 项全等） | 🟠 有雏形 |
 
 ### 已落地（2026-10-19 当晚）
 
@@ -391,7 +391,7 @@ services/crawler-service → crawlers/index → r18.plugin → services/r18/inde
 
 | # | 对象 | 现状 | 状态 |
 |---|---|---|---|
-| 1 | 异步样板 | `!res?.ok` 类 **42 处**、`ElMessage.error/warning` **275 处**、`const xxing = ref(false)` **33 个**。公共件已铺 13 处 | ⬜ 待做：按组件分批替换；`useAsyncAction` 就是那 33 个 loading 标志的去处 |
+| 1 | 异步样板 | `catch(e)→ElMessage.error` **0 处**（74 → 34 → 0）、`!r?.ok` 类显式判断 **0 处**（32 → 13 → 0） | ✅ **已清零（2026-10-27）**，棘轮基线钉在 **0** —— 再加一处手写样板 `check:asyncstyle` 直接失败。<br>第三批吃掉 34 处：`database.store` 3、`SettingsView` 2、`FilenameFixPanel` 2、`video.store` 2、`DetailsView`/`MainView`/`EditView`/`ImageViewerView`/`StartUpView`/`ActorEditDialog`/`DuplicatesDialog`/`LabelManageDialog`/`NewMovieDialog`/`CompressDialog`/`TrimDialog`/`VideoCard`/`ActorRankingPanel`/`ActorSourcePanel`/`ServersPanel`/`ScanSourcePanel`/`SubtitlePanel`/`task.store`/`use-player` 各若干。<br>脚本同时加了**三类豁免判定**（不看 AcceptFile 与否，而是按「所在函数体」判定），豁免清单每轮打印出来共 16 处：文件选择框 10（取消 ≠ 失败）、扁平信封通道 4（由 `check:envelope` 守）、未调 IPC 的流程兜底 2。<br>**副产物：修掉 4 个契约与实际不符** —— `db.list/open/create/delete` 声明成裸 `Promise<any[]>` / `Promise<boolean>`，而 handler 一律走 `ipcOk()` 回信封；照类型写 `await api.db.list()` 拿到的是信封不是数组、`if (await api.db.delete(id))` 恒为真 |
 | 2 | 三态块 | 发现页 4 个面板各写一份「loading 骨架 / 空态 / 错误态」，配套 `.skeleton` / `.empty` / `.aw-error` / `.vd-error` / `.aw-note` / `.vd-note` CSS 也各写一份且不一致 | ✅ 已收口（见下方 S4） |
 | 3 | 选项表内联 | `SEARCH_FIELDS` / `SORT_FIELDS` / `VIDEO_VIEW_MODES` / `VIEW_MODES` 导出零引用 → UI 里另有硬编码副本 | ✅ 已收口（见下方 L8） |
 
@@ -410,14 +410,14 @@ services/crawler-service → crawlers/index → r18.plugin → services/r18/inde
 | **S1 契约** | `api-contract.ts` + preload `satisfies` + `useApi` 去 any + `ipcHandle()` 218 通道 | ✅ 已完成（顺带修 3 个真 Bug） |
 | **S2 解环** | `crawlers/contract.ts` + 注册表 | ✅ 已完成（7 环 → 0，38/38） |
 | **S3 主进程去重** | `utils/process-runner.ts`；`task/file-artifact.ts` + `utils/format.ts`；`scan-service` 拆出两个 store | ✅ 已完成（43 项前后对照全等 + 43 条断言） |
-| **S4 渲染层收敛** | `useAsyncAction`、`useImageFallback`、`<StateBlock>`、`useContextMenu`；store 真源归一 | 🟡 **第三批已完成**：`<StateBlock>` + 三态判定纯函数 + 共用骨架/空态/错误 CSS（8 条断言）+ 选项表收口（10 条断言）。前两批已落地 `useAsyncAction` / `useImageFallback` / `useContextMenu` / store 真源归一。<br>**剩余**：其余 ~30 处异步样板（→ P2-7 #1） |
-| **S3 遗留** | `scan-service` 再拆刮削队列（961–1055）、删 `run()` 与 `scan-manager` 的重复编排；目录遍历归一 | 🟡 **目录遍历已归一**：`utils/dir-walk.ts` 收口同步/异步两套遍历（`check:dirwalk` 10 条断言，含与改造前逐项对照）。<br>**剩余**：刮削队列再拆 + `run()` 与 `scan-manager` 的重复编排（低风险纯搬移） |
-| **P2-3 神函数** | `main.ts` `createWindow()` 627 行 → 拆 `ipc/window.ipc.ts` + `windows/detail-window.ts` / `windows/player-window.ts` | ⬜ 待做（中风险：动窗口生命周期，需完整的手动回归清单） |
-| **S5 补测试网** | 每抽一个模块补一组沙箱断言 | 🟡 进行中：已固化 **8 个可复跑检查**（`npm run check:all`，171 条断言：<br>`check:channels` 42 / `check:media` 58 / `check:labels` 28 / `check:sqlscope` 11 / `check:dirwalk` 10 / `check:composables` 22 + `check:dead` 白名单 + 双端 tsc）。<br>其中 `check:composables` 走「esbuild + element-plus 桩 + 真 Vue，Node 直跑」；<br>`check:dirwalk` 走「esbuild 打包主进程模块 + 与改造前实现逐项对照」。<br>**`*.test.ts` 仍为 0** —— 若要做行为级单测，建议引入 vitest 而不是继续扩 `.cjs` |
+| **S4 渲染层收敛** | `useAsyncAction`、`useImageFallback`、`<StateBlock>`、`useContextMenu`；store 真源归一 | ✅ **已全部完成（2026-10-27）**：`<StateBlock>` + 三态判定纯函数 + 共用骨架/空态/错误 CSS（8 条断言）+ 选项表收口（10 条断言）+ **异步样板清零（P2-7 #1）**。 |
+| **S3 遗留** | `scan-service` 再拆去重入库；删 `run()` 与 `scan-manager` 的重复编排；目录遍历归一 | ✅ **已完成**：<br>① 去重规则搬进 `services/scan-import-writer.ts`（`handleImport` 320 行 → 90 行编排），改造前后 19 个场景逐字节对照，已固化为 `check:scanimport`（27 条断言）；<br>② 删 5 个零引用方法：`run()`（与 `scan-manager` 编排重复）/ `validateScanConfig` / `enumerateFilesUSN`（永远 `[]`）/ `detectSegmentedVideos` / `handleNotImport`（空实现）；<br>③ 目录遍历归一到 `utils/dir-walk.ts`（`check:dirwalk` 10 条断言）。<br>`scan-service` 882 → 470 行 |
+| **P2-3 神函数** | `main.ts` `createWindow()` 627 行 → 拆 `ipc/window.ipc.ts` + `windows/detail-window.ts` / `windows/player-window.ts` | 🟡 **手动回归清单已备好（见下节）**，拆分本身待做（中风险：动窗口生命周期） |
+| **S5 补测试网** | 每抽一个模块补一组沙箱断言 | 🟡 进行中：已固化 **10 个可复跑检查**（`npm run check:all`，159 条断言：<br>`check:channels` 42 / `check:media` 58 / `check:labels` 28 / `check:sqlscope` 11 / `check:dirwalk` 10 / `check:scanimport` 27 / `check:composables` 22 / `check:asyncstyle` 3 + `check:dead` 白名单 + 双端 tsc）。<br>其中 `check:composables` 走「esbuild + element-plus 桩 + 真 Vue，Node 直跑」；<br>`check:dirwalk` / `check:scanimport` 走「esbuild 打包主进程模块 + 真实 sqlite 建库 + 造真实文件」。<br>**`check:scanimport` 是第一个能验证「点了按钮之后行为对不对」的检查**：它在临时库上跑完 19 个入库场景，再逐字段比对接过的结果。<br>**`*.test.ts` 仍为 0** —— 若要做行为级单测，建议引入 vitest 而不是继续扩 `.cjs` |
 
-**下一步建议的顺序**：① S3 遗留的最后两项（`scan-service` 刮削队列再拆、`run()` 与 `scan-manager`
-的重复编排）—— 零风险纯搬移，能把 `scan-service` 再降约 100 行；
-② P2-7 #1 的 ~30 处异步样板（33 个 loading 标志的去处就是 `useAsyncAction`）；
+**下一步建议的顺序**：① ~~S3 遗留~~（已完成，见上）；
+② P2-7 #1 的剩余异步样板 —— `check:asyncstyle` 已经把「还有多少」钉住并给出 Top 8 文件，
+每改一处把基线调一格即可，不需要一次性收完；
 ③ 最后才是 P2-3 的 `createWindow()` 拆分 —— 它动的是窗口生命周期，
 在这个项目「打包一次很贵、0 个自动化测试」的现状下，必须配一份手动回归清单再做。
 
@@ -452,6 +452,64 @@ services/crawler-service → crawlers/index → r18.plugin → services/r18/inde
 | **L8** | **选项表内联**：`SEARCH_FIELDS` 导出零引用，工具栏自己内联了一份**且漏了 `path`**，而 `video.store` 的字段白名单一直放行 `path` —— 后端支持、界面却选不到 | 比对了 store 白名单、下拉默认值、types 导出三处 | ✅ 三处合一（`check:labels` 10 条断言）。顺带删掉 `SORT_FIELDS.sqlField`：它与 `video.store` 里「字段 + 独立排序方向」的写法矛盾（`'v.VID DESC'` 会被拼成 `DESC DESC`），是**又错又没人用**的第二份 |
 | **L9** | **重复 SQL**：「有本地路径」这条业务规则以字面量形式散落 10 处，而 `HAS_PATH_SQL()` 早就在 `video-scope.ts` 里 | 扫 `Path IS NOT NULL` / `Path<>''` | ✅ 全部改为调 `HAS_PATH_SQL` / `HAS_VID_SQL` / `NOT_OFFLINE_SQL`（`check:sqlscope` 11 条断言）。<br>典型一例：`database.ipc.ts` 的 `db:list` 把 `app-databases.repo.updateCount()` 的整条 COUNT **原样复制**了一遍 —— 同库同规则两份代码，现统一走 `repo.countValid()` |
 | **L10** | **目录遍历两份 + 图片扩展名两份**：`scan-service` 的同步递归与异步显式栈业务规则逐行重复（排除目录 / 软链去重 / 扩展名过滤）；`video.ipc.ts` 与 `video-ops.ipc.ts` 各内联一个只含 6 项的图片正则，与 `PICTURE_EXT`（10 项）两套口径 | 扫 `readdirSync` 调用点 + 图片扩展名正则 | ✅ 遍历归一到 `utils/dir-walk.ts`（`check:dirwalk` 10 条断言，含与改造前逐项对照）；图片判定归一到 `hasPictureExt()`（`check:media` 16 条断言） |
+| **L11** | **契约写的形状 ≠ handler 实际返回的形状**：`api-contract.ts` 里 `config.get` 写成 `Promise<any>`、`config.set` 写成 `Promise<boolean>`，但两个 handler 都走 `ipcHandle`，返回的其实是 `{ok,data}` 信封 | 收口异步样板时逐个核对 handler 返回形状 | ✅ 改为 `IpcResult<any>` / `IpcResult<void>`。<br>**这个错是「沉默」的**：目前没人写 `if (!await api.config.set(...))`，但一旦有人按类型那样写，`{ok:false,error}` 也是真值 → 保存失败被当成成功 |
+| **L12** | **文件选择框不能套统一异步提示**：`dialog:openFile/openDirectory/saveFile` 在用户点「取消」时回 `{ok:false,data:null}` | 转换 GeneralPanel 时试出来的 | ✅ 16 个调用点保持手写 `if (r?.ok && r.data)`，并在 `use-async-action.ts` 顶部写明「取消 ≠ 失败」；`check:asyncstyle` 自动拦这一类误用 |
+| **L13** | **扁平信封老通道**：`r18:lookup` 回的是 `{ok, result, error}` 而不是 `{ok, data}`，`runAction` 会把 `result` 整个丢掉 | 同上 | ✅ 该调用点不套 `runAction`，原地注明原因；契约里也是照扁平形状声明的，两边一致，不做改动 |
+| **L15** | **番号比对只有「精确」一种口径**：`lookupLibraryByVids` 直接拿 `UPPER(v.VID)` 与站上番号比。同一个番号站上写 `ABC-123`、库里可能存 `ABC123`（或反过来），于是「库里明明有」被判成「本地未收录」 | 用远程详情逐个核对本地库时发现 | ✅ 抽到 `services/discovery-library.ts`，用「精确键 + 宽松键（大写去 `-_空格`）」两级唯一定位，供榜单 / 详情 / 意向收藏共用 |
+| **L16** | **发现页详情的图没有任何预加载**：十几张远程预览图全靠 `<img loading="lazy">`，滚到哪才开始下载，每次白块两秒；大图更是每张都要重新等一次 | 用的时候才发现的体验问题（不是报错） | ✅ 新增 `src/utils/image-preload.ts`（并发队列 + 会话级去重 + 超时 + 与模板一致的 `no-referrer`）：详情到手先单发封面，再 4 并发铺预览图，标题行显示 `预加载 x/y`；大图只预热「当前 ±1」 |
+| **L17** | **发现栏目看完即忘**：远程影片没有本地落脚点，与本地库的「清单 / 收藏」是两套互不相通的世界 | 榜单 → 详情的使用路径 | ✅ 新增意向收藏（`services/discovery-wishlist.ts` + `WishlistPanel.vue`）。落 `<userData>/discovery-wishlist.json`（**跨影片库**，不能进某一份 datas 库，否则切库就丢）；存快照保证离线可看；入库状态每次现算，标出「已入库」并给跳转。`check:wishlist` 35 条断言钉住去重键（番号 / videoId 双键）、字段清洗、原子写与重开后仍在 |
+
+---
+
+## P2-3 · `createWindow()` 拆分的手动回归清单
+
+`electron/main.ts` 的 `createWindow()`（340–1067 行）不是「一个大函数」这么简单，它同时扮演
+**窗口构造器 + IPC 注册中心 + 三个窗口的生命周期宿主**。拆之前必须能证明「拆完行为不变」，
+而本项目打包一次很贵、`*.test.ts` = 0，所以先把这份清单备下来。
+
+### 它现在承担的六件事（拆分的目标切法）
+
+| # | 职责 | 行区间（约） | 建议去向 |
+|---|---|---|---|
+| 1 | 主窗口构造 + `wireRendererDiagnostics` 诊断桥 | 340–416 | 留在 `main.ts`（或 `windows/main-window.ts`） |
+| 2 | 通用窗口控制 IPC：`window:minimize` / `toggleMaximize` / `isMaximized` / `close` / `toggleFullScreen` / `isFullScreen` / `dragBy` / `startDrag` / `resizeStartUp` / `resizeMain` / `setTitleBarOverlay` | 417–876 | `ipc/window.ipc.ts`（注意 `windowForSender`：overlay 的窗口操作要落到 `playerWin`） |
+| 3 | 播放器相关：`window:openPlayer`、`windowForSender` 的 overlay 分支、全屏保存/还原 | 313–866 | `windows/player-window.ts`（与已有的 `createPlayerOverlay` 放一起） |
+| 4 | 详情窗口：`window:openDetails` / `window:setDetailScope` / `detail:showActor` / `detail:filter` | 214–920 | `windows/detail-window.ts` |
+| 5 | 应用级 IPC：`app:version` / `checkUpdate` / `downloadUpdate` / `installUpdate` / `clearTemp` / `openLogDir` / `openExternal`、`drive:*` | 432–610 | `ipc/app.ipc.ts`（部分可能已有 handler，**拆之前先 grep**） |
+| 6 | 生命周期事件：`maximize/unmaximize/enter-full-screen/leave-full-screen` → `window:stateChange`、`close`（托盘 / `isQuiting`）、`closed`（`javDbViewService.destroy()`） | 1070–1120 | 跟随对应窗口模块 |
+
+### 拆之前先看清单外的一句话：**这些地方是历史上真出过事的**
+
+- `window:resizeMain` 与主窗口初始 size **必须同改**（1280×760 / min 800×500），拆完别只改一处
+- `app.on('activate')`（1079 行）依赖 `win` 的重建逻辑 —— 谁持有 `win` 谁就要能被无参重建
+- `javDbViewService.destroy()` 挂在 `win.on('closed')` 上 —— WebContentsView 不会随 DOM 一起回收
+- 详情窗口是**独立渲染进程**，只能 `preload → ipcMain → mainWindow.webContents.send('nav:*')`
+
+### 回归清单（逐条走，任一不过就不算拆完）
+
+| # | 场景 | 期望结果 |
+|---|---|---|
+| 1 | 冷启动 | 主窗口出现且尺寸 1280×760；标题栏 overlay 暗色，右上角三钮可见可用 |
+| 2 | 最小化 / 最大化 / 还原 / 关闭 | 三钮各自生效；最大化后 `window:stateChange` 让渲染层按钮图标切换；关闭按 `isQuiting` 决定退到托盘还是退出 |
+| 3 | 拖拽标题栏移动窗口 | 能拖；Mac `hiddenInset` 下拖动区偏移正常 |
+| 4 | 启动页 → 主界面 (`window:resizeStartUp` → `resizeMain`) | 尺寸切换无闪跳、无二次 resize 死循环 |
+| 5 | 主题切换 | `window:setTitleBarOverlay` 让原生标题栏底色/符号色跟随明暗 |
+| 6 | 打开详情窗口 | 1120×760；最小化/最大化/拖拽**只作用于详情窗口自己**，不影响主窗口 |
+| 7 | 详情页「上一部 / 下一部」 | 跟随主界面当前排序与筛选（依赖 `window:setDetailScope`） |
+| 8 | 详情页点演员 / 点标签 | 跳回主窗口并落到对应筛选（`detail:showActor` / `detail:filter`） |
+| 9 | 打开播放器 | mpv 画面出现；overlay UI 浮在上层可拖动 |
+| 10 | 播放器 overlay 上的最小化 / 最大化 / 关闭 / 拖拽 | **全部落到 playerWin 本体**（`windowForSender` 的 overlay 分支），不是那个透明子窗口 |
+| 11 | 播放器全屏进出 | `playerFsSaved` 正确保存/还原窗口矩形 |
+| 12 | 发现 → JavDB 标签页 | 内嵌网页正常显示、bounds 跟手；关闭主窗口时 `javDbViewService.destroy()` 被调用、无残留句柄 |
+| 13 | 外接磁盘拔插 | `drive:status` / `drive:refresh` / `drive:setAutoHide`（自动隐藏开关）即时生效 |
+| 14 | 检查更新 → 下载 → 安装 | `app:checkUpdate` / `downloadUpdate` / `installUpdate` 三步链路正常，顺序不能错位注册 |
+| 15 | `app:clearTemp` / `app:openLogDir` / `app:openExternal` | 临时目录清空 / 打开日志目录 / 用浏览器打开链接 |
+| 16 | 重复触发 `activate`（反复 dock 点击） | 不会创建第二个主窗口 |
+| 17 | 关闭后从托盘再打开 | 窗口重建而非白屏（IPC 是否重复注册 → 会不会 `Attempted to register a second handler`） |
+
+> 最后一条是拆分最容易踩的坑：**IPC 注册从「每次建窗都跑一遍」变成「模块加载时注册一次」**，
+> 语义变了。所以第 17 条过了才算真完成；建议顺手在 `check:channels` 里加一条「通道不得重复注册」的静态断言。
+
 
 ### 仍然**没有**覆盖的扫描方向（下一步若要继续深化）
 
@@ -461,5 +519,5 @@ services/crawler-service → crawlers/index → r18.plugin → services/r18/inde
 | CSS 重复 | 三态相关（`.skeleton` / `.empty` / 错误块 / 提示条）已统一到 `.ds-*`；各页面自己的业务样式未全量比对 | 🟡 只做了抽样 |
 | 组件 props/emits 契约 | 大组件（1881 行的 `DetailsView.vue`）内部子组件边界是否清晰 | 未扫 |
 | 主进程 5 个 >1000 行文件 | `ffmpeg-service` 1130、`main.ts` 1107、`subtitle-engine` 1072、`subtitle-service` 1046、`discovery-service` 904 | 只拆了 `scan-service` |
-| `createWindow()` 627 行 | 见 P2-3，动窗口生命周期 | ⬜ 未动（需先备手动回归清单） |
+| `createWindow()` 627 行 | 见 P2-3，动窗口生命周期 | 🟡 **手动回归清单已写进上文**（17 条，含「重复 activate 会不会注册两次 handler」这种拆分专属坑） |
 | 端到端行为回归 | 除了 8 个 check 脚本，**没有任何**东西能验证「点了按钮之后行为对不对」 | `*.test.ts` = 0；CDP 页面探针因 `window.api` 桩缺 `db`/`config` 命名空间暂不可用 |

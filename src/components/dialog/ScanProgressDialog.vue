@@ -189,6 +189,7 @@ import {
   Document, List, Loading, MagicStick, WarnTriangleFilled, WarningFilled,
 } from '@element-plus/icons-vue';
 import { useApi } from '@/composables/use-api';
+import { runAction } from '@/composables/use-async-action';
 import { formatElapsed } from '@/utils/format';
 
 const emit = defineEmits<{ cancel: []; 'open-task': []; close: [] }>();
@@ -409,21 +410,13 @@ async function applyDup(g: DupGroup): Promise<void> {
   const keep = selected[g.key];
   if (!keep) { ElMessage.warning('请先选择要保留的文件'); return; }
   const others = g.candidates.filter(c => c.dataId !== keep).map(c => c.dataId);
-  resolving.value = true;
-  try {
-    const r: any = await api.scan.resolveDuplicate({ dbId: dbId.value, keepDataId: keep, otherDataIds: others });
-    if (r?.ok) {
-      ElMessage.success('已应用：仅保留所选的本地文件');
-      duplicateGroups.value = duplicateGroups.value.filter(x => x.key !== g.key);
-      delete selected[g.key];
-    } else {
-      ElMessage.error('应用失败：' + (r?.error || '未知错误'));
-    }
-  } catch (e: any) {
-    ElMessage.error('应用异常：' + (e?.message || e));
-  } finally {
-    resolving.value = false;
-  }
+  const r = await runAction(
+    () => api.scan.resolveDuplicate({ dbId: dbId.value, keepDataId: keep, otherDataIds: others }),
+    { label: '应用', success: '已应用：仅保留所选的本地文件', loading: resolving },
+  );
+  if (!r.ok) return;
+  duplicateGroups.value = duplicateGroups.value.filter(x => x.key !== g.key);
+  delete selected[g.key];
 }
 
 /** 批量应用全部组（使用各组当前选中，默认即各组 keepDataId），单次事务提交 */
@@ -436,20 +429,11 @@ async function applyAll(): Promise<void> {
       otherDataIds: g.candidates.filter(c => c.dataId !== keep).map(c => c.dataId),
     };
   });
-  resolvingAll.value = true;
-  try {
-    const r: any = await api.scan.resolveDuplicates({ dbId: dbId.value, items });
-    if (r?.ok) {
-      ElMessage.success(`已应用 ${items.length} 组重复记录，仅保留所选本地文件`);
-      duplicateGroups.value = [];
-    } else {
-      ElMessage.error('批量应用失败：' + (r?.error || '未知错误'));
-    }
-  } catch (e: any) {
-    ElMessage.error('批量应用异常：' + (e?.message || e));
-  } finally {
-    resolvingAll.value = false;
-  }
+  const r = await runAction(
+    () => api.scan.resolveDuplicates({ dbId: dbId.value, items }),
+    { label: '批量应用', success: `已应用 ${items.length} 组重复记录，仅保留所选本地文件`, loading: resolvingAll },
+  );
+  if (r.ok) duplicateGroups.value = [];
 }
 
 async function onCancel(): Promise<void> {

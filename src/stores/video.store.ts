@@ -8,6 +8,7 @@ import type { Video, VideoListQuery } from '@/types/video';
 import type { SearchFieldKey, SortFieldKey, ShowImageMode, VideoItemDetail, VideoFilterState } from '@/types';
 import { SEARCH_FIELDS } from '@/types';
 import { useApi } from '@/composables/use-api';
+import { runAction, runActionData } from '@/composables/use-async-action';
 import { ElMessage } from 'element-plus';
 import { useDatabaseStore } from './database.store';
 import { VideoUtils } from '@/utils/video.utils';
@@ -352,24 +353,23 @@ export const useVideoStore = defineStore('video', () => {
     // 列表瞬时空档（换页/换库的第一帧）不是「没有进度」，不能据此清空
     if (!paths.length) return;
     const token = ++progressToken;
-    try {
-      const r: any = await api.player.progressMap(paths);
-      if (token !== progressToken) return;      // 已有更新的请求在飞，丢弃本次结果
-      if (!r?.ok || !r.data) return;            // 失败保留旧值，不闪烁
-      // 只保留本次查询命中的路径：上一页残留的进度不会串到新列表上
-      const wanted = new Set(paths);
-      const next: Record<string, { PositionSec: number; DurationSec: number; Finished: boolean }> = {};
-      for (const [k, v] of Object.entries(r.data as Record<string, any>)) {
-        if (wanted.has(k) && v) next[k] = v;
-      }
-      // 【关键】空结果不可信：进度库偶发读不到（配置库尚未就绪 / 正在重开）时，
-      // 一纸空响应会把已经显示的进度条整片抹掉，下一次刷新又回来 —— 就是肉眼看到的
-      // 「闪几下然后消失」。只有当「上一份进度里本来就没有本次这些路径」时，
-      // 空结果才是真的空，才允许清空。
-      const hadAny = Object.keys(playbackProgress.value).some(k => wanted.has(k));
-      if (!Object.keys(next).length && hadAny) return;
-      playbackProgress.value = next;
-    } catch { /* 忽略：列表照常显示，进度保留上一次的值 */ }
+    // 静默读取：拿不到就保留旧值（失败不影响列表本身）
+    const map = await runActionData(() => api.player.progressMap(paths), { silent: true });
+    if (token !== progressToken) return;      // 已有更新的请求在飞，丢弃本次结果
+    if (!map) return;                         // 失败保留旧值，不闪烁
+    // 只保留本次查询命中的路径：上一页残留的进度不会串到新列表上
+    const wanted = new Set(paths);
+    const next: Record<string, { PositionSec: number; DurationSec: number; Finished: boolean }> = {};
+    for (const [k, v] of Object.entries(map as Record<string, any>)) {
+      if (wanted.has(k) && v) next[k] = v;
+    }
+    // 【关键】空结果不可信：进度库偶发读不到（配置库尚未就绪 / 正在重开）时，
+    // 一纸空响应会把已经显示的进度条整片抹掉，下一次刷新又回来 —— 就是肉眼看到的
+    // 「闪几下然后消失」。只有当「上一份进度里本来就没有本次这些路径」时，
+    // 空结果才是真的空，才允许清空。
+    const hadAny = Object.keys(playbackProgress.value).some(k => wanted.has(k));
+    if (!Object.keys(next).length && hadAny) return;
+    playbackProgress.value = next;
   }
 
   /**
@@ -436,30 +436,29 @@ export const useVideoStore = defineStore('video', () => {
         return;
       }
       const q = buildQuery();
-      const resp: any = await api.video.list(q);
+      const r = await runAction(() => api.video.list(q), {
+        silent: true,
+        onError: (msg, kind) => {
+          // 保留原来的语义差异：ok:false 只进 error 状态让网格显示原因（不打扰用户），
+          // 真正抛异常时才弹窗。
+          error.value = msg;
+          console.error('[video.store] video:list 失败：', msg, 'kind=', kind, 'query=', JSON.stringify(q));
+          if (kind === 'throw') ElMessage.error(`加载视频列表失败：${msg}`);
+        },
+      });
       if (token !== listToken) return;   // 已被更新的请求取代，丢弃这次结果
-      if (resp?.ok) {
-        videoList.value = resp.data?.list || [];
-        totalCount.value = resp.data?.total || 0;
+      if (r.ok) {
+        videoList.value = r.data?.list || [];
+        totalCount.value = r.data?.total || 0;
         // 列表就绪 → 把本次的排序/筛选同步给主进程，供详情窗口翻页定位
         syncDetailScope(q);
         void loadPlaybackProgress();
       } else {
-        // 【注意】接口返回 ok:false 时**没有弹窗**（只有异常分支才弹）——
-        // 此前这条路径会把列表清空、界面变成一片空，却不给任何原因，
-        // 用户只能看到「点了分类页面就白了」。这里必须同时暴露到控制台与 error 状态，
-        // 让 VideoGrid 的错误态能显示出真实原因。
-        error.value = resp?.error || '加载失败';
-        console.error('[video.store] video:list 返回失败：', error.value, 'query=', JSON.stringify(q));
+        // 【注意】ok:false 不弹窗，只把原因暴露到 error 状态，
+        // 让 VideoGrid 的错误态能显示出真实原因（此前会把列表清空却不给任何提示）
         videoList.value = [];
         totalCount.value = 0;
       }
-    } catch (e: any) {
-      error.value = e?.message || String(e);
-      console.error('[video.store] video:list 抛出异常：', error.value, 'filters=', JSON.stringify(filters));
-      ElMessage.error(`加载视频列表失败：${error.value}`);
-      videoList.value = [];
-      totalCount.value = 0;
     } finally {
       loading.value = false;
     }

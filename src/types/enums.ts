@@ -127,10 +127,5 @@ export enum WindowState {
   None = 4,
 }
 
-export enum NotImportReason {
-  NotInExtension = 0,
-  SizeTooSmall = 1,
-  SizeTooLarge = 2,
-  RepetitiveVideo = 3,
-  RepetitiveVID = 4,
-}
+// NotImportReason 只在主进程入库（scan-import-writer）里用，渲染层没有消费者；
+// 真源在 electron/types/enums.ts，这里不再镜像一份（避免改一处漏一处）。

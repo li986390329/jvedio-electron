@@ -15,6 +15,7 @@
 import { defineStore } from 'pinia';
 import { computed, ref } from 'vue';
 import { useApi } from '@/composables/use-api';
+import { runAction } from '@/composables/use-async-action';
 
 /** 任务类型：scrape=同步/补全，scan=扫描，download=下载，screenshot=截图，actor=演员同步 */
 export type TaskKind = 'scrape' | 'scan' | 'download' | 'screenshot' | 'compress' | 'trim' | 'subtitle' | 'import' | 'export' | 'actor';
@@ -239,17 +240,15 @@ export const useTaskStore = defineStore('task', () => {
 
   async function cancelAll(): Promise<boolean> {
     if (!hasApi || !api?.task?.cancelAll) return false;
-    try {
-      const r: any = await api.task.cancelAll();
-      // 刮削队列走独立管理器，单独再取消一次；演员同步为客户端可取消的后端循环
-      try { await api.scrape?.cancel?.({ all: true }); } catch { /* ignore */ }
-      try { await api.actor?.cancel?.(); } catch { /* ignore */ }
-      void refresh();
-      return !!r?.ok;
-    } catch (e: any) {
-      lastError.value = e?.message || String(e);
-      return false;
-    }
+    const r = await runAction(() => api.task.cancelAll(), {
+      silent: true,
+      onError: (msg) => { lastError.value = msg; },
+    });
+    // 刮削队列走独立管理器，单独再取消一次；演员同步为客户端可取消的后端循环
+    try { await api.scrape?.cancel?.({ all: true }); } catch { /* ignore */ }
+    try { await api.actor?.cancel?.(); } catch { /* ignore */ }
+    void refresh();
+    return r.ok;
   }
 
   async function retry(item: TaskItem): Promise<boolean> {

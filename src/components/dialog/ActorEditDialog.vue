@@ -146,6 +146,7 @@
 import { ref, watch, computed } from 'vue'
 import { ElMessage } from 'element-plus'
 import { useApi } from '@/composables/use-api'
+import { runAction } from '@/composables/use-async-action'
 
 const props = defineProps<{
   modelValue: boolean
@@ -211,19 +212,13 @@ async function onSave(): Promise<void> {
     payload.ActorName = name
     if (!payload.Cup) payload.Cup = 'Z'
 
-    const r: any = isEdit.value
-      ? await api.actor.update({ actorId: Number((props.actor as any).ActorID), fields: payload })
-      : await api.actor.create(payload)
-
-    if (r?.ok) {
-      ElMessage.success(isEdit.value ? '已保存' : '已新增演员')
-      emit('saved', r.data)
-      emit('update:modelValue', false)
-    } else {
-      ElMessage.error(r?.error || '保存失败')
-    }
-  } catch (e: any) {
-    ElMessage.error('保存异常：' + (e?.message || String(e)))
+    const r = await runAction(() => isEdit.value
+      ? api.actor.update({ actorId: Number((props.actor as any).ActorID), fields: payload })
+      : api.actor.create(payload), { label: '保存' })
+    if (!r.ok) return
+    ElMessage.success(isEdit.value ? '已保存' : '已新增演员')
+    emit('saved', r.data)
+    emit('update:modelValue', false)
   } finally {
     saving.value = false
   }

@@ -124,6 +124,7 @@ import { computed, onMounted, reactive, ref } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { Folder, FolderOpened, InfoFilled, Loading } from '@element-plus/icons-vue';
 import { useApi } from '@/composables/use-api';
+import { runAction, runActionData } from '@/composables/use-async-action';
 import { formatBytes } from '@/utils/format';
 
 const { api, hasApi } = useApi();
@@ -173,9 +174,8 @@ function fmtSize(b: number): string {
  */
 async function load(withStats = true): Promise<void> {
   if (!hasApi || !api?.resource?.get) { ElMessage.info('当前环境不支持资源路径配置'); return; }
-  const r: any = await api.resource.get({ stats: withStats });
-  if (!r?.ok) { ElMessage.error('读取资源路径失败：' + (r?.error || '未知错误')); return; }
-  const d = r.data || {};
+  const d = await runActionData(() => api.resource.get({ stats: withStats }), { label: '读取资源路径' });
+  if (!d) return;
   Object.assign(paths, d.paths || {});
   Object.assign(defaults, d.defaults || {});
   if (withStats) Object.assign(stats, d.stats || {});
@@ -214,11 +214,7 @@ async function doRootMigrate(): Promise<void> {
   // 必须走 migrateRoot：它在一个接口内「先取旧路径 → 搬运 → 再写配置」。
   // 若这里先 setRoot，配置立刻变成新路径，后续 migrate 读到的源路径也是新的，
   // from === to 会让每一项都跳过 —— 提示成功但一件文件都没搬。
-  await run(async () => {
-    const r: any = await api.resource.migrateRoot(root);
-    if (!r?.ok) throw new Error(r?.error || '迁移失败');
-    return r;
-  });
+  await run('迁移', () => api.resource.migrateRoot(root));
 }
 
 async function doRootSwitch(): Promise<void> {
@@ -231,11 +227,7 @@ async function doRootSwitch(): Promise<void> {
       `数据库路径变化后需要重启应用。`,
       '确认切换', { type: 'warning', confirmButtonText: '仅切换', cancelButtonText: '取消' });
   } catch { return; }
-  await run(async () => {
-    const r: any = await api.resource.setRoot(root);
-    if (!r?.ok) throw new Error(r?.error || '设定根目录失败');
-    return r;
-  });
+  await run('设定根目录', () => api.resource.setRoot(root));
 }
 
 async function doOneMigrate(k: string): Promise<void> {
@@ -251,11 +243,7 @@ async function doOneMigrate(k: string): Promise<void> {
       `原有文件会被搬走（不是复制）。`,
       '确认迁移', { type: 'warning', confirmButtonText: '开始迁移', cancelButtonText: '取消' });
   } catch { return; }
-  await run(async () => {
-    const r: any = await api.resource.migrate({ [k]: to });
-    if (!r?.ok) throw new Error(r?.error || '迁移失败');
-    return r;
-  });
+  await run('迁移', () => api.resource.migrate({ [k]: to }));
 }
 
 async function restoreDefault(k: string): Promise<void> {
@@ -266,11 +254,7 @@ async function restoreDefault(k: string): Promise<void> {
       `只改路径，不搬运现有文件（当前目录里的文件不会被删除）。`,
       '恢复默认', { type: 'info', confirmButtonText: '恢复', cancelButtonText: '取消' });
   } catch { return; }
-  await run(async () => {
-    const r: any = await api.resource.set({ [k]: '' });
-    if (!r?.ok) throw new Error(r?.error || '恢复失败');
-    return r;
-  });
+  await run('恢复默认', () => api.resource.set({ [k]: '' }));
 }
 
 async function openDir(k: string): Promise<void> {
@@ -282,21 +266,18 @@ async function openDir(k: string): Promise<void> {
  * 统一的「执行 + 反馈」外壳：
  * 迁移是重操作，失败必须说清楚，成功也要告诉用户下一步（是否需要重启）。
  */
-async function run(fn: () => Promise<any>): Promise<void> {
-  busy.value = true;
-  try {
-    const r = await fn();
-    ElMessage.success('已保存');
-    await load();
-    if (r?.needRestart) {
-      ElMessageBox.alert(
-        '数据库位置已变更，需要重启应用后生效。\n请关闭并重新启动 Jvedio。',
-        '需要重启', { type: 'warning', confirmButtonText: '我知道了' }).catch(() => {});
-    }
-  } catch (e: any) {
-    ElMessage.error('操作失败：' + (e?.message || e));
-  } finally {
-    busy.value = false;
+/**
+ * 统一的「改路径」执行器：跑一个 IPC → 成功后重载 → 需要重启时弹提示。
+ * 判 ok / 报错 / loading 交给 runAction，这里只留本页特有的收尾动作。
+ */
+async function run(label: string, fn: () => Promise<any>): Promise<void> {
+  const r = await runAction(fn, { label, success: '已保存', loading: busy });
+  if (!r.ok) return;
+  await load();
+  if (r.data?.needRestart) {
+    ElMessageBox.alert(
+      '数据库位置已变更，需要重启应用后生效。\n请关闭并重新启动 Jvedio。',
+      '需要重启', { type: 'warning', confirmButtonText: '我知道了' }).catch(() => {});
   }
 }
 

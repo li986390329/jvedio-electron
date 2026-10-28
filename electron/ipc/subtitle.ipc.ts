@@ -195,7 +195,7 @@ export function registerSubtitleIpc(ipcMain: IpcMain, getMainWindow: () => Brows
         videoPath: t.videoPath, dataId: t.dataId,
       })))
       logService.info('SubtitleIPC', `[batch] 提交 ${targets.length} 条，入队 ${ids.length} 条`)
-      return { ok: true, taskIds: ids, count: ids.length }
+      return { ok: true, data: { taskIds: ids, count: ids.length } }
     } catch (e: any) {
       return { ok: false, error: e?.message || String(e) }
     }
@@ -212,7 +212,7 @@ export function registerSubtitleIpc(ipcMain: IpcMain, getMainWindow: () => Brows
     const v = Math.max(1, Math.min(4, Math.floor(Number(n) || 1)))
     subtitleManager.setConcurrency(v)
     try { ConfigService.set('SubtitleConfig.Concurrency', v) } catch { /* 持久化失败不影响本次生效 */ }
-    return { ok: true, concurrency: v }
+    return { ok: true, data: { concurrency: v } }
   })
 
   /** 生成 NLLB 直连日译中脚本并写进配置（jpn_Jpan → zho_Hans，一步到位） */
@@ -249,8 +249,8 @@ export function registerSubtitleIpc(ipcMain: IpcMain, getMainWindow: () => Brows
         filters: [{ name: '字幕文件', extensions: ['srt', 'ass', 'ssa'] }],
         properties: ['openFile', 'multiSelections'],
       })
-      if (r.canceled) return { ok: true, files: [] as string[] }
-      return { ok: true, files: r.filePaths }
+      if (r.canceled) return { ok: true, data: { files: [] as string[] } }
+      return { ok: true, data: { files: r.filePaths } }
     } catch (e: any) {
       return { ok: false, error: e?.message || String(e) }
     }
@@ -268,7 +268,7 @@ export function registerSubtitleIpc(ipcMain: IpcMain, getMainWindow: () => Brows
       const id = subtitleManager.startFiles(files)
       if (!id) return { ok: false, error: '任务已在队列中或无法创建' }
       logService.info('SubtitleIPC', `[translateFiles] 已入队 ${files.length} 个文件，任务 ${id}`)
-      return { ok: true, taskId: id }
+      return { ok: true, data: { taskId: id } }
     } catch (e: any) {
       return { ok: false, error: e?.message || String(e) }
     }

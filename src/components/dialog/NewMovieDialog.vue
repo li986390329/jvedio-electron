@@ -47,6 +47,7 @@ import { ElMessage } from 'element-plus';
 import { useDatabaseStore } from '@/stores/database.store';
 import { useAppStore } from '@/stores/app.store';
 import { useApi } from '@/composables/use-api';
+import { runAction } from '@/composables/use-async-action';
 
 const dbStore = useDatabaseStore();
 const appStore = useAppStore();
@@ -83,18 +84,15 @@ async function onConfirm() {
   let added = 0, skipped = 0;
   try {
     for (const vid of ids) {
-      if (hasApi) {
-        const r: any = await api.video.insert({
-          meta: { DBId: form.dbId, Code: vid, VideoType: form.videoType },
-          video: { Code: vid, VideoType: form.videoType },
-        });
-        if (typeof r === 'object' && r && r.ok) added++; else skipped++;
-      } else added++;
+      if (!hasApi) { added++; continue; }
+      const r = await runAction(() => api.video.insert({
+        meta: { DBId: form.dbId, Code: vid, VideoType: form.videoType },
+        video: { Code: vid, VideoType: form.videoType },
+      }), { silent: true });
+      if (r.ok) added++; else skipped++;
     }
     ElMessage.success(`新增完成：成功 ${added} 条${skipped ? `，跳过 ${skipped} 条` : ''}`);
     visible.value = false;
-  } catch (e: any) {
-    ElMessage.error(e?.message || '新增失败');
   } finally { loading.value = false; }
 }
 

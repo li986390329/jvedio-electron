@@ -46,6 +46,8 @@
             :kind="active === 'newRelease' ? 'newRelease' : 'bestRated'"
             @search-vid="vid => emit('searchVid', vid)" />
 
+          <WishlistPanel v-else-if="active === 'wishlist'" @search-vid="vid => emit('searchVid', vid)" />
+
           <JavDbPanel v-else-if="active === 'javdb'" />
         </div>
       </Transition>
@@ -57,6 +59,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import ActorRankingPanel from '@/components/discover/ActorRankingPanel.vue';
 import BestRatedPanel from '@/components/discover/BestRatedPanel.vue';
+import WishlistPanel from '@/components/discover/WishlistPanel.vue';
 import JavDbPanel from '@/components/discover/JavDbPanel.vue';
 import type { DiscoverKind } from '@/types';
 
@@ -71,6 +74,7 @@ const KINDS: { key: DiscoverKind; label: string; hint: string }[] = [
   { key: 'actorRanking', label: '演员排行榜', hint: '按人气排序的演员榜单；点击卡片在本地库检索，「全部作品」在应用内查看该演员的全部作品' },
   { key: 'bestRated',    label: '高评价',     hint: '站内评分最高的影片；点击卡片在应用内查看详情、预览图与下载链接' },
   { key: 'newRelease',   label: '新发行',     hint: '最近发行的影片；点击卡片在应用内查看详情、预览图与下载链接' },
+  { key: 'wishlist',     label: '意向收藏',   hint: '详情里点「收藏」的远程影片：列表形式查看封面与信息，并按番号实时比对本地库是否已收录' },
   { key: 'javdb',        label: 'JavDB',      hint: '内嵌站点浏览，会话与代理由主进程统一准备' },
 ];
 

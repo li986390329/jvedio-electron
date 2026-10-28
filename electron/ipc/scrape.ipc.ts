@@ -88,7 +88,7 @@ export function registerScrapeIpc(ipcMain: IpcMain, getMainWindow: () => Browser
         downloadPreview: params?.downloadPreview ?? false,
       })
       logService.info('ScrapeIPC', `[scrape:start] DataID=${dataId} VID=${params?.vid || '-'} webType=${webType || 'auto'} taskId=${taskId}`)
-      return { ok: true, taskId, dataId, elapsedMs: Date.now() - t0 }
+      return { ok: true, data: { taskId, dataId, elapsedMs: Date.now() - t0 } }
     } catch (e: any) {
       logService.error('ScrapeIPC', `[scrape:start] 异常：${e?.message || e}`)
       return { ok: false, error: e?.message || String(e) }
@@ -121,7 +121,7 @@ export function registerScrapeIpc(ipcMain: IpcMain, getMainWindow: () => Browser
         targets = resolveTargets(dbId, dataIds)
       }
       if (!targets.length) {
-        return { ok: true, taskIds: [], count: 0, message: '没有需要刮削的影片' }
+        return { ok: true, data: { taskIds: [], count: 0, message: '没有需要刮削的影片' } }
       }
 
       const webType = normalizeWebType(params?.site, params?.webType)
@@ -134,7 +134,9 @@ export function registerScrapeIpc(ipcMain: IpcMain, getMainWindow: () => Browser
         downloadPreview: params?.downloadPreview ?? false,
       })))
       logService.info('ScrapeIPC', `[scrape:batch] DB=${dbId} 候选 ${targets.length} 条，实际入队 ${taskIds.length} 条（重复已跳过）webType=${webType || 'auto'}`)
-      return { ok: true, taskIds, count: taskIds.length, elapsedMs: Date.now() - t0 }
+      // 标准信封 { ok, data }：此前是扁平的 { ok, taskIds, count }，与契约声明不一致，
+      // 新调用方照契约写 data.count 会取到 undefined。
+      return { ok: true, data: { taskIds, count: taskIds.length, elapsedMs: Date.now() - t0 } }
     } catch (e: any) {
       logService.error('ScrapeIPC', `[scrape:batch] 异常：${e?.message || e}`)
       return { ok: false, error: e?.message || String(e) }
@@ -160,7 +162,7 @@ export function registerScrapeIpc(ipcMain: IpcMain, getMainWindow: () => Browser
     const v = Math.max(1, Math.min(16, Math.floor(Number(n) || 2)))
     scrapeManager.setConcurrency(v)
     try { configService.set('ScrapeConfig.Concurrency', v) } catch { /* 持久化失败不影响本次生效 */ }
-    return { ok: true, concurrency: v }
+    return { ok: true, data: { concurrency: v } }
   })
 }
 

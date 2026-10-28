@@ -80,6 +80,7 @@ import {
 } from '@element-plus/icons-vue';
 import TitleBar from '@/components/layout/TitleBar.vue';
 import { useApi } from '@/composables/use-api';
+import { runAction } from '@/composables/use-async-action';
 import { hasImageExt, isDecodableImage } from '@/utils/image.utils';
 
 const route = useRoute();
@@ -139,28 +140,27 @@ async function onDownload(): Promise<void> {
     ElMessage.info('当前环境不支持保存文件');
     return;
   }
+  // 取一个合理的默认文件名：本地路径/URL 的末段，去掉查询串
+  let base = '';
   try {
-    // 取一个合理的默认文件名：本地路径/URL 的末段，去掉查询串
-    let base = '';
-    try {
-      const noQuery = cur.split(/[?#]/)[0];
-      base = decodeURIComponent(noQuery.split(/[\\/]/).pop() || '');
-    } catch { base = ''; }
-    if (!hasImageExt(base)) base = base ? `${base}.jpg` : 'image.jpg';
+    const noQuery = cur.split(/[?#]/)[0];
+    base = decodeURIComponent(noQuery.split(/[\\/]/).pop() || '');
+  } catch { base = ''; }
+  if (!hasImageExt(base)) base = base ? `${base}.jpg` : 'image.jpg';
 
-    const ext = (base.split('.').pop() || 'jpg').toLowerCase();
-    const r: any = await api.dialog.saveFile({
-      title: '保存图片',
-      defaultName: base,
-      filters: [{ name: '图片', extensions: [ext] }],
-    });
-    if (!r?.ok || !r.data) return; // 用户取消
-    const res: any = await api.videoOps.saveImage(cur, String(r.data));
-    if (res?.ok) ElMessage.success('已保存：' + String(r.data));
-    else ElMessage.error('保存失败：' + (res?.error || '未知错误'));
-  } catch (e: any) {
-    ElMessage.error(String(e?.message || e));
-  }
+  const ext = (base.split('.').pop() || 'jpg').toLowerCase();
+  // 文件选择框保持手写：取消不是失败，不能走统一提示
+  const r: any = await api.dialog.saveFile({
+    title: '保存图片',
+    defaultName: base,
+    filters: [{ name: '图片', extensions: [ext] }],
+  }).catch(() => null);
+  if (!r?.ok || !r.data) return; // 用户取消
+
+  const target = String(r.data);
+  await runAction(() => api.videoOps.saveImage(cur, target), {
+    label: '保存图片', success: '已保存：' + target,
+  });
 }
 function onClose() { router.back(); }
 

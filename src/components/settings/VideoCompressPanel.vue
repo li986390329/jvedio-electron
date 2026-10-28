@@ -225,6 +225,7 @@ import { computed, onMounted, ref } from 'vue';
 import { ElMessage } from 'element-plus';
 import { Refresh, FolderOpened, Search, Coin } from '@element-plus/icons-vue';
 import { useApi } from '@/composables/use-api';
+import { runActionData } from '@/composables/use-async-action';
 import type { CompressConfigDefaults } from '../../../electron/services/config-service';
 import { useCompressDialog } from '@/composables/use-compress-dialog';
 import { formatBytes } from '@/utils/format';
@@ -352,17 +353,13 @@ function formatSize(n: number): string {
 
 async function loadCandidates(): Promise<void> {
   if (!hasApi) { ElMessage.info('当前环境不支持'); return; }
-  loadingCandidates.value = true;
-  try {
-    const r: any = await api.ffmpeg.compressCandidates({ minSizeMB: minSizeMB.value, limit });
-    if (!r?.ok) { ElMessage.error('查询失败：' + (r?.error || '未知错误')); candidates.value = []; return; }
-    candidates.value = Array.isArray(r.data) ? r.data : [];
-    if (!candidates.value.length) ElMessage.info('没有符合条件的影片');
-  } catch (e: any) {
-    ElMessage.error('查询异常：' + (e?.message || e));
-  } finally {
-    loadingCandidates.value = false;
-  }
+  const d = await runActionData(
+    () => api.ffmpeg.compressCandidates({ minSizeMB: minSizeMB.value, limit }),
+    { label: '查询', loading: loadingCandidates },
+  );
+  // 查询失败也清空候选：留着上一次的结果会让人以为「还是这些可压缩」
+  candidates.value = Array.isArray(d) ? d : [];
+  if (d && !candidates.value.length) ElMessage.info('没有符合条件的影片');
 }
 
 function onSel(rows: any[]): void {

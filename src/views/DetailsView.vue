@@ -457,6 +457,7 @@ import TitleBar from '@/components/layout/TitleBar.vue';
 import DetailsSection from '@/components/details/DetailsSection.vue';
 import LabelManageDialog from '@/components/dialog/LabelManageDialog.vue';
 import { useApi } from '@/composables/use-api'
+import { runAction, runActionData } from '@/composables/use-async-action';
 import { useImageFallbackGroup } from '@/composables/use-image-fallback';
 import { useCompressDialog } from '@/composables/use-compress-dialog';
 import { useTrimDialog } from '@/composables/use-trim-dialog';
@@ -734,39 +735,33 @@ async function loadDetail(): Promise<void> {
 async function loadImages(token?: number): Promise<void> {
   if (!hasApi || !api?.video?.images) return;
   const id = String(dataId.value);
-  try {
-    const r = await api.video.images(id);
-    if (token != null && token !== loadToken) return;
-    if (String(dataId.value) !== id) return;   // 期间又翻页了，丢弃
-    if (r?.ok && r.data) {
-      images.value = {
-        big: r.data.big || '',
-        small: r.data.small || '',
-        extra: r.data.extra || [],
-        screenshot: r.data.screenshot || [],
-        gif: r.data.gif || '',
-      };
-    }
-  } catch (e: any) {
-    console.warn('[Details] 图片清单加载失败：', e?.message || e);
+  const d = await runActionData(() => api.video.images(id), { silent: true });
+  if (token != null && token !== loadToken) return;
+  if (String(dataId.value) !== id) return;   // 期间又翻页了，丢弃
+  if (d) {
+    images.value = {
+      big: d.big || '',
+      small: d.small || '',
+      extra: d.extra || [],
+      screenshot: d.screenshot || [],
+      gif: d.gif || '',
+    };
   }
 }
 
 async function loadNeighbors(token?: number): Promise<void> {
   if (!hasApi || !api?.video?.neighbors) return;
   const id = String(dataId.value);
-  try {
-    const r = await api.video.neighbors(id);
-    if (token != null && token !== loadToken) return;
-    if (String(dataId.value) !== id) return;   // 期间又翻页了，丢弃（否则翻页按钮会指向上一部）
-    if (r?.ok && r.data) {
-      neighbors.value = { prev: r.data.prev ?? null, next: r.data.next ?? null };
-      navIndex.value = Number(r.data.index || 0);
-      navTotal.value = Number(r.data.total || 0);
-      navScoped.value = r.data.scoped !== false;   // 只有显式 false 才是「回退到入库顺序」
-      syncJumpText();
-    }
-  } catch { /* 导航按钮置灰即可 */ }
+  const d = await runActionData(() => api.video.neighbors(id), { silent: true });
+  if (token != null && token !== loadToken) return;
+  if (String(dataId.value) !== id) return;   // 期间又翻页了，丢弃（否则翻页按钮会指向上一部）
+  if (d) {
+    neighbors.value = { prev: d.prev ?? null, next: d.next ?? null };
+    navIndex.value = Number(d.index || 0);
+    navTotal.value = Number(d.total || 0);
+    navScoped.value = d.scoped !== false;   // 只有显式 false 才是「回退到入库顺序」
+    syncJumpText();
+  }
 }
 
 /** 序号输入框：跟随当前影片同步显示 */
@@ -783,14 +778,16 @@ async function onJump(): Promise<void> {
     return;
   }
   if (!hasApi || !api?.video?.atIndex) { ElMessage.info('当前环境不支持跳转'); syncJumpText(); return; }
-  try {
-    const r = await api.video.atIndex(String(dataId.value), n);
-    if (!r?.ok || !r.data?.DataID) { ElMessage.error('跳转失败：' + (r?.error || '未找到该序号')); syncJumpText(); return; }
-    goto({ DataID: r.data.DataID });
-  } catch (e: any) {
-    ElMessage.error('跳转异常：' + (e?.message || e));
+  // 信封 ok 但没带 DataID = 序号确实不存在（主进程两种兜底都没命中），也算失败
+  const hit = await runActionData(() => api.video.atIndex(String(dataId.value), n), {
+    label: '跳转', fallback: '未找到该序号',
+  });
+  if (!hit?.DataID) {
+    if (hit) ElMessage.error('跳转失败：未找到该序号');
     syncJumpText();
+    return;
   }
+  goto({ DataID: hit.DataID });
 }
 
 /**
@@ -857,19 +854,31 @@ async function ensureFfmpeg(): Promise<boolean> {
   }
   if (ffmpegOk.value === true) return true;
   if (!hasApi || !api?.ffmpeg?.check) return true;
-  try {
-    const r: any = await api.ffmpeg.check();
-    ffmpegOk.value = !!r?.ok && !!r?.data?.ok;
-    if (!ffmpegOk.value) {
-      ElMessage.error('ffmpeg 不可用：' + (r?.data?.error || r?.error || '未检测到'));
-      return false;
-    }
-  } catch { return true; }   // 自检接口异常不阻断用户操作
+  // 两种失败要分开处理：主进程明确回「不可用」→ 提示并拦下操作；
+  // 自检接口本身抛了（环境没起来）→ 不阻断用户，ffmpegOk 留 null 下次再试。
+  let unreachable = false;
+  const d = await runActionData(() => api.ffmpeg.check(), {
+    silent: true,
+    onError: (_msg, kind) => { unreachable = kind === 'throw'; },
+  });
+  if (unreachable) return true;
+  ffmpegOk.value = !!d?.ok;
+  if (!ffmpegOk.value) {
+    ElMessage.error('ffmpeg 不可用：' + (d?.error || '未检测到'));
+    return false;
+  }
   return true;
 }
 
 function stopFfPoll(): void {
   if (ffTimer) { clearInterval(ffTimer); ffTimer = null; }
+}
+
+/** ffmpeg 类动作结束后的状态复位（成功与失败都走这里，替代 finally 里的三行） */
+function resetFf(): void {
+  ffBusy.value = '';
+  ffProgress.value = 0;
+  ffMessage.value = '';
 }
 
 /**
@@ -911,63 +920,58 @@ function trackTask(taskId: string, label: string): Promise<{ ok: boolean; msg: s
 /** 生成截图：提交后台任务 → 轮询进度 → 完成后刷新并自动切到「截图」 */
 async function onGenerateScreenshots(): Promise<void> {
   if (ffBusy.value) return;
-  if (!currentVideo.value?.Path) { ElMessage.warning('该影片没有本地文件路径，无法生成截图'); return; }
+  const videoPath = String(currentVideo.value?.Path || '');
+  if (!videoPath) { ElMessage.warning('该影片没有本地文件路径，无法生成截图'); return; }
   if (!hasApi) { ElMessage.info('当前环境不支持'); return; }
   if (!(await ensureFfmpeg())) return;
   ffBusy.value = 'screenshot';
-  try {
-    const r: any = await api.ffmpeg.screenshotTask({
-      dataId: dataId.value,
-      videoPath: String(currentVideo.value.Path),
-    });
-    if (!r?.ok) { ElMessage.error('截图任务提交失败：' + (r?.error || '未知错误')); return; }
-    const res = await trackTask(r.data?.taskId, '生成截图');
-    await loadImages();
-    if (res.ok) {
-      imageMode.value = 2;
-      curThumbIdx.value = 0;
-      ElMessage.success(`截图已生成（${(images.value.screenshot || []).length} 张）`);
-    } else {
-      ElMessage.error('生成截图失败：' + (res.msg || '未知错误'));
-    }
-  } catch (e: any) {
-    ElMessage.error('生成截图异常：' + (e?.message || e));
-  } finally {
-    ffBusy.value = '';
-    ffProgress.value = 0;
-    ffMessage.value = '';
+  const submitted = await runAction(() => api.ffmpeg.screenshotTask({
+    dataId: dataId.value,
+    videoPath,
+  }), { label: '截图任务提交' });
+  if (!submitted.ok) { resetFf(); return; }
+
+  // 拿不到 taskId 就别去轮询了 —— 空 ID 会让 trackTask 一直查不到，8 次 miss 后被当成「已完成」
+  const taskId = submitted.data?.taskId;
+  if (!taskId) { ElMessage.error('截图任务提交失败：未拿到任务 ID'); resetFf(); return; }
+  const res = await trackTask(taskId, '生成截图');
+  await loadImages();
+  if (res.ok) {
+    imageMode.value = 2;
+    curThumbIdx.value = 0;
+    ElMessage.success(`截图已生成（${(images.value.screenshot || []).length} 张）`);
+  } else {
+    ElMessage.error('生成截图失败：' + (res.msg || '未知错误'));
   }
+  resetFf();
 }
 
 /** 生成 GIF 动图：同上，完成后自动切到「动图」 */
 async function onGenerateGif(): Promise<void> {
   if (ffBusy.value) return;
-  if (!currentVideo.value?.Path) { ElMessage.warning('该影片没有本地文件路径，无法生成动图'); return; }
+  const videoPath = String(currentVideo.value?.Path || '');
+  if (!videoPath) { ElMessage.warning('该影片没有本地文件路径，无法生成动图'); return; }
   if (!hasApi) { ElMessage.info('当前环境不支持'); return; }
   if (!(await ensureFfmpeg())) return;
   ffBusy.value = 'gif';
-  try {
-    const r: any = await api.ffmpeg.gifTask({
-      dataId: dataId.value,
-      videoPath: String(currentVideo.value.Path),
-    });
-    if (!r?.ok) { ElMessage.error('GIF 任务提交失败：' + (r?.error || '未知错误')); return; }
-    const res = await trackTask(r.data?.taskId, '生成动图');
-    await loadImages();
-    if (res.ok) {
-      imageMode.value = 3;
-      curThumbIdx.value = 0;
-      ElMessage.success('GIF 动图已生成');
-    } else {
-      ElMessage.error('生成动图失败：' + (res.msg || '未知错误'));
-    }
-  } catch (e: any) {
-    ElMessage.error('生成动图异常：' + (e?.message || e));
-  } finally {
-    ffBusy.value = '';
-    ffProgress.value = 0;
-    ffMessage.value = '';
+  const submitted = await runAction(() => api.ffmpeg.gifTask({
+    dataId: dataId.value,
+    videoPath,
+  }), { label: 'GIF 任务提交' });
+  if (!submitted.ok) { resetFf(); return; }
+
+  const taskId = submitted.data?.taskId;
+  if (!taskId) { ElMessage.error('GIF 任务提交失败：未拿到任务 ID'); resetFf(); return; }
+  const res = await trackTask(taskId, '生成动图');
+  await loadImages();
+  if (res.ok) {
+    imageMode.value = 3;
+    curThumbIdx.value = 0;
+    ElMessage.success('GIF 动图已生成');
+  } else {
+    ElMessage.error('生成动图失败：' + (res.msg || '未知错误'));
   }
+  resetFf();
 }
 
 function onCompress(): void {
@@ -1109,24 +1113,16 @@ async function saveEdit(): Promise<void> {
     return
   }
 
-  saving.value = true;
-  try {
-    const r: any = await api.video.update(String(dataId.value), payload);
-    if (r && r.ok === false) {
-      ElMessage.error('保存失败：' + (r?.error || '未知错误'));
-      return
-    }
-    ElMessage.success('已保存');
-    // 简介是本页单独维护的 ref，落库后同步回展示态，避免退出编辑又变回旧文字
-    if (payload.Plot !== undefined) plotText.value = payload.Plot;
-    editing.value = false;
-    addingGenre.value = false;
-    await loadDetail();
-  } catch (e: any) {
-    ElMessage.error('保存异常：' + (e?.message || e));
-  } finally {
-    saving.value = false;
-  }
+  const r = await runAction(
+    () => api.video.update(String(dataId.value), payload),
+    { label: '保存', success: '已保存', loading: saving },
+  );
+  if (!r.ok) return;
+  // 简介是本页单独维护的 ref，落库后同步回展示态，避免退出编辑又变回旧文字
+  if (payload.Plot !== undefined) plotText.value = payload.Plot;
+  editing.value = false;
+  addingGenre.value = false;
+  await loadDetail();
 }
 
 /** 只读态点导演/系列/…= 筛选同类；编辑态下同一次点击落到输入框，不做跳转 */
@@ -1163,36 +1159,37 @@ async function onClose(): Promise<void> {
 /** 同步信息：走 scrape 全链路（抓取 → 入库 → 下载图片），不再只是弹个 toast */
 async function onSyncInfo(): Promise<void> {
   if (!hasApi || !api?.scrape?.start) { ElMessage.info('当前环境不支持刮削'); return; }
-  if (!currentVideo.value?.Code) { ElMessage.warning('该影片没有番号，无法同步'); return; }
+  const code = String(currentVideo.value?.Code || '');
+  if (!code) { ElMessage.warning('该影片没有番号，无法同步'); return; }
+  // 注意：syncing 的生命周期不由 runAction 管 —— 它要一直亮到 onDone 回调落地
+  // （提交成功只是「已入队」，刮削本身还在跑），所以这里手动置位、手动复位。
   syncing.value = true;
-  try {
-    const r = await api.scrape.start({ dataId: dataId.value, vid: currentVideo.value.Code });
-    if (!r?.ok) { ElMessage.error('同步启动失败：' + (r?.error || '未知错误')); return; }
-    ElMessage.success('已提交同步任务，完成后本页会自动刷新');
-    // 轮询等待完成后重载（刮削含防封延迟，通常需要数秒）
-    const off = api.scrape.onDone?.((s: any) => {
-      if (Number(s?.dataId) !== Number(dataId.value)) return;
-      try { off?.() } catch {}
-      syncing.value = false;
-      if (s?.success) { ElMessage.success('同步完成'); void loadDetail(); }
-      else ElMessage.error('同步失败：' + (s?.message || '未知错误'));
-    });
-    setTimeout(() => { try { off?.() } catch {}; syncing.value = false; }, 120000);
-  } catch (e: any) {
+  const r = await runAction(
+    () => api.scrape.start({ dataId: dataId.value, vid: code }),
+    { label: '同步启动' },
+  );
+  if (!r.ok) { syncing.value = false; return; }
+
+  ElMessage.success('已提交同步任务，完成后本页会自动刷新');
+  // 等待完成后重载（刮削含防封延迟，通常需要数秒）
+  const off = api.scrape.onDone?.((s: any) => {
+    if (Number(s?.dataId) !== Number(dataId.value)) return;
+    try { off?.() } catch {}
     syncing.value = false;
-    ElMessage.error('同步异常：' + (e?.message || e));
-  }
+    if (s?.success) { ElMessage.success('同步完成'); void loadDetail(); }
+    else ElMessage.error('同步失败：' + (s?.message || '未知错误'));
+  });
+  setTimeout(() => { try { off?.() } catch {}; syncing.value = false; }, 120000);
 }
 
 /** 评分：原版绑定的是 Grade（0~5），metadata 表有该列 */
 async function onRateChange(v: number): Promise<void> {
   if (!hasApi) { ElMessage.success(`已保存评分：${v}`); return; }
-  try {
-    await api.video.update(String(dataId.value), { Grade: v });
-    ElMessage.success(`已保存评分：${v}`);
-  } catch (e: any) {
-    ElMessage.error('评分保存失败：' + (e?.message || e));
-  }
+  // 原实现本地异常也报「失败」而非「异常」，这里同样固定措辞，不让两种来源露出差异
+  await runAction(
+    () => api.video.update(String(dataId.value), { Grade: v }),
+    { error: (m) => `评分保存失败：${m}`, success: `已保存评分：${v}` },
+  );
 }
 
 /** 收藏：此前只改内存，刷新就丢；现在走 video:toggleFavorite 落库，失败回滚 */
@@ -1202,16 +1199,11 @@ async function onToggleFav(): Promise<void> {
   const next = !isFav.value;
   v.IsFavorite = next;                       // 乐观更新：点了立刻有反馈
   if (!hasApi || !api?.video?.toggleFavorite) return;
-  try {
-    const r = await api.video.toggleFavorite(String(dataId.value), next);
-    if (r && r.ok === false) {
-      v.IsFavorite = !next;
-      ElMessage.error('收藏保存失败：' + ((r as any)?.error || '未知错误'));
-    }
-  } catch (e: any) {
-    v.IsFavorite = !next;
-    ElMessage.error('收藏保存异常：' + (e?.message || e));
-  }
+  // 乐观更新失败必须回滚，所以走 onError 而不是让界面停在「点了但没存上」的状态
+  await runAction(
+    () => api.video.toggleFavorite(String(dataId.value), next),
+    { label: '收藏保存', onError: () => { v.IsFavorite = !next; } },
+  );
 }
 
 function startPlotEdit(): void { plotEditing.value = true; }
@@ -1221,7 +1213,8 @@ function endPlotEdit(): void {
 }
 async function onSavePlot(): Promise<void> {
   if (!hasApi) return;
-  try { await api.video.update(String(dataId.value), { Plot: plotText.value }); } catch { /* 忽略 */ }
+  // 编辑框失焦自动存：失败只进 console，不打断正在输入的人
+  await runAction(() => api.video.update(String(dataId.value), { Plot: plotText.value }), { silent: true });
 }
 
 /* ---------- 标签管理 ----------
@@ -1251,13 +1244,8 @@ function onLabelsSaved(p: { dataId: number; labels: string[] }): void {
 async function removeLabel(l: string): Promise<void> {
   const next = (currentVideo.value?.LabelList || []).filter(x => x !== l);
   if (!hasApi) { if (currentVideo.value) (currentVideo.value as any).LabelList = next; return; }
-  try {
-    const r: any = await api.video.setLabels(String(dataId.value), next);
-    if (!r?.ok) { ElMessage.error('移除标签失败：' + (r?.error || '未知错误')); return; }
-    if (currentVideo.value) (currentVideo.value as any).LabelList = next;
-  } catch (e: any) {
-    ElMessage.error('移除标签异常：' + (e?.message || e));
-  }
+  const r = await runAction(() => api.video.setLabels(String(dataId.value), next), { label: '移除标签' });
+  if (r.ok && currentVideo.value) (currentVideo.value as any).LabelList = next;
 }
 
 /**

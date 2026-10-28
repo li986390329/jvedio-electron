@@ -373,7 +373,7 @@ import { computed, onMounted, onUnmounted, ref } from 'vue';
 import { ElMessage } from 'element-plus';
 import { CircleCheck, WarningFilled } from '@element-plus/icons-vue';
 import { useApi } from '@/composables/use-api';
-import { runAction } from '@/composables/use-async-action';
+import { runAction, runActionData } from '@/composables/use-async-action';
 import type { SubtitleConfigDefaults } from '../../../electron/services/config-service';
 
 /** whisper.cpp releases 页面 */
@@ -457,15 +457,13 @@ async function pickSrtFiles(): Promise<void> {
     return;
   }
   pickingSrt.value = true
-  try {
-    const r: any = await st().subtitle.pickFiles()
-    if (r?.ok && Array.isArray(r.files) && r.files.length) {
-      srtFiles.value = r.files
-      srtItems.value = []
-      srtLogs.value = []
-    }
-  } finally {
-    pickingSrt.value = false
+  // 选文件：取消/没选都回空数组，不算失败，所以不套统一提示（silent + 只取 data）
+  const d = await runActionData(() => st().subtitle.pickFiles(), { silent: true });
+  pickingSrt.value = false
+  if (Array.isArray(d?.files) && d.files.length) {
+    srtFiles.value = d.files
+    srtItems.value = []
+    srtLogs.value = []
   }
 }
 
@@ -483,20 +481,18 @@ async function runTranslateFiles(): Promise<void> {
   stopFileLine = st().subtitle.onFileLine((d: any) => {
     if (d) { srtProgress.value = Number(d.done) || 0; srtTotal.value = Number(d.total) || 0 }
   })
-  try {
-    const r: any = await st().subtitle.translateFiles({ files: srtFiles.value })
-    if (r?.ok) {
-      // 已经入队：进度 / 失败原因都在任务面板看，不用守在这个小角落等。
-      ElMessage.success('已加入任务队列，进度与结果见主界面底部「任务面板」')
-    } else {
-      srtLogs.value.push(String(r?.error || '提交失败'))
-    }
-  } catch (e: any) {
-    srtLogs.value.push(`出错：${e?.message || e}`)
-  } finally {
-    translatingSrt.value = false
-    unbindSrtEvents()
+  // 失败原因写进面板日志而不是弹 toast：这一页本来就是「看日志」的地方，
+  // 弹窗会被日志区盖住，而且进度条旁边已经有一行状态。
+  const r = await runAction(() => st().subtitle.translateFiles({ files: srtFiles.value }), {
+    silent: true,
+    onError: (m) => { srtLogs.value.push(`出错：${m}`) },
+  });
+  if (r.ok) {
+    // 已经入队：进度 / 失败原因都在任务面板看，不用守在这个小角落等。
+    ElMessage.success('已加入任务队列，进度与结果见主界面底部「任务面板」')
   }
+  translatingSrt.value = false
+  unbindSrtEvents()
 }
 
 onUnmounted(unbindSrtEvents)
@@ -718,13 +714,12 @@ async function pickAndRun(): Promise<void> {
   if (!file) return;
   running.value = true;
   try {
-    const r: any = await st().subtitle.generate({ videoPath: file });
-    lastResult.value = r?.data ?? { ok: false, error: r?.error || '生成失败' };
+    const d = await runActionData(() => st().subtitle.generate({ videoPath: file }), {
+      label: '生成字幕', success: false,
+    });
+    lastResult.value = d || { ok: false, error: '生成失败' };
     if (lastResult.value?.ok) ElMessage.success('字幕已生成');
-    else ElMessage.error('生成失败：' + (lastResult.value?.error || ''));
     await loadTasks();
-  } catch (e: any) {
-    ElMessage.error('生成失败：' + (e?.message || String(e)));
   } finally {
     running.value = false;
   }

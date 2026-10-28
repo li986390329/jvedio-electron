@@ -111,6 +111,7 @@ import { computed, ref, watch } from 'vue';
 import { ElMessage } from 'element-plus';
 import { Search, Close, Plus, InfoFilled } from '@element-plus/icons-vue';
 import { useApi } from '@/composables/use-api';
+import { runAction } from '@/composables/use-async-action';
 
 const { api, hasApi } = useApi();
 
@@ -188,13 +189,13 @@ async function save(): Promise<void> {
   }
   saving.value = true;
   try {
-    const r: any = await api.video.setLabels(String(dataId.value), pending.value);
-    if (!r?.ok) { ElMessage.error('保存标签失败：' + (r?.error || '未知错误')); return; }
+    const r = await runAction(() => api.video.setLabels(String(dataId.value), pending.value), {
+      label: '保存标签', success: false,
+    });
+    if (!r.ok) return;
     ElMessage.success(`标签已保存（${pending.value.length} 个）`);
     visible.value = false;
     emit('saved', { dataId: dataId.value, labels: [...pending.value] });
-  } catch (e: any) {
-    ElMessage.error('保存标签异常：' + (e?.message || e));
   } finally {
     saving.value = false;
   }

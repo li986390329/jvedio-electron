@@ -341,6 +341,7 @@ import ActorSyncDialog from '@/components/dialog/ActorSyncDialog.vue'
 import ActorSyncProgressDialog from '@/components/dialog/ActorSyncProgressDialog.vue'
 import ActorEditDialog from '@/components/dialog/ActorEditDialog.vue'
 import { useApi } from '@/composables/use-api'
+import { runAction, runActionData } from '@/composables/use-async-action'
 import { useImageFallbackGroup } from '@/composables/use-image-fallback'
 import { useAppStore } from '@/stores/app.store'
 import { useDatabaseStore } from '@/stores/database.store'
@@ -534,48 +535,43 @@ async function saveInline(): Promise<void> {
   if (!name) { ElMessage.warning('请填写演员姓名'); return }
   if (typeof api.actor.update !== 'function') { ElMessage.warning('当前环境不支持保存演员'); return }
 
-  saving.value = true
   const id = current.value.ActorID
-  try {
-    /* 只提交真正动过的字段（与 DetailsView 的 saveEdit 同一口径）。
-     * ① 后端 actor:update 会顺手刷 UpdateDate —— 全量提交会让「改了个名字」
-     *    看起来像整条记录被重写过，同步任务与差异比对会全部命中。
-     * ② 列表接口与详情接口字段完整度不同（三围/民族/备注要等 actor:get），
-     *    全量写会把详情里那份**更新的值**用列表的旧值盖回去。
-     * ③ 多任务并发时，用户没碰的字段不该参与写入。 */
-    const norm = (k: string, v: any): any =>
-      NUM_FIELDS.includes(k) ? (Number(v) || 0) : (typeof v === 'string' ? v.trim() : v)
-    const payload: Record<string, any> = {}
-    for (const [k, v] of Object.entries(draft.value)) {
-      if (norm(k, v) !== norm(k, draftBase[k])) payload[k] = norm(k, v)
-    }
-    // snapshotToDraft 已把空罩杯兜成 'Z'，这里能进来的只有「用户手动清空」，按约定回写 'Z'
-    if (payload.Cup !== undefined && !payload.Cup) payload.Cup = 'Z'
+  /* 只提交真正动过的字段（与 DetailsView 的 saveEdit 同一口径）。
+   * ① 后端 actor:update 会顺手刷 UpdateDate —— 全量提交会让「改了个名字」
+   *    看起来像整条记录被重写过，同步任务与差异比对会全部命中。
+   * ② 列表接口与详情接口字段完整度不同（三围/民族/备注要等 actor:get），
+   *    全量写会把详情里那份**更新的值**用列表的旧值盖回去。
+   * ③ 多任务并发时，用户没碰的字段不该参与写入。 */
+  const norm = (k: string, v: any): any =>
+    NUM_FIELDS.includes(k) ? (Number(v) || 0) : (typeof v === 'string' ? v.trim() : v)
+  const payload: Record<string, any> = {}
+  for (const [k, v] of Object.entries(draft.value)) {
+    if (norm(k, v) !== norm(k, draftBase[k])) payload[k] = norm(k, v)
+  }
+  // snapshotToDraft 已把空罩杯兜成 'Z'，这里能进来的只有「用户手动清空」，按约定回写 'Z'
+  if (payload.Cup !== undefined && !payload.Cup) payload.Cup = 'Z'
 
-    if (!Object.keys(payload).length) {
-      ElMessage.info('没有改动')
-      editing.value = false
-      draft.value = {}
-      return
-    }
-
-    const r: any = await api.actor.update({ actorId: id, fields: payload })
-    if (!r?.ok) { ElMessage.error('保存失败：' + (r?.error || '未知错误')); return }
-    ElMessage.success('已保存')
+  // 「没有改动」要在 saving 置位之前退出：否则会先闪一下保存中、再提示没改动
+  if (!Object.keys(payload).length) {
+    ElMessage.info('没有改动')
     editing.value = false
-    // 局部回填：改一个字段不必整表重取（重取会把滚动位置和选中集一起冲掉）
-    const merged: ActorRow = { ...current.value, ...payloadToRow(payload) }
-    current.value = merged
-    const i = list.value.findIndex(x => x.ActorID === id)
-    if (i >= 0) {
-      const next = list.value.slice()
-      next[i] = { ...next[i], ...payloadToRow(payload) }
-      list.value = next
-    }
-  } catch (e: any) {
-    ElMessage.error('保存异常：' + (e?.message || String(e)))
-  } finally {
-    saving.value = false
+    draft.value = {}
+    return
+  }
+
+  const r = await runAction(() => api.actor.update({ actorId: id, fields: payload }), {
+    label: '保存', success: '已保存', loading: saving,
+  })
+  if (!r.ok) return
+  editing.value = false
+  // 局部回填：改一个字段不必整表重取（重取会把滚动位置和选中集一起冲掉）
+  const merged: ActorRow = { ...current.value, ...payloadToRow(payload) }
+  current.value = merged
+  const i = list.value.findIndex(x => x.ActorID === id)
+  if (i >= 0) {
+    const next = list.value.slice()
+    next[i] = { ...next[i], ...payloadToRow(payload) }
+    list.value = next
   }
 }
 
@@ -738,32 +734,23 @@ watch(editMode, (v) => { if (v && editing.value) cancelInline() })
 
 async function reload(): Promise<void> {
   if (!hasApi) { ElMessage.warning('当前环境不支持读取演员'); return }
-  loading.value = true
-  try {
-    // 后端已改为 GROUP BY 聚合（444 位演员实测 651ms → 3ms），这里直接取满一页，
-    // 首屏压力交给前端增量渲染处理，避免「仅显示前 200 位」的截断困惑。
-    const r: any = await api.actor.list({
-      dbId: dbId.value,
-      keyword: keyword.value.trim(),
-      page: 1,
-      pageSize: 500,
-      sortField: sortField.value,
-      sortAsc: sortAsc.value,
-    })
-    if (r?.ok && r.data) {
-      list.value = (r.data.list || []).map(norm)
-      total.value = r.data.total || list.value.length
-      displayCount.value = PAGE_STEP
-      // 换了排序却停在第 3 屏的位置，等于让人看不见排序结果
-      try { listPaneRef.value?.scrollTo({ top: 0 }) } catch { /* ignore */ }
-    } else {
-      ElMessage.error('演员列表加载失败：' + (r?.error || '未知错误'))
-    }
-  } catch (e: any) {
-    ElMessage.error('演员列表异常：' + (e?.message || String(e)))
-  } finally {
-    loading.value = false
-  }
+  // 后端已改为 GROUP BY 聚合（444 位演员实测 651ms → 3ms），这里直接取满一页，
+  // 首屏压力交给前端增量渲染处理，避免「仅显示前 200 位」的截断困惑。
+  const d = await runActionData(() => api.actor.list({
+    dbId: dbId.value,
+    keyword: keyword.value.trim(),
+    page: 1,
+    pageSize: 500,
+    sortField: sortField.value,
+    sortAsc: sortAsc.value,
+  }), { label: '演员列表加载', loading });
+  if (!d) return;
+
+  list.value = (d.list || []).map(norm)
+  total.value = d.total || list.value.length
+  displayCount.value = PAGE_STEP
+  // 换了排序却停在第 3 屏的位置，等于让人看不见排序结果
+  try { listPaneRef.value?.scrollTo({ top: 0 }) } catch { /* ignore */ }
 }
 
 /**
@@ -893,13 +880,12 @@ async function ctxDelete(): Promise<void> {
   } catch {
     return // 用户取消
   }
-  try {
-    const r: any = await api.actor.remove({ actorIds: [a.ActorID] })
-    if (r?.ok) { ElMessage.success(`已删除「${a.Name}」`); if (current.value?.ActorID === a.ActorID) current.value = null; await reload() }
-    else { ElMessage.error('删除失败：' + (r?.error || '未知错误')) }
-  } catch (e: any) {
-    ElMessage.error('删除异常：' + (e?.message || String(e)))
-  }
+  const r = await runAction(() => api.actor.remove({ actorIds: [a.ActorID] }), {
+    label: '删除', success: `已删除「${a.Name}」`,
+  })
+  if (!r.ok) return
+  if (current.value?.ActorID === a.ActorID) current.value = null
+  await reload()
 }
 
 function openSyncDialog(): void { syncDialogVisible.value = true }
@@ -923,26 +909,20 @@ async function runSync(payload: any): Promise<void> {
   progressVisible.value = true
   // 等待进度对话框挂载完成，确保 ref 就绪、首帧 start 事件不丢失
   await nextTick()
-  try {
-    const r: any = await (api as any).actor.sync(payload)
-    if (!r?.ok) ElMessage.error('同步启动失败：' + (r?.error || '未知错误'))
-    else {
-      const d = r.data
-      if (d?.canceled) {
-        ElMessage.warning(`同步已取消：成功 ${d.success}/${d.total}`)
-      } else {
-        ElMessage.success(`同步完成：成功 ${d.success}，失败 ${d.failed}，跳过 ${d.skipped}，下载头像 ${d.imageCount}`)
-        void reload()
-      }
-    }
-  } catch (e: any) {
-    ElMessage.error('同步异常：' + (e?.message || String(e)))
-  } finally {
-    // 进度框会在收到 done 事件后保持展示；稍后清理订阅
-    setTimeout(() => {
-      syncing.value = false
-      if (syncUnsub) { try { syncUnsub() } catch { /* ignore */ } syncUnsub = null }
-    }, 1200)
+  const r = await runAction(() => (api as any).actor.sync(payload), { label: '同步启动' })
+  // 进度框会在收到 done 事件后保持展示；稍后清理订阅（成功失败都要清）
+  setTimeout(() => {
+    syncing.value = false
+    if (syncUnsub) { try { syncUnsub() } catch { /* ignore */ } syncUnsub = null }
+  }, 1200)
+  if (!r.ok) return
+
+  const d: any = r.data
+  if (d?.canceled) {
+    ElMessage.warning(`同步已取消：成功 ${d.success}/${d.total}`)
+  } else {
+    ElMessage.success(`同步完成：成功 ${d.success}，失败 ${d.failed}，跳过 ${d.skipped}，下载头像 ${d.imageCount}`)
+    void reload()
   }
 }
 
@@ -1004,19 +984,13 @@ async function onDeleteSelected(): Promise<void> {
   } catch {
     return // 用户取消
   }
-  try {
-    const r: any = await api.actor.remove({ actorIds: ids })
-    if (r?.ok) {
-      ElMessage.success(`已删除 ${ids.length} 位演员`)
-      if (current.value && ids.includes(current.value.ActorID)) current.value = null
-      clearSelection()
-      await reload()
-    } else {
-      ElMessage.error('删除失败：' + (r?.error || '未知错误'))
-    }
-  } catch (e: any) {
-    ElMessage.error('删除异常：' + (e?.message || String(e)))
-  }
+  const r = await runAction(() => api.actor.remove({ actorIds: ids }), {
+    label: '删除', success: `已删除 ${ids.length} 位演员`,
+  })
+  if (!r.ok) return
+  if (current.value && ids.includes(current.value.ActorID)) current.value = null
+  clearSelection()
+  await reload()
 }
 
 /**
@@ -1028,22 +1002,16 @@ async function onRepairLocalPaths(): Promise<void> {
     ElMessage.warning('当前环境不支持修复本地图片路径')
     return
   }
-  repairing.value = true
-  try {
-    const r: any = await api.actor.syncLocalPaths({ dbId: dbId.value, force: false })
-    if (!r?.ok) { ElMessage.error('修复失败：' + (r?.error || '未知错误')); return }
-    const v = r.data?.videos || {}
-    const a = r.data?.actors || {}
-    ElMessage.success(
-      `已修复：影片 ${v.updated || 0} 条（封面 ${v.big || 0} / 缩略图 ${v.small || 0}），` +
-      `演员头像 ${a.updated || 0} 位（共 ${a.withImage || 0} 位有本地头像）`,
-    )
-    void reload()
-  } catch (e: any) {
-    ElMessage.error('修复异常：' + (e?.message || String(e)))
-  } finally {
-    repairing.value = false
-  }
+  const d = await runActionData(() => api.actor.syncLocalPaths({ dbId: dbId.value, force: false }), {
+    label: '修复', loading: repairing,
+    success: (r: any) => {
+      const v = r?.videos || {}
+      const a = r?.actors || {}
+      return `已修复：影片 ${v.updated || 0} 条（封面 ${v.big || 0} / 缩略图 ${v.small || 0}），` +
+        `演员头像 ${a.updated || 0} 位（共 ${a.withImage || 0} 位有本地头像）`
+    },
+  })
+  if (d) void reload()
 }
 
 onMounted(reload)

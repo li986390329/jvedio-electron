@@ -17,6 +17,7 @@
 
 import type {
   ActorRankItem, ActorWorksPayload, DiscoveryPayload, VideoDetailPayload, VideoRankItem,
+  WishInput, WishItem,
 } from '../../src/types';
 
 // ============================ 载荷类型 ============================
@@ -254,10 +255,17 @@ export interface ApiContract {
   };
 
   db: {
-    list: () => Promise<any[]>;
-    open: (dbId: string) => Promise<boolean>;
-    create: (c: any) => Promise<IpcResult<string>>;
-    delete: (i: string) => Promise<boolean>;
+    // ⚠ 这四个都返回标准信封 `{ ok, data, error }`（见 database.ipc.ts 的 ipcOk/ipcErr）。
+    // 此前契约把它们写成裸类型（Promise<any[]> / Promise<boolean>），渲染层按声明写
+    // `const list = await api.db.list()` 拿到的是**整个信封**而不是数组，
+    // `const ok = await api.db.delete(id)` 拿到的是对象 → 恒为真（`!!{}` === true），
+    // 于是「删除失败」会被当成成功。改成 IpcResult 后这两类错法都会被 tsc 挡住。
+    list: () => Promise<IpcResult<any[]>>;
+    open: (dbId: string) => Promise<IpcResult<any>>;
+    create: (c: any) => Promise<IpcResult<{
+      DBId: number; Name: string; DataType: number; ScanPath: string;
+    }>>;
+    delete: (i: string) => Promise<IpcResult<boolean>>;
     /** 更新库元信息（Name / ScanPath / Hide）；设置页扫描目录落盘用 */
     update: (i: string | number, fields: { Name?: string; ScanPath?: string | string[]; Hide?: number }) =>
       Promise<IpcResult<any>>;
@@ -447,7 +455,7 @@ export interface ApiContract {
       site?: string; webType?: string;
       onlyMissing?: boolean; overrideInfo?: boolean;
       downloadPreview?: boolean; limit?: number;
-    }) => Promise<IpcResult<{ taskIds: string[]; count: number; message?: string }>>;
+    }) => Promise<IpcResult<{ taskIds: string[]; count: number; message?: string; elapsedMs?: number }>>;
     list: () => Promise<IpcResult<any[]>>;
     cancel: (p: { taskId?: string; all?: boolean }) => Promise<IpcResult<boolean>>;
     /** 运行中实时调整同步（补全）并发数（1~16） */
@@ -521,10 +529,17 @@ export interface ApiContract {
     /** 写截断配置 */
     setTrimConfig: (cfg: Partial<TrimConfig>) => Promise<IpcResult<TrimConfig>>;
   };
+  /**
+   * 通用配置读写。
+   * 【契约修正】这里原先写成 `get: Promise<any>` / `set: Promise<boolean>`，
+   * 但 settings.ipc.ts 两个 handler 都走 ipcHandle，返回的是 `{ok,data}` 信封
+   * —— 照 `Promise<boolean>` 写 `if (!await api.config.set(...)) return`，
+   * `{ok:false,error}` 也是真值，失败会被当成成功。类型必须与实际形状一致。
+   */
   config: {
-    get: (k: string) => Promise<any>;
-    set: (k: string, v: any) => Promise<boolean>;
-    getAll: () => Promise<Record<string, any>>;
+    get: (k: string) => Promise<IpcResult<any>>;
+    set: (k: string, v: any) => Promise<IpcResult<void>>;
+    getAll: () => Promise<IpcResult<Record<string, any>>>;
   };
   /** 离线字幕生成（ASR 转写 + 离线翻译，批量走任务队列） */
   subtitle: {
@@ -726,6 +741,19 @@ export interface ApiContract {
     }) => void) => () => void;
     /** 当前生效的 JavLibrary 站点根地址 */
     libraryBaseUrl: () => Promise<IpcResult<string>>;
+    // ---- 意向收藏（发现栏目的远程影片「想看」清单） ----
+    /** 清单（收藏时间倒序），已实时回填本地库命中 */
+    wishlistList: () => Promise<IpcResult<{ items: WishItem[]; total: number }>>;
+    /** 某番号是否已收藏 */
+    wishlistHas: (p?: WishInput) => Promise<IpcResult<{ has: boolean; key: string }>>;
+    /** 加入收藏（已存在则刷新快照，added=false） */
+    wishlistAdd: (p?: WishInput) => Promise<IpcResult<{ item: WishItem; added: boolean }>>;
+    /** 取消收藏 */
+    wishlistRemove: (p?: WishInput) => Promise<IpcResult<{ removed: boolean }>>;
+    /** 改备注 */
+    wishlistNote: (p?: WishInput & { note?: string }) => Promise<IpcResult<{ updated: boolean }>>;
+    /** 清空清单，返回清掉的数量 */
+    wishlistClear: () => Promise<IpcResult<{ cleared: number }>>;
   };
   // ========== 发现 → JavDB 内嵌网页 ==========
   javdb: {

@@ -105,6 +105,3 @@ export function normalizeVID(vid: string): string {
 
 /** 分段视频后缀识别（-cd1 / _hd2 等，ScanHelper.cs:254-345） */
 export const SUBSECTION_RE = /(-|_|cd|-cd|hd|whole)[0-9]{1,2}$/i
-export function stripSubsection(baseName: string): string {
-  return baseName.replace(SUBSECTION_RE, '')
-}

@@ -13,14 +13,18 @@
     "check:labels": "node scripts/check-shared-labels.cjs",
     "check:sqlscope": "node scripts/check-sql-scope.cjs",
     "check:dirwalk": "node scripts/check-dir-walk.cjs",
+    "check:scanimport": "node scripts/check-scan-import.cjs",
     "check:dead": "node scripts/check-dead-exports.cjs",
     "check:composables": "node scripts/check-composables.cjs",
-    "check:all": "npm run typecheck:main && npm run check:channels && npm run check:media && npm run check:labels && npm run check:sqlscope && npm run check:dirwalk && npm run check:dead && npm run check:composables",
-  "build": "vue-tsc --noEmit && vite build",
+    "check:asyncstyle": "node scripts/check-async-style.cjs",
+    "check:envelope": "node scripts/check-envelope.cjs",
+    "check:all": "npm run typecheck:main && npm run check:channels && npm run check:media && npm run check:labels && npm run check:sqlscope && npm run check:dirwalk && npm run check:scanimport && npm run check:dead && npm run check:composables && npm run check:asyncstyle && npm run check:envelope && npm run check:wishlist",
+    "build": "vue-tsc --noEmit && vite build",
     "preview": "vite preview",
     "electron:dev": "vite",
     "electron:build": "vue-tsc --noEmit && vite build && electron-builder",
-    "rebuild": "electron-rebuild -f -w better-sqlite3"
+    "rebuild": "electron-rebuild -f -w better-sqlite3",
+    "check:wishlist": "node scripts/check-wishlist.cjs"
   },
   "dependencies": {
     "@element-plus/icons-vue": "^2.3.1",
