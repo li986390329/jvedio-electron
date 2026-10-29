@@ -6,6 +6,7 @@
 import type { IpcMain } from 'electron'
 import { DBConnection } from '../db/connection'
 import { VALID_VIDEO_SQL, splitMultiValue } from '../db/video-scope'
+import { ACTOR_LIST_COLUMNS, actorSelect } from '../db/actor-columns'
 import { logService } from '../services/log-service'
 import { imagePathService } from '../services/image-path-service'
 import { ipcHandle } from '../utils/ipc-utils'
@@ -197,10 +198,11 @@ export function registerStatsIpc(ipcMain: IpcMain): void {
           : `works ${dir}, a.ActorName ASC`
 
       // 统一列清单（聚合查询里 actor_info 固定用别名 a）
-      const ACTOR_COLS = `a.ActorID, a.ActorName, a.Country, a.Nation, a.Birthday,
-               a.Age, a.Height, a.Weight, a.Cup, a.Chest, a.Waist, a.Hipline,
-               a.Gender, a.Grade, a.ImageUrl, a.WebUrl, a.WebType, a.BirthPlace, a.Hobby,
-               IFNULL(a.ImagePath,'') AS ImagePath`
+      // 列清单真源在 db/actor-columns（ACTOR_LIST_COLUMNS）。ImagePath 单独 IFNULL，
+      // 免得 NULL 一路传到渲染层后又要到处判空。
+      const ACTOR_COLS = `${actorSelect(
+        ACTOR_LIST_COLUMNS.filter((c) => c !== 'ImagePath'), 'a',
+      )}, IFNULL(a.ImagePath,'') AS ImagePath`
 
       // —— 关键词搜索模式 ——
       // 跨库、直接按 actor_info.ActorName 匹配（兼容日中汉字异体），

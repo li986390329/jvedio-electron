@@ -217,7 +217,6 @@ const emit = defineEmits<{
   play: [v: VideoItemDetail];
   favorite: [vid: number, isFav: boolean];
   'toggle-edit': [id: number, checked: boolean, mods?: { index?: number; shift?: boolean; ctrl?: boolean }];
-  'edit-action': [action: string];
   /** 某条刮削完成并已写库 */
   scraped: [dataId: number];
   /** 未同步条数变化（供工具栏徽标） */

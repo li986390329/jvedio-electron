@@ -39,14 +39,19 @@
           <ActorRankingPanel
             v-if="active === 'actorRanking'"
             @search-actor="name => emit('searchActor', name)"
-            @search-vid="vid => emit('searchVid', vid)" />
+            @search-vid="vid => emit('searchVid', vid)"
+            @goto-actor="(...a) => emit('gotoActor', ...a)" />
 
           <BestRatedPanel
             v-else-if="active === 'bestRated' || active === 'newRelease'"
             :kind="active === 'newRelease' ? 'newRelease' : 'bestRated'"
-            @search-vid="vid => emit('searchVid', vid)" />
+            @search-vid="vid => emit('searchVid', vid)"
+            @goto-actor="(...a) => emit('gotoActor', ...a)" />
 
-          <WishlistPanel v-else-if="active === 'wishlist'" @search-vid="vid => emit('searchVid', vid)" />
+          <WishlistPanel
+            v-else-if="active === 'wishlist'"
+            @search-vid="vid => emit('searchVid', vid)"
+            @goto-actor="(...a) => emit('gotoActor', ...a)" />
 
           <JavDbPanel v-else-if="active === 'javdb'" />
         </div>
@@ -67,6 +72,7 @@ const props = defineProps<{ kind?: DiscoverKind }>();
 const emit = defineEmits<{
   searchActor: [name: string];
   searchVid: [vid: string];
+  gotoActor: [actorId: number, name: string];
   change: [kind: DiscoverKind];
 }>();
 

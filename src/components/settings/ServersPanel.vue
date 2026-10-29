@@ -5,15 +5,15 @@
 -->
 <template>
   <div class="panel">
-    <div class="panel-head">
+    <div class="set-head">
       <div>
-        <h3>地址配置</h3>
-        <p class="desc">
+        <h3 class="set-head-t">地址配置</h3>
+        <p class="set-head-d">
           影片刮削站点的入口地址。站点搬迁 / 换域名时改这里即可，无需改代码；
           <code>enabled</code> 关闭的站点不会被自动选站使用。
         </p>
       </div>
-      <div class="head-ops">
+      <div class="head-ops set-head-ops">
         <el-button :icon="Refresh" :loading="loading" @click="load">重新载入</el-button>
         <el-button :icon="Connection" :loading="testingIndex === -1" @click="testAll">测试全部</el-button>
         <el-button :icon="Plus" type="primary" @click="openCreate">新增地址</el-button>
@@ -363,10 +363,6 @@ onMounted(async () => {
 
 <style scoped>
 .panel { display: flex; flex-direction: column; }
-.panel-head { display: flex; justify-content: space-between; align-items: flex-start; gap: var(--sp-4); }
-.panel-head h3 { margin: 0 0 4px; font-size: var(--fs-lg); font-weight: var(--fw-semibold); }
-.panel-head .desc { margin: 0; font-size: var(--fs-sm); color: var(--window-muted-fg); line-height: 1.6; }
-.panel-head code { background: var(--el-fill-color-light); padding: 1px 5px; border-radius: 4px; }
 .head-ops { display: flex; gap: var(--sp-2); flex-shrink: 0; }
 .mono { font-family: Consolas, Menlo, monospace; font-size: var(--fs-sm); }
 .path-text { word-break: break-all; }

@@ -93,7 +93,7 @@
             :style="{ '--i': i }">
             <!-- 封面：本地已入库大图 → 远程主图 → 镜像 -->
             <div class="cover-box" @click="onOpenDetail(it)">
-              <img
+              <img class="ds-img-cover"
                 v-if="coverSrc(it)"
                 :src="coverSrc(it)"
                 :alt="it.vid"
@@ -176,7 +176,8 @@
       :item="detailItem"
       @close="detailVisible = false"
       @search-vid="vid => emit('searchVid', vid)"
-      @wish-changed="load" />
+      @wish-changed="load"
+      @goto-actor="(...a) => emit('gotoActor', ...a)" />
   </div>
 </template>
 
@@ -195,7 +196,10 @@ import { toFileUrl } from '@/utils/image.utils';
 import StateBlock from '@/components/common/StateBlock.vue';
 import type { VideoRankItem, WishItem } from '@/types';
 
-const emit = defineEmits<{ searchVid: [vid: string] }>();
+const emit = defineEmits<{
+  searchVid: [vid: string];
+  gotoActor: [actorId: number, name: string];
+}>();
 
 const { api, hasApi } = useApi();
 
@@ -433,7 +437,7 @@ defineExpose({ load });
   align-items: center;
   justify-content: center;
 }
-.cover-box img { width: 100%; height: 100%; object-fit: cover; display: block; }
+/* 铺满父框的图片：下沉到 .ds-img-cover（design-system.css） */
 .cover-fallback {
   font-size: var(--fs-xs);
   color: var(--window-muted-fg);

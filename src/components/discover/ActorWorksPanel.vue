@@ -26,7 +26,7 @@
           <header class="aw-head">
             <div class="actor">
               <div class="ava">
-                <img
+                <img class="ds-img-cover"
                   v-if="avatarSrc"
                   :src="avatarSrc"
                   :alt="actorName"
@@ -38,7 +38,11 @@
                 <div class="line">
                   <span class="name">{{ actorName || '演员作品' }}</span>
                   <FetchStateTag :loading="loading" :payload="payload" />
-                  <el-tag v-if="actor?.inLibrary" size="small" type="success" effect="dark">已收藏</el-tag>
+                  <!-- 文案必须是「已收录」：这里表达的是「本地演员库有这个人」，
+                       与影片详情头部那个「加入意向收藏」按钮是两回事，
+                       共用「已收藏」三个字会让人以为自己收藏过这位演员。 -->
+                  <el-tag v-if="actor?.inLibrary" size="small" type="success" effect="dark">已收录</el-tag>
+                  <el-tag v-else size="small" type="info" effect="plain">未收录</el-tag>
                 </div>
                 <div class="sub">
                   <span v-if="payload?.title">{{ payload.title }}</span>
@@ -55,6 +59,15 @@
                 title="在本地库中检索该演员的作品"
                 @click="onSearchActor">
                 本地库检索
+              </el-button>
+              <!-- 演员已收录时给「打开档案」：影片详情里的演员项走的是同一个入口 -->
+              <el-button
+                v-if="actor?.actorId"
+                size="small"
+                :icon="User"
+                title="打开演员列表页并选中该演员"
+                @click="onOpenActorProfile">
+                演员档案
               </el-button>
               <el-button size="small" :icon="Refresh" :loading="loading" @click="() => load(true)">
                 刷新
@@ -139,7 +152,7 @@
                   :title="item.title"
                   @click="onPick(item)">
                   <div class="cover-box">
-                    <img
+                    <img class="ds-img-cover"
                       v-if="coverSrc(item)"
                       :src="coverSrc(item)"
                       :alt="item.vid"
@@ -166,7 +179,8 @@
           :visible="detailVisible"
           :item="detailItem"
           @close="detailVisible = false"
-          @search-vid="vid => emit('searchVid', vid)" />
+          @search-vid="vid => emit('searchVid', vid)"
+          @goto-actor="(...a) => emit('gotoActor', ...a)" />
       </div>
     </Transition>
   </Teleport>
@@ -176,7 +190,7 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { ElMessage } from 'element-plus';
 import {
-  Refresh, Link, Close, Search, Film, ArrowLeft, ArrowRight,
+  Refresh, Link, Close, Search, Film, ArrowLeft, ArrowRight, User,
 } from '@element-plus/icons-vue';
 import { useApi } from '@/composables/use-api';
 import { useImageFallback, useImageFallbackGroup } from '@/composables/use-image-fallback';
@@ -190,7 +204,12 @@ import type {
 } from '@/types';
 
 const props = defineProps<{ visible: boolean; actor?: ActorRankItem | null }>();
-const emit = defineEmits<{ close: []; searchActor: [name: string]; searchVid: [vid: string] }>();
+const emit = defineEmits<{
+  close: [];
+  searchActor: [name: string];
+  searchVid: [vid: string];
+  gotoActor: [actorId: number, name: string];
+}>();
 
 const { api, hasApi } = useApi();
 
@@ -298,6 +317,14 @@ function onSearchActor(): void {
   close();
 }
 
+/** 打开演员列表页并选中：与影片详情里点「已收录演员」是同一个入口 */
+function onOpenActorProfile(): void {
+  const id = Number(props.actor?.actorId || 0);
+  if (!id) { ElMessage.info('本地演员库未收录该演员'); return; }
+  emit('gotoActor', id, actorName.value);
+  close();
+}
+
 function openSource(): void {
   const url = payload.value?.sourceUrl || props.actor?.starUrl;
   if (!url) return;
@@ -401,7 +428,7 @@ html:not(.dark) .aw-mask {
   align-items: center;
   justify-content: center;
 }
-.ava img { width: 100%; height: 100%; object-fit: cover; display: block; }
+/* 铺满父框的图片：下沉到 .ds-img-cover（design-system.css） */
 .ava-ph { font-size: var(--fs-lg); font-weight: var(--fw-bold); color: var(--window-muted-fg); }
 .actor-txt { min-width: 0; }
 .actor-txt .line { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; }
@@ -512,7 +539,7 @@ html:not(.dark) .aw-mask {
   border-color: var(--el-color-primary-light-5);
   box-shadow: var(--elev-2);
 }
-.cover-box img { width: 100%; height: 100%; object-fit: cover; display: block; }
+/* 铺满父框的图片：下沉到 .ds-img-cover（design-system.css） */
 .cover-fallback {
   font-size: var(--fs-xs);
   color: var(--window-muted-fg);

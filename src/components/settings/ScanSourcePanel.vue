@@ -13,8 +13,8 @@
 -->
 <template>
   <div class="panel">
-    <div class="panel-head">
-      <p class="desc">
+    <div class="set-head">
+      <p class="set-head-d">
         配置该库从哪些目录扫描影片，并可随时对目录或整库发起扫描。
         目录会写入库表 <code>app_databases.ScanPath</code>，扫描任务直接读取。
       </p>
@@ -782,10 +782,6 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .panel { display: flex; flex-direction: column; gap: var(--sp-1); }
-.panel-head { display: flex; justify-content: space-between; align-items: flex-start; gap: var(--sp-4); }
-.panel-head h3 { margin: 0 0 4px; font-size: var(--fs-lg); font-weight: var(--fw-semibold); }
-.panel-head .desc { margin: 0; font-size: var(--fs-sm); color: var(--window-muted-fg); line-height: 1.6; }
-.panel-head code { background: var(--el-fill-color-light); padding: 1px 5px; border-radius: 4px; }
 
 /* 目标库 + 概要：常驻显示，切换分区不影响 */
 .db-bar {

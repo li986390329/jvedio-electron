@@ -42,6 +42,15 @@ export interface VideoDetailCast {
   actorId?: number
   /** 是否已存在于本地演员库 */
   inLibrary?: boolean
+  /**
+   * 是否有本地头像文件。
+   * 【与 inLibrary 不是一回事】actor_info 里查不到人、但 Actresses 目录下有历史缓存头像时，
+   * inLibrary=false 而 hasLocalImage=true —— UI 要给第三种形态，否则会出现
+   * 「头像显示得出来，标记却说本地没有」的自相矛盾。
+   */
+  hasLocalImage?: boolean
+  /** 本地库中实际记录的名字（仅当与站点写法不一致时回填，用于提示） */
+  localAlias?: string
 }
 
 /** 从评论区抽出的可用链接 */

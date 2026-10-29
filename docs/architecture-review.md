@@ -457,7 +457,15 @@ services/crawler-service → crawlers/index → r18.plugin → services/r18/inde
 | **L13** | **扁平信封老通道**：`r18:lookup` 回的是 `{ok, result, error}` 而不是 `{ok, data}`，`runAction` 会把 `result` 整个丢掉 | 同上 | ✅ 该调用点不套 `runAction`，原地注明原因；契约里也是照扁平形状声明的，两边一致，不做改动 |
 | **L15** | **番号比对只有「精确」一种口径**：`lookupLibraryByVids` 直接拿 `UPPER(v.VID)` 与站上番号比。同一个番号站上写 `ABC-123`、库里可能存 `ABC123`（或反过来），于是「库里明明有」被判成「本地未收录」 | 用远程详情逐个核对本地库时发现 | ✅ 抽到 `services/discovery-library.ts`，用「精确键 + 宽松键（大写去 `-_空格`）」两级唯一定位，供榜单 / 详情 / 意向收藏共用 |
 | **L16** | **发现页详情的图没有任何预加载**：十几张远程预览图全靠 `<img loading="lazy">`，滚到哪才开始下载，每次白块两秒；大图更是每张都要重新等一次 | 用的时候才发现的体验问题（不是报错） | ✅ 新增 `src/utils/image-preload.ts`（并发队列 + 会话级去重 + 超时 + 与模板一致的 `no-referrer`）：详情到手先单发封面，再 4 并发铺预览图，标题行显示 `预加载 x/y`；大图只预热「当前 ±1」 |
-| **L17** | **发现栏目看完即忘**：远程影片没有本地落脚点，与本地库的「清单 / 收藏」是两套互不相通的世界 | 榜单 → 详情的使用路径 | ✅ 新增意向收藏（`services/discovery-wishlist.ts` + `WishlistPanel.vue`）。落 `<userData>/discovery-wishlist.json`（**跨影片库**，不能进某一份 datas 库，否则切库就丢）；存快照保证离线可看；入库状态每次现算，标出「已入库」并给跳转。`check:wishlist` 35 条断言钉住去重键（番号 / videoId 双键）、字段清洗、原子写与重开后仍在 |
+| **L17** | **发现栏目看完即忘**：远程影片没有本地落脚点，与本地库的「清单 / 收藏」是两套互不相通的世界 | 榜单 → 详情的使用路径 | ✅ 新增意向收藏（`services/discovery-wishlist.ts` + `WishlistPanel.vue`）。落 `<userData>/discovery-wishlist.json`（**跨影片库**，不能进某一份 datas 库，否则切库就丢）；存快照保证离线可看；入库状态每次现算，标出「已入库」并给跳转。`check:wishlist` 断言钉住去重键（番号 / videoId 双键）、字段清洗、原子写与重开后仍在 |
+| **L18** | **同一个词两种语义**：详情页右上角是「加入**意向收藏**」（wishlist），演员项却把「本地演员库里有这个人」也写成「**已收藏**」。两者数据毫不相干，用户会以为自己收藏过这位演员 | 逐字核对详情页文案时发现 | ✅ 演员侧改称「已收录 / 有头像 / 未收录」三态；演员作品面板头部的同一个词也一并改为「已收录」（此前只有 `inLibrary` 真时才显示，假时什么都不显示，等于把「未收录」和「加载中」混为一谈） |
+| **L19** | **演员名只做精确比对**：`resolveLocalActorAvatar` 按 `ActorName=? COLLATE NOCASE` 查，站上的「三上 悠亚」和库里的「三上悠亜」（或一个全角空格之差）就判成「本地没有这个人」—— 既不显示标记也不给跳转 | 同上 | ✅ 抽到 `discovery-library.ts` 的 `lookupActorByName`：先精确、再宽松（去空白含全角 + 全角转半角 + 大小写归一），命中后回填 `localAlias` 让 UI 能解释「本地记为 XXX」。`actorNameKey` / `findLibraryHit` 已进 `check:wishlist` 的断言 |
+| **L20** | **大图浏览的布局被图片比例牵着走**：`.lb-img` 只有 `max-width/max-height`，竖屏图固有高度很大 → 撑起 flex 容器的 hypothetical size → 反挤下方胶片条 → 胶片条被压矮、溢出 → 冒出竖向滚动条；横屏切竖屏时舞台高度变化，主图和胶片条一起抖 | 实际翻预览图 | ✅ 主图改为「固定框（`flex:1 1 0`）+ 图片 `absolute inset:0` + `object-fit:contain`」：图片比例怎么变都不影响外框；胶片条 `flex:0 0 auto` 且显式 `overflow-y:hidden`（只写 `overflow-x:auto` 时另一轴会算成 auto） |
+| **L21** | **C# 参考仓库是 `check:all` 的硬依赖**：`check-media` 直接 `readFileSync('D:/JveEle/Jvedio-master/…/ScanTask.cs')`。本机没有这份源码时（仓库没拉 / 换盘 / CI），脚本抛 ENOENT，`check:all` 从这一步起**整条断掉**，后面 6 个脚本一个不跑 | 换环境下跑全量检查时炸出来 | ✅ 改为候选项探测 + 缺失即跳过（跳过的条数在结果行标出），并对 10 条 C# 比对断言做 MISS 计数；同时修掉「`m2` 为 null 时 `m2[1]` 直接崩」的旧隐患 |
+| **L22** | **`actor_info` 的列清单有 4 份手写版本**：`actor.repo` 的 24 列 FIELDS、`stats.ipc` 的 19 列 ACTOR_COLS、`discovery-library` 与 `image-path-service` 各自的按需拼串。差别没有一处是故意的，纯粹是「谁用到谁拼」 | 扫列清单重复时 | ✅ 新增 `electron/db/actor-columns.ts`：按**用途**分四组（FULL / LIST / AVATAR / MIN）+ `actorSelect(cols, alias)` 生成器；七个查询点全部改取这一份真源。`check:actorcolumns`（30 条）钉住：列名不重复、都在 `schema.ts` 的建表语句里、各组 ⊆ FULL、`actorSelect` 的别名行为、以及「不再出现手写多列 SELECT」（迁移脚本读的是老 schema，单独豁免） |
+| **L23** | **同一套样式被 6 个文件各抄一遍，且已有共享外壳却没人用**：视图根容器十件套（`.db-root`/`.details-root`/`.edit-root`/`.settings-view`/`.rank-panel`/`.best-panel`）、封面图四件套（5 处）、设置页面板头（5 处）——其中 `settings.css` 里早就写好 `.set-head` 共享外壳，那 5 份只是删漏了 | 全量比对业务 CSS | ✅ 根容器 → `.ds-view-root`（`MainView.main-view` 是同一套声明的第 7 份，一并迁走）、封面图 → `.ds-img-cover`、5 个遗留面板头 → `.set-head`/`.set-head-t`/`.set-head-d`；顺带删掉两个零引用的共享类（`.ds-container-inline` 匿名容器与项目「具名容器」惯例冲突、`.set-card-ops`）。`check:cssdup`（10 条）钉住：已下沉的整段声明不许在任何 `.vue` 原样重现、旧类名不许复活、共享类必须有人用 |
+| **L24** | **组件的 props/emits 是无人看守的契约**：`VideoGrid` 声明了 `edit-action` 却从没投过（MainView 上挂在它身上的监听永远收不到东西）；`VideoContextMenu` 的 `extCompress` 连菜单项都没有，而 `VideoCard` 还给它留了和 `ctxFfCompress` 完全重复的转发函数 | 扫组件契约时 | ✅ 两条死链整段删掉（`VideoGrid` 的 emit + MainView 的监听；菜单的 emit + VideoCard 的绑定与函数）。新增 `check:vuecontract`（走 TS AST 而非正则，因为有 `update:modelValue` 这种带冒号的事件名和 `[a: number]` 这种元组值类型，正则版一次报了 60 条全是假警报）：声明了但从不 emit / emit 了但没声明 / 收了却不用 的 prop，全部锁住 |
+| **L25** | **`ffmpeg-service.ts` 1129 行里一半不是服务**：预设表、`buildCompressArgs`、`buildTrimArgs`、进度解析这些「纯静态知识」和进程/缓存搅在一起 —— 想单独验证一条参数构造，得先 `getInstance()` 出一个服务 | 拆 >1000 行主进程文件时 | ✅ 一分为三：`services/ffmpeg-service.ts` 1129 → **589**（只留「可执行文件怎么选 → 任务怎么跑」）；`services/ffmpeg/ffmpeg-presets.ts` **463**（预设表 / 参数构造 / 进度解析）；`services/ffmpeg/ffmpeg-hw-detect.ts` **137**（硬件编码探测）。三个探测函数改为**显式收 `ffmpegPath`**、缓存留在类里 —— 原先它们顺手就能碰 `this.hwCache`，「缓存」和「探测」搅在一起，导致探测逻辑无法单独验证。验证方式：同一份探针脚本分别跑改前/改后（`node_modules/.cache/jv-ffmpeg/`，不落仓库），13 个行为节（预设表、`getCompressPreset` 含查不到的兜底、648 条 `buildCompressArgs`、384 条 `buildTrimArgs`、`codecFamily`、跨 chunk 的进度解析、配置路径优先级）**逐项相同** |
 
 ---
 
@@ -515,9 +523,9 @@ services/crawler-service → crawlers/index → r18.plugin → services/r18/inde
 
 | 方向 | 为什么值得扫 | 现状 |
 |---|---|---|
-| 重复 SQL（其余部分） | 已扫完「作用域字面量」这一类。`SELECT ${FIELDS} FROM actor_info` 之类**列清单**重复 4 次仍散在各 repo | 🟡 作用域已归一；列清单未扫 |
-| CSS 重复 | 三态相关（`.skeleton` / `.empty` / 错误块 / 提示条）已统一到 `.ds-*`；各页面自己的业务样式未全量比对 | 🟡 只做了抽样 |
-| 组件 props/emits 契约 | 大组件（1881 行的 `DetailsView.vue`）内部子组件边界是否清晰 | 未扫 |
-| 主进程 5 个 >1000 行文件 | `ffmpeg-service` 1130、`main.ts` 1107、`subtitle-engine` 1072、`subtitle-service` 1046、`discovery-service` 904 | 只拆了 `scan-service` |
+| 重复 SQL（其余部分） | 同上 | ✅ 作用域（早先）+ **列清单**（本轮）都已归一到 `db/actor-columns.ts`；其余表的列清单若再出现同类重复，同样收进 `db/*-columns.ts` |
+| CSS 重复 | 同上 | ✅ 已全量比对并下沉三处（见 L23），并有 `check:cssdup` 常驻 |
+| 组件 props/emits 契约 | 大组件（1881 行的 `DetailsView.vue`）内部子组件边界是否清晰 | ✅ 33 个带 emits 的组件全扫过并清零两条真实死链（见 L24） |
+| 主进程 >1000 行文件 | 见 L25 | ✅ `ffmpeg-service` 1129 → 589（姐妹模块 463 + 137）；仍剩 `main.ts` 1107（= P2-3）、`subtitle-engine` 1072、`subtitle-service` 1046 |
 | `createWindow()` 627 行 | 见 P2-3，动窗口生命周期 | 🟡 **手动回归清单已写进上文**（17 条，含「重复 activate 会不会注册两次 handler」这种拆分专属坑） |
-| 端到端行为回归 | 除了 8 个 check 脚本，**没有任何**东西能验证「点了按钮之后行为对不对」 | `*.test.ts` = 0；CDP 页面探针因 `window.api` 桩缺 `db`/`config` 命名空间暂不可用 |
+| 端到端行为回归 | 除了 15 个 check 脚本，**没有任何**东西能验证「点了按钮之后行为对不对」 | `*.test.ts` = 0；CDP 页面探针因 `window.api` 桩缺 `db`/`config` 命名空间暂不可用 |

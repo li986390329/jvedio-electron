@@ -44,6 +44,14 @@
   color: var(--window-muted-fg);
   line-height: var(--lh-normal);
 }
+/* 说明正文里的代码片（库表名 / 字段名 / 开关名）：要在整段文字里能被一眼认出来。
+   这条此前由 ActorSourcePanel / ScanSourcePanel / ServersPanel 各写一份，
+   漏改一处表现为「同一个说明界面，有的代码有底有的没有」。 */
+.set-head-d code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--el-fill-color-light);
+}
 .set-head-ops { flex: 0 0 auto; display: flex; gap: var(--sp-2); }
 
 /* ---------- 分组卡片 ----------
@@ -78,7 +86,6 @@
   font-size: var(--fs-xs);
   color: var(--window-muted-fg);
 }
-.set-card-ops { margin-left: auto; display: flex; gap: var(--sp-2); flex: 0 0 auto; }
 .set-card-bd { padding: var(--sp-4); }
 
 /* ---------- 表单 ----------

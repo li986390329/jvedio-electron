@@ -12,7 +12,7 @@
     核心信息 + 预览图 + 评论区抽出的下载/预览链接；面板内再按需跳库或跳浏览器
 -->
 <template>
-  <div class="best-panel">
+  <div class="best-panel ds-view-root">
     <!-- 头部 -->
     <div class="panel-head">
       <div class="head-left">
@@ -116,7 +116,8 @@
       :visible="detailVisible"
       :item="detailItem"
       @close="detailVisible = false"
-      @search-vid="vid => emit('searchVid', vid)" />
+      @search-vid="vid => emit('searchVid', vid)"
+      @goto-actor="(...a) => emit('gotoActor', ...a)" />
 
     <!-- 翻页 -->
     <div v-if="payload" class="pager">
@@ -147,7 +148,10 @@ import StateBlock from '@/components/common/StateBlock.vue';
 import type { DiscoveryPayload, VideoRankItem } from '@/types';
 
 const props = defineProps<{ kind?: 'bestRated' | 'newRelease' }>();
-const emit = defineEmits<{ searchVid: [vid: string] }>();
+const emit = defineEmits<{
+  searchVid: [vid: string];
+  gotoActor: [actorId: number, name: string];
+}>();
 
 const { api, hasApi } = useApi();
 
@@ -289,18 +293,7 @@ defineExpose({ load });
 </script>
 
 <style scoped>
-.best-panel {
-  width: 100%;
-  height: 100%;
-  flex: 1;
-  min-width: 0;
-  min-height: 0;
-  overflow: hidden;
-  display: flex;
-  flex-direction: column;
-  background: var(--window-bg);
-  color: var(--window-fg);
-}
+/* 根容器十件套下沉到 .ds-view-root（src/styles/design-system.css） */
 
 .panel-head {
   display: flex;

@@ -13,7 +13,8 @@ import * as fs from 'fs'
 import * as path from 'path'
 import { AbstractTask, TaskDispatcher } from './task-dispatcher'
 import { BaseManager } from './base-manager'
-import { ffmpegService, type FfmpegProgress, type TrimMode, type TrimResult } from '../ffmpeg-service'
+import { ffmpegService } from '../ffmpeg-service'
+import { type FfmpegProgress, type TrimMode, type TrimResult } from '../ffmpeg/ffmpeg-presets'
 import { formatBytes } from '../../utils/format'
 import {
   tempOutputFor, fallbackTempFor, prepareTempFile,

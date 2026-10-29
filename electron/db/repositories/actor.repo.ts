@@ -1,9 +1,11 @@
 // actor.repo：actor_info + metadata_to_actor，来源：Mapper/Common/ActorMapper.cs
 import type Database from 'better-sqlite3'
 import { VALID_VIDEO_SQL } from '../video-scope'
+import { ACTOR_FULL_COLUMNS, actorSelect } from '../actor-columns'
 import type { ActorInfo } from '../../../src/types/actor'
 
-const FIELDS = `ActorID,ActorName,Country,Nation,BirthPlace,Birthday,Age,BloodType,Height,Weight,Gender,Hobby,Cup,Chest,Waist,Hipline,WebType,WebUrl,Grade,ExtraInfo,CreateDate,UpdateDate,ImageUrl,ImagePath`
+/** actor_info 全列；列清单真源在 ../actor-columns，别在这里再写一遍 */
+const FIELDS = actorSelect(ACTOR_FULL_COLUMNS)
 
 export class ActorRepo {
   constructor(private db: Database.Database) {}

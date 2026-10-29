@@ -8,8 +8,8 @@
 -->
 <template>
   <div class="panel">
-    <div class="panel-head">
-      <h3>字幕生成（离线）</h3>
+    <div class="set-head">
+      <h3 class="set-head-t">字幕生成（离线）</h3>
       <el-button :loading="checking" @click="check">重新体检</el-button>
     </div>
 
@@ -748,9 +748,7 @@ onMounted(() => {
 
 <style scoped>
 .panel { display: flex; flex-direction: column; }
-.panel-head { display: flex; justify-content: space-between; align-items: flex-start; gap: var(--sp-4); margin-bottom: 12px; }
-.panel-head h3 { margin: 0 0 4px; font-size: var(--fs-lg); font-weight: var(--fw-semibold); }
-.panel-head .desc { margin: 0; font-size: var(--fs-sm); color: var(--window-muted-fg); line-height: 1.6; }
+.set-head { margin-bottom: 12px; }
 
 .overall {
   display: flex; align-items: center; gap: var(--sp-2); font-size: var(--fs-base);

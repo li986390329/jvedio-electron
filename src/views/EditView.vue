@@ -3,7 +3,7 @@
   03-核心业务功能.md §B4
   窗口规格：1000（最小 800）
 --><template>
-  <div class="edit-root">
+  <div class="edit-root ds-view-root">
     <TitleBar :title="`编辑 · ${form.Code || currentId || '新影片'}`" />
     <div class="edit-body" v-loading="loading">
       <el-form :model="form" label-width="90px" class="edit-form">
@@ -284,12 +284,8 @@ onMounted(async () => {
 </script>
 
 <style scoped>
-.edit-root {
-  width: 100%; height: 100%; flex: 1; min-width: 0; min-height: 0;
-  display: flex; flex-direction: column;
-  background: var(--window-bg); color: var(--window-fg);
-  overflow: hidden;
-}
+/* 根容器十件套下沉到 .ds-view-root（src/styles/design-system.css） */
+
 .edit-body {
   flex: 1; min-width: 0; min-height: 0; overflow: auto;
   padding: var(--sp-6) var(--sp-7) 0;

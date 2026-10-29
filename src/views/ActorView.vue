@@ -378,6 +378,11 @@ interface ActorRow {
 /** 排序字段（与工具条下拉一一对应），方向由 sortAsc 单独表达 */
 type SortField = 'name' | 'works' | 'age'
 
+const props = defineProps<{
+  /** 从别处（发现类目的影片详情）跳进来时要定位到的演员；0 = 不定位 */
+  focusActorId?: number;
+}>();
+
 const { api, hasApi } = useApi()
 const appStore = useAppStore()
 const dbStore = useDatabaseStore()
@@ -1014,7 +1019,66 @@ async function onRepairLocalPaths(): Promise<void> {
   if (d) void reload()
 }
 
-onMounted(reload)
+/**
+ * 【定位到某一位演员】从发现类目的详情页点「已收录演员」进来时带上 actorId。
+ *
+ * 三个难点：
+ *  ① 列表一次只取 500 条，目标可能排在 500 名开外 —— 列表里找不到不等于库里没有，
+ *     必须额外 `actor.get` 单拉一次，而不是丢一句「没找到」完事；
+ *  ② 列表区是增量渲染（先渲染 60 张，滚到底再追加），落在第 300 位的演员此刻还没进 DOM，
+ *     直接 querySelector 拿到 null 会静默失败；
+ *  ③ 切 Tab 时组件会重建（MainView 用 tab.id 做 key），所以 mount 即可，不必 watch。
+ */
+async function focusActor(actorId: number): Promise<void> {
+  if (!actorId) return
+  if (keyword.value) keyword.value = ''          // 别让上一次的搜索关键字把目标挡在外面
+  if (!list.value.length) await reload()
+
+  const local = list.value.find(a => a.ActorID === actorId)
+  if (local) {
+    if (editMode.value) editMode.value = false
+    revealCard(actorId, list.value.indexOf(local))
+    selectActor(local)
+    return
+  }
+
+  // 列表里没有 → 单独取（可能排在 500 名之后，或被服务端筛选条件排除）
+  const row = await runActionData(
+    () => api.actor.get({ actorId, dbId: dbId.value }), { silent: true },
+  )
+  if (!row) {
+    ElMessage.warning('该演员已不在当前影片库的演员表中（可能已被删除）'); return
+  }
+  const target = { ...norm(row), Name: (row as any)?.ActorName ?? '' }
+  list.value = [target, ...list.value]
+  displayCount.value = Math.max(displayCount.value, 1)
+  total.value = Math.max(total.value, list.value.length)
+  if (editMode.value) editMode.value = false
+  await nextTick()
+  revealCard(actorId, 0)
+  selectActor(target)
+}
+
+/** 把目标卡片滚到视野内（必要时先撑开增量渲染的显示条数） */
+function revealCard(actorId: number, index: number): void {
+  if (index >= 0 && displayCount.value < index + 1) {
+    displayCount.value = Math.min(index + 1, list.value.length)
+  }
+  void nextTick(() => {
+    try {
+      const host = listPaneRef.value
+      const el = host?.querySelector<HTMLElement>(`[data-actor-id="${actorId}"]`)
+      if (!el || !host) return
+      el.scrollIntoView({ block: 'center', behavior: 'smooth' })
+    } catch { /* 滚动不是主流程，失败就保持当前位置 */ }
+  })
+}
+
+onMounted(() => {
+  void reload()
+  // 等列表第一次取回来再定位：否则 focusActor 里的 reload 会和 mount 的 reload 撞车
+  if (props.focusActorId) void focusActor(props.focusActorId)
+})
 onBeforeUnmount(() => { if (syncUnsub) { try { syncUnsub() } catch { /* ignore */ } syncUnsub = null } })
 </script>
 

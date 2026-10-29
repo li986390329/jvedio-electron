@@ -6,10 +6,10 @@
 -->
 <template>
   <div class="panel">
-    <div class="panel-head">
+    <div class="set-head">
       <div>
-        <h3>文件名规范化</h3>
-        <p class="desc">
+        <h3 class="set-head-t">文件名规范化</h3>
+        <p class="set-head-d">
           扫描出「本地文件名 ≠ 已识别番号」的影片，勾选后可一键把文件名改为规范的番号命名，
           并同步更新库内地址。分段（-cd1 / _2）会保留。<br />
           <b>仅处理已刮削过的影片</b>（以库内存在真实标题为准）；未刮削的条目番号本身不可信，不会列入修正。
@@ -190,9 +190,7 @@ async function doApply(): Promise<void> {
 
 <style scoped>
 .panel { display: flex; flex-direction: column; }
-.panel-head { margin-bottom: 12px; }
-.panel-head h3 { margin: 0 0 4px; font-size: var(--fs-lg); font-weight: var(--fw-semibold); }
-.panel-head .desc { margin: 0; font-size: var(--fs-sm); color: var(--window-muted-fg); line-height: 1.6; }
+.set-head { margin-bottom: 12px; }
 .toolbar { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; margin-bottom: 10px; }
 .spacer { flex: 1; }
 .stat { display: flex; gap: var(--sp-2); margin-bottom: 10px; flex-wrap: wrap; }

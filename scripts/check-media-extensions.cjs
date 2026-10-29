@@ -4,11 +4,18 @@ const path = require('path')
 const fs = require('fs')
 
 const root = __dirname + '/..'
-let pass = 0, fail = 0
+let pass = 0, fail = 0, skipped = 0
 function ok(cond, label, extra) {
   if (cond) { pass++; console.log('  OK   ' + label) }
   else { fail++; console.log('  FAIL ' + label + (extra !== undefined ? '  -> ' + JSON.stringify(extra) : '')) }
 }
+
+/** C# 原版 ScanTask.cs 的可能落点（参考仓库不属于本项目，允许不存在） */
+const CS_SOURCE_CANDIDATES = [
+  'D:/JveEle/Jvedio-master/Jvedio/Core/Scan/ScanTask.cs',
+  'D:/JveEle/jvedio-master/Jvedio/Core/Scan/ScanTask.cs',
+  path.resolve(root, '..', 'Jvedio-master', 'Jvedio', 'Core', 'Scan', 'ScanTask.cs'),
+]
 
 // 打包产物写到缓存目录而不是 scripts/ 下：早先落在 scripts/_media.bundle.cjs
 // 与 scripts/_img.bundle.cjs，这两个文件还被提交进了仓库，于是每次跑检查都会
@@ -27,6 +34,34 @@ async function bundle(entry, name) {
   return m
 }
 
+/**
+ * 与 C# 原版逐项比对（ScanTask.cs 的 DEFAULT_VIDEO_EXT / DEFAULT_IMAGE_EXT）：
+ * 迁移过程中漏一项就是「某类视频突然扫不出来」，靠肉眼比对 70 项不现实。
+ * 两组常量都可能缺失/改名，取不到就报 FAIL（宁可响也不要静默降级）。
+ */
+function compareWithCSharp(csPath, VIDEO_EXT, PICTURE_EXT) {
+  console.log('\n=== B. 与 C# 原版比对（' + csPath + '）===')
+  const csRaw = fs.readFileSync(csPath, 'utf8')
+  const m1 = /const string DEFAULT_VIDEO_EXT = "([^"]+)"/.exec(csRaw)
+  const m2 = /const string DEFAULT_IMAGE_EXT = "([^"]+)"/.exec(csRaw)
+  if (!m1 || !m2) {
+    ok(false, '取到 C# 的扩展名常量（DEFAULT_VIDEO_EXT / DEFAULT_IMAGE_EXT）')
+    return
+  }
+  ok(true, '取到 C# 扩展名常量')
+  const csVideo = new Set(m1[1].split(',').map(e => '.' + e.toLowerCase()))
+  const csPic = new Set(m2[1].split(',').map(e => '.' + e.toLowerCase()))
+  const vDiff = [...csVideo].filter(e => !VIDEO_EXT.has(e))
+  const vExtra = [...VIDEO_EXT].filter(e => !csVideo.has(e))
+  ok(vDiff.length === 0, 'VIDEO_EXT 未漏掉 C# 的任何一项', vDiff)
+  ok(vExtra.length === 0, 'VIDEO_EXT 未比 C# 多出野扩展名', vExtra)
+  ok(VIDEO_EXT.size === csVideo.size, `VIDEO_EXT 与 C# 条目数一致（${VIDEO_EXT.size} vs ${csVideo.size}）`)
+  ok([...csPic].every(e => PICTURE_EXT.has(e)), 'PICTURE_EXT 完整包含 C# 的项')
+  const picAdded = [...PICTURE_EXT].filter(e => !csPic.has(e))
+  ok(picAdded.length === 3 && picAdded.every(e => ['.webp', '.tif', '.tiff'].includes(e)),
+    '相对 C# 只新增了 webp / tif / tiff 三项', picAdded)
+}
+
 ;(async () => {
   console.log('=== bundle ===')
   const media = await bundle('electron/utils/media-extensions.ts', 'media.bundle.cjs')
@@ -41,23 +76,18 @@ async function bundle(entry, name) {
     ok(PICTURE_EXT.has('.' + e), `包含 .${e}`)
   }
   ok(!PICTURE_EXT.has('avif'), '不含 avif（尚未成为扫描源，保持与 C# 同口径）')
-  // 与 C# 原版逐项比对（ScanTask.cs:24 DEFAULT_VIDEO_EXT）：迁移过程中漏一项就是
-  // 「某类视频突然扫不出来」，靠肉眼比对 70 项不现实
-  const csRaw = fs.readFileSync('D:/JveEle/Jvedio-master/Jvedio/Core/Scan/ScanTask.cs', 'utf8')
-  const m1 = /const string DEFAULT_VIDEO_EXT = "([^"]+)"/.exec(csRaw)
-  const m2 = /const string DEFAULT_IMAGE_EXT = "([^"]+)"/.exec(csRaw)
-  ok(!!m1, '取到 C# DEFAULT_VIDEO_EXT')
-  const csVideo = new Set(m1[1].split(',').map(e => '.' + e.toLowerCase()))
-  const csPic = new Set(m2[1].split(',').map(e => '.' + e.toLowerCase()))
-  const vDiff = [...csVideo].filter(e => !VIDEO_EXT.has(e))
-  const vExtra = [...VIDEO_EXT].filter(e => !csVideo.has(e))
-  ok(vDiff.length === 0, 'VIDEO_EXT 未漏掉 C# 的任何一项', vDiff)
-  ok(vExtra.length === 0, 'VIDEO_EXT 未比 C# 多出野扩展名', vExtra)
-  ok(VIDEO_EXT.size === csVideo.size, `VIDEO_EXT 与 C# 条目数一致（${VIDEO_EXT.size} vs ${csVideo.size}）`)
-  ok([...csPic].every(e => PICTURE_EXT.has(e)), 'PICTURE_EXT 完整包含 C# 的 7 项')
-  const picAdded = [...PICTURE_EXT].filter(e => !csPic.has(e))
-  ok(picAdded.length === 3 && picAdded.every(e => ['.webp', '.tif', '.tiff'].includes(e)),
-    '相对 C# 只新增了 webp / tif / tiff 三项', picAdded)
+  // 【C# 原版不该是硬依赖】它对得上的时候是「口径锚」，对不上（仓库没拉 / 换路径 / CI 环境）
+  // 只能跳过对应的那几条断言 —— 直接 readFileSync 抛异常会让整条 check:all 断在这里，
+  // 后面 6 个脚本一个都不跑，比少对几条 C# 扩展名严重得多。
+  const csPath = CS_SOURCE_CANDIDATES.find(p => fs.existsSync(p))
+  if (!csPath) {
+    console.log('\n=== B. 与 C# 原版比对：跳过 ===')
+    console.log('  SKIP 未找到 ScanTask.cs（参考仓库不在这些位置，非本项目的一部分）')
+    for (const p of CS_SOURCE_CANDIDATES) console.log('       - ' + p)
+    skipped += 10
+  } else {
+    compareWithCSharp(csPath, VIDEO_EXT, PICTURE_EXT)
+  }
   ok(VIDEO_EXT.has('.mkv') && VIDEO_EXT.has('.mp4') && VIDEO_EXT.has('.wmv'), '常见视频格式在集合内')
   ok(!VIDEO_EXT.has('.tiff') && !VIDEO_EXT.has('.webp'), '图片格式未混进 VIDEO_EXT')
 
@@ -130,6 +160,7 @@ async function bundle(entry, name) {
   }
   ok(inlineImg.length === 0, '主进程不再内联图片扩展名正则（一律走 hasPictureExt）', inlineImg)
 
-  console.log(`\n结果：${pass} 通过 / ${fail} 失败`)
+  const note = skipped ? `（另有 ${skipped} 条因缺少 C# 参考仓库而跳过）` : ''
+  console.log(`\n结果：${pass} 通过 / ${fail} 失败${note}`)
   process.exit(fail ? 1 : 0)
 })().catch(e => { console.error(e); process.exit(1) })

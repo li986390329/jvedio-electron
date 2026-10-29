@@ -14,6 +14,7 @@
    ============================================================ */
 import * as fs from 'fs'
 import { DBConnection } from '../db/connection'
+import { ACTOR_AVATAR_COLUMNS, actorSelect } from '../db/actor-columns'
 
 /** 一条命中结果 */
 export interface LibraryHit {
@@ -87,6 +88,69 @@ export function lookupLibraryByVids(vids: string[]): Map<string, LibraryHit> {
 export function findLibraryHit(map: Map<string, LibraryHit>, vid: string): LibraryHit | null {
   if (!vid) return null
   return map.get(String(vid).trim().toUpperCase()) || map.get('#' + vidLooseKey(vid)) || null
+}
+
+/**
+ * 宽松演员名键：去空白（含全角空格/制表符）+ 全角字母数字转半角 + 大小写统一。
+ *
+ * 【为什么要它】榜单上的写法来自站点 HTML，和本地库里手改过的名字常常差一个空格
+ * 或全半角（「三上 悠亚」/「三上悠亜」），精确比对会判成「本地没这个人」，
+ * 于是详情里的演员项既不显示「已收录」、也不给跳转。
+ */
+export function actorNameKey(name: string): string {
+  return String(name || '')
+    // 全角 → 半角（！～ 区间）：ﾞ 之类半角浊点不在范围内，忽略
+    .replace(/[\uFF01-\uFF5E]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0))
+    .replace(/\s+/g, '')
+    .toUpperCase()
+}
+
+/**
+ * 按演员名在本地演员库里找人：先精确（NOCASE），再宽松（去空白/全半角）。
+ * @returns `null` 表示库里没有这个人
+ */
+export function lookupActorByName(name: string): {
+  actorId: number; actorName: string; imagePath: string; imageUrl: string;
+  matchedBy: 'exact' | 'loose';
+} | null {
+  const n = String(name || '').trim()
+  if (!n) return null
+  try {
+    const db = DBConnection.getDatasDB()
+    type ActorRow = {
+      ActorID: number; ActorName: string; ImagePath?: string; ImageUrl?: string;
+    } | undefined
+    const row = db.prepare(
+      `SELECT ${actorSelect(ACTOR_AVATAR_COLUMNS)} FROM actor_info
+       WHERE ActorName=? COLLATE NOCASE LIMIT 1`,
+    ).get(n) as ActorRow
+    if (row) {
+      return {
+        actorId: Number(row.ActorID) || 0,
+        actorName: String(row.ActorName || n),
+        imagePath: String(row.ImagePath || ''),
+        imageUrl: String(row.ImageUrl || ''),
+        matchedBy: 'exact',
+      }
+    }
+    const loose = db.prepare(
+      `SELECT ${actorSelect(ACTOR_AVATAR_COLUMNS)} FROM actor_info
+       WHERE REPLACE(REPLACE(REPLACE(REPLACE(ActorName, ' ', ''), '\u3000', ''), CHAR(9), ''), CHAR(10), '') = ? COLLATE NOCASE
+       LIMIT 1`,
+    ).get(actorNameKey(n)) as ActorRow
+    if (loose) {
+      return {
+        actorId: Number(loose.ActorID) || 0,
+        actorName: String(loose.ActorName || n),
+        imagePath: String(loose.ImagePath || ''),
+        imageUrl: String(loose.ImageUrl || ''),
+        matchedBy: 'loose',
+      }
+    }
+  } catch (e: any) {
+    console.warn('[discovery-library] 演员查询失败：', e?.message || e)
+  }
+  return null
 }
 
 /**

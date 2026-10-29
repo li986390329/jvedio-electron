@@ -6,7 +6,7 @@
   拖拽分隔条（可拖范围 140 ~ 500）
 -->
 <template>
-  <div class="main-view" :class="{ dark: appStore.themeDark }" @keydown="onKey">
+  <div class="main-view ds-view-root" :class="{ dark: appStore.themeDark }" @keydown="onKey">
     <!-- ===== 自定义窗口标题栏（无边框模式） ===== -->
     <TitleBar title="Jvedio">
       <template #extra>
@@ -130,7 +130,6 @@
             @open-detail="onOpenDetail"
             @play="onPlayVideo"
             @favorite="onFavChange"
-            @edit-action="onEditAction"
             @scan-new="onScanNew"
             @goto-startup="router.push('/startup')"
             @clear-search="onClearSearch"
@@ -141,7 +140,8 @@
             <!-- 演员 -->
             <ActorView
               v-else-if="currentTab?.type === 'GeoActor'"
-              :key="currentTab?.id" />
+              :key="currentTab?.id"
+              :focus-actor-id="Number(currentTab?.payload?.actorId) || 0" />
 
             <!-- 标签/类型/系列/工作室/导演 -->
             <LabelBrowser
@@ -158,6 +158,7 @@
               :kind="discoverKind"
               @search-actor="onDiscoverSearchActor"
               @search-vid="onDiscoverSearchVid"
+              @goto-actor="onDiscoverGotoActor"
               @change="onDiscoverKindChange" />
 
             <!-- 任务 -->
@@ -398,6 +399,17 @@ function onDiscoverSearchVid(vid: string): void {
   videoStore.filters.actorId = null;
   appStore.addTab('GeoVideo', `番号：${vid}`, { scope: 'AllVideos' });
   void nextTick(() => onSearch('code', vid));
+}
+
+/**
+ * 发现类目（详情 / 演员作品）点「已收录演员」→ 打开演员列表页并选中。
+ * payload 里带 actorId 是为了让 addTab 的去重键落在具体演员上：
+ * 再点同一个演员会复用同一个 Tab（而不是又开一个空的演员列表），
+ * ActorView 则靠这个 actorId 定位到列表里的那一位并展开档案。
+ */
+function onDiscoverGotoActor(actorId: number, name: string): void {
+  if (!actorId) return;
+  appStore.addTab('GeoActor', '演员列表', { actorId, name });
 }
 
 /* ---------- 数据加载 ---------- */
@@ -1234,19 +1246,8 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
-.main-view {
-  /* 关键：使用 100% 链路，避免 vw/vh 与标题栏叠加的缩放偏差 */
-  width: 100%;
-  height: 100%;
-  flex: 1;
-  min-width: 0;
-  min-height: 0;
-  overflow: hidden;
-  background: var(--window-bg);
-  color: var(--window-fg);
-  display: flex;
-  flex-direction: column;
-}
+/* 根容器十件套下沉到 .ds-view-root（src/styles/design-system.css）
+   关键：使用 100% 链路，避免 vw/vh 与标题栏叠加的缩放偏差 */
 .root-horiz {
   flex: 1;
   min-width: 0;

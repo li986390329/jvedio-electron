@@ -11,6 +11,7 @@
 //          Electron 版渲染层无法直接访问文件系统，因此把本地路径落库，由渲染层转 file:// URL。
 
 import { DBConnection } from '../db/connection'
+import { ACTOR_AVATAR_COLUMNS, ACTOR_MIN_COLUMNS, actorSelect } from '../db/actor-columns'
 import { ConfigService } from './config-service'
 import { logService } from './log-service'
 import {
@@ -179,7 +180,7 @@ export class ImagePathService {
   /** 写回演员头像的本地路径（actor_info.ImagePath） */
   syncActorLocalPath(actorId: number, actorName?: string, force = false): { updated: boolean; path: string } {
     const db = DBConnection.getDatasDB()
-    const row = db.prepare(`SELECT ActorID, ActorName, ImagePath FROM actor_info WHERE ActorID=?`).get(actorId) as
+    const row = db.prepare(`SELECT ${actorSelect(ACTOR_AVATAR_COLUMNS)} FROM actor_info WHERE ActorID=?`).get(actorId) as
       { ActorID: number; ActorName: string; ImagePath?: string } | undefined
     if (!row) return { updated: false, path: '' }
     if (row.ImagePath && isFileReady(row.ImagePath) && !force) {
@@ -225,7 +226,7 @@ export class ImagePathService {
         }
         // 该影片关联的演员（用于回填演员头像路径）
         const actors = db.prepare(`
-          SELECT ai.ActorID, ai.ActorName FROM actor_info ai
+          SELECT ${actorSelect(ACTOR_MIN_COLUMNS, 'ai')} FROM actor_info ai
           INNER JOIN metadata_to_actor m2a ON m2a.ActorID=ai.ActorID
           WHERE m2a.DataID=?
         `).all(r.DataID) as { ActorID: number; ActorName: string }[]
@@ -253,7 +254,7 @@ export class ImagePathService {
   /** 批量回填演员头像本地路径 */
   backfillActors(params: { force?: boolean; onlyMissing?: boolean } = {}): { total: number; updated: number; withImage: number } {
     const db = DBConnection.getDatasDB()
-    const rows = db.prepare(`SELECT ActorID, ActorName, ImagePath FROM actor_info`).all() as
+    const rows = db.prepare(`SELECT ${actorSelect(ACTOR_AVATAR_COLUMNS)} FROM actor_info`).all() as
       { ActorID: number; ActorName: string; ImagePath?: string }[]
     let updated = 0
     let withImage = 0

@@ -22,10 +22,10 @@ function ok(cond, label, extra) {
 const userData = fs.mkdtempSync(path.join(root, 'node_modules', '.cache', 'jv-wish-'))
 process.env.JV_USERDATA = userData
 
-async function bundle(tag) {
+async function bundle(tag, entry = 'discovery-wishlist') {
   const out = path.join(root, 'node_modules', '.cache', `jv-wish-${tag}.bundle.cjs`)
   await esbuild.build({
-    entryPoints: [path.join(root, 'electron/services/discovery-wishlist.ts')],
+    entryPoints: [path.join(root, `electron/services/${entry}.ts`)],
     bundle: true, platform: 'node', format: 'cjs',
     outfile: out, absWorkingDir: root, logLevel: 'error',
     // ⚠ electron 存根必须是「普通对象」：Proxy 没有 ownKeys，esbuild 的 __toESM
@@ -118,6 +118,30 @@ console.warn = (...args) => {
   fs.writeFileSync(FILE(), '{ 这不是合法 JSON')
   const broken = fresh.list()
   ok(Array.isArray(broken) && broken.length === 0, '文件损坏 → 按空清单处理而不是抛异常')
+
+  console.log('— 宽松匹配键（番号 / 演员名）—')
+  const lib = require(await bundle('lib', 'discovery-library'))
+  ok(lib.vidLooseKey('ABC-123') === 'ABC123', 'vidLooseKey：去连字符', lib.vidLooseKey('ABC-123'))
+  ok(lib.vidLooseKey('abc 123') === 'ABC123', 'vidLooseKey：空格 + 大小写归一')
+  // 演员名比番号更脏：全角/全角空格/半角混写都会出现
+  ok(lib.actorNameKey('三上 悠亚') === '三上悠亚', 'actorNameKey：去普通空格', lib.actorNameKey('三上 悠亚'))
+  ok(lib.actorNameKey('三上\u3000悠亜') === '三上悠亜', 'actorNameKey：去全角空格')
+  ok(lib.actorNameKey('ＡＢＣ') === 'ABC', 'actorNameKey：全角字母转半角', lib.actorNameKey('ＡＢＣ'))
+  ok(lib.actorNameKey(' ') === '', 'actorNameKey：纯空白 → 空串')
+  // findLibraryHit：两级键都要能取到
+  const hitMap = new Map([
+    ['ABC-123', { dataId: 7, localCoverPath: '' }],
+    ['#ABC123', { dataId: 7, localCoverPath: '' }],
+  ])
+  ok(lib.findLibraryHit(hitMap, 'abc-123')?.dataId === 7, 'findLibraryHit：精确键命中')
+  ok(lib.findLibraryHit(hitMap, 'ABC123')?.dataId === 7, 'findLibraryHit：精确落空时走宽松键')
+  ok(lib.findLibraryHit(hitMap, 'NOPE-9') === null, 'findLibraryHit：都没命中 → null')
+  // 沙箱里没有 datas 库：命中不到人不算错，但绝不能抛（抛会把整个详情页请求打挂）
+  let actorThrew = ''
+  try { ok(lib.lookupActorByName('三上悠亚') === null, 'lookupActorByName：无本地库 → null 而非抛异常') }
+  catch (e) { actorThrew = e.message }
+  ok(!actorThrew, 'lookupActorByName：异常被吞掉', actorThrew)
+  ok(lib.lookupActorByName('') === null, 'lookupActorByName：空名字 → null')
 
   console.log('— 清空 —')
   fs.writeFileSync(FILE(), JSON.stringify({ version: 1, items: [{ vid: 'A-1', title: 'a', addedAt: 1 }, { vid: 'B-2', title: 'b', addedAt: 2 }] }))

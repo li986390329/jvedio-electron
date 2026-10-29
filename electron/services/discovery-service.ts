@@ -24,7 +24,7 @@ import type { ActorRankItem, ActorWorksResult, VideoRankItem } from './discovery
 import { parseVideoDetailHtml } from './discovery-detail-parser'
 import type { VideoDetail } from './discovery-detail-parser'
 import {
-  findLibraryHit, localCoverFrom, lookupLibraryByVids, type LibraryHit,
+  findLibraryHit, localCoverFrom, lookupActorByName, lookupLibraryByVids, type LibraryHit,
 } from './discovery-library'
 
 /** 影片榜单筛选模式：month=上个月（mode=1/空） / all=全部（mode=2） */
@@ -357,6 +357,10 @@ export class DiscoveryService {
       c.actorId = r.actorId
       c.inLibrary = r.inLibrary
       c.localAvatarPath = r.localAvatarPath
+      c.hasLocalImage = r.hasLocalImage
+      // 名字写法不一致时（命中列表里的潦草写法）把库中真名回填，UI 用它做
+      // 「本地库中记为 XXX」的提示，避免用户以为收录错了人。
+      if (r.matchedBy === 'loose' && r.actorName && r.actorName !== c.name) c.localAlias = r.actorName
     }
     return detail
   }
@@ -623,31 +627,39 @@ export class DiscoveryService {
    */
   resolveLocalActorAvatar(name: string): {
     actorId: number; inLibrary: boolean; localAvatarPath: string; remoteAvatarUrl: string;
+    hasLocalImage: boolean; actorName: string; matchedBy: 'exact' | 'loose' | 'none';
   } {
-    const empty = { actorId: 0, inLibrary: false, localAvatarPath: '', remoteAvatarUrl: '' }
+    const empty = {
+      actorId: 0, inLibrary: false, localAvatarPath: '', remoteAvatarUrl: '',
+      hasLocalImage: false, actorName: '', matchedBy: 'none' as const,
+    }
     const n = (name || '').trim()
     if (!n) return empty
     try {
-      const db = DBConnection.getDatasDB()
-      const row = db.prepare(
-        `SELECT ActorID, ActorName, ImagePath, ImageUrl FROM actor_info WHERE ActorName=? COLLATE NOCASE LIMIT 1`,
-      ).get(n) as { ActorID: number; ActorName: string; ImagePath?: string; ImageUrl?: string } | undefined
-
+      // 匹配逻辑统一在 discovery-library（榜单 / 详情 / 头像抓取三处共用），
+      // 这里只负责「命中后如何拿到可用的本地头像文件」。
+      const row = lookupActorByName(n)
       if (row) {
         // 库里有记录：优先用（必要时重新探测磁盘，兼容手动拷入的图片）
-        const p = imagePathService.syncActorLocalPath(row.ActorID, row.ActorName).path
-          || (row.ImagePath && fs.existsSync(row.ImagePath) ? row.ImagePath : '')
+        const p = imagePathService.syncActorLocalPath(row.actorId, row.actorName).path
+          || (row.imagePath && fs.existsSync(row.imagePath) ? row.imagePath : '')
         return {
-          actorId: Number(row.ActorID) || 0,
+          actorId: row.actorId,
           inLibrary: true,
           localAvatarPath: p,
-          remoteAvatarUrl: (row.ImageUrl || '').trim(),
+          remoteAvatarUrl: row.imageUrl.trim(),
+          hasLocalImage: !!p,
+          actorName: row.actorName,
+          matchedBy: row.matchedBy,
         }
       }
 
       // 不在库里：按姓名探测已缓存的头像文件
+      // 注意：这里有本地头像但 actorId=0，既不是「已收录」也不是「完全没有」——
+      // UI 侧需要第三种形态（有本地头像 / 未收录），早期版本把它当成同一种情况，
+      // 于是出现过「头像显示了，标记却说没有」的自相矛盾。
       const found = resolveActorImage('', n).existing
-      if (found) return { actorId: 0, inLibrary: false, localAvatarPath: found, remoteAvatarUrl: '' }
+      if (found) return { ...empty, localAvatarPath: found, hasLocalImage: true }
     } catch (e: any) {
       logService.debug('Discovery', `[本地头像] 解析失败 ${n}：${e?.message || e}`)
     }

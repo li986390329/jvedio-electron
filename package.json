@@ -18,13 +18,16 @@
     "check:composables": "node scripts/check-composables.cjs",
     "check:asyncstyle": "node scripts/check-async-style.cjs",
     "check:envelope": "node scripts/check-envelope.cjs",
-    "check:all": "npm run typecheck:main && npm run check:channels && npm run check:media && npm run check:labels && npm run check:sqlscope && npm run check:dirwalk && npm run check:scanimport && npm run check:dead && npm run check:composables && npm run check:asyncstyle && npm run check:envelope && npm run check:wishlist",
+    "check:all": "npm run typecheck:main && npm run check:channels && npm run check:media && npm run check:labels && npm run check:sqlscope && npm run check:dirwalk && npm run check:scanimport && npm run check:dead && npm run check:composables && npm run check:asyncstyle && npm run check:envelope && npm run check:wishlist && npm run check:actorcolumns && npm run check:cssdup && npm run check:vuecontract",
     "build": "vue-tsc --noEmit && vite build",
     "preview": "vite preview",
     "electron:dev": "vite",
     "electron:build": "vue-tsc --noEmit && vite build && electron-builder",
     "rebuild": "electron-rebuild -f -w better-sqlite3",
-    "check:wishlist": "node scripts/check-wishlist.cjs"
+    "check:wishlist": "node scripts/check-wishlist.cjs",
+    "check:actorcolumns": "node scripts/check-actor-columns.cjs",
+    "check:cssdup": "node scripts/check-css-dup.cjs",
+    "check:vuecontract": "node scripts/check-vue-contract.cjs"
   },
   "dependencies": {
     "@element-plus/icons-vue": "^2.3.1",

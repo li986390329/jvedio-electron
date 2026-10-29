@@ -89,10 +89,14 @@ if (sp) {
 }
 
 // ---------- ③ 主进程转出仍在（调用方 import 路径不变） ----------
-const ff = fs.readFileSync(path.join(ROOT, 'electron/services/ffmpeg-service.ts'), 'utf8');
-ok(/export type \{ HwVendor, SpeedTier \}/.test(ff), 'ffmpeg-service 仍转出 HwVendor / SpeedTier');
-ok(!/export const HW_VENDOR_LABEL/.test(ff), 'ffmpeg-service 不再自己定义 HW_VENDOR_LABEL');
-ok(/HWACCEL_BY_VENDOR/.test(ff), 'ffmpeg 的 -hwaccel 实参表仍在主进程（与展示名分离）');
+// 拆分后这个转出从 ffmpeg-service 搬到了 ./ffmpeg/ffmpeg-presets（预设与参数构造那一层），
+// 调用方（ffmpeg.ipc / compress-manager / trim-manager）现在也从新模块 import 类型。
+// 不变量不变：**展示名的真源只有 shared/hw-labels.ts**，主进程与渲染层都只是转出/引入。
+const ff = fs.readFileSync(path.join(ROOT, 'electron/services/ffmpeg/ffmpeg-presets.ts'), 'utf8');
+ok(/export type \{ HwVendor, SpeedTier \}/.test(ff), 'ffmpeg 预设模块仍转出 HwVendor / SpeedTier');
+ok(!/export const HW_VENDOR_LABEL/.test(ff), 'ffmpeg 预设模块不再自己定义 HW_VENDOR_LABEL');
+const ffHw = fs.readFileSync(path.join(ROOT, 'electron/services/ffmpeg/ffmpeg-hw-detect.ts'), 'utf8');
+ok(/export const HWACCEL_BY_VENDOR/.test(ffHw), 'ffmpeg 的 -hwaccel 实参表仍在主进程（与展示名分离）');
 
 /* ---------- ④ 选项表（搜索字段 / 排序）单一真源 ----------
    同源问题的第二批：SEARCH_FIELDS / SORT_FIELDS 导出后零引用，

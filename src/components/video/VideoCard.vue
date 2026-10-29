@@ -165,7 +165,6 @@
       @ext-nfo="ctxExtNfo"
       @ext-copy-path="ctxExtCopyPath"
       @ext-open-location="ctxExtOpenLocation"
-      @ext-compress="ctxExtCompress"
       @ff-compress="ctxFfCompress"
       @ff-trim="ctxFfTrim"
       @ff-screenshot="ctxFfScreenshot"
@@ -749,14 +748,12 @@ async function ctxExtOpenLocation(): Promise<void> {
 }
 
 /**
- * 右键「无损压缩」：本卡片只负责上报，
- * 由 VideoGrid 汇总「当前勾选的多部 / 仅本片」后统一弹窗（那里才有完整列表）。
+ * FFmpeg 工具：截图 / GIF / 媒体信息，统一上报给 VideoGrid（那里才知道勾了哪些）
+ *
+ * 压缩这条路上原本还有一份 ctxExtCompress（外部压缩），但它和 ctxFfCompress  emit
+ * 的是同一个 'ctx-compress'，而右键菜单里早已没有对应入口 —— 同一件事两个名字，
+ * 于是把死的那条删掉了。
  */
-function ctxExtCompress(): void {
-  emit('ctx-compress', props.video);
-}
-
-/** FFmpeg 工具：截图 / GIF / 媒体信息，统一上报给 VideoGrid（那里才知道勾了哪些） */
 function ctxFfCompress(): void { emit('ctx-compress', props.video); }
 /** 右键「截断片头」→ 交给父级（VideoGrid）打开截断对话框 */
 function ctxFfTrim(): void { emit('ctx-trim', props.video); }

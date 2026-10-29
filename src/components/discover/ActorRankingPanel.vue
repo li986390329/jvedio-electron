@@ -10,7 +10,7 @@
     在应用内展示该演员的全部作品；点作品再走影片详情面板，与高评价一致
 -->
 <template>
-  <div class="rank-panel">
+  <div class="rank-panel ds-view-root">
     <!-- 头部：标题 + 状态 + 获取时间 + 操作 -->
     <div class="panel-head">
       <div class="head-left">
@@ -146,7 +146,8 @@
       :actor="worksActor"
       @close="worksVisible = false"
       @search-actor="name => emit('searchActor', name)"
-      @search-vid="vid => emit('searchVid', vid)" />
+      @search-vid="vid => emit('searchVid', vid)"
+      @goto-actor="(...a) => emit('gotoActor', ...a)" />
   </div>
 </template>
 
@@ -166,7 +167,11 @@ import ActorWorksPanel from './ActorWorksPanel.vue';
 import FetchStateTag from './FetchStateTag.vue';
 import type { ActorRankItem, DiscoveryPayload } from '@/types';
 
-const emit = defineEmits<{ searchActor: [name: string]; searchVid: [vid: string] }>();
+const emit = defineEmits<{
+  searchActor: [name: string];
+  searchVid: [vid: string];
+  gotoActor: [actorId: number, name: string];
+}>();
 
 const { api, hasApi } = useApi();
 
@@ -360,18 +365,7 @@ defineExpose({ load });
 </script>
 
 <style scoped>
-.rank-panel {
-  width: 100%;
-  height: 100%;
-  flex: 1;
-  min-width: 0;
-  min-height: 0;
-  overflow: hidden;
-  display: flex;
-  flex-direction: column;
-  background: var(--window-bg);
-  color: var(--window-fg);
-}
+/* 根容器十件套下沉到 .ds-view-root（src/styles/design-system.css） */
 
 .panel-head {
   display: flex;

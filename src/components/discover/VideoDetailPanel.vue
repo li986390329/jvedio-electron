@@ -194,11 +194,24 @@
                 </div>
               </section>
 
-              <!-- 演员 -->
+              <!-- 演员
+                   标记三态必须分清（以前只有「有/没有」两态）：
+                     actorId>0  → 已收录（可点，跳本地演员档案）
+                     hasLocalImage → 库里没这个人，但磁盘上有历史头像
+                     都没有      → 未收录
+                   早先这里写的是「已收藏」，与头部「加入意向收藏」按钮同名不同义，
+                   两条数据互相矛盾时会让人以为演员已经被收藏了。 -->
               <section v-if="detail.cast.length" class="vd-sec">
                 <h4 class="sec-title">演员</h4>
                 <div class="cast-row">
-                  <div v-for="c in detail.cast" :key="c.name" class="cast-item" :title="c.name">
+                  <button
+                    v-for="c in detail.cast"
+                    :key="c.name"
+                    type="button"
+                    class="cast-item"
+                    :class="{ clickable: !!c.actorId }"
+                    :title="castTitle(c)"
+                    @click="onCastClick(c)">
                     <div class="avatar">
                       <img
                         v-if="castSrc(c)"
@@ -210,8 +223,10 @@
                       <span v-else class="avatar-ph">{{ Array.from(c.name)[0] || '?' }}</span>
                     </div>
                     <span class="cast-name text-ellipsis">{{ c.name }}</span>
-                    <span v-if="c.inLibrary" class="cast-flag">已收藏</span>
-                  </div>
+                    <span v-if="c.actorId" class="cast-flag is-owned">已收录</span>
+                    <span v-else-if="c.hasLocalImage" class="cast-flag is-image">有头像</span>
+                    <span v-else class="cast-flag is-none">未收录</span>
+                  </button>
                 </div>
               </section>
 
@@ -236,7 +251,7 @@
                     class="thumb-tile"
                     :class="{ broken: thumbBroken(i) }"
                     @click="openLightbox(i + 1)">
-                    <img
+                    <img class="ds-img-cover"
                       v-if="!thumbBroken(i)"
                       :src="t.thumb"
                       :alt="`预览图 ${i + 1}`"
@@ -371,7 +386,7 @@
                 :class="{ on: i === lb.index }"
                 :title="g.label"
                 @click="lb.index = i">
-                <img
+                <img class="ds-img-cover"
                   v-if="!stripBroken(i)"
                   :src="g.thumb"
                   :alt="g.label"
@@ -413,7 +428,13 @@ import type {
 } from '@/types';
 
 const props = defineProps<{ visible: boolean; item?: VideoRankItem | null }>();
-const emit = defineEmits<{ close: []; searchVid: [vid: string]; wishChanged: [] }>();
+const emit = defineEmits<{
+  close: [];
+  searchVid: [vid: string];
+  wishChanged: [];
+  /** 点击已收录演员 → 打开演员列表页并选中该演员（actorId + 名字） */
+  gotoActor: [actorId: number, name: string];
+}>();
 
 const { api, hasApi } = useApi();
 
@@ -440,7 +461,10 @@ const { src: coverSrc, onError: onCoverError } = useImageFallback(() => {
   ];
 });
 
-/* ---------- 演员头像：本地优先（key 用演员对象，换影片自动重来） ---------- */
+/* ---------- 演员头像：本地优先（key 用演员对象，换影片自动重来） ----------
+   注意这里只有一级候选：主进程已经把「本地头像 vs 远程地址」的决策做完了
+   （见 discovery-service.resolveLocalActorAvatar），渲染层再叠一条远程地址反而会让
+   已经在本地的演员走一遍网络。 */
 const castImgs = useImageFallbackGroup<VideoDetailCast>((c) => [
   c.localAvatarPath ? toFileUrl(c.localAvatarPath) : '',
 ]);
@@ -450,6 +474,25 @@ function castSrc(c: VideoDetailCast): string {
 }
 function onCastError(c: VideoDetailCast): void {
   castImgs.onError(c);
+}
+
+/** 演员项提示：把「为什么是这个标记」讲清楚，否则三个色标没法自己解释 */
+function castTitle(c: VideoDetailCast): string {
+  if (c.actorId) {
+    const alias = c.localAlias ? `（本地库中记为「${c.localAlias}」）` : '';
+    return `本地演员库已收录${alias}，点击查看演员档案`;
+  }
+  if (c.hasLocalImage) return '本地演员库未收录（仅有历史缓存头像），同步演员后可查看档案';
+  return '本地演员库未收录';
+}
+
+/** 点击演员演员：已收录 → 跳本地演员档案；未收录 → 只提示，不放一个点了没反应的按钮 */
+function onCastClick(c: VideoDetailCast): void {
+  if (!c.actorId) {
+    ElMessage.info(`本地演员库未收录「${c.name}」，同步该演员后可查看档案`);
+    return;
+  }
+  emit('gotoActor', c.actorId, c.localAlias || c.name);
 }
 
 /* ---------- 预览图 ---------- */
@@ -1174,7 +1217,8 @@ html:not(.dark) .hero-bg { opacity: .3; }
   background: color-mix(in srgb, var(--el-color-primary) 10%, transparent);
 }
 
-/* 演员 */
+/* 演员
+   button 元素自带的 padding/字体/背景要清掉，否则和 .chip 排在一起高度对不齐。 */
 .cast-item {
   display: flex;
   align-items: center;
@@ -1184,7 +1228,19 @@ html:not(.dark) .hero-bg { opacity: .3; }
   background: var(--card-bg);
   border: 1px solid var(--divider-color);
   max-width: 240px;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  transition: border-color var(--dur-fast) var(--ease-standard),
+              background var(--dur-fast) var(--ease-standard);
 }
+/* 「可点」要给明确反馈：只有本地有档案的演员点了才有去处 */
+.cast-item.clickable { cursor: pointer; }
+.cast-item.clickable:hover {
+  border-color: color-mix(in srgb, var(--el-color-primary) 55%, transparent);
+  background: color-mix(in srgb, var(--el-color-primary) 10%, transparent);
+}
+.cast-item:not(.clickable) { cursor: help; }
 .avatar {
   width: 28px;
   height: 28px;
@@ -1199,14 +1255,26 @@ html:not(.dark) .hero-bg { opacity: .3; }
 .avatar img { width: 100%; height: 100%; object-fit: cover; }
 .avatar-ph { font-size: var(--fs-xs); color: var(--window-muted-fg); }
 .cast-name { font-size: var(--fs-sm); color: var(--window-fg); }
+/* 三态标记：语义色当文字用（项目约定 --fg-* 才是文字变量） */
 .cast-flag {
   flex-shrink: 0;
   padding: 0 5px;
   border-radius: var(--r-full);
   font-size: var(--fs-2xs);
   line-height: 14px;
+  white-space: nowrap;
+}
+.cast-flag.is-owned {
   color: var(--fg-success);
   background: color-mix(in srgb, var(--el-color-success) 14%, transparent);
+}
+.cast-flag.is-image {
+  color: var(--fg-info);
+  background: color-mix(in srgb, var(--el-color-info) 14%, transparent);
+}
+.cast-flag.is-none {
+  color: var(--window-muted-fg);
+  background: var(--sidebar-hover-bg);
 }
 
 /* 预览图 */
@@ -1231,7 +1299,7 @@ html:not(.dark) .hero-bg { opacity: .3; }
   transform: translateY(-2px);
   border-color: var(--el-color-primary);
 }
-.thumb-tile img { width: 100%; height: 100%; object-fit: cover; display: block; }
+/* 铺满父框的图片：下沉到 .ds-img-cover（design-system.css） */
 .thumb-tile.broken { cursor: default; }
 .thumb-tile.broken:hover { transform: none; border-color: var(--divider-color); }
 .tile-ph {
@@ -1406,6 +1474,7 @@ html:not(.dark) .hero-bg { opacity: .3; }
   padding: var(--sp-4);
   background: rgba(0, 0, 0, .92);
 }
+/* 【必须 flex: 1 1 0】舞台高度不能被图片内容带着走 —— 见下方 .lb-img 的说明 */
 .lb-stage {
   display: flex;
   align-items: center;
@@ -1413,26 +1482,39 @@ html:not(.dark) .hero-bg { opacity: .3; }
   gap: var(--sp-3);
   width: 100%;
   min-height: 0;
-  flex: 1 1 auto;
+  flex: 1 1 0;
 }
 .lb-frame {
-  flex: 1 1 auto;
+  position: relative;
+  flex: 1 1 0;
   min-width: 0;
   height: 100%;
   display: flex;
   align-items: center;
   justify-content: center;
 }
+/* 【关键】绝对定位铺满 + contain。
+   以前是「裸 img，只给 max-width/max-height」：
+     · 竖屏图固有高度很大，会把 flex 容器的 hypothetical size 撑起来，
+       反挤下面的胶片条 → 胶片条被压矮 → 溢出 → 冒出竖向滚动条；
+     · 横屏切竖屏时舞台高度随之变化，主图与胶片条一起跳一下。
+   现在主图框永远等于舞台剩余空间，图片只在框内缩放，比例怎么变都不影响外框。 */
 .lb-img {
-  max-width: 100%;
-  max-height: 100%;
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
   object-fit: contain;
   border-radius: var(--r-sm);
 }
 .lb-broken {
+  /* 加载失败时沿用同一个框：不会在竖/横之间换来换去导致布局抖 */
+  position: absolute;
+  inset: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
+  justify-content: center;
   gap: var(--sp-2);
   color: #c9ced6;
   font-size: var(--fs-sm);
@@ -1464,21 +1546,26 @@ html:not(.dark) .hero-bg { opacity: .3; }
 .lb-nav:disabled { opacity: .3; cursor: default; }
 
 .lb-index {
+  flex: 0 0 auto;
   padding: 2px 12px;
   border-radius: var(--r-full);
   font-size: var(--fs-base);
   color: #fff;
   background: rgba(255, 255, 255, .16);
 }
-.lb-label { font-size: var(--fs-xs); color: rgba(255, 255, 255, .66); }
+.lb-label { flex: 0 0 auto; font-size: var(--fs-xs); color: rgba(255, 255, 255, .66); }
 
-/* 胶片条：直接跳页 */
+/* 胶片条：直接跳页
+   overflow-y 必须显式关掉：只写 overflow-x:auto 时另一个轴会算成 auto，
+   一旦被主图区挤矮（见 .lb-img 的说明）就会在缩略图上冒出竖向滚动条。 */
 .lb-strip {
+  flex: 0 0 auto;
   display: flex;
   gap: 6px;
   max-width: 100%;
   padding: 6px;
   overflow-x: auto;
+  overflow-y: hidden;
   border-radius: var(--r-md);
   background: rgba(255, 255, 255, .06);
   scrollbar-width: thin;
@@ -1496,7 +1583,7 @@ html:not(.dark) .hero-bg { opacity: .3; }
   transition: border-color var(--dur-fast) var(--ease-standard),
               transform var(--dur-fast) var(--ease-spring);
 }
-.strip-tile img { width: 100%; height: 100%; object-fit: cover; display: block; }
+/* 铺满父框的图片：下沉到 .ds-img-cover（design-system.css） */
 .strip-tile:hover { transform: translateY(-2px); }
 .strip-tile.on { border-color: var(--el-color-primary); }
 .strip-ph {

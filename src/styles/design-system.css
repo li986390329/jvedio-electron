@@ -203,9 +203,11 @@ html.dark {
      980px  → 收紧间距
      760px  → 隐藏辅助文案（CPU/内存、"任务面板"文字）
      620px  → chip 只留图标 + 数字
-   ============================================================ */
-.ds-container-inline { container-type: inline-size; }
 
+   容器请就地声明成**具名**容器（`container: vd / inline-size;`）—— 早先这里给过
+   一个 `.ds-container-inline` 匿名基础件，实际无一处使用：横向工具条至少要被
+   `@container vd (…)` 点到才能按自身宽度断行，匿名容器在同一页出现多个时还会互相干扰。
+   ============================================================ */
 /* ---------- 骨架屏 ---------- */
 .ds-skeleton {
   background: linear-gradient(
@@ -272,6 +274,38 @@ html.dark {
 .ds-empty p { margin: 0; }
 /* 容器本身是 flex 列且已占满高度时（榜单面板），空态自己撑开而不是靠 padding */
 .ds-empty.is-fill { flex: 1 1 auto; padding: 0; font-size: var(--fs-base); }
+
+/* ---------- 视图根容器 ----------
+   .db-root / .details-root / .edit-root / .settings-view 四处曾逐字重复同样 10 条声明，
+   ActorRankingPanel / BestRatedPanel 的 .rank-panel / .best-panel 也只是一字不改地抄了同一份。
+   重复本身不算致命，危险在于「改布局只改到其中一份」：
+   尺寸、背景、前景色散落六处后，新增一个视图只能靠复制粘贴起手，
+   而任何一次有意识的调整（比如给内容区加最小宽度）都会漏改五处。
+   这里下沉到一处，scoped 样式里只留各自独有的补充声明。 */
+.ds-view-root {
+  width: 100%;
+  height: 100%;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--window-bg);
+  color: var(--window-fg);
+  overflow: hidden;
+}
+
+/* ---------- 铺满父框的图片（封面 / 头像） ----------
+   `.ava img` / `.cover-box img` / `.thumb-tile img` / `.strip-tile img` 五处同一份四声明。
+   四条缺一都会变出一种「图片好像坏了」的观感（比如少了 display:block 就多出几像素基线空隙，
+   常被误判成 Element Plus 的行高问题），所以整份收在这里，别再逐个百分点地补。
+   图上其它属性（圆角、object-position）仍由各自的样式叠加，互不冲突。 */
+.ds-img-cover {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
 
 /* ============================================================
    无障碍：尊重系统「减少动态效果」设置

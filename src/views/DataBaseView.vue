@@ -2,7 +2,7 @@
   数据库管理 DataBaseView.vue（对应 Window_DataBase.xaml）
   03-核心业务功能.md §B7
 --><template>
-  <div class="db-root">
+  <div class="db-root ds-view-root">
     <TitleBar title="数据库管理" />
     <div class="db-body">
       <div class="toolbar">
@@ -177,12 +177,8 @@ onMounted(async () => {
 </script>
 
 <style scoped>
-.db-root {
-  width: 100%; height: 100%; flex: 1; min-width: 0; min-height: 0;
-  display: flex; flex-direction: column;
-  background: var(--window-bg); color: var(--window-fg);
-  overflow: hidden;
-}
+/* 根容器十件套下沉到 .ds-view-root（src/styles/design-system.css） */
+
 .db-body {
   flex: 1; min-width: 0; min-height: 0; overflow: hidden;
   display: flex; flex-direction: column;

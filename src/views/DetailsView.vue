@@ -19,7 +19,7 @@
   生成类入口只保留一处（缩略图带），右侧只留压缩 / 截断这类与图片无关的动作。
 -->
 <template>
-  <div class="details-root">
+  <div class="details-root ds-view-root">
     <TitleBar
       :title="currentVideo?.Title || currentVideo?.Code || '视频详情'"
       :prevent-close="true"
@@ -1388,11 +1388,8 @@ watch(plotEditing, async (v) => {
 </script>
 
 <style scoped>
-.details-root {
-  width: 100%; height: 100%; flex: 1; min-width: 0; min-height: 0;
-  display: flex; flex-direction: column;
-  background: var(--window-bg); color: var(--window-fg); overflow: hidden;
-}
+/* 根容器十件套下沉到 .ds-view-root（src/styles/design-system.css） */
+
 .details-body {
   flex: 1; min-width: 0; min-height: 0;
   /* 左舞台自适应、右信息栏 320~400px：窗口 1000px 时仍保持左右布局

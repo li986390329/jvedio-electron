@@ -328,7 +328,6 @@ const emit = defineEmits<{
   extNfo: [];
   extCopyPath: [];
   extOpenLocation: [];
-  extCompress: [];
   ffCompress: [];
   ffTrim: [];
   ffScreenshot: [];

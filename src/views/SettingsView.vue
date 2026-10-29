@@ -7,7 +7,7 @@
   【返回】只在左侧导航顶部保留一个返回按钮（标题栏不再重复放一个）。
 -->
 <template>
-  <div class="settings-view">
+  <div class="settings-view ds-view-root">
     <!-- 顶部不再放「返回主界面」：左下角侧栏已有返回按钮，两者重复 -->
     <TitleBar title="Jvedio · 设置" />
 
@@ -481,13 +481,8 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
-.settings-view {
-  width: 100%; height: 100%; flex: 1;
-  min-width: 0; min-height: 0;
-  display: flex; flex-direction: column;
-  background: var(--window-bg); color: var(--window-fg);
-  overflow: hidden;
-}
+/* 根容器十件套下沉到 .ds-view-root（src/styles/design-system.css） */
+
 .root-horiz {
   flex: 1; min-width: 0; min-height: 0; width: 100%;
   display: flex; align-items: stretch; position: relative; overflow: hidden;

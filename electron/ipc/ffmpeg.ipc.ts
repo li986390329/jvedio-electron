@@ -2,10 +2,11 @@
 import type { IpcMain } from 'electron'
 import * as fsSync from 'fs'
 import * as path from 'path'
+import { ffmpegService, resolveConfiguredFfmpegPath } from '../services/ffmpeg-service'
 import {
-  ffmpegService, COMPRESS_PRESETS, resolveConfiguredFfmpegPath,
+  COMPRESS_PRESETS,
   type ScreenshotOptions as SsOpts, type GifOptions as GfOpts,
-} from '../services/ffmpeg-service'
+} from '../services/ffmpeg/ffmpeg-presets'
 import { compressManager, type CompressTaskOptions } from '../services/task/compress-manager'
 import { trimManager, type TrimTaskOptions } from '../services/task/trim-manager'
 import { screenshotManager } from '../services/task/screenshot-manager'

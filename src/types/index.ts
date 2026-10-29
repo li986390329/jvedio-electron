@@ -398,6 +398,13 @@ export interface VideoDetailCast {
   actorId?: number;
   /** 是否已存在于本地演员库 */
   inLibrary?: boolean;
+  /**
+   * 是否有本地头像文件（actor_info 查不到、但磁盘上有历史缓存头像时为 true）。
+   * 与 inLibrary 不是同一回事，两者组合出三种 UI 形态。
+   */
+  hasLocalImage?: boolean;
+  /** 本地库中实际记录的名字（仅当写法与站点不一致时回填，用于「本地记为 XXX」提示） */
+  localAlias?: string;
 }
 
 /** 从评论区抽出的链接（下载 / 在线预览 / 磁力） */
