@@ -10,7 +10,12 @@
     缓存态本来想用「无 type 的默认态」，改成传 undefined：Vue 对 null/undefined
     会跳过校验并取组件默认值，于是既不告警又保留默认外观。
   -->
-  <el-tag v-if="state" size="small" :type="state.type || undefined" effect="plain">
+  <el-tag
+    v-if="state"
+    size="small"
+    :type="state.type || undefined"
+    effect="plain"
+    :title="state.title">
     {{ state.label }}
   </el-tag>
 </template>
@@ -18,10 +23,12 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 
-/** 只需缓存元信息：stale（降级）/ fromCache（命中）/ 是否有数据 */
+/** 只需缓存元信息：stale（降级）/ fromCache（命中）/ 获取时间 */
 interface StateLike {
   stale?: boolean;
   fromCache?: boolean;
+  /** 内容获取时间（可读文本） */
+  fetchedAtText?: string;
 }
 
 const props = defineProps<{
@@ -32,12 +39,15 @@ const props = defineProps<{
 type TagType = 'info' | 'warning' | 'success';
 
 /** undefined = 用 el-tag 默认外观（不指定 type） */
-const state = computed<{ label: string; type?: TagType } | null>(() => {
+const state = computed<{ label: string; type?: TagType; title?: string } | null>(() => {
   if (props.loading) return { label: '获取中…', type: 'info' };
   const p = props.payload;
   if (!p) return null;
-  if (p.stale) return { label: '旧缓存', type: 'warning' };
-  if (p.fromCache) return { label: '缓存' };
-  return { label: '实时', type: 'success' };
+  // 详情缓存现在能放 7 天（已收藏的 15 天），只写「缓存」两个字会让人不知道有多旧 ——
+  // 把获取时间挂到 title 上，鼠标一停就知道这份数据是几号的。
+  const when = p.fetchedAtText ? `（获取于 ${p.fetchedAtText}）` : '';
+  if (p.stale) return { label: '旧缓存', type: 'warning', title: `重新获取失败，展示的是旧数据${when}` };
+  if (p.fromCache) return { label: '缓存', title: `本次未重新抓取，用的是缓存${when}` };
+  return { label: '实时', type: 'success', title: `本次实时抓取${when}` };
 });
 </script>

@@ -48,6 +48,8 @@ export interface VideoRankItem {
   dataId?: number
   /** 本地封面路径（回填：库里已有该片时的本地大图） */
   localCoverPath?: string
+  /** 是否已加入意向收藏（discovery-service 回填；与 inLibrary 互不蕴含，UI 分开标） */
+  wished?: boolean
 }
 
 /** 影片榜单解析结果 */

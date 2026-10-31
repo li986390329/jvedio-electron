@@ -99,7 +99,11 @@
             <div v-else class="cover-fallback">{{ item.vid || '—' }}</div>
 
             <span class="rank-badge" :class="rankClass(item.rank)">{{ item.rank }}</span>
-            <span v-if="item.inLibrary" class="owned-flag" title="本地库已收录该番号">已在库</span>
+            <!-- 角标竖排挂右上：底部要留给悬停提示条，两枚角标横排在窄卡上又会撞车 -->
+            <div class="flags">
+              <span v-if="item.wished" class="wish-flag" title="已加入意向收藏（发现 → 意向收藏可查看）">已收藏</span>
+              <span v-if="item.inLibrary" class="owned-flag" title="本地库已收录该番号">已在库</span>
+            </div>
             <!-- 悬停提示：卡片整体可点，这行只负责把「点进去能看到什么」说清楚 -->
             <span class="cover-hint">查看详情</span>
           </div>
@@ -417,18 +421,27 @@ defineExpose({ load });
 .rank-badge.r2 { background: #a8abb2; }
 .rank-badge.r3 { background: #c08a5a; }
 
-/* 「已在库」改挂右上：底部让给悬停提示条，避免两块角标叠在一起 */
-.owned-flag {
+/* 两枚角标竖排挂右上：底部让给悬停提示条，同时出现时也不会叠在一起。
+   收藏角标用 warning 语义色（与「已加入意向收藏」按钮同色），和「已在库」的绿区分开 */
+.flags {
   position: absolute;
   right: 0;
   top: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+}
+.owned-flag,
+.wish-flag {
   padding: 0 5px;
   font-size: var(--fs-2xs);
   line-height: 15px;
-  border-radius: 0 0 0 var(--r-sm);
-  background: rgba(103, 194, 58, .9);
+  border-radius: var(--r-sm);
   color: #fff;
 }
+.owned-flag { background: rgba(103, 194, 58, .9); }
+.wish-flag { background: rgba(230, 162, 60, .92); }
 
 /* 悬停提示：告诉用户「点进去是在应用内看详情，不是跳浏览器」 */
 .cover-hint {

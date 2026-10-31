@@ -38,6 +38,13 @@
               <el-tag v-else-if="detail" size="small" type="info" effect="plain">
                 {{ detail.vid ? '本地未收录' : '无番号，无法比对本地库' }}
               </el-tag>
+              <!--
+                意向收藏标记：与「已在库」并列 —— 一个说「本地库里有没有这部片子」，
+                一个说「我有没有把它收进清单」，两件事互不蕴含，得各给一个标记。
+                取的是本地查到的 wished（点按钮会立刻变），不是 payload 里的快照：
+                否则刚点完「收藏」，标记要等到下次重新抓取才跟着变。
+              -->
+              <el-tag v-if="wished" size="small" type="warning" effect="dark">已收藏</el-tag>
             </div>
               <h3 class="vd-title">{{ detail?.title || item?.title || '影片详情' }}</h3>
             </div>
@@ -132,7 +139,7 @@
                     <div class="score-line">
                       <div class="score-num ds-num">{{ detail.rating ? detail.rating.toFixed(2) : '—' }}</div>
                       <div class="score-side">
-                        <span class="score-k">站内评分</span>
+                        <!-- <span class="score-k">站内评分</span> -->
                         <div class="score-bar" role="presentation">
                           <i :style="{ width: `${Math.min(100, Math.max(0, (detail.rating || 0) * 10))}%` }"></i>
                         </div>
@@ -141,7 +148,7 @@
                     </div>
 
                     <div class="meta-grid">
-                      <div class="meta-item">
+                      <div class="meta-item"> 
                         <span class="k">识别码</span>
                         <span class="v ds-num">{{ detail.vid || '—' }}</span>
                       </div>
@@ -177,10 +184,10 @@
                         <b class="ds-num">{{ detail.watched || 0 }}</b>
                         <span>看过</span>
                       </div>
-                      <div class="stat">
+                      <!-- <div class="stat">
                         <b class="ds-num">{{ detail.owned || 0 }}</b>
                         <span>拥有</span>
-                      </div>
+                      </div> -->
                     </div>
                   </div>
                 </div>
@@ -1052,7 +1059,7 @@ html:not(.dark) .hero-bg { opacity: .3; }
   display: flex;
   flex-direction: column;
   gap: var(--sp-3);
-  min-width: 0;
+  /* min-width: 0; */
 }
 .score-line {
   display: flex;
@@ -1100,16 +1107,18 @@ html:not(.dark) .hero-bg { opacity: .3; }
 
 .stat-rail {
   display: flex;
-  gap: var(--sp-2);
-  flex-wrap: wrap;
+  /* gap: var(--sp-2); */
+  /* flex-wrap: wrap; */
 }
 .stat {
   flex: 1 1 92px;
-  min-width: 84px;
+  min-width: 87px;
+  text-align: center;
+  margin-right: 8px;
   display: flex;
   flex-direction: column;
   gap: 1px;
-  padding: var(--sp-2) var(--sp-3);
+  padding: var(--sp-2);
   border-radius: var(--r-md);
   border: 1px solid var(--divider-color);
   background: color-mix(in srgb, var(--window-bg) 34%, transparent);

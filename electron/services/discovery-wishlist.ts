@@ -218,6 +218,22 @@ class DiscoveryWishlistStore {
   }
 
   /**
+   * 批量判断「这批片子收了没」—— 一次读盘给出 N 个结果。
+   *
+   * 【为什么要有它】榜单 / 演员作品一页几十条卡片，逐条调 has() 会把同一份 JSON
+   * 读几十遍（每次都要 parse 一遍上千条记录）。列表这种「一次问几十个」的场景，
+   * 读一次然后逐个比对才是正常写法。
+   */
+  hasMany(inputs: WishInput[]): boolean[] {
+    if (!inputs.length) return []
+    const items = this.read().items
+    return inputs.map(i => {
+      if (!this.keysOf(i).length) return false
+      return items.some(x => this.sameVideo(x, i))
+    })
+  }
+
+  /**
    * 加入收藏。已存在则**合并快照**（标题/封面等会跟着刷新，但保留原收藏时间），
    * 返回 added 标志供 UI 决定「已收藏 / 新加入」两种提示语。
    */

@@ -17,10 +17,12 @@
 // 本文件只留流水线：探测来源 → 抽音 → whisper 转写 → 翻译 → 落盘。
 import * as fs from 'fs'
 import * as path from 'path'
+import * as os from 'os'
 import { ffmpegService } from './ffmpeg-service'
 import { runFile, spawnStream } from '../utils/process-runner'
 import { logService } from './log-service'
-import { cfg } from './subtitle/subtitle-config'
+import { scanLooseEngine } from './subtitle/engine-gpu'
+import { cfg, modelDir, resolveAsrExe, resolveAsrModel } from './subtitle/subtitle-config'
 import {
   formatAss, formatSrt, parseSrt, parseSubtitle, subtitleOutPath, uniqueSubtitleOutPath,
   type AssSubtitle, type GenerateOptions, type GenerateResult, type SubSegment,

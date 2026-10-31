@@ -4,10 +4,12 @@
 // 原先它是服务文件的私有函数，翻译那一搬走就会变成「配置在 A、用配置在 B」的反向依赖 ——
 // 所以把配置读取收成一处，两边各自 import。
 
+import * as fs from 'fs'
 import { ConfigService } from '../config-service'
 import {
-  locateEngine, scanLooseEngine, modelSearchDirs, scanModelIn, asrModelDir,
-} from '../subtitle-engine'
+  locateEngine, modelSearchDirs, scanModelIn, asrModelDir,
+} from './engine-locate'
+import { scanLooseEngine } from './engine-gpu'
 
 // ========== 配置读取 ==========
 

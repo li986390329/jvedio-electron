@@ -144,6 +144,8 @@ export interface VideoDetail {
   dataId?: number
   /** 本地封面路径（已入库且本地有图时回填） */
   localCoverPath?: string
+  /** 是否已加入意向收藏（discovery-service 回填；与 inLibrary 互不蕴含，UI 分开标） */
+  wished?: boolean
 }
 
 /** 明显是广告 / 追踪的域名，直接丢掉 */

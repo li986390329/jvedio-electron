@@ -12,7 +12,10 @@ import * as fs from 'fs'
 import * as path from 'path'
 import * as os from 'os'
 import { HttpClient } from '../../utils/http-client'
+import { runShell } from '../../utils/process-runner'
+import { logService } from '../log-service'
 import { cfg } from './subtitle-config'
+import type { SubSegment } from './subtitle-format'
 
 // ========== 翻译后端 ==========
 

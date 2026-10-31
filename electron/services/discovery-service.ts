@@ -26,6 +26,7 @@ import type { VideoDetail } from './discovery-detail-parser'
 import {
   findLibraryHit, localCoverFrom, lookupActorByName, lookupLibraryByVids, type LibraryHit,
 } from './discovery-library'
+import { discoveryWishlist } from './discovery-wishlist'
 
 /** 影片榜单筛选模式：month=上个月（mode=1/空） / all=全部（mode=2） */
 export type VideoRankingMode = 'month' | 'all'
@@ -37,6 +38,21 @@ const DEFAULT_BASE_URL = 'https://www.c99i.com'
 const DETAIL_CACHE_MAX = 200
 /** 演员作品页缓存最多保留的份数（每位演员 × 模式 × 页码，量级比详情小） */
 const WORKS_CACHE_MAX = 120
+
+/**
+ * 【详情缓存的有效期】
+ * 早先是「当天有效」（isToday）：隔天再点同一部片子就要重新抓一次，
+ * 而详情页内容（番号、演员、预览图）几乎不会变 —— 白白多花一次往返。
+ *
+ * 现在按「是不是自己收藏的」分两级：
+ *   - 普通片子 7 天：够新，又不至于把过期信息留太久；
+ *   - **已加入意向收藏的 15 天**：收藏的片子通常是反复回来看的（等对源、等入库），
+ *     缓存长一点更贴合用法；也正因为看得勤，才更要避免每次点开都重新下载一遍预览图。
+ *
+ * 两个数字都只影响「点开时是否复用缓存」，任何时刻点「刷新」都会强制重抓。
+ */
+const DETAIL_TTL_MS = 7 * 24 * 60 * 60 * 1000
+const WISHED_DETAIL_TTL_MS = 15 * 24 * 60 * 60 * 1000
 
 /** 演员作品页筛选：comments=有评论的影片（站点默认） / all=所有的影片 */
 export type ActorWorksMode = 'comments' | 'all'
@@ -270,6 +286,12 @@ export class DiscoveryService {
     key: string
     sub: string
     force?: boolean
+    /**
+     * 缓存有效期（毫秒）。**不传** = 沿用原来的「当天有效」（榜单 / 作品页）；
+     * 传了就按 `Date.now() - fetchedAt <= maxAgeMs` 判定（详情页用）。
+     * 两者都只决定「要不要复用」，force=true 时一律重新抓。
+     */
+    maxAgeMs?: number
     label: string
     failText: string
     read: () => (P & { cacheDate?: string }) | null
@@ -278,7 +300,10 @@ export class DiscoveryService {
     onHit?: (payload: P) => void
   }): Promise<P> {
     const cached = o.read()
-    if (!o.force && cached && this.isToday(cached)) {
+    const withinTtl = typeof o.maxAgeMs === 'number'
+      ? Date.now() - (cached?.fetchedAt || 0) <= o.maxAgeMs
+      : this.isToday(cached)
+    if (!o.force && cached && withinTtl) {
       o.onHit?.(cached)
       return { ...cached, fromCache: true }
     }
@@ -341,6 +366,9 @@ export class DiscoveryService {
    * 「库里其实有」判成没收录。
    */
   private enrichDetail(detail: VideoDetail): VideoDetail {
+    // 是否已加入意向收藏。与 inLibrary 并列 —— 一个是「本地库里有没有这部片子」，
+    // 一个是「我有没有把它收进清单」，两者互不蕴含，UI 要分开标。
+    detail.wished = discoveryWishlist.has({ videoId: detail.videoId, vid: detail.vid }).has
     const vid = (detail.vid || '').trim()
     if (vid) {
       const hit = findLibraryHit(this.lookupLibraryByVids([vid]), vid)
@@ -380,11 +408,15 @@ export class DiscoveryService {
     if (!url) throw new Error('缺少详情页地址（videoId 与 url 均为空）')
 
     const key = this.detailCacheKey({ videoId, url })
+    // 收藏过的片子给更长的缓存期（15 天 vs 7 天）。这里只用 videoId 查：
+    // 决定有效期发生在抓取之前，此时还没有番号 vid（要抓到才知道）。
+    const wished = videoId ? discoveryWishlist.has({ videoId }).has : false
 
     return this.loadWithCache<VideoDetailPayload>({
       key,
       sub: 'detail',
       force: opts.force,
+      maxAgeMs: wished ? WISHED_DETAIL_TTL_MS : DETAIL_TTL_MS,
       label: `影片详情(${key})`,
       failText: '获取影片详情失败',
       read: () => this.readJsonCache<VideoDetailPayload>('detail', key, o => !!o?.detail),
@@ -831,6 +863,9 @@ export class DiscoveryService {
   private enrichVideos(list: VideoRankItem[]): VideoRankItem[] {
     if (!list || !list.length) return list
     const hits = this.lookupLibraryByVids(list.map(x => x.vid || ''))
+    // 收藏状态一次问完整批（榜单 / 作品页一页几十条，逐条查会把同一个 JSON 读几十遍）
+    const wished = discoveryWishlist.hasMany(list.map(x => ({ videoId: x.videoId, vid: x.vid })))
+    list.forEach((it, i) => { it.wished = wished[i] })
     for (const it of list) {
       const hit = findLibraryHit(hits, it.vid || '')
       if (!hit) { it.inLibrary = false; continue }

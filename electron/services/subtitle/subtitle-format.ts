@@ -224,3 +224,12 @@ export function subtitleOutPath(src: string): string {
  * 都会得到 x.zh.srt，后一个会直接盖掉前一个。这里按顺序让出 x.zh.2.srt。
  */
 export function uniqueSubtitleOutPath(src: string, used: Set<string>): string {
+  let p = subtitleOutPath(src)
+  if (!used.has(p)) { used.add(p); return p }
+  const ext = path.extname(p).toLowerCase() || '.srt'
+  const base = p.slice(0, p.length - ext.length)
+  for (let n = 2; ; n++) {
+    const cand = `${base}.${n}${ext}`
+    if (!used.has(cand)) { used.add(cand); return cand }
+  }
+}

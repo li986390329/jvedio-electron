@@ -32,11 +32,24 @@
           <el-radio-button value="pending">未收录</el-radio-button>
           <el-radio-button value="owned">已入库</el-radio-button>
         </el-radio-group>
-        <el-select v-model="sort" size="small" class="sort-sel">
+        <!-- 排序：维度 + 方向分开两个控件
+             （合成一个「评分↓」下拉会把 6 个维度 × 2 个方向摊成 12 个选项，翻起来很累） -->
+        <el-select v-model="sortKey" size="small" class="sort-sel">
           <el-option label="收藏时间" value="added" />
           <el-option label="评分" value="rating" />
           <el-option label="发行日期" value="release" />
+          <el-option label="番号" value="vid" />
+          <el-option label="标题" value="title" />
+          <el-option label="时长" value="duration" />
         </el-select>
+        <el-button
+          size="small"
+          class="sort-dir"
+          :icon="sortDir === 'desc' ? SortDown : SortUp"
+          :title="sortDir === 'desc' ? '当前倒序，点击切成正序' : '当前正序，点击切成倒序'"
+          @click="sortDir = sortDir === 'desc' ? 'asc' : 'desc'">
+          {{ sortDir === 'desc' ? '倒序' : '正序' }}
+        </el-button>
         <el-input
           v-model="kw"
           size="small"
@@ -185,7 +198,7 @@
 import { computed, onMounted, ref } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import {
-  Refresh, Delete, Link, Search, Star, View, EditPen,
+  Refresh, Delete, Link, Search, Star, View, EditPen, SortDown, SortUp,
 } from '@element-plus/icons-vue';
 import VideoDetailPanel from '@/components/discover/VideoDetailPanel.vue';
 import { useApi } from '@/composables/use-api';
@@ -207,8 +220,45 @@ const loading = ref(false);
 const errorText = ref('');
 const items = ref<WishItem[]>([]);
 const filter = ref<'all' | 'pending' | 'owned'>('all');
-const sort = ref<'added' | 'rating' | 'release'>('added');
+/** 排序维度；方向另有一个开关，两者相乘得到最终顺序 */
+type SortKey = 'added' | 'rating' | 'release' | 'vid' | 'title' | 'duration';
+const sortKey = ref<SortKey>('added');
+const sortDir = ref<'desc' | 'asc'>('desc');
 const kw = ref('');
+
+/** 取出某个维度的排序值（统一成 number | string，便于比较与判空） */
+function sortValue(it: WishItem, key: SortKey): number | string {
+  switch (key) {
+    case 'added': return it.addedAt || 0;
+    case 'rating': return it.rating || 0;
+    case 'duration': return it.duration || 0;
+    case 'release': return it.releaseDate || '';
+    case 'vid': return it.vid || '';
+    case 'title': return it.title || '';
+    default: return '';
+  }
+}
+
+/**
+ * 两个条目的先后：
+ *  - **空值恒沉底**（未评分 / 无发行日期的一堆不该因为切了方向就抢占顶部）；
+ *  - 文本用 localeCompare('ja')，否则中日文片名会按 UTF-16 码位排，读起来是乱的；
+ *  - 同值时用番号兜底，保证顺序稳定（不然每次重排都可能微调位置）。
+ */
+function compareBy(a: WishItem, b: WishItem, key: SortKey, dir: 'desc' | 'asc'): number {
+  const x = sortValue(a, key);
+  const y = sortValue(b, key);
+  const xe = x === '' || x === 0;
+  const ye = y === '' || y === 0;
+  if (xe || ye) {
+    if (xe && ye) return String(a.vid || '').localeCompare(String(b.vid || ''), 'ja');
+    return xe ? 1 : -1;
+  }
+  const r = typeof x === 'number' && typeof y === 'number'
+    ? x - y
+    : String(x).localeCompare(String(y), 'ja');
+  return dir === 'desc' ? -r : r;
+}
 
 /** 封面降级：本地已入库 → 远程主图 → 镜像（与榜单卡片同一套顺序） */
 const covers = useImageFallbackGroup<WishItem>((it) => [
@@ -239,9 +289,7 @@ const shown = computed(() => {
       || (x.videoId || '').toLowerCase().includes(k));
   }
   const arr = [...list];
-  if (sort.value === 'rating') arr.sort((a, b) => (b.rating || 0) - (a.rating || 0));
-  else if (sort.value === 'release') arr.sort((a, b) => String(b.releaseDate || '').localeCompare(String(a.releaseDate || '')));
-  else arr.sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0));
+  arr.sort((a, b) => compareBy(a, b, sortKey.value, sortDir.value));
   return arr;
 });
 

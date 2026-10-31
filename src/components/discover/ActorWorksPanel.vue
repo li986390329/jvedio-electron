@@ -161,7 +161,11 @@
                       @error="onCoverError(item)" />
                     <div v-else class="cover-fallback">{{ item.vid || '—' }}</div>
 
-                    <span v-if="item.inLibrary" class="owned-flag">已在库</span>
+                    <!-- 角标竖排挂右上：底部要留给悬停提示条，两枚角标横排会撞车 -->
+                    <div class="flags">
+                      <span v-if="item.wished" class="wish-flag" title="已加入意向收藏（发现 → 意向收藏可查看）">已收藏</span>
+                      <span v-if="item.inLibrary" class="owned-flag" title="本地库已收录该番号">已在库</span>
+                    </div>
                     <span class="cover-hint">查看详情</span>
                   </div>
                   <div class="vid text-ellipsis">{{ item.vid }}</div>
@@ -547,17 +551,26 @@ html:not(.dark) .aw-mask {
   text-align: center;
   word-break: break-all;
 }
-.owned-flag {
+/* 两枚角标竖排挂右上：底部让给悬停提示条，同时出现时也不会叠在一起 */
+.flags {
   position: absolute;
   top: 0;
   right: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+}
+.owned-flag,
+.wish-flag {
   padding: 0 5px;
   font-size: var(--fs-2xs);
   line-height: 15px;
-  border-radius: 0 0 0 var(--r-sm);
-  background: rgba(103, 194, 58, .92);
+  border-radius: var(--r-sm);
   color: #fff;
 }
+.owned-flag { background: rgba(103, 194, 58, .92); }
+.wish-flag { background: rgba(230, 162, 60, .92); }
 .cover-hint {
   position: absolute;
   left: 0;

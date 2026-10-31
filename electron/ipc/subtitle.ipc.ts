@@ -7,16 +7,15 @@ import * as path from 'path'
 import { app } from 'electron'
 import { DBConnection } from '../db/connection'
 import { HAS_PATH_SQL } from '../db/video-scope'
+import { generateSubtitle, checkEnv, defaultOutputPath } from '../services/subtitle-service'
+import { modelDir, resolveAsrExe, resolveAsrModel } from '../services/subtitle/subtitle-config'
+import { asrRoot } from '../services/subtitle/engine-locate'
+import { engineDiagnostics } from '../services/subtitle/engine-diagnostics'
+import { installEngineFromZip } from '../services/subtitle/engine-zip'
 import {
-  generateSubtitle, checkEnv, defaultOutputPath, modelDir,
-  resolveAsrExe, resolveAsrModel,
-} from '../services/subtitle-service'
-import { asrRoot } from '../services/subtitle-engine'
-import {
-  engineDiagnostics, installEngineFromZip, setupOfflineTranslate,
-  setupNllbTranslate, resolveNllbModelDir,
-  MODEL_CATALOG, MODEL_PAGE_URL,
-} from '../services/subtitle-engine'
+  setupOfflineTranslate, setupNllbTranslate, resolveNllbModelDir,
+} from '../services/subtitle/engine-translate'
+import { MODEL_CATALOG, MODEL_PAGE_URL } from '../services/subtitle/engine-catalog'
 import { subtitleManager, markSubtitleGenerated, setFileEventForwarder } from '../services/task/subtitle-manager'
 import { ConfigService } from '../services/config-service'
 import { logService } from '../services/log-service'

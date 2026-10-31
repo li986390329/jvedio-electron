@@ -85,6 +85,24 @@ console.warn = (...args) => {
   ok(store.has({ videoId: 'javliabcd' }).has === true, 'has()：只给 videoId 也能命中')
   ok(store.has({ videoId: 'nope' }).has === false, 'has()：无关 videoId 不误命中')
 
+  // 批量查询：榜单 / 作品页要给几十张卡片各标一次「已收藏」，
+  // 逐条 has() 会把同一个 JSON 读几十遍，所以有了 hasMany()。
+  // 这里不新增条目（后面还有按条数断言的用例），只用现有的那一条做「命中 / 不命中」。
+  console.log('— hasMany()：一次读盘问完整批 —')
+  const batch = [
+    { vid: 'ABC-123', videoId: 'javliabcd' },   // 命中
+    { vid: 'ABC123' },                          // 宽松键命中
+    { vid: 'ZZZ-999' },                         // 没收过
+    {},                                         // 两个键都没有：不能抛，按 false
+  ]
+  const gotMany = store.hasMany(batch)
+  ok(Array.isArray(gotMany) && gotMany.length === batch.length, 'hasMany()：返回与入参等长', gotMany)
+  ok(JSON.stringify(gotMany) === JSON.stringify([true, true, false, false]),
+    'hasMany()：逐条结果与 has() 一致', JSON.stringify(gotMany))
+  ok(JSON.stringify(gotMany) === JSON.stringify(batch.map(b => store.has(b).has)),
+    'hasMany()：与逐条 has() 完全同口径')
+  ok(store.hasMany([]).length === 0, 'hasMany()：空入参 → 空数组')
+
   console.log('— 无番号时的去重键 —')
   store.add({ videoId: 'onlyid1', title: '只有站点 ID' })
   ok(store.list().length === 2, 'add()：无番号条目落到 videoId 键', store.list().length)
