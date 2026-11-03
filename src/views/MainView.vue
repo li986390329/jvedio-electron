@@ -187,10 +187,10 @@
           <StatusBar
             :total-count="videoStore.totalCount"
             :filtered-count="videoStore.list.length"
-            :scrape-count="taskStore.countByKind.scrape || 0"
-            :compress-count="taskStore.countByKind.compress || 0"
-            :trim-count="taskStore.countByKind.trim || 0"
-            :subtitle-count="taskStore.countByKind.subtitle || 0"
+            :scrape-count="taskStore.activeCountByKind.scrape || 0"
+            :compress-count="taskStore.activeCountByKind.compress || 0"
+            :trim-count="taskStore.activeCountByKind.trim || 0"
+            :subtitle-count="taskStore.activeCountByKind.subtitle || 0"
             :offline-disks="offlineDisks"
             :drive-auto-hide="driveAutoHide"
             @open-task="onOpenTask"
@@ -827,7 +827,11 @@ async function onBatchFav(): Promise<void> {
   let ok = 0;
   for (const id of ids) {
     try {
-      const r: any = await api.video.update(String(id), { IsFavorite: 1, FavoriteCount: 1, Grade: 4 });
+      // 仅当当前无评分时才补默认 Grade=4，避免覆盖影片已有评分（H3）
+      const cur = videoStore.videoList.find((v: any) => Number(v.DataID ?? v.Id) === Number(id));
+      const payload: any = { IsFavorite: 1, FavoriteCount: 1 };
+      if (!cur?.Grade) payload.Grade = 4;
+      const r: any = await api.video.update(String(id), payload);
       if (r?.ok) ok++;
     } catch { /* 单条失败继续 */ }
   }
@@ -912,7 +916,13 @@ async function onBatchMove(): Promise<void> {
   } catch { return; }
 
   const r: any = await api.videoOps.moveFiles(items, String(d.data));
-  const data = r?.data || {};
+  // 契约：moveFiles 返回 {ok, data}；整体失败时 r.data 为空，需先判 ok，
+  // 否则会误报「已移动 0 个文件」成功（M4）
+  if (!r?.ok) {
+    ElMessage.error('批量移动失败：' + (r?.error || '未知错误'));
+    return;
+  }
+  const data = r.data || {};
   const moved = (data.moved || []).length;
   const failed = data.failed || [];
   if (failed.length) {
@@ -958,6 +968,7 @@ function onChooseActor(actorId: number): void {
   videoStore.filters.classifyValue = null;
   videoStore.filters.listName = null;
   videoStore.filters.actorId = actorId;
+  videoStore.filters.page = 1;   // 与 onSelectClassify 对齐：换筛选条件回到第 1 页，否则停在旧页结果仅一页时显示空白
   // 打开"全部视频"Tab并筛选
   const idx = appStore.addTab('GeoVideo', `演员 #${actorId} 的作品`, { actorId });
   if (idx >= 0) void videoStore.loadList();
@@ -996,6 +1007,8 @@ function onNavFilter(payload: { kind: string; value: string }): void {
 // nav:actor / nav:filter 订阅的卸载函数（避免重复订阅 / 内存泄漏）
 let navActorUnsub: (() => void) | null = null;
 let navFilterUnsub: (() => void) | null = null;
+/** 刮削写库后的列表刷新订阅（防抖重载），必须持有句柄以便卸载，否则组件重挂载会重复订阅 */
+let infoSavedUnsub: (() => void) | null = null;
 /** 播放器续播进度订阅的卸载函数 */
 let progressUnsub: (() => void) | null = null;
 /** 外接磁盘上下线订阅的卸载函数 */
@@ -1071,7 +1084,7 @@ function onKey(e: KeyboardEvent): void {
   // Ctrl/Cmd + F 搜索框聚焦
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
     e.preventDefault();
-    const el = document.querySelector('.searchbar .el-input__inner') as HTMLInputElement | null;
+    const el = document.querySelector('.kw-input .el-input__inner') as HTMLInputElement | null;
     if (el) { el.focus(); el.select(); }
   }
   // Ctrl+E 切换编辑
@@ -1130,7 +1143,7 @@ onMounted(async () => {
       // 批量同步：刮削信息写库后防抖刷新列表，卡片自动显示新标题/封面
       if (api.scrape?.onInfoSaved && typeof api.scrape.onInfoSaved === 'function') {
         let reloadTimer: ReturnType<typeof setTimeout> | null = null;
-        api.scrape.onInfoSaved(() => {
+        infoSavedUnsub = api.scrape.onInfoSaved(() => {
           if (reloadTimer) clearTimeout(reloadTimer);
           reloadTimer = setTimeout(() => { void videoStore.loadList(); }, 800);
         });
@@ -1241,6 +1254,11 @@ onBeforeUnmount(() => {
   if (typeof navFilterUnsub === 'function') {
     try { navFilterUnsub(); } catch {}
     navFilterUnsub = null;
+  }
+  // 清理刮削写库刷新订阅
+  if (typeof infoSavedUnsub === 'function') {
+    try { infoSavedUnsub(); } catch {}
+    infoSavedUnsub = null;
   }
 });
 </script>

@@ -33,8 +33,8 @@
     </div>
 
     <div class="discover-body">
-      <!-- 面板切换：out-in + 上浮淡入，避免两块内容并排导致跳版 -->
-      <Transition name="disc-swap" mode="out-in">
+      <!-- 面板切换：同时进出 + 离场绝对定位，避免 out-in 的空白间隙（DISC-1） -->
+      <Transition name="disc-swap">
         <div :key="active" class="panel-wrap">
           <ActorRankingPanel
             v-if="active === 'actorRanking'"
@@ -249,6 +249,7 @@ html:not(.dark) .kind-btn.active:hover { background: transparent; }
 
 /* ===== 面板区 ===== */
 .discover-body {
+  position: relative;
   flex: 1 1 auto;
   min-width: 0;
   min-height: 0;
@@ -263,9 +264,9 @@ html:not(.dark) .kind-btn.active:hover { background: transparent; }
 }
 .panel-wrap > * { flex: 1; min-width: 0; min-height: 0; }
 
-/* 面板切换：上浮淡入 */
+/* 面板切换：上浮淡入（离场绝对定位，填满 body，避免两块并排跳版） */
 .disc-swap-enter-active { transition: opacity var(--dur-base) var(--ease-decelerate), transform var(--dur-base) var(--ease-decelerate); }
-.disc-swap-leave-active { transition: opacity var(--dur-fast) var(--ease-accelerate), transform var(--dur-fast) var(--ease-accelerate); }
+.disc-swap-leave-active { transition: opacity var(--dur-base) var(--ease-decelerate), transform var(--dur-base) var(--ease-decelerate); position: absolute; top: 0; left: 0; right: 0; bottom: 0; }
 .disc-swap-enter-from { opacity: 0; transform: translateY(8px); }
 .disc-swap-leave-to   { opacity: 0; transform: translateY(-4px); }
 

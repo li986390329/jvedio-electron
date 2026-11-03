@@ -8,7 +8,7 @@
       <div class="toolbar">
         <el-button type="primary" :icon="Plus" @click="onCreate">新建数据库</el-button>
         <el-button :icon="Refresh" @click="reload">刷新</el-button>
-        <el-button :icon="Upload" @click="showImport = true">导入旧版数据</el-button>
+        <el-button :icon="Upload" @click="openImport">导入旧版数据</el-button>
         <div class="db-spacer" />
         <el-input v-model="keyword" placeholder="搜索库名称..." clearable class="kw-input">
           <template #prefix><el-icon><Search /></el-icon></template>
@@ -82,13 +82,19 @@
         title="自动查找旧版默认目录中的 app_datas.sqlite 与 app_configs.sqlite"
         description="导入方式：复制（不会修改旧版文件）。" />
       <el-space class="dlg-block">
-        <el-button :icon="Search" @click="onAutoDetect">自动检测</el-button>
-        <el-button :icon="FolderOpened">选择数据库文件...</el-button>
+        <el-button :icon="Search" :loading="detecting" @click="onAutoDetect">自动检测</el-button>
+        <el-button :icon="FolderOpened" @click="onPickFile">选择数据库文件...</el-button>
       </el-space>
-      <el-progress v-if="importProgress > 0" :percentage="importProgress" :status="importDone ? 'success' : undefined" />
+      <div v-if="selectedFile" class="dlg-block detect-result">
+        <el-icon><Select /></el-icon>
+        <span class="df-path" :title="selectedFile">{{ selectedFile }}</span>
+      </div>
+      <el-progress v-if="importProgress > 0" :percentage="importProgress"
+        :status="importDone ? 'success' : (importError ? 'exception' : undefined)" />
+      <el-alert v-if="importError" type="error" show-icon :closable="false" class="dlg-block" :title="importError" />
       <template #footer>
         <el-button @click="showImport = false">取消</el-button>
-        <el-button type="primary" @click="onStartImport">开始导入</el-button>
+        <el-button type="primary" :disabled="!selectedFile || importing" :loading="importing" @click="onStartImport">开始导入</el-button>
       </template>
     </el-dialog>
   </div>
@@ -98,7 +104,8 @@
 import { ref, computed, onMounted } from 'vue';
 import { useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
-import { Plus, Refresh, Upload, Search, FolderOpened } from '@element-plus/icons-vue';
+import { Plus, Refresh, Upload, Search, FolderOpened, Select } from '@element-plus/icons-vue';
+import { useApi } from '@/composables/use-api';
 import TitleBar from '@/components/layout/TitleBar.vue';
 import { useDatabaseStore } from '@/stores/database.store';
 import { useAppStore } from '@/stores/app.store';
@@ -125,14 +132,32 @@ function onOpen(row: AppDatabase) {
   appStore.showSoft = false;
   router.push('/main');
 }
-function onToggleHide(row: AppDatabase) {
-  row.Hide = row.Hide === 1 ? 0 : 1;
-  ElMessage.success(row.Hide === 1 ? '已隐藏' : '已取消隐藏');
+async function onToggleHide(row: AppDatabase) {
+  const prev = row.Hide;
+  const next = prev === 1 ? 0 : 1;
+  row.Hide = next; // 乐观更新
+  const ok = await dbStore.updateDatabase(row.DBId, { Hide: next });
+  if (ok) {
+    ElMessage.success(next === 1 ? '已隐藏' : '已取消隐藏');
+  } else {
+    row.Hide = prev; // 失败回滚
+    ElMessage.error('隐藏状态更新失败');
+  }
 }
 async function onRename(row: AppDatabase) {
   try {
     const { value } = await ElMessageBox.prompt('输入新的库名称', '重命名', { inputValue: row.Name });
-    if (value?.trim()) { row.Name = value.trim(); ElMessage.success('已重命名'); }
+    const name = value?.trim();
+    if (!name || name === row.Name) return;
+    const prev = row.Name;
+    row.Name = name; // 乐观更新
+    const ok = await dbStore.updateDatabase(row.DBId, { Name: name });
+    if (ok) {
+      ElMessage.success('已重命名');
+    } else {
+      row.Name = prev; // 失败回滚
+      ElMessage.error('重命名失败');
+    }
   } catch {}
 }
 async function onDelete(row: AppDatabase) { await dbStore.deleteDatabase(row.DBId); }
@@ -158,18 +183,69 @@ async function doCreate() {
 
 // ---------- 导入旧版 ----------
 const showImport = ref(false);
+function openImport() {
+  selectedFile.value = ''; selectedConfig.value = '';
+  importProgress.value = 0; importDone.value = false; importError.value = '';
+  showImport.value = true;
+}
+const detecting = ref(false);
+const importing = ref(false);
+const selectedFile = ref('');
+const selectedConfig = ref('');
 const importProgress = ref(0);
 const importDone = ref(false);
+const importError = ref('');
+const { api, hasApi } = useApi();
+
 async function onAutoDetect() {
-  importProgress.value = 0; importDone.value = false;
-  for (let i = 1; i <= 5; i++) {
-    await new Promise(r => setTimeout(r, 250));
-    importProgress.value = i * 20;
+  if (!hasApi || !api?.importLegacy?.detect) { ElMessage.warning('当前环境不支持自动检测'); return; }
+  detecting.value = true; importError.value = ''; importDone.value = false; importProgress.value = 0;
+  try {
+    const r = await api.importLegacy.detect();
+    if (!r.ok) { importError.value = r.error || '检测失败'; return; }
+    if (!r.data) { ElMessage.warning('未检测到旧版 Jvedio 数据'); return; }
+    selectedFile.value = r.data.datasPath || '';
+    selectedConfig.value = r.data.configPath || '';
+    if (selectedFile.value) { importProgress.value = 100; ElMessage.success('已检测到旧版数据库'); }
+    else { ElMessage.warning('未检测到旧版 Jvedio 数据'); }
+  } finally {
+    detecting.value = false;
   }
-  importDone.value = true;
-  ElMessage.success('检测完成（模拟）');
 }
-function onStartImport() { ElMessage.success('导入任务已入队（演示）'); }
+
+async function onPickFile() {
+  if (!hasApi || !api?.dialog?.openFile) { ElMessage.warning('当前环境不支持文件选择'); return; }
+  importError.value = ''; importProgress.value = 0; importDone.value = false;
+  const r = await api.dialog.openFile({
+    title: '选择旧版 app_datas.sqlite',
+    filters: [{ name: 'SQLite 数据库', extensions: ['sqlite', 'db'] }],
+  });
+  if (!r.ok) return;
+  const p = Array.isArray(r.data) ? (r.data[0] as string) : (r.data as string);
+  if (p) { selectedFile.value = String(p); selectedConfig.value = ''; ElMessage.success('已选择文件'); }
+}
+
+async function onStartImport() {
+  if (!selectedFile.value) { ElMessage.warning('请先选择或检测数据库文件'); return; }
+  if (!hasApi || !api?.importLegacy?.start) { ElMessage.warning('当前环境不支持导入'); return; }
+  importing.value = true; importDone.value = false; importError.value = ''; importProgress.value = 30;
+  try {
+    const r = await api.importLegacy.start({
+      datasPath: selectedFile.value,
+      configsPath: selectedConfig.value || undefined,
+      mode: 'copy',
+    });
+    if (!r.ok) { importError.value = r.error || '导入失败'; return; }
+    importProgress.value = 100; importDone.value = true;
+    ElMessage.success('导入成功');
+    await dbStore.loadDatabases();
+    setTimeout(() => { showImport.value = false; }, 600);
+  } catch (e) {
+    importError.value = e instanceof Error ? e.message : String(e);
+  } finally {
+    importing.value = false;
+  }
+}
 
 onMounted(async () => {
   await reload();
@@ -203,6 +279,20 @@ onMounted(async () => {
 .path-row { display: flex; flex-wrap: wrap; gap: var(--sp-2); align-items: center; }
 .path-input { width: 260px; }
 .dlg-block { margin-bottom: var(--sp-3); }
+.detect-result {
+  display: flex; align-items: center; gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--divider-color);
+  border-radius: var(--r-md);
+  background: var(--toolbar-bg);
+  color: var(--fg-success, var(--el-color-success));
+}
+.df-path {
+  flex: 1; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--fg-primary, var(--el-text-color-primary));
+  font-size: var(--fs-sm);
+}
 
 .table-card {
   flex: 1; min-height: 0;

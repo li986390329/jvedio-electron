@@ -263,14 +263,14 @@ export class DiscoveryService {
    */
   private writeJsonCache(
     sub: string, key: string, payload: object,
-    opts: { max?: number; keepKey?: string } = {},
+    opts: { max?: number; keepKey?: string; pruneAgeMs?: number } = {},
   ): void {
     try {
       const dir = this.cacheDirOf(sub)
       if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true })
       const withDate = { ...(payload as any), cacheDate: todayKey((payload as any).fetchedAt || Date.now()) }
       fs.writeFileSync(path.join(dir, `${key}.json`), JSON.stringify(withDate), 'utf-8')
-      if (opts.max) this.pruneSubCache(dir, opts.max)
+      if (opts.max) this.pruneSubCache(dir, opts.max, opts.pruneAgeMs)
       else if (opts.keepKey) this.pruneStale(opts.keepKey)
     } catch (e: any) {
       logService.warn('Discovery', `写入缓存失败(${sub}/${key})：${e?.message || e}`)
@@ -420,7 +420,9 @@ export class DiscoveryService {
       label: `影片详情(${key})`,
       failText: '获取影片详情失败',
       read: () => this.readJsonCache<VideoDetailPayload>('detail', key, o => !!o?.detail),
-      write: p => this.writeJsonCache('detail', key, p, { max: DETAIL_CACHE_MAX }),
+      // 详情缓存按最长 TTL（15 天，意向收藏档）物理留存：普通档 7 天与收藏档 15 天的
+      // 有效期由 loadWithCache 的 maxAgeMs 在读取时判定，这里只保证文件不会被提前删掉。
+      write: p => this.writeJsonCache('detail', key, p, { max: DETAIL_CACHE_MAX, pruneAgeMs: WISHED_DETAIL_TTL_MS }),
       onHit: p => { this.enrichDetail(p.detail) },
       fetch: async () => {
         const detail = this.enrichDetail(await this.fetchVideoDetail(url, baseUrl))
@@ -455,11 +457,21 @@ export class DiscoveryService {
    * 子目录缓存裁剪（详情 / 作品页共用）：删掉非今天的，并按数量上限保留最近写入的。
    * 【为什么不是只按天】同一天内用户可能翻很多演员/很多页，只按天清会在单日里堆积。
    */
-  private pruneSubCache(dir: string, max: number): void {
+  /**
+   * 子目录缓存裁剪（详情 / 作品页共用）：先按「TTL 截止时间」或「只保留今天」删旧文件，
+   * 再按数量上限保留最近写入的。
+   * 【必须和 loadWithCache 的 TTL 对齐】：详情页有 7/15 天有效期，传 `ageMs` 时以
+   * `Date.now() - ageMs` 为截止线裁剪（最长 15 天）；否则沿用老的「只保留今天」语义
+   * （作品页当天有效）。**绝不能一律按「今天」删** —— 否则详情页的 7/15 天 TTL 还没等到
+   * 过期，文件就被物理删掉，等于 TTL 完全不生效（表现为：昨天缓存的影片今天仍实时重抓，
+   * 再点一次才命中缓存）。
+   */
+  private pruneSubCache(dir: string, max: number, ageMs?: number): void {
     try {
       if (!fs.existsSync(dir)) return
       const startOfToday = new Date()
       startOfToday.setHours(0, 0, 0, 0)
+      const ageHorizon = typeof ageMs === 'number' ? Date.now() - ageMs : null
       const entries = fs.readdirSync(dir)
         .filter(n => n.endsWith('.json'))
         .map(n => {
@@ -469,7 +481,11 @@ export class DiscoveryService {
           return { p, mtime }
         })
       for (const e of entries) {
-        if (e.mtime && e.mtime < startOfToday.getTime()) {
+        // ageMs 给定 → 按 TTL 截止裁剪；否则 → 只保留今天
+        const tooOld = ageHorizon != null
+          ? (e.mtime && e.mtime < ageHorizon)
+          : (e.mtime && e.mtime < startOfToday.getTime())
+        if (tooOld) {
           try { fs.unlinkSync(e.p) } catch { /* 删不掉不影响其它 */ }
         }
       }

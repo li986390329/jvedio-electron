@@ -162,6 +162,7 @@ import SyncPanel from '@/components/settings/SyncPanel.vue';
 import FilenameFixPanel from '@/components/settings/FilenameFixPanel.vue';
 import SubtitlePanel from '@/components/settings/SubtitlePanel.vue';
 import { useApi } from '@/composables/use-api';
+import { useVideoStore } from '@/stores/video.store';
 import { runAction, runActionData } from '@/composables/use-async-action';
 import type {
   ScanConfigDefaults, DownloadConfigDefaults, FFmpegConfigDefaults,
@@ -178,6 +179,8 @@ interface NavItem {
 
 const router = useRouter();
 const { api, hasApi } = useApi();
+// 卡片宽度（SET-1）：设置项直接驱动 video.store.globalImageWidth → 网格即时生效
+const videoStore = useVideoStore();
 
 /** 左侧导航（分组，与首页侧栏的分组标题视觉一致） */
 const navGroups: { title: string; items: NavItem[] }[] = [
@@ -362,6 +365,12 @@ async function loadAll(): Promise<void> {
       Object.assign(windowSettings, all['WindowConfig.Settings']);
       uiState.general.CurrentLanguage = windowSettings.CurrentLanguage || 'zh-CN';
     }
+    // 卡片宽度：真实持久化槽是 VideoConfig.GlobalImageWidth（SET-1）
+    if (all?.VideoConfig && typeof (all.VideoConfig as any).GlobalImageWidth === 'number') {
+      const gw = (all.VideoConfig as any).GlobalImageWidth as number;
+      uiState.general.cardWidth = gw;
+      videoStore.setImageWidth(gw);
+    }
   } finally {
     loaded.value = true;
     showSkeleton.value = false;
@@ -395,6 +404,26 @@ function hookDirties(): void {
   }
   watch(uiState.general, onChange, { deep: true });
 }
+
+/**
+ * 卡片宽度（SET-1）：滑块拖动时「即时生效」——直接驱动 video.store 让网格实时改列宽；
+ * 落盘走点路径 'VideoConfig.GlobalImageWidth'（config.set 对整体键是「替换」而非「合并」，
+ * 若传整个 VideoConfig 会把其余字段清掉，故只写子键），并防抖避免拖动期间刷屏 IPC。
+ */
+let cardWidthTimer = 0;
+watch(() => uiState.general.cardWidth, (w) => {
+  if (!loaded.value || typeof w !== 'number') return;
+  videoStore.setImageWidth(w); // 本地即时生效，无需等落盘
+  if (cardWidthTimer) clearTimeout(cardWidthTimer);
+  cardWidthTimer = window.setTimeout(async () => {
+    if (hasApi && api?.config) {
+      const r = await runAction(() => api.config.set('VideoConfig.GlobalImageWidth', w), {
+        label: '保存卡片宽度', success: false,
+      });
+      if (r.ok) markBaseline(); // 即时落盘后清掉「未保存」标记
+    }
+  }, 400);
+});
 
 /** 字幕面板自己即时落盘了，这里同步清掉「未保存」 */
 function onSubSaved(): void {

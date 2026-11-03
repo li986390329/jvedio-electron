@@ -7,7 +7,8 @@
   <div class="video-grid-container" :class="['view-' + viewMode]">
     <!-- 加载骨架：首个结果回来之前先给出版位，避免「白闪一下 → 整片弹出」的割裂感。
          骨架沿用真实网格的列宽与封面比例，数据到达时不会有版式位移。 -->
-    <div v-if="loading && !list.length" class="grid-inner view-grid skeleton-grid" aria-busy="true">
+    <div v-if="loading && !list.length" class="grid-inner view-grid skeleton-grid" aria-busy="true"
+      :style="{ '--card-width': videoStore.globalImageWidth + 'px' }">
       <div v-for="n in SKELETON_COUNT" :key="'sk' + n" class="sk-card">
         <div class="sk-cover ds-skeleton" />
         <div class="sk-line ds-skeleton" style="width:52%" />
@@ -20,6 +21,7 @@
     <div v-else-if="list.length"
       ref="gridInnerRef"
       class="grid-inner"
+      :style="{ '--card-width': videoStore.globalImageWidth + 'px' }"
       :class="{
         'view-grid': viewMode==='grid',
         'compact':    viewMode==='compact-grid',
@@ -660,9 +662,10 @@ function dateText(d?: number | string): string {
 }
 .grid-inner.view-grid {
   display: grid;
-  /* 列下限 224px：封面改横构图后卡片矮了约四成，列宽可以放开一些 ——
+  /* 列下限由设置页「卡片宽度」滑块驱动（--card-width，默认 224px）；
+     封面改横构图后卡片矮了约四成，列宽可以放开一些 ——
      画面更有分量，同时一屏能看到的卡片数反而比竖框时期更多。 */
-  grid-template-columns: repeat(auto-fill, minmax(224px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(var(--card-width, 224px), 1fr));
   /* 关键修复：auto 轨道在容器高度不足时会停在 min-content，导致卡片被压缩成"长条"；
      显式用 max-content 让行高按卡片完整内容（封面+信息区）撑开，溢出交给滚动 */
   grid-auto-rows: max-content;
@@ -670,7 +673,7 @@ function dateText(d?: number | string): string {
 }
 .grid-inner.compact {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(184px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(var(--card-width, 184px), 1fr));
   grid-auto-rows: max-content;
   gap: var(--sp-3) var(--sp-2);
 }

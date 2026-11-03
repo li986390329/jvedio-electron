@@ -191,15 +191,38 @@ export const useAppStore = defineStore('app', () => {
     if (keep) selectTab(tabItems.value.indexOf(keep));
   }
 
+  /**
+   * 重排 tabItems 后重算选中态（H4 修复）：
+   *  原选中 Tab 仍在 → 保留它；否则选中 anchor（被操作的 Tab）；
+   *  再否则选首个；全部关闭则清空选中并视情况显示欢迎页。
+   * 不调用此函数会导致 currentTabIndex/selected 失步 → 内容区空白。
+   */
+  function applyReorderedTabs(next: TabItem[], anchor?: TabItem): void {
+    const prevSelected = tabItems.value[currentTabIndex.value];
+    tabItems.value = next;
+    const prevIdx = prevSelected ? next.indexOf(prevSelected) : -1;
+    if (prevIdx >= 0) { selectTab(prevIdx); return; }
+    const anchorIdx = anchor ? next.indexOf(anchor) : -1;
+    if (anchorIdx >= 0) { selectTab(anchorIdx); return; }
+    if (next.length) { selectTab(0); return; }
+    currentTabIndex.value = -1;
+    showSoft.value = databases.value.length === 0;
+  }
+
   function closeLeftTabs(index: number): void {
+    const anchor = tabItems.value[index];
     const keep = tabItems.value.slice(index);
     const pinnedBefore = tabItems.value.slice(0, index).filter(t => t.pinned);
-    tabItems.value = [...pinnedBefore, ...keep];
+    applyReorderedTabs([...pinnedBefore, ...keep], anchor);
   }
 
   function closeRightTabs(index: number): void {
-    tabItems.value = tabItems.value.slice(0, index + 1).concat(
-      tabItems.value.slice(index + 1).filter(t => t.pinned)
+    const anchor = tabItems.value[index];
+    applyReorderedTabs(
+      tabItems.value.slice(0, index + 1).concat(
+        tabItems.value.slice(index + 1).filter(t => t.pinned)
+      ),
+      anchor
     );
   }
 
@@ -209,17 +232,40 @@ export const useAppStore = defineStore('app', () => {
     tabItems.value.forEach((t, i) => (t.selected = i === currentTabIndex.value));
   }
 
+  /**
+   * 重排后把 currentTabIndex 对齐到真正选中的 Tab（H4 同类修复）。
+   * 仅重排不改变任何 Tab 的 selected 标记，因此只需要在新数组里找回 selected 的下标。
+   */
+  function syncCurrentTabIndex(): void {
+    const selIdx = tabItems.value.findIndex(t => t.selected);
+    currentTabIndex.value = selIdx;
+  }
+
   function moveTabToFirst(index: number): void {
     if (index <= 0) return;
-    const [t] = tabItems.value.splice(index, 1);
-    const insertAfter = tabItems.value.filter(x => x.pinned).length;
-    tabItems.value.splice(insertAfter, 0, t);
+    const t = tabItems.value[index];
+    if (!t) return;
+    if (t.pinned) {
+      // 固定项只能停留在固定区（最左），不能越界到非固定区
+      if (index === 0) return;
+      tabItems.value.splice(index, 1);
+      tabItems.value.unshift(t);
+    } else {
+      const insertAfter = tabItems.value.filter(x => x.pinned).length;
+      if (index <= insertAfter) return; // 已在非固定区第一位，无需移动
+      tabItems.value.splice(index, 1);
+      tabItems.value.splice(insertAfter, 0, t);
+    }
+    syncCurrentTabIndex();
   }
 
   function moveTabToLast(index: number): void {
     if (index >= tabItems.value.length - 1) return;
-    const [t] = tabItems.value.splice(index, 1);
+    const t = tabItems.value[index];
+    if (!t) return;
+    tabItems.value.splice(index, 1);
     tabItems.value.push(t);
+    syncCurrentTabIndex();
   }
 
   /** 交换两个 Tab 位置（拖拽排序） */

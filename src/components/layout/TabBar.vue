@@ -70,7 +70,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue';
+import { computed, reactive, ref, onBeforeUnmount } from 'vue';
 import * as ICONS from '@element-plus/icons-vue';
 import { Loading, Close, Lock, Refresh } from '@element-plus/icons-vue';
 import { useAppStore } from '@/stores/app.store';
@@ -104,7 +104,12 @@ function closeTab(i: number): void { appStore.closeTab(i); }
 function pinTab(i: number): void { appStore.pinTab(i); }
 function isPinned(i: number): boolean { return !!appStore.tabItems[i]?.pinned; }
 
-function refreshAt(i: number): void { if (i < 0) return; void videoStore.loadList(); }
+function refreshAt(i: number): void {
+  if (i < 0) return;
+  // 仅视频类 Tab 的数据源是 videoStore；演员/标签/发现/任务 Tab 走各自逻辑，
+  // 不应触发无关的视频列表刷新（也避免多一次无意义 IPC）
+  if (appStore.tabItems[i]?.type === 'GeoVideo') void videoStore.loadList();
+}
 function closeAt(i: number): void { appStore.closeTab(i); }
 function closeOthers(i: number): void { appStore.closeOtherTabs(i); }
 function closeLeft(i: number): void { appStore.closeLeftTabs(i); }
@@ -115,12 +120,34 @@ function pinAt(i: number): void { appStore.pinTab(i); hideMenu(); }
 
 /* ---------- 右键菜单 ---------- */
 const menu = reactive<{ visible: boolean; x: number; y: number; idx: number }>({ visible: false, x: 0, y: 0, idx: -1 });
+/** 关闭菜单的全局 mousedown 监听（保存引用便于移除，避免二次右键时旧监听把刚打开的菜单关掉） */
+let menuCloseHandler: ((e: MouseEvent) => void) | null = null;
 function onContextMenu(e: MouseEvent, idx: number): void {
   menu.x = e.clientX; menu.y = e.clientY; menu.idx = idx; menu.visible = true;
-  document.addEventListener('mousedown', hideMenuOnce, { once: true });
+  // 先移除上一次可能残留的监听；否则二次右键的右键 mousedown 会触发旧监听、把刚打开的菜单关掉
+  if (menuCloseHandler) {
+    document.removeEventListener('mousedown', menuCloseHandler);
+    menuCloseHandler = null;
+  }
+  menuCloseHandler = (ev: MouseEvent) => {
+    if (ev.button === 2) return; // 右键用于重新打开菜单，不应关闭
+    hideMenu();
+  };
+  document.addEventListener('mousedown', menuCloseHandler);
 }
-function hideMenu(): void { menu.visible = false; menu.idx = -1; }
-function hideMenuOnce(): void { setTimeout(hideMenu, 50); }
+function hideMenu(): void {
+  menu.visible = false; menu.idx = -1;
+  if (menuCloseHandler) {
+    document.removeEventListener('mousedown', menuCloseHandler);
+    menuCloseHandler = null;
+  }
+}
+onBeforeUnmount(() => {
+  if (menuCloseHandler) {
+    document.removeEventListener('mousedown', menuCloseHandler);
+    menuCloseHandler = null;
+  }
+});
 
 /* ---------- 拖拽排序 ---------- */
 const dragIdx = ref(-1);

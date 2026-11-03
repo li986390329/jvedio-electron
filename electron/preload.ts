@@ -658,6 +658,7 @@ const api = {
   },
   // ========== 旧库导入 ==========
   importLegacy: {
+    detect: () => invokeSafe('db:detectLegacy'),
     start: (opts: any) => invokeSafe('db:importLegacy', opts)
   },
   // ========== 内置播放器（自研播放器）==========

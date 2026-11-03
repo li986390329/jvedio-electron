@@ -805,6 +805,8 @@ async function loadDetail(actorId: number): Promise<void> {
   if (!hasApi || typeof api.actor.get !== 'function') return
   try {
     const r: any = await api.actor.get({ actorId, dbId: dbId.value })
+    // 快速切换演员时，旧请求可能在切走后才 resolve；若当前已不是该演员则丢弃，避免覆盖（ACT-1）
+    if (current.value?.ActorID !== actorId) return
     if (r?.ok && r.data) {
       const d = r.data
       current.value = { ...norm(d), Name: d.ActorName ?? current.value?.Name ?? '' }
@@ -816,6 +818,8 @@ async function loadVideos(actorId: number): Promise<void> {
   if (!hasApi || typeof api.actor.videos !== 'function') return
   try {
     const r: any = await api.actor.videos({ actorId, dbId: dbId.value, page: 1, pageSize: 60 })
+    // 同上：过期响应直接丢弃，不回写 videos（ACT-1）
+    if (current.value?.ActorID !== actorId) return
     if (r?.ok && r.data) {
       videos.value = r.data.list || []
       videoTotal.value = Number(r.data.total || videos.value.length)

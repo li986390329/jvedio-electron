@@ -767,7 +767,7 @@ async function load(force = false): Promise<void> {
   }
   loading.value = true;
   errorText.value = '';
-  if (force || !payload.value) payload.value = null;
+  if (!payload.value) payload.value = null; // 仅首次无数据时清空；强制刷新时保留旧内容避免闪烁（DISC-2）
   try {
     const r = await api.discovery.videoDetail({
       videoId: it.videoId || '',

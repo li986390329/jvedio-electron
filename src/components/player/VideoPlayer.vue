@@ -363,6 +363,22 @@ function persistSub(): void {
   applySubToMpv();
 }
 
+/**
+ * 切换文件后把已选字幕重新注入 mpv（PV-1）：
+ * 换片 / 重载时 mpv 会清空外部轨道，若不在 file-loaded 重新加载，字幕会"消失"。
+ * 用重入锁避免 start-file/file-loaded 连续触发时并发注入。
+ */
+let subReinjecting = false;
+async function reinjectSubtitle(): Promise<void> {
+  if (!subSettings.file || subReinjecting) return;
+  subReinjecting = true;
+  try {
+    await api.mpv.subtitle(subSettings.file);
+    applySubToMpv(); // 同步位置/字号/颜色等属性
+  } catch { /* 注入失败静默忽略 */ }
+  finally { subReinjecting = false; }
+}
+
 function nudgeDelay(d: number): void {
   subSettings.delay = Math.round((subSettings.delay + d) * 10) / 10;
   persistSub();
@@ -683,6 +699,8 @@ onMounted(() => {
         ready.value = true;
         void pullState();
         updateVideoMargin();
+        // 文件真正打开完成后，重新注入此前已选字幕（换片会清空外部轨道，PV-1）
+        if (n === 'file-loaded') void reinjectSubtitle();
       }
     });
   }

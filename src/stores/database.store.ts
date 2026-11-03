@@ -120,6 +120,30 @@ export const useDatabaseStore = defineStore('database', () => {
     LOG('createDatabase: resolved DBId=', id);
     return id;
   }
+  /**
+   * 更新库元信息（Name / ScanPath / Hide）。
+   * 仅打补丁式更新传入字段；成功后重载列表以同步真值。
+   * 失败返回 false（调用方负责回滚本地乐观值并提示）。
+   */
+  async function updateDatabase(
+    dbId: number,
+    fields: { Name?: string; ScanPath?: string | string[]; Hide?: number }
+  ): Promise<boolean> {
+    LOG('updateDatabase dbId=', dbId, 'fields=', Object.keys(fields));
+    if (!hasApi || !api?.db) {
+      WRN('updateDatabase: no api.db -> local no-op (demo 模式不持久化)');
+      return true;
+    }
+    const r = await runAction(() => api.db.update(dbId, toPlain(fields)), {
+      label: '更新库',
+      onError: (msg, kind) => ERR('updateDatabase: failed', msg, 'kind=', kind),
+    });
+    if (!r.ok) return false;
+    // 重载以拿到后端真实值（含 UpdateDate 等），避免乐观值残留
+    await loadDatabases();
+    return true;
+  }
+
   async function deleteDatabase(dbId: number): Promise<boolean> {
     LOG('deleteDatabase dbId=', dbId);
     const db = databases.value.find(d => d.DBId === dbId);
@@ -153,6 +177,6 @@ export const useDatabaseStore = defineStore('database', () => {
   return {
     databases, currentDbId, loading,
     currentDatabase, visibleDatabases,
-    loadDatabases, selectDatabase, createDatabase, deleteDatabase,
+    loadDatabases, selectDatabase, createDatabase, updateDatabase, deleteDatabase,
   };
 });

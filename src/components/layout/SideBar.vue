@@ -57,14 +57,15 @@
           :accent="accentOf(it.tag)"
           @click="onNavClick(it)" />
 
-        <!-- 我的清单：动态增删，没有清单时整块不占位（避免永远挂一条空标题） -->
+        <!-- 我的清单：动态增删。标题与「新建」常驻，仅列表项在无清单时不渲染
+             （原 v-if 包裹整块 → 空清单时「新建清单」入口不可达，无法创建第一个清单） -->
+        <div class="nav-sub-title">
+          <span>我的清单</span>
+          <button class="group-act" title="新建清单" @click="onCreateList">
+            <el-icon :size="12"><Plus /></el-icon>
+          </button>
+        </div>
         <template v-if="listItems.length">
-          <div class="nav-sub-title">
-            <span>我的清单</span>
-            <button class="group-act" title="新建清单" @click="onCreateList">
-              <el-icon :size="12"><Plus /></el-icon>
-            </button>
-          </div>
           <SideNavItem
             v-for="it in listItems" :key="it.tag"
             :item="it" :count="listCountOf(it.tag)" :active="activeTag===it.tag"
@@ -517,18 +518,8 @@ async function onSettingsMenu(cmd: string): Promise<void> {
       } catch { return; }
       const p = String(value || '').trim();
       if (!p) return;
-      if (!hasApi || !(api as any)?.path?.exists) {
-        // 无校验能力时直接提交，由扫描任务自己报错
-        await startScan('multiPath', [p]);
-        return;
-      }
-      try {
-        const r: any = await (api as any).path.exists(p);
-        if (r && r.ok === true && r.data === false) {
-          ElMessage.error(`路径不可访问：${p}（请确认已连接该网络共享）`);
-          return;
-        }
-      } catch { /* 校验失败也继续尝试扫描 */ }
+      // 当前没有「路径可访问性」预校验通道（契约无 path.exists），交由扫描任务自身报错，
+      // 故此处直接提交，避免一段永远走不到的死分支（原 `(api as any)?.path?.exists` 恒 undefined）
       await startScan('multiPath', [p]);
       break;
     }

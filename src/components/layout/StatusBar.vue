@@ -36,16 +36,8 @@
       <StatusChip icon="ChatDotSquare" :count="subtitleCount"  label="字幕" :color="'success'" @click="$emit('open-task', 'subtitle')" />
     </div>
 
-    <!-- 右：资源占用 + 主题切换 -->
+    <!-- 右：主题切换（CPU/内存占用暂无采集源，UI 已移除，见 M9） -->
     <div class="seg seg-right">
-      <span v-if="cpuPct!=null" class="seg-txt muted cpu-mem ds-num">
-        <el-icon :size="13" :color="cpuColor"><Cpu /></el-icon>
-        CPU {{ cpuPct }}%
-      </span>
-      <span v-if="memMb!=null" class="seg-txt muted cpu-mem ds-num">
-        <el-icon :size="13"><Monitor /></el-icon>
-        {{ memMb }}MB
-      </span>
       <el-tooltip content="切换主题">
         <el-button
           circle size="small"
@@ -60,7 +52,7 @@
 
 <script setup lang="ts">
 import { computed } from 'vue';
-import { List, Cpu, Monitor, Sunny, Moon, Connection } from '@element-plus/icons-vue';
+import { List, Sunny, Moon, Connection } from '@element-plus/icons-vue';
 import { useAppStore } from '@/stores/app.store';
 import StatusChip from './StatusChip.vue';
 
@@ -77,8 +69,6 @@ const props = withDefaults(defineProps<{
   compressCount?: number;
   trimCount?: number;
   subtitleCount?: number;
-  cpuPct?: number | null;
-  memMb?: number | null;
   /** 离线（不可达）的磁盘清单 */
   offlineDisks?: OfflineDisk[];
   /** 是否启用了自动隐藏（false 时离线影片不会被隐藏，仅作提示） */
@@ -94,8 +84,6 @@ const props = withDefaults(defineProps<{
   compressCount: 0,
   trimCount: 0,
   subtitleCount: 0,
-  cpuPct: null,
-  memMb: null,
   offlineDisks: () => [],
   driveAutoHide: true,
 });
@@ -103,11 +91,6 @@ const props = withDefaults(defineProps<{
 defineEmits<{ 'open-task': [kind: string]; 'refresh-drive': [] }>();
 
 const appStore = useAppStore();
-
-const cpuColor = computed(() => {
-  const v = Number(props.cpuPct) || 0;
-  return v > 85 ? 'var(--el-color-danger)' : v > 60 ? 'var(--el-color-warning)' : 'var(--el-color-success)';
-});
 
 /** 离线影片总数（跨所有离线盘累加） */
 const offlineTotal = computed(() =>
@@ -201,7 +184,6 @@ const driveTitle = computed(() => {
 }
 /* 760px：让出空间给磁盘提示与计数，隐藏 CPU/内存与「任务面板」文字 */
 @container statusbar (max-width: 760px) {
-  .cpu-mem { display: none; }
   .tpb-label { display: none; }
   .statusbar { column-gap: var(--sp-2); }
 }

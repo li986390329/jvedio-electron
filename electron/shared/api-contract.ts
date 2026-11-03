@@ -807,6 +807,8 @@ export interface ApiContract {
   };
   // ========== 旧库导入 ==========
   importLegacy: {
+    /** 自动检测旧版安装目录（可能返回 null） */
+    detect: () => Promise<IpcResult<{ datasPath: string; configPath: string } | null>>;
     start: (opts: { datasPath: string; configsPath?: string; mode?: 'copy' | 'reference' }) => Promise<IpcResult<any>>;
   };
   migrateLegacy: {

@@ -76,7 +76,7 @@
            若写 @change.stop，Vue 的 .stop 修饰会对布尔值调用 stopPropagation() 而抛错
            （e.stopPropagation is not a function），导致 emit('toggle-edit') 永不触发、
            已选数恒为 0。这里改为去掉 .stop，原生 click 的冒泡由外层 label 的 @click.stop 拦截。 -->
-      <label v-if="isEdit" class="corner-check" @click.stop="() => {}">
+      <label v-if="isEdit" class="corner-check" @click.stop="() => {}" @mousedown="lastCheckboxShift = $event.shiftKey">
         <el-checkbox v-model="_checked" size="large" @change="onCheckedChange" />
       </label>      <!-- 标签戳：未看/已看/中字/不同步 -->
       <div class="card-stamps">
@@ -352,6 +352,9 @@ const enterIndex = computed(() => (props.index ?? 0) % 12);
 
 const _checked = ref(props.checked);
 watch(() => props.checked, v => _checked.value = v);
+// el-checkbox 的 @change 载荷是布尔值而非鼠标事件，无法直接读到 shiftKey；
+// 这里在 mousedown 时记录 shift 状态，供 onCheckedChange 做区间多选（M1 修复）
+const lastCheckboxShift = ref(false);
 
 const rateReadonly = computed({
   get: () => props.video.Rating ?? 0,
@@ -463,10 +466,10 @@ function onCtxMenu(e: MouseEvent): void {
   e.stopPropagation();
   ctxMenuRef.value?.open(e.clientX, e.clientY);
 }
-function onCheckedChange(e: any): void {
+function onCheckedChange(): void {
   emit('toggle-edit', props.video.Id, _checked.value, {
     index: props.index,
-    shift: !!e?.shiftKey,
+    shift: lastCheckboxShift.value,   // 见 lastCheckboxShift：@change 拿不到 shiftKey
   });
 }
 
@@ -487,7 +490,9 @@ function ctxPlay(): void {
  */
 async function ctxPlayExternal(): Promise<void> {
   if (!props.video?.Path) { ElMessage.warning('该条目没有本地播放路径'); return; }
-  await player.playExternal(props.video.Path, dataId.value || undefined);
+  if (!hasApi) { ElMessage.info('用外部播放器打开（演示）'); return; }
+  const ok = await player.playExternal(props.video.Path, dataId.value || undefined);
+  if (!ok) ElMessage.error('无法用外部播放器打开：文件不存在或播放器未配置');
 }
 
 /** 番号（VID/Code），用于刮削识别 */
@@ -638,10 +643,15 @@ async function ctxOpenLocation(type: string): Promise<void> {
     ElMessage.error('打开位置失败');
   }
 }
-function ctxOpenWeb(): void {
+async function ctxOpenWeb(): Promise<void> {
   const url = props.video.raw?.WebUrl || '';
   if (!url) { ElMessage.warning('没有可用的网页地址'); return; }
-  if (hasApi && api?.videoOps?.openWeb) { api.videoOps.openWeb(url); return; }
+  if (hasApi && api?.videoOps?.openWeb) {
+    const ok: any = await api.videoOps.openWeb(url);
+    if (ok) ElMessage.success('已在浏览器打开');
+    else ElMessage.error('无法打开网页：URL 无效或系统未关联浏览器');
+    return;
+  }
   ElMessage.info(`打开网址：${url}`);
 }
 /** 复制文件：把文件本身放进剪贴板（可粘贴进资源管理器），同时写入路径文本 */
@@ -681,19 +691,23 @@ function ctxToggleHideSync(): void {
     videoStore.bumpStats()
   }
 }
-function ctxClearInfo(): void {
-  ElMessageBox.confirm('确认清空该视频的所有信息？', '清空信息', { type: 'warning' })
-    .then(() => {
-      if (hasApi && api?.video?.update) {
-        api.video.update(String(dataId.value), { Title: '', VID: '', Director: '', Series: '', Studio: '', Publisher: '', Plot: '' });
-        ElMessage.success('已清空信息');
-      } else {
-        ElMessage.info('清空信息（演示）');
-      }
-      // 【修复】清空后默认刷新视频列表，让卡片立即反映最新状态
-      emit('scraped', dataId.value);
-    })
-    .catch(() => {});
+async function ctxClearInfo(): Promise<void> {
+  try {
+    await ElMessageBox.confirm('确认清空该视频的所有信息？', '清空信息', { type: 'warning' });
+  } catch { return; }
+  if (hasApi && api?.video?.update) {
+    // 契约：video.update 走 {ok,data} 信封，必须判 r.ok；失败不再假成功
+    const r: any = await api.video.update(String(dataId.value), { Title: '', VID: '', Director: '', Series: '', Studio: '', Publisher: '', Plot: '' });
+    if (r?.ok) {
+      ElMessage.success('已清空信息');
+      emit('scraped', dataId.value);   // 清空成功 → 刷新列表让卡片立即反映
+      return;
+    }
+    ElMessage.error('清空信息失败');
+    return;
+  }
+  ElMessage.info('清空信息（演示）');
+  emit('scraped', dataId.value);
 }
 async function ctxDeleteInfo(): Promise<void> {
   try {
@@ -716,9 +730,10 @@ async function ctxDeleteInfo(): Promise<void> {
 /** 扩展功能：生成 NFO */
 async function ctxExtNfo(): Promise<void> {
   if (hasApi && api?.nfo?.exportByDataId) {
-    const r: any = await api.nfo.exportByDataId(String(dataId.value));
-    if (r?.ok) { ElMessage.success('NFO 已生成'); return; }
-    ElMessage.error('生成 NFO 失败：' + (r?.error || '未知错误'));
+    // 契约(api-contract.ts:789)：exportByDataId 返回裸 boolean，非 {ok,data} 信封，直接判真值
+    const ok: boolean = await api.nfo.exportByDataId(String(dataId.value));
+    if (ok) { ElMessage.success('NFO 已生成'); return; }
+    ElMessage.error('生成 NFO 失败');
     return;
   }
   ElMessage.info('生成 NFO（演示）');

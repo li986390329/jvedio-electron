@@ -992,8 +992,26 @@ function onThumbClick(i: number): void {
 function onThumbError(src: string): void {
   if (src) thumbs.onError(src);
 }
+/** 本片所有本地图片（封面 + 预览图 + 截图 + 动图）汇总成画廊，传入图片查看器做上一张/下一张 */
+const galleryList = computed(() => {
+  const all: string[] = [];
+  const add = (s: string) => { if (s && !all.includes(s) && !thumbs.isBroken(s)) all.push(s); };
+  add(coverSrc.value);
+  (images.value.extra || []).forEach(add);
+  (images.value.screenshot || []).forEach(add);
+  if (images.value.gif) add(images.value.gif);
+  return all;
+});
+
+function openImageViewer(src: string): void {
+  const q: Record<string, string | string[]> = { src };
+  // 多图时把整组画廊一并传过去（图片查看器的「上一张/下一张」才能跨类别翻看）
+  if (galleryList.value.length > 1) q.list = galleryList.value;
+  router.push({ name: 'ImageViewer', query: q });
+}
+
 function onOpenThumb(src: string): void {
-  router.push({ name: 'ImageViewer', query: { src } });
+  openImageViewer(src);
 }
 
 function onPlay(): void {
@@ -1046,9 +1064,9 @@ function onNext(): void { goto(neighbors.value.next); }
 /* ============================================================
    就地编辑
    ------------------------------------------------------------
-   原先「编辑」会 router.push 到 EditView —— 那是一个把同一批字段重新排一遍的
-   独立窗口：改完还要关窗、回来再确认。三步里没有一步产生新信息，只增加了一次
-   上下文切换。现在直接在已经排版好的信息上改，改完原地落库并刷新。
+   原先「编辑」会单独开一个把同一批字段重排一遍的独立窗口：改完还要关窗、回来再确认。
+   三步里没有一步产生新信息，只增加了一次上下文切换。现在直接在已经排版好的信息上改，
+   改完原地落库并刷新。（独立的 EditView 已在 P0 清理中删除，编辑能力统一收敛到本页就地编辑。）
 
    只把**改动过的字段**放进 payload：video:update 会顺手刷新 UpdateDate，
    全量提交会让「碰了一下标题」看起来像整条记录被重写过。
@@ -1271,7 +1289,7 @@ function showSameActor(a: { name: string }): void {
   }
 }
 function onOpenImageViewer(): void {
-  router.push({ name: 'ImageViewer', query: { src: stageUrl.value || computedStage.value } });
+  openImageViewer(stageUrl.value || computedStage.value);
 }
 function onOpenVideoFolder(): void {
   if (hasApi && currentVideo.value) api.videoOps.openPath(0, String(currentVideo.value.DataID ?? currentVideo.value.Id));

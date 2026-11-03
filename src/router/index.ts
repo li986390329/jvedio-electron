@@ -28,13 +28,6 @@ const routes: RouteRecordRaw[] = [
     meta: { title: '视频详情' },
   },
   {
-    path: '/edit/:id?',
-    name: 'Edit',
-    component: () => import('@/views/EditView.vue'),
-    props: true,
-    meta: { title: '视频编辑' },
-  },
-  {
     path: '/actor',
     name: 'Actor',
     component: () => import('@/views/ActorView.vue'),

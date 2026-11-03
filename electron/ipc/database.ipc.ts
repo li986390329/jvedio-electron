@@ -159,6 +159,21 @@ export function registerDatabaseIpc(ipcMain: IpcMain): void {
     }
   })
 
+  /**
+   * 检测旧版 Jvedio 安装目录下的 app_datas.sqlite / app_configs.sqlite。
+   * 对应导入对话框「自动检测」按钮（此前是纯前端 mock）。
+   */
+  ipcHandle(ipcMain, 'db:detectLegacy', async () => {
+    try {
+      const info = _LegacyImporterCls.detect()
+      log.info(TAG, 'db:detectLegacy =>', JSON.stringify(info))
+      return ipcOk(info) // info 可能为 null（未检测到）
+    } catch (e) {
+      log.error(TAG, 'db:detectLegacy failed', e)
+      return ipcErr(e)
+    }
+  })
+
   ipcHandle(ipcMain, 'db:importLegacy', async (_e, opts: { datasPath: string; configsPath?: string; mode?: 'copy' | 'reference' }) => {
     log.info(TAG, 'db:importLegacy start opts=', JSON.stringify(opts))
     try {

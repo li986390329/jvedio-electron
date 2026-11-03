@@ -3,7 +3,7 @@
   03-核心业务功能.md §B10
   功能：全屏浏览、缩放(10-400%)、旋转(±90°)、上一张/下一张、可拖动平移
 --><template>
-  <div class="iv-root" @keydown="onKey">
+  <div class="iv-root">
     <TitleBar title="图片查看器" />
     <div class="iv-body">
       <!-- 顶栏工具栏 -->
@@ -72,7 +72,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, onMounted } from 'vue';
+import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage } from 'element-plus';
 import {
@@ -174,11 +174,21 @@ function onKey(e: KeyboardEvent) {
 }
 
 onMounted(() => {
+  // 画廊列表：list 可能是数组（路由重复键）或单个字符串（IV-1 修复：此前按 string[] 强转永远为空）
+  const rawList = route.query.list;
+  const urls: string[] = Array.isArray(rawList)
+    ? rawList.map(String)
+    : (typeof rawList === 'string' && rawList ? [rawList] : []);
   const q = (route.query.src as string) || '';
-  const urls = (route.query.list as string[]) || [];
   list.value = q && !urls.includes(q) ? [q, ...urls] : urls;
   if (list.value.length === 0 && q) list.value = [q];
   curIdx.value = Math.max(0, list.value.indexOf(q));
+  // 键盘导航挂到 window：根 div 不可聚焦，@keydown 永远收不到事件（IV-2 修复）
+  window.addEventListener('keydown', onKey);
+});
+
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onKey);
 });
 </script>
 
