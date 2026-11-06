@@ -76,6 +76,8 @@ const jpFailed = new Map<string, number>()
 /*   · 同一番号下次直接复用，零网络请求，不再「每次重新搜一遍」            */
 /*   · 记忆里的地址排到 urls 第一位，并作为本次播放的默认画质              */
 /*   · 记忆源播放失败时由渲染层带 staleUrl 请求，主进程清除后重新查询      */
+/*   · 【源级记忆】除番号→URL 外，还统计每个来源（JavTrailers/DMM/…）的     */
+/*     成功/失败次数：其他影片验证可播的源，后续所有影片都优先使用          */
 /* ------------------------------------------------------------------ */
 export interface TrailerSuccessRecord {
   vid: string
@@ -88,6 +90,24 @@ export interface TrailerSuccessRecord {
 const successMap = new Map<string, TrailerSuccessRecord>()
 let successLoaded = false
 
+/** 源级成功统计：跨影片全局，某个源在其他影片成功过就值得优先尝试 */
+export interface TrailerSourceStat {
+  source: string
+  successes: number
+  fails: number
+  lastSuccess: number
+}
+/** 源级成功记录的时效：超过 7 天不再作为偏好（站点改版/地址规则变化太久的源不可信） */
+const SOURCE_TRUST_TTL_MS = 7 * 24 * 60 * 60 * 1000
+const sourceStats = new Map<string, TrailerSourceStat>()
+
+function sourceFileData(): { version: number; records: Record<string, TrailerSuccessRecord>; sources: Record<string, TrailerSourceStat> } {
+  const records: Record<string, TrailerSuccessRecord> = {}
+  for (const [k, v] of successMap) records[k] = v
+  const sources: Record<string, TrailerSourceStat> = {}
+  for (const [k, v] of sourceStats) sources[k] = v
+  return { version: 1, records, sources }
+}
 function successFile(): string {
   return path.join(app.getPath('userData'), 'trailer-success.json')
 }
@@ -102,15 +122,27 @@ function loadSuccess(): void {
         successMap.set(String(vid).toLowerCase(), r)
       }
     }
+    for (const [src, st] of Object.entries(parsed?.sources || {})) {
+      const s = st as TrailerSourceStat
+      if (s && typeof s.successes === 'number' && s.successes > 0) {
+        sourceStats.set(String(src), { source: String(src), successes: s.successes, fails: s.fails || 0, lastSuccess: s.lastSuccess || 0 })
+      }
+    }
+    // 旧版本文件只有 records 没有 sources：从历史成功记录回填源级统计，
+    // 否则升级后第一次查询时偏好为空，又从随机源开始试错
+    for (const rec of Object.values(parsed?.records || {}) as TrailerSuccessRecord[]) {
+      const src = String(rec?.result?.javxySource || '').trim()
+      if (!src || sourceStats.has(src)) continue
+      if (Date.now() - (rec.ts || 0) > SOURCE_TRUST_TTL_MS) continue
+      sourceStats.set(src, { source: src, successes: 1, fails: 0, lastSuccess: rec.ts || 0 })
+    }
   } catch { /* 首次运行 / 文件损坏：从空记忆开始 */ }
 }
 function saveSuccess(): void {
   try {
     const file = successFile()
     fs.mkdirSync(path.dirname(file), { recursive: true })
-    const records: Record<string, TrailerSuccessRecord> = {}
-    for (const [k, v] of successMap) records[k] = v
-    fs.writeFileSync(file, JSON.stringify({ version: 1, records }, null, 2), 'utf8')
+    fs.writeFileSync(file, JSON.stringify(sourceFileData(), null, 2), 'utf8')
   } catch (e: any) {
     logService.warn('TrailerSource', `成功源记忆写入失败：${String(e?.message || e).slice(0, 120)}`)
   }
@@ -130,7 +162,7 @@ function resultFromSuccess(rec: TrailerSuccessRecord): TrailerResult {
     endpoint: base.endpoint || '记忆源',
   }
 }
-/** 起播成功后由渲染层回报；同一地址重复成功只累加次数 */
+/** 起播成功后由渲染层回报；同一地址重复成功只累加次数，并同步累加源级成功 */
 export function reportTrailerSuccess(vid: string, url: string, result: TrailerResult): void {
   const key = String(vid || '').trim().toLowerCase()
   const u = String(url || '').trim()
@@ -141,6 +173,14 @@ export function reportTrailerSuccess(vid: string, url: string, result: TrailerRe
     vid: key, url: u, result, ts: Date.now(), plays: (old?.plays || 0) + 1,
   }
   successMap.set(key, rec)
+  // 源级统计：该来源又验证可播一次（跨影片共享，驱动后续影片的取源偏好）
+  const src = String(result.javxySource || '').trim()
+  if (src) {
+    const st = sourceStats.get(src) || { source: src, successes: 0, fails: 0, lastSuccess: 0 }
+    st.successes += 1
+    st.lastSuccess = Date.now()
+    sourceStats.set(src, st)
+  }
   saveSuccess()
   // 同会话内也走缓存，避免记忆刚写入又被一次普通查询覆盖
   cache.set(key, {
@@ -160,6 +200,52 @@ export function forgetTrailerSuccess(vid: string, url?: string): boolean {
   saveSuccess()
   logService.info('TrailerSource', `${vid} 成功源记忆已清除${url ? '（该地址播放失败）' : ''}`)
   return true
+}
+/**
+ * 【修复3】源级失败回报：某来源在当前影片彻底弃用（重查 3 次仍不可播）时累加失败。
+ * URL 失效 ≠ 源失效（签名过期是常态），所以只有真正弃源时才计失败。
+ * 传 vid 时同时清该番号的 30min 缓存 —— 弃用说明缓存里那份数据播不了，
+ * 不清的话用户重开预览会先命中缓存、再次撞同一个死地址。
+ */
+export function markTrailerSourceFailed(source: string, vid?: string): void {
+  const s = String(source || '').trim()
+  if (!s) return
+  loadSuccess()
+  const st = sourceStats.get(s) || { source: s, successes: 0, fails: 0, lastSuccess: 0 }
+  st.fails += 1
+  sourceStats.set(s, st)
+  const v = String(vid || '').trim().toLowerCase()
+  if (v) cache.delete(v)
+  saveSuccess()
+  logService.info('TrailerSource', `来源 ${s} 播放失败被弃用（累计失败 ${st.fails} 次）${v ? `，已清除 ${v} 的查询缓存` : ''}`)
+}
+/**
+ * 【修复2】其他影片成功过的最佳来源：成功过且 7 天内成功过就保持优先资格。
+ * 失败不能一票否决 —— 渲染层对信任源本来就校验 3 次才弃用，弃用累计
+ * 3 次且成功没有反超才取消优先资格，否则「唯一成功过的源」一次失败
+ * 就永远轮不上，偏好形同虚设。
+ */
+function preferredSource(): string | null {
+  let best: TrailerSourceStat | null = null
+  for (const st of sourceStats.values()) {
+    if (st.successes <= 0) continue
+    if (Date.now() - st.lastSuccess > SOURCE_TRUST_TTL_MS) continue
+    // 弃用 3 次（每次弃用前已经历至少 3 轮同源校验）且无成功反超 → 不再优先
+    if (st.fails >= 3 && st.fails >= st.successes) continue
+    if (!best || st.successes - st.fails > best.successes - best.fails
+      || (st.successes - st.fails === best.successes - best.fails && st.lastSuccess > best.lastSuccess)) {
+      best = st
+    }
+  }
+  return best?.source || null
+}
+/** 来源名是否是「其他影片成功过」的信任源（渲染层据此至少校验 3 次才弃用） */
+function isTrustedSource(raw: string): boolean {
+  const s = String(raw || '').trim()
+  if (!s) return false
+  const st = sourceStats.get(s)
+  if (!st || st.successes <= 0) return false
+  return Date.now() - st.lastSuccess <= SOURCE_TRUST_TTL_MS
 }
 
 /* ------------------------------------------------------------------ */
@@ -208,6 +294,10 @@ export interface TrailerResolveResult {
   diagnostics: string[]
   /** 本次结果来自「上次播放成功」记忆，未访问网络 */
   fromSuccess?: boolean
+  /** 【修复2】本次结果来源在其他影片上成功过：渲染层播放失败时对它至少校验 3 次才弃用 */
+  trustedSource?: string
+  /** 【修复3】记忆来源的原始名：记忆 URL 失效重查时带 source 偏好，直接拿同源新地址 */
+  rememberedSource?: string
 }
 
 export interface PrepareTrailerResult {
@@ -383,13 +473,16 @@ async function fromJavxyCcCd(
 /**
  * 脚本 TrailerResolver.get() 的等价入口。
  * - 首次查询（无 skip/source/purpose）走 30min 缓存；DMM 曾被标记失败时自动带 skip。
+ * - 【修复2】首查无显式来源偏好时，自动填「其他影片成功过的最佳来源」，
+ *   后续所有影片都优先用被验证过的源，不再从随机源开始试错。
  * - 回落查询不读也不写缓存，避免一次失败污染后续解析。
+ *   注意：仅带 source 偏好（skip/purpose 均无）仍算首查，可正常读写缓存。
  */
 export async function resolveTrailer(opts: TrailerResolveParams): Promise<TrailerResolveResult> {
   const vid = String(opts?.vid || '').trim()
   if (!vid) return { result: null, diagnostics: ['缺少番号'] }
   const key = vid.toLowerCase()
-  const isFallback = !!(opts.skip?.length || opts.source?.length || opts.playbackFallback || opts.proxyPlayback)
+  const isFallback = !!(opts.skip?.length || opts.playbackFallback || opts.proxyPlayback)
   const diagnostics: string[] = []
 
   if (!isFallback) {
@@ -399,19 +492,36 @@ export async function resolveTrailer(opts: TrailerResolveParams): Promise<Traile
       const rec = successMap.get(key)
       if (rec) {
         const remembered = resultFromSuccess(rec)
+        const memSrc = String(rec.result?.javxySource || '').trim()
         return {
           result: remembered,
           fromSuccess: true,
+          // 记忆源本身就是验证过可播的源
+          trustedSource: memSrc || undefined,
+          rememberedSource: memSrc || undefined,
           diagnostics: [
             `使用上次播放成功的源（${remembered.source} · 已成功 ${rec.plays} 次），本次未重新查询`,
-            '点「重新解析」可强制换源；该地址播放失败会自动清除记忆并重新查找',
+            '点「重新解析」可强制换源；该地址播放失败会按同源优先重新查找，不会盲目换源',
           ],
         }
       }
     }
     const cached = cache.get(key)
     if (cached && !opts.force && Date.now() - cached.ts < CACHE_TTL_MS) {
-      return { result: cached.result, diagnostics: [`命中本地缓存（${cached.result.source}）`] }
+      const csrc = String(cached.result?.javxySource || '').trim()
+      return {
+        result: cached.result,
+        diagnostics: [`命中本地缓存（${cached.result.source}）`],
+        trustedSource: isTrustedSource(csrc) ? csrc : undefined,
+      }
+    }
+    // ② 【修复2】无显式偏好时填入跨影片信任源（其他影片验证可播的来源）
+    if (!opts.source?.length) {
+      const best = preferredSource()
+      if (best) {
+        opts.source = [best]
+        diagnostics.push(`优先使用近期验证可播的来源 ${best}（其他影片成功过）`)
+      }
     }
   }
 
@@ -438,12 +548,17 @@ export async function resolveTrailer(opts: TrailerResolveParams): Promise<Traile
   if (extra) diagnostics.push(`评论区直链 ${extra} 条已加入备选线路`)
   if (!isFallback) cache.set(key, { ts: Date.now(), result, diagnostics })
   logService.info('TrailerSource', `${vid} → ${result.source} / ${result.type} / ${result.quality || '-'} @ ${result.endpoint}`)
-  return { result, diagnostics }
+  const resultSrc = String(result.javxySource || '').trim()
+  return {
+    result, diagnostics,
+    trustedSource: isTrustedSource(resultSrc) ? resultSrc : undefined,
+  }
 }
 
 /**
  * 脚本 fallbackResolver：播放失败后按「已失败来源」重新查询。
  * skip 里含 JavDB 时脚本返回 null（没有更多备用来源可换）。
+ * 【修复2】其他影片验证过的来源若还没失败过，插到备用档位最前面优先尝试。
  */
 export async function resolveTrailerFallback(
   vid: string, failedSources: string[], requestID?: string,
@@ -454,6 +569,10 @@ export async function resolveTrailerFallback(
   }
   if (normalized.includes('DMM')) markJpSourceTemporarilyFailed('DMM')
   const source = normalized.includes('JavTrailers') ? ['JavDB'] : ['JavTrailers', 'JavDB']
+  const best = preferredSource()
+  if (best && !normalized.includes(normalizeJavxySource(best)) && !source.includes(best)) {
+    source.unshift(best)
+  }
   const diagnostics = [`播放失败回落：skip=${normalized.join(',') || '-'} → source=${source.join(',')}`]
   const r = await resolveTrailer({
     vid, skip: normalized, source, playbackFallback: true, requestID, force: true,

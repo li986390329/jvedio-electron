@@ -8,7 +8,7 @@ import type { WishInput } from '../services/discovery-wishlist'
 import { probeStreaming, listStreamingSites } from '../services/streaming-source.service'
 import {
   prepareTrailer, resolveTrailer, resolveTrailerFallback, fetchTrailerSegment,
-  reportTrailerSuccess, forgetTrailerSuccess,
+  reportTrailerSuccess, forgetTrailerSuccess, markTrailerSourceFailed,
 } from '../services/trailer-source.service'
 import type { TrailerPlaybackResult } from '../shared/api-contract'
 import { blacklistedActorNames, isActorBlacklisted, toggleActorBlacklist } from '../services/actor-blacklist'
@@ -348,6 +348,7 @@ export function registerDiscoveryIpc(
     const vid = String(params?.vid || '').trim()
     if (!vid) return { ok: false, error: 'vid required' }
     // 记忆里的地址本次播不了：先清掉，避免下次继续撞同一堵墙
+    // （渲染层会同时带 source=记忆来源 重新查询，直接拿同源的新签名地址）
     const stale = !!params?.staleUrl && forgetTrailerSuccess(vid, params?.staleUrl)
     try {
       const r = (params?.playbackFallback || !!params?.skip?.length)
@@ -356,11 +357,13 @@ export function registerDiscoveryIpc(
           vid,
           force: !!params?.force,
           links: params?.links || [],
+          // 【修复2】来源偏好必须透传：渲染层记忆失效/信任源重查都带 source
+          source: params?.source,
           proxyPlayback: !!params?.proxyPlayback,
           requestID: params?.requestID,
         })
       const diagnostics = stale
-        ? ['上次成功的源本次播放失败，已清除记忆并重新查询', ...r.diagnostics]
+        ? ['记住的地址已失效，已按同源优先重新查询', ...r.diagnostics]
         : r.diagnostics
       return { ok: true, data: { ...r, diagnostics } }
     } catch (e: any) {
@@ -369,11 +372,14 @@ export function registerDiscoveryIpc(
   })
 
   // T1b 预告片④：起播成功后回报，主进程持久化该番号的可播放源（下次零请求复用）
+  //   sourceFail：某来源重查 3 次仍不可播被弃用 → 源级统计记一次失败，
+  //   之后的取源偏好不再优先它（URL 过期不算源失败，只有真正弃源才计）。
   ipcHandle(ipcMain, 'discovery:trailerSuccess', async (_e, params?: {
-    vid?: string; url?: string; result?: TrailerPlaybackResult; forget?: boolean;
+    vid?: string; url?: string; result?: TrailerPlaybackResult; forget?: boolean; sourceFail?: string;
   }) => {
     const vid = String(params?.vid || '').trim()
     if (!vid) return { ok: false, error: 'vid required' }
+    if (params?.sourceFail) markTrailerSourceFailed(params.sourceFail, vid)
     if (params?.forget || !params?.url || !params?.result) {
       forgetTrailerSuccess(vid)
       return { ok: true, data: { remembered: false, vid } }

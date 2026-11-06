@@ -1370,6 +1370,14 @@ interface TrailerState {
   fromSuccess: boolean;
   /** 记忆里的原始地址（切过线路后仍要拿它去精确清除记忆） */
   memoryUrl: string;
+  /** 【修复3】记忆来源的 javxySource：记忆地址失效重查时带它做 source 偏好，
+   *  直接拿同源的新签名地址，而不是盲目换源从零开始 */
+  memorySource: string;
+  /** 【修复2】本次结果来源在其他影片上成功过（主进程判定）：
+   *  播放失败时对它至少校验 3 次才允许弃用 */
+  trustedSource: string;
+  /** 【修复2】信任源同源重查计数（本窗口内），key=javxySource */
+  sourceVerify: Record<string, number>;
 }
 function initialTrailer(): TrailerState {
   return {
@@ -1381,6 +1389,7 @@ function initialTrailer(): TrailerState {
     showSources: false,
     attempts: [], diagnostics: [], failedSources: [], statusText: '',
     startedAt: 0, force: false, fromSuccess: false, memoryUrl: '',
+    memorySource: '', trustedSource: '', sourceVerify: {},
   };
 }
 
@@ -1613,6 +1622,8 @@ function applyResult(r: TrailerPlaybackResult): void {
   // 回落得到的 result 不是「记忆源」；openTrailer 会在首次结果后按需改回 true
   trailer.fromSuccess = false;
   trailer.memoryUrl = '';
+  // 新结果取代旧记忆上下文；memorySource 只在 openTrailer 的记忆命中分支重新赋值
+  trailer.memorySource = '';
 }
 
 async function openTrailer(force = false): Promise<void> {
@@ -1653,6 +1664,10 @@ async function openTrailer(force = false): Promise<void> {
   applyResult(r.result);
   trailer.fromSuccess = !!r.fromSuccess;
   trailer.memoryUrl = r.fromSuccess ? r.result.url : '';
+  // 【修复3】记住记忆来源：地址失效重查时按同源优先拿新签名地址，不再盲目换源
+  trailer.memorySource = r.fromSuccess ? (r.result.javxySource || '') : '';
+  // 【修复2】信任源：其他影片验证可播的来源，播放失败时至少校验 3 次才弃用
+  trailer.trustedSource = r.trustedSource || '';
   await nextTick();
   // 注意：applyResult() 会推进 gen，这里不能用打开时记下的旧 gen 比较，否则恒返回
   if (!trailer.open) return;
@@ -1831,10 +1846,69 @@ function scheduleGuard(gen: number): void {
   }, wait);
 }
 
+/** 重查结果：applied=已换新源重挂；empty=没拿到新地址（可继续降级）；error=已 trailerFail 收尾 */
+type RequeryOutcome = 'applied' | 'empty' | 'error';
+
 /**
- * 脚本 handlePlaybackFailure(Ee)：
+ * 【修复2/3】统一重查入口：
+ *   - staleUrl → 主进程清记忆，带 source=记忆来源重查：直接拿同源新签名地址
+ *   - source   → 信任源同源重查（拿新地址），或 skip 换源
+ * isFallback 判定在主进程按 skip/playbackFallback 区分，带 source 偏好仍是首查语义（读写缓存）。
+ */
+async function requeryTrailerSources(req: {
+  staleUrl?: string;
+  source?: string[];
+  skip?: string[];
+  label: string;
+  loadingText: string;
+}): Promise<RequeryOutcome> {
+  const isSkipQuery = !!req.skip?.length;
+  fallbackInFlight = true;
+  trailer.loading = true;
+  trailer.loadingText = req.loadingText;
+  try {
+    const r = await runActionData(
+      () => api.discovery.trailerSources({
+        vid: trailerVid(),
+        links: trailerLinks(),
+        force: (req.staleUrl || req.source?.length) ? true : undefined,
+        staleUrl: req.staleUrl,
+        source: req.source,
+        skip: req.skip,
+        playbackFallback: isSkipQuery || undefined,
+        requestID: isSkipQuery ? trailer.result?.requestID : undefined,
+      }),
+      { label: req.label, silent: true },
+    );
+    if (!trailer.open) return 'error';
+    trailer.diagnostics.push(...(r?.diagnostics || []));
+    if (r?.result && r.result.url !== trailer.currentUrl) {
+      applyResult(r.result);
+      // 新结果带主进程的最新信任源判定（重查后来源可能已变）
+      trailer.trustedSource = r.trustedSource || '';
+      trailer.statusText = `已切换到 ${r.result.source}`;
+      await nextTick();
+      if (!trailer.open) return 'error';
+      await attachVideoSrc(trailer.url);
+      return 'applied';
+    }
+    return 'empty';
+  } catch (e: any) {
+    trailerFail(`${req.label}失败：${e?.message || e}`);
+    return 'error';
+  } finally {
+    fallbackInFlight = false;
+    if (trailer.open) trailer.loading = false;
+  }
+}
+
+/**
+ * 脚本 handlePlaybackFailure(Ee) 的失败处理，四级降级：
  *   ① 非 JavTrailers 来源 → 先在本来源的 urls 里切备用画质/线路
- *   ② 否则带「已失败来源」重新查询（主进程按 skip + source 回落）
+ *   ② 【修复3】记忆地址失效 → 按「记忆来源」同源重查（签名过期是常态，
+ *      一次通常就恢复；URL 失效 ≠ 源失效，不计源级失败）
+ *   ③ 【修复2】信任源（其他影片成功过的源）→ 同源重查校验，至少 3 次才允许弃用
+ *   ④ 都不行才换源：先向主进程回报源级失败，再带 skip 重新查询
  */
 async function handlePlaybackFailure(): Promise<void> {
   if (!trailer.open || fallbackInFlight) return;
@@ -1857,49 +1931,55 @@ async function handlePlaybackFailure(): Promise<void> {
     await attachVideoSrc(trailer.urls[next]);
     return;
   }
+  // ② 记忆源失效：用「记忆里的原始地址」精确清除（切过备用线路后 currentUrl
+  //    已不是记忆地址，不能拿它去比对），并按同源优先重新查询拿新签名地址
+  const staleUrl = trailer.memoryUrl || undefined;
+  if (staleUrl) {
+    trailer.memoryUrl = '';
+    trailer.fromSuccess = false;
+    const same = trailer.memorySource || undefined;
+    const out = await requeryTrailerSources({
+      staleUrl,
+      source: same ? [same] : undefined,
+      label: '记忆源重查',
+      loadingText: '记住的地址已失效，正在按同源优先重新查询…',
+    });
+    if (out !== 'empty') return;
+    // 同源重查也没拿到新地址 → 继续走信任源校验（memorySource 保留，trustedSource 就是它）
+  }
+  // ③ 【修复2】信任源校验：其他影片验证可播的来源，失败重查最多 3 次才算它失败，
+  //    防止偶发网络抖动/临时签名问题直接弃掉好源。每轮校验重置总预算，
+  //    否则 90s 会在备用线路阶段耗尽，3 次校验形同虚设。
+  const cur = trailer.javxySource;
+  if (cur && cur === trailer.trustedSource && (trailer.sourceVerify[cur] || 0) < 3) {
+    trailer.sourceVerify[cur] = (trailer.sourceVerify[cur] || 0) + 1;
+    const n = trailer.sourceVerify[cur];
+    trailer.startedAt = Date.now();
+    const out = await requeryTrailerSources({
+      source: [cur],
+      label: '信任源校验',
+      loadingText: `${cur} 在其他影片验证过可播，重新校验（${n}/3）…`,
+    });
+    if (out !== 'empty') return;
+  }
+  // ④ 真正换源：先对弃用源记一次源级失败（之后取源不再优先它），再 skip 重查
   const failed = Array.from(new Set(
     [...trailer.failedSources, trailer.javxySource].filter(Boolean),
   ));
   trailer.failedSources = failed;
-  // ② 记忆源失效：用「记忆里的原始地址」精确清除，之后走一次完整首查
-  //    （切过备用线路后 currentUrl 已不是记忆地址，不能拿它去比对）
-  const staleUrl = trailer.memoryUrl || undefined;
-  if (staleUrl) { trailer.memoryUrl = ''; trailer.fromSuccess = false; }
-  fallbackInFlight = true;
-  trailer.loading = true;
-  trailer.loadingText = staleUrl
-    ? '记住的源本次播不了，正在重新查询…'
-    : `正在切换备用来源（已失败：${failed.join(', ') || '未知'}）…`;
-  try {
-    const r = await runActionData(
-      () => api.discovery.trailerSources({
-        vid: trailerVid(),
-        links: staleUrl ? trailerLinks() : undefined,
-        force: staleUrl ? true : undefined,
-        staleUrl,
-        skip: staleUrl ? undefined : failed,
-        playbackFallback: staleUrl ? undefined : true,
-        requestID: staleUrl ? undefined : trailer.result?.requestID,
-      }),
-      { label: '预告片备用来源', silent: true },
+  if (cur) {
+    void runActionData(
+      () => api.discovery.trailerSuccess({ vid: trailerVid(), sourceFail: cur }),
+      { label: '记录来源失败', silent: true },
     );
-    if (!trailer.open) return;
-    trailer.diagnostics.push(...(r?.diagnostics || []));
-    if (r?.result && r.result.url !== trailer.currentUrl) {
-      applyResult(r.result);
-      trailer.statusText = `已切换到 ${r.result.source}`;
-      await nextTick();
-      if (!trailer.open) return;
-      await attachVideoSrc(trailer.url);
-      return;
-    }
-    trailerFail('已尝试所有备用线路与备用来源，均无法播放（逐次原因见下方）');
-  } catch (e: any) {
-    trailerFail(`备用来源切换失败：${e?.message || e}`);
-  } finally {
-    fallbackInFlight = false;
-    if (trailer.open) trailer.loading = false;
   }
+  const out = await requeryTrailerSources({
+    skip: failed,
+    label: '预告片备用来源',
+    loadingText: `正在切换备用来源（已失败：${failed.join(', ') || '未知'}）…`,
+  });
+  if (out !== 'empty') return;
+  trailerFail('已尝试所有备用线路与备用来源，均无法播放（逐次原因见下方）');
 }
 
 /** 手动点备用线路：从该线路重新尝试（重置总预算） */
@@ -1926,6 +2006,8 @@ async function onQualityChange(key: string): Promise<void> {
 function rememberTrailerSuccess(): void {
   if (successReported || !trailer.result || !trailer.playableUrl) return;
   successReported = true;
+  // 本源刚被验证可播：之后失败降级按信任源处理（同源重查 3 次才弃用）
+  if (trailer.javxySource) trailer.trustedSource = trailer.javxySource;
   void runActionData(
     () => api.discovery.trailerSuccess({
       vid: trailerVid(),

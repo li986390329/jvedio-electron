@@ -807,6 +807,7 @@ export interface ApiContract {
       links?: Array<{ url: string; kind?: string }>;
       force?: boolean;
       skip?: string[];
+      /** 来源偏好：记忆失效重查带记忆来源、信任源重查带当前来源，主进程透传给 API */
       source?: string[];
       playbackFallback?: boolean;
       proxyPlayback?: boolean;
@@ -818,16 +819,22 @@ export interface ApiContract {
       diagnostics: string[];
       /** 来自「上次播放成功」记忆，本次零网络请求 */
       fromSuccess?: boolean;
+      /** 本次结果来源在其他影片上成功过：播放失败时对它至少校验 3 次才弃用 */
+      trustedSource?: string;
+      /** 记忆来源的原始名：记忆地址失效重查时带 source 偏好拿同源新地址 */
+      rememberedSource?: string;
     }>>;
     /**
      * 成功源记忆：起播确认后回报（result 为本次结构化结果，url 为实际播放地址）。
      * forget=true 或不传 url 时清除该番号记忆。
+     * sourceFail：某来源重查 3 次仍不可播被弃用 → 源级统计记一次失败。
      */
     trailerSuccess: (p: {
       vid: string;
       url?: string;
       result?: TrailerPlaybackResult;
       forget?: boolean;
+      sourceFail?: string;
     }) => Promise<IpcResult<{ remembered: boolean; vid: string }>>;
     /**
      * HLS 播放列表 / 分片请求：自定义 Hls loader 的跨域兜底通道
