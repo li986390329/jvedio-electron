@@ -21,7 +21,7 @@
     <div v-else-if="list.length"
       ref="gridInnerRef"
       class="grid-inner"
-      :style="{ '--card-width': videoStore.globalImageWidth + 'px' }"
+      :style="{ '--card-width': effCardWidth + 'px' }"
       :class="{
         'view-grid': viewMode==='grid',
         'compact':    viewMode==='compact-grid',
@@ -414,6 +414,17 @@ useMarquee({
 
 const { api, hasApi } = useApi();
 const videoStore = useVideoStore();
+
+/* 【修复】网格/紧凑网格列宽无区别：
+   --card-width 之前内联绑定的是同一个设置值（globalImageWidth），
+   CSS 里 .view-grid(224px) 与 .compact(184px) 的 fallback 永远不会生效，
+   两种视图只剩 gap 有细微差别。现在紧凑网格按设置值等比缩小（约 7 折，
+   保底 130px，低于设置下限 150 以保证最小设置下仍有差异），
+   列数明显变多，两种视图的差异立刻可见。 */
+const effCardWidth = computed(() => {
+  const w = videoStore.globalImageWidth;
+  return props.viewMode === 'compact-grid' ? Math.max(130, Math.round(w * 0.7)) : w;
+});
 
 /* ---------- 右键「加入清单」/「标签管理」：整个网格共用一份对话框 ---------- */
 const listDlgRef = ref<InstanceType<typeof CustomListDialog> | null>(null);

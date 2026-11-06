@@ -77,6 +77,14 @@
                 @click="openSource">
                 浏览器打开
               </el-button>
+              <el-button
+                size="small"
+                :icon="Download"
+                :loading="coverDownloading"
+                title="把当前封面下载到本地"
+                @click="onDownloadCover">
+                下载封面
+              </el-button>
               <button class="icon-btn" title="关闭（Esc）" @click="close">
                 <el-icon><Close /></el-icon>
               </button>
@@ -193,6 +201,27 @@
                 </div>
               </section>
 
+              <!-- 跨站搜索：按番号直达/搜索主流站点（纯链接生成，复用 openInBrowser） -->
+              <section v-if="crossSearchLinks.length" class="vd-sec">
+                <div class="sec-head">
+                  <h4 class="sec-title">跨站搜索</h4>
+                  <el-button size="small" text :icon="DocumentCopy" @click="copyVid">复制番号</el-button>
+                </div>
+                <div class="xsite-row">
+                  <el-button
+                    v-for="s in crossSearchLinks"
+                    :key="s.name"
+                    size="small"
+                    type="primary"
+                    plain
+                    :icon="s.icon"
+                    :title="`${s.mode} · ${s.url}`"
+                    @click="openCrossSearch(s)">
+                    {{ s.name }}<span class="xsite-mode">{{ s.mode }}</span>
+                  </el-button>
+                </div>
+              </section>
+
               <!-- 类别 -->
               <section v-if="detail.genres.length" class="vd-sec">
                 <h4 class="sec-title">类别</h4>
@@ -211,14 +240,19 @@
               <section v-if="detail.cast.length" class="vd-sec">
                 <h4 class="sec-title">演员</h4>
                 <div class="cast-row">
-                  <button
+                  <!-- 外层不能用 <button>：内部还有「屏蔽」按钮，HTML 禁止 button 嵌套 button。
+                       改用 div[role=button] + .self 键盘处理，避免内层按钮回车冒泡触发跳转。 -->
+                  <div
                     v-for="c in detail.cast"
                     :key="c.name"
-                    type="button"
+                    role="button"
+                    tabindex="0"
                     class="cast-item"
                     :class="{ clickable: !!c.actorId }"
                     :title="castTitle(c)"
-                    @click="onCastClick(c)">
+                    @click="onCastClick(c)"
+                    @keydown.enter.self.prevent="onCastClick(c)"
+                    @keydown.space.self.prevent="onCastClick(c)">
                     <div class="avatar">
                       <img
                         v-if="castSrc(c)"
@@ -233,15 +267,23 @@
                     <span v-if="c.actorId" class="cast-flag is-owned">已收录</span>
                     <span v-else-if="c.hasLocalImage" class="cast-flag is-image">有头像</span>
                     <span v-else class="cast-flag is-none">未收录</span>
-                  </button>
+                    <button
+                      type="button"
+                      class="cast-block-btn"
+                      :class="{ on: isCastBlacklisted(c) }"
+                      :title="isCastBlacklisted(c) ? '取消屏蔽该演员（不再过滤排行榜）' : '屏蔽该演员（排行榜中隐藏）'"
+                      @click.stop="toggleCastBlacklist(c)">
+                      {{ isCastBlacklisted(c) ? '已屏蔽' : '屏蔽' }}
+                    </button>
+                  </div>
                 </div>
               </section>
 
-              <!-- 预览图 -->
-              <section v-if="detail.thumbs.length" class="vd-sec">
+              <!-- 预览图 / 预告片：首格恒为预告片入口（对齐 other-func.js 的 trailer-tile） -->
+              <section v-if="detail.thumbs.length || hasTrailerEntry" class="vd-sec">
                 <h4 class="sec-title">
                   预览图
-                  <span class="sec-count ds-num">{{ detail.thumbs.length }}</span>
+                  <span class="sec-count ds-num">{{ detail.thumbs.length + (hasTrailerEntry ? 1 : 0) }}</span>
                   <!-- 预加载进度：看不到这一行时说明图已经全在本地缓存里了 -->
                   <span v-if="preload.running" class="sec-load ds-num">
                     预加载 {{ preload.done }}/{{ preload.total }}
@@ -251,6 +293,22 @@
                   站点预览图在当前网络下不可达（多为图床被墙），可点「浏览器打开」在网页中查看
                 </p>
                 <div class="thumb-grid">
+                  <button
+                    v-if="hasTrailerEntry"
+                    type="button"
+                    class="thumb-tile trailer-tile"
+                    title="播放预告片（自动切换可用源）"
+                    @click="openTrailer()">
+                    <img
+                      v-if="coverSrc"
+                      class="ds-img-cover trailer-tile-bg"
+                      :src="coverSrc"
+                      alt="" />
+                    <span class="trailer-tile-overlay">
+                      <el-icon class="trailer-tile-icon"><VideoPlay /></el-icon>
+                      <span class="trailer-tile-text">预告片</span>
+                    </span>
+                  </button>
                   <button
                     v-for="(t, i) in detail.thumbs"
                     :key="`${t.full}-${i}`"
@@ -274,7 +332,7 @@
               <section v-if="linkGroups.length" class="vd-sec">
                 <h4 class="sec-title">
                   资源链接
-                  <span class="sec-count ds-num">{{ detail.links.length }}</span>
+                  <span class="sec-count ds-num">{{ linkGroups.reduce((n, g) => n + g.items.length, 0) }}</span>
                 </h4>
                 <div v-for="g in linkGroups" :key="g.kind" class="link-group">
                   <div class="group-head">
@@ -293,10 +351,167 @@
                     <div class="link-ops">
                       <el-button size="small" :icon="DocumentCopy" @click="copyLink(l)">复制</el-button>
                       <el-button size="small" type="primary" :icon="Link" @click="openLink(l)">打开</el-button>
+                      <el-button
+                        v-if="l.kind !== 'magnet'"
+                        size="small"
+                        :icon="Download"
+                        :loading="dlMap[l.url]"
+                        @click="downloadLink(l)">下载</el-button>
                     </div>
                   </div>
                 </div>
                 <p class="sec-hint">链接来自站点评论区，由网友发布，请自行判断安全性</p>
+              </section>
+
+              <!-- T3 磁力聚合：标签 + 体积 + 排序 + 筛选 -->
+              <section v-if="magnetView.length || magnetItems.length" class="vd-sec">
+                <div class="sec-head">
+                  <h4 class="sec-title">
+                    磁力链接
+                    <span class="sec-count ds-num">{{ magnetItems.length }}</span>
+                  </h4>
+                  <div class="sec-head-ops">
+                    <el-select v-model="magnetSort" size="small" class="mag-sort" @change="() => {}">
+                      <el-option label="最新" value="newest" />
+                      <el-option label="最早" value="oldest" />
+                      <el-option label="体积" value="size" />
+                    </el-select>
+                  </div>
+                </div>
+                <div v-if="magnetAvailTags.length" class="mag-tags">
+                  <button
+                    v-for="t in magnetAvailTags"
+                    :key="t"
+                    type="button"
+                    class="mag-tag-chip"
+                    :class="{ on: magnetTagFilter.includes(t) }"
+                    @click="toggleMagnetTag(t)">{{ t }}</button>
+                </div>
+                <div v-for="m in magnetView" :key="m.url" class="link-row mag-row">
+                  <div class="link-main">
+                    <div class="link-title" :title="m.url">{{ m.title || m.url }}</div>
+                    <div class="link-sub">
+                      <span class="host">{{ m.host }}</span>
+                      <span v-if="m.from">· 来自 {{ m.from }}</span>
+                      <span v-if="m.date">· {{ m.date }}</span>
+                      <span v-if="m.sizeText" class="mag-size ds-num">· {{ m.sizeText }}</span>
+                    </div>
+                    <div v-if="m.tags.length" class="mag-tags-inline">
+                      <span v-for="t in m.tags" :key="t" class="mag-tag">{{ t }}</span>
+                    </div>
+                  </div>
+                  <div class="link-ops">
+                    <el-button size="small" :icon="DocumentCopy" @click="copyLink({ url: m.url, rawUrl: m.url, title: m.title, host: m.host, kind: 'magnet', from: m.from, date: m.date } as VideoDetailLink)">复制</el-button>
+                    <el-button size="small" type="primary" :icon="Link" @click="openLink({ url: m.url, rawUrl: m.url, title: m.title, host: m.host, kind: 'magnet', from: m.from, date: m.date } as VideoDetailLink)">打开</el-button>
+                  </div>
+                </div>
+                <p v-if="!magnetView.length && magnetItems.length" class="sec-hint">
+                  没有符合筛选条件的磁力（已选标签：{{ magnetTagFilter.join(' / ') }}）
+                </p>
+                <p class="sec-hint">磁力链接来自站点评论区，由网友发布，请自行判断安全性</p>
+              </section>
+
+              <!-- T2 在线片源探测：按番号探测主流站点，绿=有资源/红=无资源 -->
+              <section v-if="detail?.vid" class="vd-sec">
+                <div class="sec-head">
+                  <h4 class="sec-title">
+                    在线片源
+                    <span class="sec-count ds-num">{{ streaming.results.length }}</span>
+                  </h4>
+                  <div class="sec-head-ops">
+                    <el-button size="small" text :icon="Refresh" :loading="streaming.loading"
+                      @click="ensureSitesThenProbe(true)">
+                      {{ streaming.probed ? '重新探测' : '开始探测' }}
+                    </el-button>
+                    <el-popover placement="bottom-end" :width="320" trigger="click">
+                      <template #reference>
+                        <el-button size="small" text :icon="Setting">设置</el-button>
+                      </template>
+                      <div class="ss-set">
+                        <div class="ss-set-row">
+                        <el-switch v-model="streamingSettings.hideFailed" size="small" />
+                          <span>隐藏无资源站点</span>
+                        </div>
+                        <div class="ss-set-row">
+                        <el-switch v-model="streamingSettings.multipleNavi" size="small" />
+                          <span>多结果回退搜索页</span>
+                        </div>
+                        <el-divider />
+                        <div class="ss-set-title">启用站点</div>
+                        <div class="ss-set-list">
+                          <el-checkbox
+                            v-for="s in streamingSiteList"
+                            :key="s.name"
+                            :model-value="!streamingSettings.disabled.includes(s.name)"
+                            :label="s.name"
+                            @change="(v: any) => toggleStreamingSite(s.name, v)" />
+                        </div>
+                      </div>
+                    </el-popover>
+                  </div>
+                </div>
+                <p v-if="streaming.loading" class="sec-hint">
+                  正在探测在线片源（单次预算 12 秒，到点自动停止；结果缓存 30 分钟）…
+                </p>
+                <div v-else-if="streaming.results.length" class="ss-groups">
+                  <div v-if="streamingFound.length" class="ss-group">
+                    <div class="ss-group-head">
+                      <span class="ss-dot is-found" />
+                      <span>有资源</span>
+                      <span class="ds-num">{{ streamingFound.length }}</span>
+                    </div>
+                    <div class="ss-grid">
+                      <a
+                        v-for="r in streamingFound"
+                        :key="r.name"
+                        class="ss-card is-found"
+                        :href="streamingLink(r)"
+                        target="_blank"
+                        rel="noopener"
+                        :title="`打开 ${r.name}：${streamingLink(r)}`">
+                        <span class="ss-card-top">
+                          <span class="ss-name">{{ r.name }}</span>
+                          <el-icon class="ss-card-link"><Link /></el-icon>
+                        </span>
+                        <span class="ss-card-foot">
+                          <span class="ss-state">可观看</span>
+                          <span v-if="r.tags" class="ss-tag">{{ r.tags }}</span>
+                        </span>
+                      </a>
+                    </div>
+                  </div>
+                  <div v-if="streamingMiss.length" class="ss-group">
+                    <div class="ss-group-head">
+                      <span class="ss-dot is-miss" />
+                      <span>无资源 / 探测失败</span>
+                      <span class="ds-num">{{ streamingMiss.length }}</span>
+                    </div>
+                    <div class="ss-grid">
+                      <a
+                        v-for="r in streamingMiss"
+                        :key="r.name"
+                        class="ss-card is-miss"
+                        :href="r.url"
+                        target="_blank"
+                        rel="noopener"
+                        :title="`${r.name}：${r.error || '未命中'}，点开搜索页`">
+                        <span class="ss-card-top">
+                          <span class="ss-name">{{ r.name }}</span>
+                        </span>
+                        <span class="ss-card-foot">
+                          <span class="ss-state">{{ r.error || '点开搜索页' }}</span>
+                        </span>
+                      </a>
+                    </div>
+                  </div>
+                </div>
+                <div v-if="!streaming.loading && !streaming.results.length" class="ss-manual">
+                  <p class="sec-hint">
+                    探测会并发访问多个境外站点，因此不在打开详情时自动执行；按需点击右侧「开始探测」，
+                    单轮 12 秒内结束，连不上的站点会自动暂时跳过。
+                  </p>
+                  <el-button size="small" :icon="Refresh" @click="ensureSitesThenProbe(false)">开始探测</el-button>
+                </div>
               </section>
 
               <!-- 评论 -->
@@ -409,17 +624,135 @@
             </button>
           </div>
         </Transition>
+
+        <!-- ===== 预告片播放器（照搬 other-func.js showTrailerOverlay） =====
+             <video> 在弹层打开时只创建一次，之后切源 / 切画质复用同一元素：
+             MP4 → el.src = url；HLS → hls.js attachMedia 生成 blob: URL。
+             舞台内所有提示层都是绝对定位遮罩，与视频互斥，不再叠加。 -->
+        <Transition name="lb">
+          <div v-if="trailer.open" class="lb-root tp-root" @click.self="resetTrailer()">
+            <div class="tp-shell">
+              <header class="tp-head">
+                <div class="tp-head-main">
+                  <span class="tp-title">🎞️ {{ trailer.title }}</span>
+                  <span v-if="trailer.source" class="tp-source-chip">{{ trailer.source }}</span>
+                  <span v-if="trailer.fromSuccess" class="tp-memory-chip">已记住</span>
+                  <span class="tp-state" :class="`is-${trailerState}`">{{ trailerStateText }}</span>
+                </div>
+                <div class="tp-head-ops">
+                  <el-button size="small" text :icon="Refresh" :loading="trailer.loading" @click="openTrailer(true)">重新解析</el-button>
+                  <el-button v-if="trailer.fromSuccess" size="small" text @click="forgetTrailerSource">忘记此源</el-button>
+                  <el-button size="small" text :icon="Download" :disabled="!trailer.playableUrl" @click="downloadTrailer">下载</el-button>
+                  <button class="icon-btn tp-close" title="关闭（Esc）" @click.stop="resetTrailer()">
+                    <el-icon><Close /></el-icon>
+                  </button>
+                </div>
+              </header>
+
+              <div class="lb-stage trailer-stage tp-stage"
+                :class="{ 'is-error': !!trailer.error, 'is-busy': trailer.loading }">
+                <video
+                  ref="trailerVideoEl"
+                  :data-gen="trailer.gen"
+                  class="trailer-video"
+                  controls
+                  autoplay
+                  loop
+                  playsinline
+                  preload="auto"
+                  @loadedmetadata="onTrailerProgress"
+                  @loadeddata="onTrailerLoaded"
+                  @canplay="onTrailerLoaded"
+                  @playing="onTrailerPlaying"
+                  @timeupdate="onTrailerTimeUpdate"
+                  @progress="onTrailerProgress"
+                  @ended="onTrailerEnded"
+                  @error="onTrailerError"></video>
+                <div v-if="trailer.loading" class="tp-overlay tp-loading">
+                  <el-icon class="is-loading"><Loading /></el-icon>
+                  <span>{{ trailer.loadingText }}</span>
+                  <small v-if="trailer.attempts.length">已跳过 {{ trailer.attempts.length }} 次尝试</small>
+                </div>
+                <div v-else-if="trailer.error" class="tp-overlay tp-broken lb-broken">
+                  <el-icon><VideoPlay /></el-icon>
+                  <span class="tp-broken-title">{{ trailer.error }}</span>
+                  <small class="trailer-fail-note">
+                    按脚本逻辑：先由浏览器真实加载当前源，失败切备用线路，仍失败才按已失败来源重新查询
+                    （skip=DMM → source=JavTrailers,JavDB）。HLS 源由 hls.js 挂载 MediaSource 播放。
+                  </small>
+                  <div v-if="trailer.attempts.length" class="trailer-diag">
+                    <div v-for="(a, i) in trailer.attempts.slice(-6)" :key="i" class="trailer-diag-row">
+                      {{ shortUrl(a.url) }} · {{ a.reason }}
+                    </div>
+                  </div>
+                  <div v-if="trailer.diagnostics.length" class="trailer-diag">
+                    <div v-for="(d, i) in trailer.diagnostics" :key="`d${i}`" class="trailer-diag-row">· {{ d }}</div>
+                  </div>
+                  <el-button size="small" class="tp-retry" :icon="Refresh" @click="openTrailer(true)">重新解析</el-button>
+                </div>
+                <div v-else-if="trailer.url && !trailer.playing" class="tp-status">
+                  {{ trailer.statusText || `正在加载 ${currentIsHls ? 'HLS（hls.js / MediaSource）' : 'MP4（原生播放）'}…` }}
+                </div>
+              </div>
+
+              <section class="tp-info">
+                <div class="tp-addr-row">
+                  <span class="tp-addr-label">当前源地址</span>
+                  <code class="tp-addr" :class="{ 'is-playable': !!trailer.playableUrl }" :title="trailer.currentUrl">
+                    {{ trailer.currentUrl || '等待解析…' }}
+                  </code>
+                  <el-button v-if="trailer.currentUrl" size="small" text @click="copyUrl(trailer.currentUrl)">复制</el-button>
+                  <el-button v-if="trailer.currentUrl" size="small" text @click="openInBrowser(trailer.currentUrl)">打开</el-button>
+                </div>
+                <div v-if="qualityOptions.length" class="tp-addr-row tp-quality-row">
+                  <span class="tp-addr-label">画质</span>
+                  <el-select v-model="trailer.quality" size="small" class="tp-quality-select"
+                    :disabled="trailer.loading" @change="onQualityChange">
+                    <el-option v-for="q in qualityOptions" :key="q.key" :label="q.label" :value="q.key" />
+                  </el-select>
+                  <span class="tp-hint">{{ currentIsHls ? 'HLS · hls.js / MediaSource' : 'MP4 · 原生播放' }}</span>
+                  <span v-if="trailer.endpoint" class="tp-hint">节点 {{ trailer.endpoint }}</span>
+                </div>
+                <button class="tp-sources-head" type="button" @click="trailer.showSources = !trailer.showSources">
+                  <span>备用线路 {{ trailer.urls.length }} 条 · {{ trailer.source || '等待解析' }}</span>
+                  <span class="ds-num">{{ trailer.showSources ? '收起 ▲' : '展开 ▼' }}</span>
+                </button>
+                <div v-if="trailer.showSources" class="tp-sources">
+                  <div
+                    v-for="(u, i) in trailer.urls"
+                    :key="`${i}-${u}`"
+                    class="tp-source-row"
+                    :class="{
+                      'is-current': i === trailer.urlIndex && !trailer.error,
+                      'is-ok': trailer.playableUrl === u,
+                      'is-fail': sourceStatus(i) === 'fail',
+                    }"
+                    :title="u"
+                    @click="switchTrailerLine(i)">
+                    <span class="tp-idx ds-num">{{ i + 1 }}</span>
+                    <span class="tp-src-name">{{ lineLabel(u) }}</span>
+                    <span class="tp-src-type" :class="{ 'is-hls': isHlsUrl(u) }">
+                      {{ isHlsUrl(u) ? 'HLS' : 'MP4' }}
+                    </span>
+                    <code class="tp-src-url">{{ shortUrl(u) }}</code>
+                    <span class="tp-src-state">{{ sourceStatusText(i) }}</span>
+                  </div>
+                </div>
+              </section>
+            </div>
+          </div>
+        </Transition>
       </div>
     </Transition>
   </Teleport>
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, reactive, ref, watch, type Component } from 'vue';
 import { ElMessage } from 'element-plus';
 import {
-  Refresh, Link, Close, Search, DocumentCopy, ZoomIn, PictureFilled,
-  ArrowLeft, ArrowRight, Star, StarFilled,
+  Refresh, Link, Close, Search, DocumentCopy, ZoomIn, PictureFilled, Download, VideoPlay, Setting,
+  ArrowLeft, ArrowRight, Star, StarFilled, Loading,
 } from '@element-plus/icons-vue';
 import { useApi } from '@/composables/use-api';
 import { runActionData } from '@/composables/use-async-action';
@@ -501,6 +834,34 @@ function onCastClick(c: VideoDetailCast): void {
   }
   emit('gotoActor', c.actorId, c.localAlias || c.name);
 }
+
+/* ---------- T3 演员黑名单：本地名单，可在详情面板屏蔽/取消，排行榜据此过滤 ---------- */
+const castBlacklist = ref<Set<string>>(new Set());
+
+async function loadCastBlacklist(): Promise<void> {
+  const r = await runActionData(() => api.discovery.blacklistActors(), { silent: true });
+  if (r?.names) castBlacklist.value = new Set(r.names.map(n => n.toLowerCase()));
+}
+
+function isCastBlacklisted(c: VideoDetailCast): boolean {
+  return castBlacklist.value.has(c.name.toLowerCase());
+}
+
+async function toggleCastBlacklist(c: VideoDetailCast): Promise<void> {
+  const r = await runActionData(
+    () => api.discovery.toggleActorBlacklist({
+      name: c.name,
+      starId: c.actorId ? String(c.actorId) : undefined,
+    }),
+    { label: '更新屏蔽名单' },
+  );
+  if (r) {
+    castBlacklist.value = new Set(r.list.map(n => n.toLowerCase()));
+    ElMessage.success(r.blacklisted ? `已屏蔽「${c.name}」` : `已取消屏蔽「${c.name}」`);
+  }
+}
+
+watch(detail, () => { void loadCastBlacklist(); });
 
 /* ---------- 预览图 ---------- */
 const thumbImgs = useImageFallbackGroup<number>((i) => [detail.value?.thumbs?.[i]?.thumb || '']);
@@ -653,7 +1014,8 @@ const LINK_LABEL: Record<VideoDetailLink['kind'], string> = {
 const linkGroups = computed(() => {
   const d = detail.value;
   if (!d) return [];
-  const order: VideoDetailLink['kind'][] = ['download', 'preview', 'magnet'];
+  // 磁力单独成区（带标签/体积/排序），这里只收下载 + 预览
+  const order: VideoDetailLink['kind'][] = ['download', 'preview'];
   return order
     .map(kind => ({
       kind,
@@ -662,6 +1024,115 @@ const linkGroups = computed(() => {
     }))
     .filter(g => g.items.length);
 });
+
+/* ---------- T3 磁力聚合：从磁力名解析标签（4K/字幕/无码/破解…）+ 体积，支持排序与筛选 ---------- */
+interface MagnetItem {
+  url: string;
+  title: string;
+  host: string;
+  from?: string;
+  date?: string;
+  tags: string[];
+  sizeMB?: number;
+  sizeText?: string;
+}
+
+// 标签规则：顺序即展示顺序；「无码」优先于「有码」，避免 uncensored 同时命中两者
+const MAGNET_TAG_RULES: { re: string; label: string }[] = [
+  { re: '4k|2160p|uhd', label: '4K' },
+  { re: '字幕|中字|subtitle|chs|chinese', label: '字幕' },
+  { re: '無碼|无码|uncensored', label: '无码' },
+  { re: '有碼|有码|censored', label: '有码' },
+  { re: '破解|leak|leaked|decensored', label: '破解' },
+  { re: 'cimu|cihu|无修正|无修正版', label: '无修正' },
+  { re: '修正|有修正', label: '有修正' },
+  { re: 'freeleech|免费', label: '免费' },
+  { re: '1080p|fhd', label: '1080P' },
+  { re: '720p|hd', label: '720P' },
+];
+const MAGNET_TAG_RES = MAGNET_TAG_RULES.map(r => ({ re: new RegExp(r.re, 'i'), label: r.label }));
+
+function parseMagnetTags(title: string): string[] {
+  const tags: string[] = [];
+  const isUncensored = /無碼|无码|uncensored/i.test(title);
+  for (const rule of MAGNET_TAG_RES) {
+    if (!rule.re.test(title)) continue;
+    if (rule.label === '有码' && isUncensored) continue; // 无码优先
+    if (!tags.includes(rule.label)) tags.push(rule.label);
+  }
+  return tags;
+}
+
+function parseMagnetSize(title: string): { sizeMB?: number; sizeText?: string } {
+  const m = title.match(/([\d.]+)\s*(?:GB|GiB|MB|MiB)/i);
+  if (!m) return {};
+  const n = parseFloat(m[1]);
+  if (!Number.isFinite(n)) return {};
+  const unit = (m[0].match(/(GB|GiB|MB|MiB)/i)?.[0] || 'MB').toUpperCase();
+  const sizeMB = unit.startsWith('G') ? n * 1024 : n;
+  return { sizeMB, sizeText: m[0].replace(/\s+/g, '').toUpperCase() };
+}
+
+const magnetItems = computed<MagnetItem[]>(() => {
+  const d = detail.value;
+  if (!d) return [];
+  return d.links
+    .filter(l => l.kind === 'magnet')
+    .map(l => {
+      const title = l.title || '';
+      return {
+        url: l.url,
+        title,
+        host: l.host,
+        from: l.from,
+        date: l.date,
+        tags: parseMagnetTags(title),
+        ...parseMagnetSize(title),
+      };
+    });
+});
+
+const magnetAvailTags = computed<string[]>(() => {
+  const set = new Set<string>();
+  for (const m of magnetItems.value) m.tags.forEach(t => set.add(t));
+  // 按规则顺序稳定排序，未命中规则的（理论上没有）追加在末尾
+  const ordered = MAGNET_TAG_RULES.map(r => r.label).filter(l => set.has(l));
+  const extra = [...set].filter(l => !ordered.includes(l));
+  return [...ordered, ...extra];
+});
+
+const magnetSort = ref<'newest' | 'oldest' | 'size'>('newest');
+const magnetTagFilter = ref<string[]>([]);
+
+function dateRank(date?: string): number {
+  if (!date) return 0;
+  const t = Date.parse(date);
+  return Number.isFinite(t) ? t : 0;
+}
+
+const magnetView = computed<MagnetItem[]>(() => {
+  let list = magnetItems.value;
+  if (magnetTagFilter.value.length) {
+    list = list.filter(m => m.tags.some(t => magnetTagFilter.value.includes(t)));
+  }
+  const arr = [...list];
+  if (magnetSort.value === 'size') {
+    arr.sort((a, b) => (b.sizeMB ?? -1) - (a.sizeMB ?? -1));
+  } else if (magnetSort.value === 'oldest') {
+    arr.sort((a, b) => dateRank(a.date) - dateRank(b.date));
+  } else {
+    arr.sort((a, b) => dateRank(b.date) - dateRank(a.date));
+  }
+  return arr;
+});
+
+function toggleMagnetTag(tag: string): void {
+  const has = magnetTagFilter.value.includes(tag);
+  magnetTagFilter.value = has
+    ? magnetTagFilter.value.filter(t => t !== tag)
+    : [...magnetTagFilter.value, tag];
+}
+
 
 async function copyLink(l: VideoDetailLink): Promise<void> {
   try {
@@ -678,6 +1149,930 @@ function openLink(l: VideoDetailLink): void {
 
 function openSource(): void {
   openInBrowser(detail.value?.sourceUrl || props.item?.detailUrl);
+}
+
+/* ---------- T1a 跨站搜索：按番号直达/搜索主流站点（纯外链，复用 openInBrowser） ----------
+   URL 模板取自 Tampermonkey/jumpvideo.js 的站点表：只挑 {{code}} 直接换成 VID 即可用的，
+   需要 codeFormater 补零的 FANZA 详情式 URL 不在此列，改用 DMM 站内搜索。
+   「直达」型把番号拼进影片页路径，「搜索」型走站内搜索；都是系统浏览器外链。 */
+interface CrossSiteLink {
+  name: string;
+  url: string;
+  icon: Component;
+  /** 直达 / 搜索，仅用于按钮小字与 hover 提示 */
+  mode: '直达' | '搜索';
+}
+const crossSearchLinks = computed<CrossSiteLink[]>(() => {
+  const vid = String(detail.value?.vid || props.item?.vid || '').trim();
+  if (!vid) return [];
+  const q = encodeURIComponent(vid);
+  const lower = encodeURIComponent(vid.toLowerCase());
+  return [
+    { name: 'JavDB', mode: '搜索', icon: Search, url: `https://javdb.com/search?q=${q}` },
+    { name: 'JavBus', mode: '直达', icon: Link, url: `https://www.javbus.com/${q}` },
+    { name: 'JavLibrary', mode: '搜索', icon: Search, url: `https://www.javlibrary.com/cn/vl_searchbyid.php?keyword=${q}` },
+    { name: 'Jable', mode: '直达', icon: Link, url: `https://jable.tv/videos/${lower}/` },
+    { name: 'MISSAV', mode: '直达', icon: Link, url: `https://missav.ws/${lower}/` },
+    { name: 'Supjav', mode: '搜索', icon: Search, url: `https://supjav.com/zh/?s=${q}` },
+    { name: '123av', mode: '搜索', icon: Search, url: `https://123av.com/zh/search?keyword=${q}` },
+    { name: 'FANZA', mode: '搜索', icon: Search, url: `https://video.dmm.co.jp/av/list/?key=${q}` },
+  ];
+});
+function openCrossSearch(s: { url: string }): void {
+  openInBrowser(s.url);
+}
+/** 复制番号：粘到任意站点 / 下载工具 / 播放器里搜索，比逐个点站点更通用 */
+async function copyVid(): Promise<void> {
+  const vid = String(detail.value?.vid || props.item?.vid || '').trim();
+  if (!vid) return;
+  if (!navigator.clipboard?.writeText) {
+    ElMessage.warning('当前环境不支持剪贴板，请手动选中头部番号文本');
+    return;
+  }
+  try {
+    await navigator.clipboard.writeText(vid);
+    ElMessage.success(`已复制番号 ${vid}`);
+  } catch {
+    ElMessage.warning('复制失败，请手动选中头部番号文本');
+  }
+}
+
+/* ---------- T2 在线片源探测：按番号探测主流站点，绿=有资源/红=无资源 ----------
+   主进程负责：并发 3 / 单站 6s / 总预算 12s / 失败站点熔断 / 30 分钟缓存。
+   【2026-11-04】旧实现在 watch(detail) 里自动全站探测，墙内会瞬间挂起几十条
+   TLS 连接并刷屏 ERR_CONNECTION_*，用户反馈「程序卡死」。现改为手动触发；
+   视图类开关（隐藏无资源 / 多结果回退）纯前端即时生效，不再重发网络请求。 */
+interface StreamingResult {
+  name: string;
+  url: string;
+  found: boolean;
+  resultLink?: string;
+  tags?: string;
+  error?: string;
+  multipleRes?: boolean;
+}
+const streaming = reactive({ loading: false, results: [] as StreamingResult[], probed: false });
+/** 按「有资源 / 无资源」分组：混在一行时根本分不清哪个能看 */
+const streamingFound = computed(() => streaming.results.filter(r => r.found));
+const streamingMiss = computed(() => streamingSettings.hideFailed
+  ? [] : streaming.results.filter(r => !r.found));
+const streamingSettings = reactive({ hideFailed: false, multipleNavi: true, disabled: [] as string[] });
+const streamingSiteList = ref<{ name: string; disabledByDefault: boolean }[]>([]);
+const sitesLoaded = ref(false);
+/** 只认最后一次探测的结果，避免换片/连点时旧响应覆盖新结果 */
+let streamingSeq = 0;
+
+/** 「多结果回退搜索页」是纯视图选项，前端即时生效，不必重探 */
+function streamingLink(r: StreamingResult): string {
+  if (r.found && r.multipleRes && streamingSettings.multipleNavi && r.url) return r.url;
+  return r.resultLink || r.url;
+}
+
+async function loadStreamingSites(): Promise<void> {
+  const r = await runActionData(() => api.discovery.streamingSites(), { silent: true });
+  if (r) {
+    streamingSiteList.value = r;
+    // 仅首次用脚本的默认禁用列表初始化，之后用户勾选的偏好保留（不随换片重置）
+    if (!streamingSettings.disabled.length) {
+      streamingSettings.disabled = r.filter(s => s.disabledByDefault).map(s => s.name);
+    }
+    sitesLoaded.value = true;
+  }
+}
+
+async function loadStreaming(force = false): Promise<void> {
+  const vid = detail.value?.vid || props.item?.vid;
+  if (!vid) return;
+  const seq = ++streamingSeq;
+  streaming.loading = true;
+  try {
+    const r = await runActionData(
+      () => api.discovery.probeStreaming({
+        vid,
+        // 这两个开关只影响展示，统一传 false 让主进程缓存不随开关分裂
+        hideFailed: false,
+        multipleNavi: false,
+        disabled: streamingSettings.disabled,
+        force,
+        budgetMs: force ? 20_000 : 12_000,
+      }),
+      { silent: true },
+    );
+    if (r && seq === streamingSeq) {
+      streaming.results = r;
+      streaming.probed = true;
+    }
+  } catch (e: any) {
+    console.warn('VideoDetailPanel 在线片源探测失败：', e?.message || e);
+  } finally {
+    if (seq === streamingSeq) streaming.loading = false;
+  }
+}
+
+// 手动触发：首次先拉站点清单（拿默认禁用项），再探测
+async function ensureSitesThenProbe(force: boolean): Promise<void> {
+  if (!sitesLoaded.value) await loadStreamingSites();
+  await loadStreaming(force);
+}
+
+function toggleStreamingSite(name: string, v: any): void {
+  const has = streamingSettings.disabled.includes(name);
+  if (v && has) streamingSettings.disabled = streamingSettings.disabled.filter(n => n !== name);
+  else if (!v && !has) streamingSettings.disabled = [...streamingSettings.disabled, name];
+  // 只有已经手动探测过才跟着刷新；未探测时保持「不自动发请求」
+  if (streaming.probed) void loadStreaming(false);
+}
+
+watch(detail, () => {
+  // 换片只清空上一部片子的探测结果，绝不自动访问境外站点
+  streamingSeq++;
+  streaming.results = [];
+  streaming.probed = false;
+  streaming.loading = false;
+});
+
+/* ---------- T3 下载封面 ---------- */
+const coverDownloading = ref(false);
+async function onDownloadCover(): Promise<void> {
+  const d = detail.value;
+  const remote = d?.coverUrl || d?.coverFallbackUrl;
+  if (!remote) {
+    ElMessage.info('当前没有可下载的远程封面地址');
+    return;
+  }
+  coverDownloading.value = true;
+  try {
+    // runActionData 直接拿 boolean（失败为 undefined）；此前用 runAction 却 if(ok)，
+    // 而 runAction 返回的是 {ok,data} 对象，恒为真 → 失败也会误报「已加入下载」。
+    const ok = await runActionData<boolean>(
+      () => api.download.image({ url: remote, vid: d?.vid || props.item?.vid }),
+      { label: '下载封面' },
+    );
+    if (ok) ElMessage.success('封面已加入下载');
+  } finally {
+    coverDownloading.value = false;
+  }
+}
+
+/* ---------- T1b 预告片：逐行还原 other-func.js 的 TrailerResolver + 播放器 ----------
+   脚本真实链路（2026-11-05 还原，勿再自行设计）：
+     get() → fromJavxyCcCd()（主站优先 / 8s 超时 / 结构化 result）
+     → showTrailerOverlay({url,type,source,qualities,quality,urls,javxySource,fallbackResolver})
+     → initTrailerVideo() → isHlsSource() ? attachM3u8Src() : attachMp4Src()
+     → attachM3u8Src()：new Hls({loader:GMHlsLoader, ...LoadPolicy}) + loadSource + attachMedia
+       （hls.js 通过 MediaSource 把 video.src 变成用户看到的 blob:https://…）
+     → 播放失败 handlePlaybackFailure()：先切 urls 备用线路，再 fallbackResolver
+       重新查询 skip=DMM&source=JavTrailers,JavDB（并把 DMM 标记 30 分钟跳过）
+   Electron 等价：GM_xmlhttpRequest → TrailerHlsLoader（渲染层 fetch 优先，
+   失败回退主进程 discovery:trailerFetch，同样不受同源策略限制）。
+   <video> 元素在弹层里只创建一次、切源复用，避免 Vue v-if/key 把 blob src 覆盖。
+   ------------------------------------------------------------------ */
+
+interface TrailerPlaybackResult {
+  url: string; source: string; javxySource: string; type: 'hls' | 'video';
+  qualities: Record<string, string>; quality: string | null; urls: string[];
+  directUrl: string; proxied: boolean; requiresJP: boolean;
+  fallbackSources: string[]; requestID: string; endpoint: string;
+}
+interface TrailerAttempt { url: string; reason: string }
+interface TrailerState {
+  open: boolean;
+  title: string;
+  loading: boolean;
+  loadingText: string;
+  error: string;
+  playing: boolean;
+  result: TrailerPlaybackResult | null;
+  /** 当前尝试的播放地址（脚本 F） */
+  url: string;
+  type: 'hls' | 'video';
+  source: string;
+  javxySource: string;
+  qualities: Record<string, string>;
+  quality: string | null;
+  /** 备用画质 / 线路（脚本 Ae） */
+  urls: string[];
+  urlIndex: number;
+  currentUrl: string;
+  playableUrl: string;
+  endpoint: string;
+  gen: number;
+  status: Record<number, 'ok' | 'fail' | ''>;
+  showSources: boolean;
+  attempts: TrailerAttempt[];
+  diagnostics: string[];
+  /** 已播放失败的来源名（脚本 he），回落查询时作为 skip 传给主进程 */
+  failedSources: string[];
+  statusText: string;
+  startedAt: number;
+  force: boolean;
+  /** 本次结果来自「上次播放成功」记忆，未重新查询 */
+  fromSuccess: boolean;
+  /** 记忆里的原始地址（切过线路后仍要拿它去精确清除记忆） */
+  memoryUrl: string;
+}
+function initialTrailer(): TrailerState {
+  return {
+    open: false, title: '预告片', loading: false, loadingText: '', error: '',
+    playing: false, result: null, url: '', type: 'video', source: '', javxySource: '',
+    qualities: {}, quality: null, urls: [], urlIndex: 0, currentUrl: '',
+    playableUrl: '', endpoint: '', gen: 0, status: {},
+    // 默认收起：备用线路列表展开会把舞台压成中间一小块
+    showSources: false,
+    attempts: [], diagnostics: [], failedSources: [], statusText: '',
+    startedAt: 0, force: false, fromSuccess: false, memoryUrl: '',
+  };
+}
+
+function createLoaderStats(): any {
+  return {
+    aborted: false, loaded: 0, retry: 0, total: 0, chunkCount: 0, bwEstimate: 0,
+    trequest: 0, tfirst: 0, tload: 0,
+    loading: { start: 0, first: 0, end: 0 },
+    parsing: { start: 0, end: 0 },
+    buffering: { start: 0, first: 0, end: 0 },
+  };
+}
+
+/** 脚本 GMHlsLoader 的 Electron 版：先走渲染层 fetch（webSecurity:false 已放开
+ *  同源策略），失败再走主进程 net 请求，等价 GM_xmlhttpRequest 的跨域能力。 */
+class TrailerHlsLoader {
+  config: any;
+  context: any = null;
+  callbacks: any = null;
+  stats: any;
+  requestId = 0;
+  private controller: AbortController | null = null;
+
+  constructor(config: any) { this.config = config; this.stats = createLoaderStats(); }
+  destroy(): void { this.abort(); }
+  abort(): void {
+    if (this.stats) this.stats.aborted = true;
+    this.requestId += 1;
+    try { this.controller?.abort(); } catch { /* ignore */ }
+    this.controller = null;
+  }
+  load(context: any, cfg: any, callbacks: any): void {
+    const id = ++this.requestId;
+    this.context = context;
+    this.callbacks = callbacks;
+    const url = String(context?.url || '');
+    // hls.js 1.7 的 LoaderContext 有 responseType / type；分片也可能是无扩展名的 URL，
+    // 所以三种判据并用，避免把二进制分片当文本读。
+    const binary = context?.responseType === 'arraybuffer'
+      || context?.type === 'media-fragment' || context?.type === 'key'
+      || /\.(?:ts|m4s|mp4|key)(?:[?#]|$)/i.test(url);
+    const stats = this.stats = createLoaderStats();
+    stats.retry = Number(cfg?.retryCount ?? cfg?.retry ?? 0);
+    const t0 = performance.now();
+    stats.trequest = t0; stats.tfirst = t0; stats.tload = t0; stats.loading.start = t0;
+    const isCurrent = (): boolean => id === this.requestId && !stats.aborted;
+    const timeoutMs = Number(cfg?.maxLoadTimeMs ?? cfg?.timeout) || 20_000;
+    const headers: Record<string, string> = {
+      Accept: binary ? '*/*' : 'application/vnd.apple.mpegurl, application/x-mpegURL, */*',
+      ...(context?.headers || {}),
+    };
+    const ctrl = this.controller = new AbortController();
+    let timedOut = false;
+    const timer = window.setTimeout(() => { timedOut = true; ctrl.abort(); }, timeoutMs);
+    const finish = (r: { status: number; data: ArrayBuffer | string; finalUrl: string } | null, err?: string): void => {
+      window.clearTimeout(timer);
+      if (!isCurrent()) return;
+      stats.tload = performance.now();
+      stats.loading.end = stats.tload;
+      if (!r) {
+        if (timedOut) callbacks.onTimeout?.(stats, context, null);
+        else callbacks.onError?.({ code: 0, text: err || 'network error', url }, context, null, stats);
+        return;
+      }
+      const details = { code: r.status, text: '', url: r.finalUrl };
+      if (r.status < 200 || r.status >= 300) {
+        callbacks.onError?.(details, context, null, stats);
+        return;
+      }
+      stats.loaded = typeof r.data === 'string' ? r.data.length : r.data.byteLength;
+      stats.total = stats.loaded;
+      stats.loading.first = stats.loading.first || stats.tload;
+      callbacks.onSuccess?.({ data: r.data, url: r.finalUrl }, stats, context, details);
+    };
+    void fetch(url, { method: 'GET', headers, signal: ctrl.signal })
+      .then(async res => {
+        const data = binary ? await res.arrayBuffer() : await res.text();
+        finish({ status: res.status, data, finalUrl: res.url || url });
+      })
+      .catch(async (e: any) => {
+        if (!isCurrent()) return;
+        if (timedOut) { finish(null); return; }
+        try {
+          const rr = await runActionData(
+            () => api.discovery.trailerFetch({
+              url, binary, timeout: Math.ceil(timeoutMs / 1000), headers,
+            }),
+            { label: 'HLS 分片', silent: true },
+          );
+          if (!rr?.ok) { finish(null, rr?.error || '主进程请求失败'); return; }
+          const data: ArrayBuffer | string = binary
+            ? (rr.bytes ? new Uint8Array(rr.bytes).buffer : new ArrayBuffer(0))
+            : String(rr.text || '');
+          finish({ status: rr.status || 200, data, finalUrl: rr.url || url });
+        } catch (err: any) {
+          finish(null, String(err?.message || err || e));
+        }
+      });
+  }
+}
+
+/** 脚本 Hls 构造里三套 LoadPolicy 的共同形状 */
+function hlsLoadPolicy(firstByteMs: number, maxLoadMs: number): any {
+  return {
+    maxTimeToFirstByteMs: firstByteMs, maxLoadTimeMs: maxLoadMs,
+    timeoutRetry: { maxNumRetry: 1, retryDelayMs: 0, maxRetryDelayMs: 0 },
+    errorRetry: { maxNumRetry: 1, retryDelayMs: 300, maxRetryDelayMs: 1000, backoff: 'linear' },
+  };
+}
+
+const QUALITY_TEXT: Record<string, string> = {
+  '4k': '4K', hhb: '1080P', '1080p': '1080P', hmb: '720P', '720p': '720P',
+  mhb: '576P', '540p': '540P', mmb: '432P', '480p': '480P', '396p': '396P',
+  dmb_w: '360P', dmb: '360P', '360p': '360P', dm_w: '288P', dm: '288P',
+  sm_w: '240P', sm: '240P', '240p': '240P',
+};
+const TRAILER_TOTAL_BUDGET_MS = 90_000;
+const trailer = reactive<TrailerState>(initialTrailer());
+const trailerVideoEl = ref<HTMLVideoElement | null>(null);
+const dlMap = ref<Record<string, boolean>>({});
+
+/** 入口只要有番号就显示，不依赖评论区碰巧贴了 mp4 */
+const hasTrailerEntry = computed(() => !!(detail.value?.vid || props.item?.vid));
+function isHlsUrl(url: string): boolean {
+  // 脚本 We(Se) = /\.m3u8/.test(Se) || V === 'hls'：type 是「本次来源」的全局属性，
+  // 所以只要 result.type='hls'，该来源的所有备用线路都按 HLS 处理。
+  return trailer.type === 'hls' || /\.m3u8(?:[?#]|$)/i.test(String(url || ''));
+}
+const currentIsHls = computed(() => isHlsUrl(trailer.url));
+const qualityOptions = computed(() => Object.keys(trailer.qualities)
+  .filter(k => !!trailer.qualities[k])
+  .map(k => ({ key: k, label: QUALITY_TEXT[k.toLowerCase()] || k.toUpperCase() })));
+const trailerState = computed(() => {
+  if (trailer.error) return 'error' as const;
+  if (trailer.playing) return 'ok' as const;
+  if (trailer.loading) return 'loading' as const;
+  return 'trying' as const;
+});
+const trailerStateText = computed(() => ({
+  loading: '解析源中', trying: '加载中', ok: '可播放', error: '播放失败',
+} as Record<string, string>)[trailerState.value]);
+
+function shortUrl(url: string): string {
+  try {
+    const u = new URL(url);
+    return `${u.host}${u.pathname}${u.search ? '?…' : ''}`;
+  } catch { return url; }
+}
+function lineLabel(url: string): string {
+  const hit = Object.entries(trailer.qualities).find(([, v]) => v === url);
+  return hit ? QUALITY_TEXT[hit[0].toLowerCase()] || hit[0].toUpperCase() : '备用线路';
+}
+function sourceStatus(i: number): 'ok' | 'fail' | '' { return trailer.status[i] || ''; }
+function sourceStatusText(i: number): string {
+  if (trailer.playableUrl && trailer.urls[i] === trailer.playableUrl) return '可播放';
+  if (sourceStatus(i) === 'fail') return '失败';
+  if (i === trailer.urlIndex && !trailer.error && !trailer.loading) return '尝试中';
+  return '待尝试';
+}
+function trailerVid(): string {
+  return String(detail.value?.vid || props.item?.vid || '').trim();
+}
+function trailerLinks(): Array<{ url: string; kind: string }> {
+  return (detail.value?.links || []).map(l => ({ url: l.url, kind: l.kind }));
+}
+
+let trailerGuard: number | undefined;
+let trailerGen = 0;
+let hlsInstance: any = null;
+let hlsRetryCount = 0;
+let hlsMediaRecovered = false;
+let hlsActivity = false;
+/** 守护超时后若仍在收数据，最多再续 3 轮，避免「进度条都出来了却直接判全失败」 */
+let guardExtensions = 0;
+let fallbackInFlight = false;
+/** 成功源已回报过，避免 timeupdate 每帧都发 IPC */
+let successReported = false;
+/** 切源瞬间 removeAttribute('src') / hls.destroy() 会让媒体元素抛伪 error，短暂忽略 */
+let muteVideoErrorUntil = 0;
+function clearTrailerGuard(): void {
+  if (trailerGuard !== undefined) { window.clearTimeout(trailerGuard); trailerGuard = undefined; }
+}
+/** 切源 / 关闭 / 卸载时销毁 hls.js，避免旧实例继续拉分片拖死网络 */
+function destroyHls(): void {
+  if (!hlsInstance) return;
+  try { hlsInstance.destroy(); } catch { /* ignore */ }
+  hlsInstance = null;
+}
+/** 只处理当前这一代 <video> 的事件，避免切源后旧元素回调误触发 */
+function isCurrentVideo(e: Event): boolean {
+  const el = e.currentTarget as HTMLVideoElement | null;
+  return !!el && el.dataset.gen === String(trailer.gen);
+}
+function markTrailerFail(url: string, reason: string): void {
+  const i = trailer.urls.indexOf(url);
+  if (i >= 0) trailer.status[i] = 'fail';
+  trailer.attempts.push({ url, reason });
+  trailer.diagnostics.push(`${shortUrl(url)}：${reason}`);
+}
+function trailerFail(message: string): void {
+  clearTrailerGuard();
+  destroyHls();
+  muteVideoErrorUntil = Date.now() + 800;
+  try { trailerVideoEl.value?.pause(); } catch { /* ignore */ }
+  trailer.loading = false;
+  trailer.url = '';
+  trailer.error = message;
+}
+
+/** 脚本 useResultSource(we)：把一次解析结果装进播放器状态 */
+function applyResult(r: TrailerPlaybackResult): void {
+  trailer.result = r;
+  trailer.url = r.url;
+  trailer.currentUrl = r.url;
+  trailer.type = r.type;
+  trailer.source = r.source;
+  trailer.javxySource = r.javxySource;
+  trailer.qualities = { ...(r.qualities || {}) };
+  trailer.quality = r.quality;
+  trailer.urls = Array.from(new Set((r.urls || []).filter(Boolean)));
+  if (!trailer.urls.includes(r.url)) trailer.urls.unshift(r.url);
+  trailer.urlIndex = Math.max(0, trailer.urls.indexOf(r.url));
+  trailer.endpoint = r.endpoint;
+  trailer.gen = ++trailerGen;
+  trailer.playing = false;
+  trailer.playableUrl = '';
+  trailer.error = '';
+  trailer.status = {};
+  trailer.statusText = '';
+  // 回落得到的 result 不是「记忆源」；openTrailer 会在首次结果后按需改回 true
+  trailer.fromSuccess = false;
+  trailer.memoryUrl = '';
+}
+
+async function openTrailer(force = false): Promise<void> {
+  clearTrailerGuard();
+  destroyHls();
+  trailerGen++;
+  fallbackInFlight = false;
+  guardExtensions = 0;
+  successReported = false;
+  Object.assign(trailer, initialTrailer(), {
+    open: true,
+    force,
+    gen: trailerGen,
+    startedAt: Date.now(),
+    loading: true,
+    loadingText: '正在解析预告片来源（Javxy 主站 → Worker）…',
+    title: `${trailerVid()} 预告片`.trim(),
+  });
+  const gen = trailer.gen;
+  const vid = trailerVid();
+  if (!vid) {
+    trailer.loading = false;
+    trailer.error = '没有番号，无法解析预告片';
+    return;
+  }
+  const r = await runActionData(
+    () => api.discovery.trailerSources({ vid, links: trailerLinks(), force }),
+    { label: '预告片取源', silent: true },
+  );
+  if (gen !== trailer.gen || !trailer.open) return;
+  trailer.loading = false;
+  if (!r) { trailer.error = '预告片取源失败（主进程无响应）'; return; }
+  trailer.diagnostics = r.diagnostics || [];
+  if (!r.result) {
+    trailer.error = '该番号暂时没有可用的预告片来源（各线路诊断见下方）';
+    return;
+  }
+  applyResult(r.result);
+  trailer.fromSuccess = !!r.fromSuccess;
+  trailer.memoryUrl = r.fromSuccess ? r.result.url : '';
+  await nextTick();
+  // 注意：applyResult() 会推进 gen，这里不能用打开时记下的旧 gen 比较，否则恒返回
+  if (!trailer.open) return;
+  await attachVideoSrc(trailer.url);
+}
+
+/**
+ * 脚本 attachM3u8Src(va)：hls.js 通过 MediaSource 把 <video>.src 变成 blob:URL，
+ * 这正是网页脚本成功播放时 video 标签的状态。构造参数逐项对齐 other-func.js。
+ */
+async function attachM3u8Src(url: string, gen: number, el: HTMLVideoElement): Promise<void> {
+  let Hls: any;
+  try {
+    const mod = await import('hls.js');
+    Hls = mod.default;
+  } catch (e: any) {
+    if (gen !== trailer.gen) return;
+    markTrailerFail(url, `hls.js 加载失败：${e?.message || e}`);
+    await handlePlaybackFailure();
+    return;
+  }
+  if (gen !== trailer.gen || !trailer.open) return;
+  if (!Hls?.isSupported?.()) {
+    // 脚本 tryNativeHlsFallback：原生 HLS 能力（Chromium 一般没有）
+    if (el.canPlayType('application/vnd.apple.mpegurl')) {
+      el.src = url;
+      void el.play().catch(() => { /* 交给 controls 手动播放 */ });
+      return;
+    }
+    markTrailerFail(url, '当前环境不支持 HLS(MediaSource)');
+    await handlePlaybackFailure();
+    return;
+  }
+  const hls = new Hls({
+    enableWorker: false,
+    lowLatencyMode: false,
+    loader: TrailerHlsLoader as any,
+    autoStartLoad: true,
+    startPosition: 0,
+    startFragPrefetch: true,
+    capLevelToPlayerSize: true,
+    testBandwidth: false,
+    preferManagedMediaSource: false,
+    maxBufferLength: 12,
+    maxMaxBufferLength: 24,
+    backBufferLength: 30,
+    maxBufferHole: .5,
+    nudgeOffset: .1,
+    manifestLoadPolicy: { default: hlsLoadPolicy(5000, 10000) },
+    playlistLoadPolicy: { default: hlsLoadPolicy(5000, 10000) },
+    fragLoadPolicy: { default: hlsLoadPolicy(5000, 15000) },
+    appendErrorMaxRetry: 3,
+    appendTimeout: 8000,
+    abrSwitchInterval: 2,
+    errorPenaltyExpireMs: 10000,
+    abrEwmaFastLive: 3,
+    abrEwmaSlowLive: 9,
+  });
+  hlsInstance = hls;
+  hls.on(Hls.Events.MANIFEST_PARSED, () => {
+    if (gen !== trailer.gen) return;
+    trailer.statusText = 'HLS 清单已解析，正在加载首片…';
+    try { hls.startLoad(0); } catch { /* ignore */ }
+    void el.play().catch(() => { /* 无用户手势时由 controls 手动播放 */ });
+  });
+  const markActivity = (): void => {
+    if (gen !== trailer.gen) return;
+    hlsActivity = true;
+    hlsRetryCount = 0;
+    scheduleGuard(gen);
+  };
+  [Hls.Events.FRAG_LOAD_PROGRESS, Hls.Events.FRAG_LOADED, Hls.Events.FRAG_BUFFERED]
+    .forEach(ev => { if (ev) hls.on(ev, markActivity); });
+  hls.on(Hls.Events.ERROR, (_evt: any, data: any) => {
+    if (gen !== trailer.gen || !trailer.open || !data?.fatal) return;
+    const fragError = data.type === Hls.ErrorTypes.NETWORK_ERROR
+      && (data.details === Hls.ErrorDetails.FRAG_LOAD_ERROR
+        || String(data.details || '').includes('fragLoad'));
+    if (fragError && hlsRetryCount < 2) {
+      hlsRetryCount += 1;
+      trailer.statusText = `分片加载失败，正在重试 (${hlsRetryCount}/2)…`;
+      try {
+        hls.stopLoad();
+        window.setTimeout(() => {
+          if (gen !== trailer.gen) return;
+          try { hls.startLoad(-1); void el.play().catch(() => {}); } catch { /* ignore */ }
+          scheduleGuard(gen);
+        }, hlsRetryCount * 1000);
+      } catch { /* ignore */ }
+      return;
+    }
+    if (data.type === Hls.ErrorTypes.MEDIA_ERROR && !hlsMediaRecovered) {
+      hlsMediaRecovered = true;
+      try {
+        hls.recoverMediaError();
+        hls.startLoad(-1);
+        void el.play().catch(() => {});
+        scheduleGuard(gen);
+        return;
+      } catch { /* 落到切源 */ }
+    }
+    clearTrailerGuard();
+    markTrailerFail(url, `HLS 加载失败（${data.type} / ${data.details || '未知原因'}）`);
+    void handlePlaybackFailure();
+  });
+  try {
+    hls.loadSource(url);
+    hls.attachMedia(el);
+  } catch (e: any) {
+    if (gen !== trailer.gen) return;
+    markTrailerFail(url, `hls.js 初始化失败：${e?.message || e}`);
+    await handlePlaybackFailure();
+  }
+}
+
+/** 脚本 attachVideoSrc(Ca) + initTrailerVideo(ut)：MP4 原生 src / HLS 挂 hls.js */
+async function attachVideoSrc(url: string): Promise<void> {
+  if (!trailer.open || !url) return;
+  clearTrailerGuard();
+  destroyHls();
+  const gen = ++trailerGen;
+  trailer.gen = gen;
+  trailer.url = url;
+  trailer.currentUrl = url;
+  trailer.playing = false;
+  trailer.error = '';
+  trailer.statusText = `正在加载线路 ${trailer.urlIndex + 1}/${trailer.urls.length}（${isHlsUrl(url) ? 'HLS' : 'MP4'}）…`;
+  hlsRetryCount = 0;
+  hlsMediaRecovered = false;
+  hlsActivity = false;
+  guardExtensions = 0;
+  successReported = false;
+  const el = trailerVideoEl.value;
+  if (!el) return;
+  // 命令式同步写入：Vue 的 :data-gen patch 是异步的，若等它，紧随其后的
+  // loadeddata/error 会拿到旧 gen，被 isCurrentVideo 全部误过滤掉 → 永远判不了起播。
+  el.dataset.gen = String(gen);
+  muteVideoErrorUntil = Date.now() + 400;
+  try { el.removeAttribute('src'); } catch { /* ignore */ }
+  if (isHlsUrl(url)) await attachM3u8Src(url, gen, el);
+  else {
+    el.src = url;
+    void el.play().catch(() => { /* 交给 controls 手动播放 */ });
+  }
+  scheduleGuard(gen);
+}
+
+/** 画面是否已经有真实数据；有数据就绝不能判「全失败」 */
+function videoHasPicture(el: HTMLVideoElement | null): boolean {
+  // 必须确认当前这一路确实挂了 src：复用同一个 <video> 时，切源瞬间的
+  // readyState/buffered 可能还残留上一个源的数据，不能据此判「新源可播」。
+  if (!el || !(el.currentSrc || el.src)) return false;
+  if (el.readyState >= 2 || (el.currentTime || 0) > 0) return true;
+  try {
+    return el.buffered.length > 0 && el.buffered.end(el.buffered.length - 1) > 0;
+  } catch { return false; }
+}
+/** 脚本 schedulePlaybackGuard(je)：HLS 有分片活动给 6s，否则 12s；MP4 给 8s */
+function scheduleGuard(gen: number): void {
+  clearTrailerGuard();
+  const wait = isHlsUrl(trailer.url) ? (hlsActivity ? 6_000 : 12_000) : 8_000;
+  trailerGuard = window.setTimeout(() => {
+    if (gen !== trailer.gen || trailer.playing || !trailer.open || fallbackInFlight) return;
+    // ① 已经有画面/缓冲：直接判可播，别再折腾切源
+    if (videoHasPicture(trailerVideoEl.value)) { markPlaybackReady(gen); return; }
+    // ② 期间仍在收到分片/进度数据：续一轮守护，而不是立刻弹「全失败」
+    if (guardExtensions < 3 && hlsActivity) {
+      guardExtensions += 1;
+      hlsActivity = false;
+      trailer.statusText = `仍在加载数据，继续等待（第 ${guardExtensions}/3 次延长）…`;
+      scheduleGuard(gen);
+      return;
+    }
+    markTrailerFail(trailer.currentUrl, `${Math.round(wait / 1000)} 秒内未加载出画面`);
+    void handlePlaybackFailure();
+  }, wait);
+}
+
+/**
+ * 脚本 handlePlaybackFailure(Ee)：
+ *   ① 非 JavTrailers 来源 → 先在本来源的 urls 里切备用画质/线路
+ *   ② 否则带「已失败来源」重新查询（主进程按 skip + source 回落）
+ */
+async function handlePlaybackFailure(): Promise<void> {
+  if (!trailer.open || fallbackInFlight) return;
+  clearTrailerGuard();
+  // 最后一刻画面其实已经出来了：别误杀，直接判可播
+  if (videoHasPicture(trailerVideoEl.value) && !trailer.error) {
+    markPlaybackReady(trailer.gen);
+    return;
+  }
+  destroyHls();
+  if (Date.now() - trailer.startedAt > TRAILER_TOTAL_BUDGET_MS) {
+    trailerFail(`已尝试 ${trailer.attempts.length} 次、耗时超过 90 秒，停止尝试`);
+    return;
+  }
+  // ① 本来源剩下的备用画质 / 线路先试完（JavTrailers 也一样，别一失败就换来源）
+  const next = trailer.urlIndex + 1;
+  if (next < trailer.urls.length && sourceStatus(next) !== 'fail') {
+    trailer.urlIndex = next;
+    trailer.statusText = `当前线路加载失败，正在切换备用线路 ${next + 1}/${trailer.urls.length}…`;
+    await attachVideoSrc(trailer.urls[next]);
+    return;
+  }
+  const failed = Array.from(new Set(
+    [...trailer.failedSources, trailer.javxySource].filter(Boolean),
+  ));
+  trailer.failedSources = failed;
+  // ② 记忆源失效：用「记忆里的原始地址」精确清除，之后走一次完整首查
+  //    （切过备用线路后 currentUrl 已不是记忆地址，不能拿它去比对）
+  const staleUrl = trailer.memoryUrl || undefined;
+  if (staleUrl) { trailer.memoryUrl = ''; trailer.fromSuccess = false; }
+  fallbackInFlight = true;
+  trailer.loading = true;
+  trailer.loadingText = staleUrl
+    ? '记住的源本次播不了，正在重新查询…'
+    : `正在切换备用来源（已失败：${failed.join(', ') || '未知'}）…`;
+  try {
+    const r = await runActionData(
+      () => api.discovery.trailerSources({
+        vid: trailerVid(),
+        links: staleUrl ? trailerLinks() : undefined,
+        force: staleUrl ? true : undefined,
+        staleUrl,
+        skip: staleUrl ? undefined : failed,
+        playbackFallback: staleUrl ? undefined : true,
+        requestID: staleUrl ? undefined : trailer.result?.requestID,
+      }),
+      { label: '预告片备用来源', silent: true },
+    );
+    if (!trailer.open) return;
+    trailer.diagnostics.push(...(r?.diagnostics || []));
+    if (r?.result && r.result.url !== trailer.currentUrl) {
+      applyResult(r.result);
+      trailer.statusText = `已切换到 ${r.result.source}`;
+      await nextTick();
+      if (!trailer.open) return;
+      await attachVideoSrc(trailer.url);
+      return;
+    }
+    trailerFail('已尝试所有备用线路与备用来源，均无法播放（逐次原因见下方）');
+  } catch (e: any) {
+    trailerFail(`备用来源切换失败：${e?.message || e}`);
+  } finally {
+    fallbackInFlight = false;
+    if (trailer.open) trailer.loading = false;
+  }
+}
+
+/** 手动点备用线路：从该线路重新尝试（重置总预算） */
+async function switchTrailerLine(index: number): Promise<void> {
+  if (!trailer.open || index < 0 || index >= trailer.urls.length) return;
+  trailer.error = '';
+  trailer.startedAt = Date.now();
+  trailer.urlIndex = index;
+  await attachVideoSrc(trailer.urls[index]);
+}
+/** 画质下拉：脚本 trailer-quality-select，切换时重新挂载同一画质源 */
+async function onQualityChange(key: string): Promise<void> {
+  const url = trailer.qualities[key];
+  if (!url || !trailer.open) return;
+  trailer.error = '';
+  trailer.startedAt = Date.now();
+  const i = trailer.urls.indexOf(url);
+  if (i >= 0) trailer.urlIndex = i;
+  else { trailer.urls.unshift(url); trailer.urlIndex = 0; }
+  await attachVideoSrc(url);
+}
+
+/** 起播成功后把「实际可播地址 + 结构化结果」回报主进程，落盘供下次零请求复用 */
+function rememberTrailerSuccess(): void {
+  if (successReported || !trailer.result || !trailer.playableUrl) return;
+  successReported = true;
+  void runActionData(
+    () => api.discovery.trailerSuccess({
+      vid: trailerVid(),
+      url: trailer.playableUrl,
+      result: trailer.result as TrailerPlaybackResult,
+    }),
+    { label: '记录成功源', silent: true },
+  );
+}
+/** 脚本 markPlaybackReady(Fe)：loadedmetadata / loadeddata / canplay / playing / timeupdate>0.15 都算起播 */
+function markPlaybackReady(gen: number): void {
+  if (gen !== trailer.gen || trailer.playing || !trailer.open) return;
+  clearTrailerGuard();
+  trailer.playing = true;
+  trailer.playableUrl = trailer.currentUrl;
+  trailer.status[trailer.urlIndex] = 'ok';
+  trailer.statusText = '';
+  trailer.error = '';
+  trailer.loading = false;
+  rememberTrailerSuccess();
+}
+function onTrailerLoaded(e: Event): void {
+  if (!isCurrentVideo(e) || !trailer.url) return;
+  markPlaybackReady(trailer.gen);
+}
+function onTrailerPlaying(e: Event): void {
+  if (!isCurrentVideo(e) || !trailer.url) return;
+  markPlaybackReady(trailer.gen);
+}
+/** 有数据到达就续守护：HLS 拉分片慢、或用户还没点播放时，别把「正在加载」判成失败 */
+function onTrailerProgress(e: Event): void {
+  if (!trailer.open || trailer.playing || !trailer.url || !isCurrentVideo(e)) return;
+  hlsActivity = true;
+  scheduleGuard(trailer.gen);
+}
+/** MSE(HLS) 下原生 loop 常常不生效，播到末尾手动回到开头并恢复拉流 */
+function restartTrailer(el: HTMLVideoElement): void {
+  try {
+    // MSE(HLS) 播到结尾后 hls.js 常停在 ended 状态，loop 属性拉不回来；
+    // 显式回到 0 并重新起载，避免画面卡在原生转圈样式。
+    if (hlsInstance) {
+      try { hlsInstance.startLoad(0); } catch { /* ignore */ }
+    }
+    el.currentTime = 0;
+    void el.play().catch(() => { /* 交给 controls 手动播放 */ });
+  } catch { /* ignore */ }
+}
+function onTrailerTimeUpdate(e: Event): void {
+  const el = e.currentTarget as HTMLVideoElement | null;
+  if (!isCurrentVideo(e) || !trailer.url || !el) return;
+  const t = el.currentTime || 0;
+  const d = el.duration || 0;
+  if (d > 0 && Number.isFinite(d) && t >= d - 0.35) { restartTrailer(el); return; }
+  if (t > .15) markPlaybackReady(trailer.gen);
+}
+function onTrailerEnded(e: Event): void {
+  const el = e.currentTarget as HTMLVideoElement | null;
+  if (!el || !trailer.open) return;
+  restartTrailer(el);
+}
+function onTrailerError(e: Event): void {
+  if (!trailer.open || trailer.loading || !isCurrentVideo(e)) return;
+  if (Date.now() < muteVideoErrorUntil) return;
+  // 已经有画面再抛 error 多为切源瞬间的伪错误 / 解码抖动，别切走
+  if (videoHasPicture(trailerVideoEl.value)) { markPlaybackReady(trailer.gen); return; }
+  clearTrailerGuard();
+  markTrailerFail(trailer.currentUrl, '视频元素加载失败（连接被拒 / 超时 / 编码不支持）');
+  void handlePlaybackFailure();
+}
+/** 「忘记此源」：清掉该番号的成功源记忆，下次重新查 */
+async function forgetTrailerSource(): Promise<void> {
+  const r = await runActionData(
+    () => api.discovery.trailerSuccess({ vid: trailerVid(), forget: true }),
+    { label: '清除成功源记忆', silent: true },
+  );
+  trailer.fromSuccess = false;
+  trailer.memoryUrl = '';
+  if (r) ElMessage.success('已清除该番号的成功源记忆');
+  else ElMessage.warning('清除失败，请稍后重试');
+}
+
+async function copyUrl(url: string): Promise<void> {
+  if (!url) return;
+  if (!navigator.clipboard?.writeText) {
+    ElMessage.warning('当前环境不支持剪贴板');
+    return;
+  }
+  try {
+    await navigator.clipboard.writeText(url);
+    ElMessage.success('已复制源地址');
+  } catch {
+    ElMessage.warning('复制失败');
+  }
+}
+
+/** 另存当前「已验证可播放」的原始地址；HLS 是播放列表，主进程会明确拒绝 */
+async function downloadTrailer(): Promise<void> {
+  const url = trailer.playableUrl || trailer.currentUrl;
+  if (!url) return;
+  const r = await runActionData(
+    () => api.discovery.prepareTrailer({ vid: trailerVid(), url }),
+    { label: '下载预告片' },
+  );
+  if (!r) return;
+  if (r.ok && r.filePath) ElMessage.success(`已保存到 ${r.filePath}`);
+  else ElMessage.warning(r.reason || '另存失败');
+}
+
+/** 资源链接下载：走同一条代理通道，文件名带番号前缀避免互相覆盖 */
+function downloadName(l: VideoDetailLink): string {
+  const vid = String(detail.value?.vid || props.item?.vid || 'misc')
+    .replace(/[\\/:*?"<>|]+/g, '_').slice(0, 40);
+  const name = String(l.title && l.title !== l.host ? l.title : 'file')
+    .replace(/[\\/:*?"<>|]+/g, '_').slice(0, 90);
+  return `${vid}_${name}`;
+}
+
+async function downloadLink(l: VideoDetailLink): Promise<void> {
+  if (l.kind === 'magnet') return;
+  dlMap.value = { ...dlMap.value, [l.url]: true };
+  try {
+    const savePath = await runActionData<string>(
+      () => api.download.file({
+        url: l.url,
+        name: downloadName(l),
+        vid: detail.value?.vid || props.item?.vid,
+        subDir: 'resources',
+        timeout: 120,
+      }),
+      { label: '下载' },
+    );
+    if (savePath) ElMessage.success(`已保存到 ${savePath}`);
+  } finally {
+    dlMap.value = { ...dlMap.value, [l.url]: false };
+  }
+}
+
+function resetTrailer(): void {
+  clearTrailerGuard();
+  destroyHls();
+  muteVideoErrorUntil = Date.now() + 800;
+  try { trailerVideoEl.value?.pause(); } catch { /* ignore */ }
+  trailerGen++;
+  fallbackInFlight = false;
+  guardExtensions = 0;
+  successReported = false;
+  Object.assign(trailer, initialTrailer());
 }
 
 /* ---------- 意向收藏 ----------
@@ -799,6 +2194,7 @@ function close(): void {
 /* ---------- 键盘：Esc 关闭；大图打开时 ←/→ 翻页 ---------- */
 function onKey(e: KeyboardEvent): void {
   if (e.key === 'Escape') {
+    if (trailer.open) { resetTrailer(); return; }
     if (lb.open) { lb.open = false; return; }
     close();
     return;
@@ -815,6 +2211,7 @@ watch(() => props.visible, v => {
   } else {
     window.removeEventListener('keydown', onKey);
     lb.open = false;
+    resetTrailer();
     // 面板关了，还在排队的图没必要继续下载（用户在看别的）
     cancelPreload();
     wished.value = false;
@@ -829,6 +2226,8 @@ watch(() => props.item?.videoId || props.item?.vid, () => {
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKey);
   cancelPreload();
+  clearTrailerGuard();
+  destroyHls();
 });
 
 defineExpose({ load });
@@ -1166,6 +2565,8 @@ html:not(.dark) .hero-bg { opacity: .3; }
 
 /* 分区 */
 .vd-sec { margin-top: var(--sp-5); }
+.xsite-row { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
+.xsite-mode { margin-left: 4px; font-size: 10px; opacity: .6; }
 .sec-title {
   display: flex;
   align-items: center;
@@ -1207,6 +2608,151 @@ html:not(.dark) .hero-bg { opacity: .3; }
   color: var(--window-muted-fg);
 }
 
+/* 分区头：标题（带渐隐细线）与右侧操作（排序/设置）同一行 */
+.sec-head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  margin: 0 0 var(--sp-3);
+}
+.sec-head .sec-title { flex: 1; margin: 0; }
+.sec-head-ops { display: flex; align-items: center; gap: var(--sp-2); flex-shrink: 0; }
+.mag-sort { width: 92px; }
+.mag-sort :deep(.el-select__wrapper) { min-height: 26px; }
+
+/* ===== T2 在线片源：分组卡片 =====
+   这些类此前一个样式都没定义，<a> 默认 inline 全挤在同一行，根本分不清。
+   现在按「有资源 / 无资源」分组，每站一张独立卡片。 */
+/* 手动触发探测前的引导区：说明「为什么不再自动跑」并给出显式入口 */
+.ss-manual {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--sp-2);
+  padding: var(--sp-3);
+  border: 1px solid var(--el-border-color-lighter, rgba(128, 128, 128, .24));
+  border-radius: var(--r-sm);
+}
+.ss-manual .sec-hint { margin: 0; }
+.ss-groups { display: flex; flex-direction: column; gap: var(--sp-4); }
+.ss-group-head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  margin: 0 0 var(--sp-2);
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-medium);
+  color: var(--window-muted-fg);
+}
+.ss-dot { width: 7px; height: 7px; border-radius: 50%; flex: 0 0 auto; }
+.ss-dot.is-found { background: var(--el-color-success); }
+.ss-dot.is-miss { background: var(--window-muted-fg); opacity: .55; }
+.ss-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(148px, 1fr));
+  gap: var(--sp-2);
+}
+.ss-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  padding: 8px var(--sp-3);
+  border: 1px solid var(--divider-color);
+  border-left: 3px solid var(--divider-color);
+  border-radius: var(--r-sm);
+  background: var(--sidebar-hover-bg);
+  color: var(--window-fg);
+  text-decoration: none;
+  transition: border-color var(--dur-fast) var(--ease-standard),
+              transform var(--dur-fast) var(--ease-spring),
+              opacity var(--dur-fast) var(--ease-standard);
+}
+.ss-card.is-found { border-left-color: var(--el-color-success); }
+.ss-card.is-miss { opacity: .68; }
+.ss-card:hover {
+  opacity: 1;
+  border-color: var(--el-color-primary);
+  transform: translateY(-2px);
+}
+.ss-card-top { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); min-width: 0; }
+.ss-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-medium);
+}
+.ss-card-link { flex: 0 0 auto; font-size: 13px; color: var(--fg-success); }
+.ss-card-foot { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.ss-state {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-2xs);
+  color: var(--window-muted-fg);
+}
+.ss-card.is-found .ss-state { color: var(--fg-success); }
+.ss-tag {
+  flex: 0 0 auto;
+  padding: 0 6px;
+  border-radius: var(--r-full);
+  font-size: var(--fs-2xs);
+  line-height: 16px;
+  color: var(--fg-warning);
+  background: color-mix(in srgb, var(--el-color-warning) 14%, transparent);
+}
+/* 设置 popover：开关与站点勾选也补上布局，否则同样挤成一行 */
+.ss-set { display: flex; flex-direction: column; gap: var(--sp-2); }
+.ss-set-row { display: flex; align-items: center; gap: var(--sp-2); font-size: var(--fs-sm); color: var(--window-fg); }
+.ss-set-title { font-size: var(--fs-xs); font-weight: var(--fw-medium); color: var(--window-muted-fg); }
+.ss-set-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 var(--sp-2);
+  max-height: 220px;
+  overflow-y: auto;
+}
+.ss-set-list :deep(.el-checkbox) { margin-right: 0; height: 24px; }
+
+/* 磁力：标签筛选 chips */
+.mag-tags { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: var(--sp-3); }
+.mag-tag-chip {
+  padding: 2px 10px;
+  border-radius: var(--r-full);
+  border: 1px solid var(--divider-color);
+  background: var(--card-bg);
+  color: var(--window-sub-fg);
+  font-size: var(--fs-xs);
+  cursor: pointer;
+  transition: color var(--dur-fast) var(--ease-standard),
+              border-color var(--dur-fast) var(--ease-standard),
+              background var(--dur-fast) var(--ease-standard);
+}
+.mag-tag-chip:hover { color: var(--el-color-primary); border-color: color-mix(in srgb, var(--el-color-primary) 45%, transparent); }
+.mag-tag-chip.on {
+  color: #fff;
+  background: var(--el-color-primary);
+  border-color: var(--el-color-primary);
+}
+
+/* 磁力行：在原有 link-row 基础上补标签与体积 */
+.mag-row { flex-wrap: wrap; }
+.mag-size { color: var(--window-sub-fg); }
+.mag-tags-inline { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.mag-tag {
+  padding: 0 6px;
+  border-radius: var(--r-sm);
+  font-size: var(--fs-2xs);
+  line-height: 16px;
+  font-weight: var(--fw-semibold);
+  color: var(--el-color-primary);
+  background: color-mix(in srgb, var(--el-color-primary) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--el-color-primary) 30%, transparent);
+}
+
 /* chips */
 .chip-row, .cast-row { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
 .chip {
@@ -1226,8 +2772,8 @@ html:not(.dark) .hero-bg { opacity: .3; }
   background: color-mix(in srgb, var(--el-color-primary) 10%, transparent);
 }
 
-/* 演员
-   button 元素自带的 padding/字体/背景要清掉，否则和 .chip 排在一起高度对不齐。 */
+/* 演员卡片：外层是 div[role=button]（内部要放「屏蔽」按钮，不能嵌套 button），
+   字体/颜色/对齐显式继承，保证和 .chip 排在一起高度一致。 */
 .cast-item {
   display: flex;
   align-items: center;
@@ -1250,6 +2796,7 @@ html:not(.dark) .hero-bg { opacity: .3; }
   background: color-mix(in srgb, var(--el-color-primary) 10%, transparent);
 }
 .cast-item:not(.clickable) { cursor: help; }
+.cast-item:focus-visible { outline: 2px solid var(--el-color-primary); outline-offset: 2px; }
 .avatar {
   width: 28px;
   height: 28px;
@@ -1285,6 +2832,26 @@ html:not(.dark) .hero-bg { opacity: .3; }
   color: var(--window-muted-fg);
   background: var(--sidebar-hover-bg);
 }
+/* 演员「屏蔽」按钮：低调的次级操作，激活（已屏蔽）转红 */
+.cast-block-btn {
+  flex-shrink: 0;
+  padding: 0 7px;
+  border: 1px solid color-mix(in srgb, var(--el-color-danger) 40%, transparent);
+  border-radius: var(--r-full);
+  background: transparent;
+  color: var(--el-color-danger);
+  font-size: var(--fs-2xs);
+  line-height: 15px;
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease-standard),
+              color var(--dur-fast) var(--ease-standard);
+}
+.cast-block-btn:hover { background: color-mix(in srgb, var(--el-color-danger) 12%, transparent); }
+.cast-block-btn.on {
+  color: #fff;
+  background: var(--el-color-danger);
+  border-color: var(--el-color-danger);
+}
 
 /* 预览图 */
 .thumb-grid {
@@ -1311,6 +2878,43 @@ html:not(.dark) .hero-bg { opacity: .3; }
 /* 铺满父框的图片：下沉到 .ds-img-cover（design-system.css） */
 .thumb-tile.broken { cursor: default; }
 .thumb-tile.broken:hover { transform: none; border-color: var(--divider-color); }
+/* 首格预告片：封面作底 + 暗化遮罩 + 播放图标（参考 other-func.js 的 trailer-tile） */
+.thumb-tile.trailer-tile {
+  cursor: pointer;
+  border-color: color-mix(in srgb, var(--el-color-primary) 55%, var(--divider-color));
+}
+.trailer-tile-bg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  filter: saturate(.8) brightness(.55);
+  transition: filter var(--dur-fast) var(--ease-standard);
+}
+.trailer-tile-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  color: #fff;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, .75);
+}
+.trailer-tile-icon {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  padding-left: 2px;
+  border: 1px solid rgba(255, 255, 255, .8);
+  border-radius: 50%;
+  background: rgba(0, 0, 0, .42);
+  font-size: 16px;
+}
+.trailer-tile-text { font-size: var(--fs-xs); font-weight: var(--fw-bold); }
+.thumb-tile.trailer-tile:hover .trailer-tile-bg { filter: saturate(1) brightness(.72); }
 .tile-ph {
   display: flex;
   align-items: center;
@@ -1563,6 +3167,277 @@ html:not(.dark) .hero-bg { opacity: .3; }
   background: rgba(255, 255, 255, .16);
 }
 .lb-label { flex: 0 0 auto; font-size: var(--fs-xs); color: rgba(255, 255, 255, .66); }
+
+/* T1b 预告片内嵌播放：舞台铺满 + 遮罩互斥
+   loading / error / status 全部绝对定位覆盖，任何时刻只显示一层，绝不叠加。 */
+.trailer-stage {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  flex: 1 1 0;
+  min-height: 0;
+}
+/* 【关键】必须给 video 明确尺寸：HLS/MSE 在读到元数据前固有尺寸只有 300×150，
+   旧版只写 max-width/max-height → 画面缩在舞台中间一小块。 */
+.trailer-video {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  background: #000;
+}
+.tp-stage { display: block; height: auto; min-height: 0; background: #000; }
+.tp-stage.is-error .trailer-video { visibility: hidden; }
+.tp-stage.is-busy .trailer-video { opacity: .42; }
+.tp-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-2);
+  padding: var(--sp-4);
+  background: rgba(5, 7, 12, .94);
+  color: rgba(255, 255, 255, .84);
+  font-size: var(--fs-sm);
+  text-align: center;
+}
+.tp-loading .el-icon { font-size: 30px; }
+.tp-loading small,
+.trailer-fail-note { font-size: var(--fs-xs); opacity: .66; line-height: 1.6; }
+/* 错误态：不透明底色 + 顶部对齐可滚动，视频被 is-error 隐藏 */
+.tp-broken {
+  justify-content: flex-start;
+  overflow: auto;
+  padding: clamp(18px, 4vh, 40px) var(--sp-4);
+  background: #080b12;
+}
+.tp-broken > .el-icon { font-size: 30px; color: #fca5a5; }
+.tp-broken-title { font-size: var(--fs-base); font-weight: var(--fw-bold); color: #fecaca; }
+.tp-broken .trailer-fail-note { max-width: min(620px, 92%); }
+.tp-broken .trailer-diag { max-width: min(720px, 94%); }
+.tp-retry { margin-top: var(--sp-2); }
+/* 加载状态条贴舞台底部，不挡播放器控件、不占舞台中间 */
+.tp-status {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 3;
+  padding: 10px 16px 14px;
+  background: linear-gradient(to top, rgba(0, 0, 0, .88), rgba(0, 0, 0, 0));
+  color: rgba(255, 255, 255, .82);
+  font-size: var(--fs-xs);
+  text-align: center;
+  pointer-events: none;
+}
+/* ===== 预告片播放页（tp-*）：标题条 + 全尺寸舞台 + 紧凑信息区 ===== */
+.tp-root { padding: var(--sp-3); }
+.tp-shell {
+  container-type: inline-size;
+  container-name: tp;
+  display: flex;
+  flex-direction: column;
+  width: min(1240px, 95vw);
+  height: 100%;
+  min-height: 0;
+  flex: 1 1 0;
+  border: 1px solid rgba(255, 255, 255, .14);
+  border-radius: 14px;
+  background: linear-gradient(180deg, #0c111b 0%, #05070c 100%);
+  box-shadow: 0 28px 80px rgba(0, 0, 0, .7);
+  overflow: hidden;
+}
+.tp-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  flex: 0 0 auto;
+  min-height: 48px;
+  padding: 7px 16px;
+  border-bottom: 1px solid rgba(255, 255, 255, .09);
+  background: rgba(255, 255, 255, .035);
+}
+.tp-head-main { display: flex; align-items: center; gap: var(--sp-2); min-width: 0; }
+.tp-title {
+  flex: 0 0 auto;
+  font-size: var(--fs-base);
+  font-weight: var(--fw-bold);
+  letter-spacing: .01em;
+  color: rgba(255, 255, 255, .94);
+}
+.tp-source-chip, .tp-state, .tp-memory-chip {
+  flex: 0 0 auto;
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 3px 9px;
+  border-radius: var(--r-full);
+  font-size: var(--fs-2xs);
+  border: 1px solid rgba(255, 255, 255, .16);
+  background: rgba(255, 255, 255, .1);
+  color: rgba(255, 255, 255, .78);
+}
+.tp-memory-chip { color: #7dd3fc; border-color: rgba(125, 211, 252, .42); background: rgba(56, 189, 248, .14); }
+.tp-state.is-ok { color: #86efac; border-color: rgba(134, 239, 172, .4); background: rgba(34, 197, 94, .14); }
+.tp-state.is-error { color: #fca5a5; border-color: rgba(252, 165, 165, .4); background: rgba(239, 68, 68, .14); }
+.tp-state.is-loading, .tp-state.is-trying { color: #fcd34d; border-color: rgba(252, 211, 77, .36); background: rgba(234, 179, 8, .12); }
+.tp-head-ops { display: flex; align-items: center; gap: 4px; flex: 0 0 auto; }
+.tp-shell .tp-head-ops .el-button { color: rgba(255, 255, 255, .8); }
+.tp-close { position: static; color: rgba(255, 255, 255, .8); }
+.tp-close:hover { color: #fff; }
+
+.tp-info {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 0 0 auto;
+  max-height: 32%;
+  overflow: auto;
+  padding: 10px 16px 12px;
+  border-top: 1px solid rgba(255, 255, 255, .09);
+  background: rgba(255, 255, 255, .035);
+}
+.tp-addr-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.tp-addr-label {
+  flex: 0 0 72px;
+  font-size: var(--fs-2xs);
+  color: rgba(255, 255, 255, .5);
+}
+.tp-addr {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 5px 10px;
+  border: 1px solid rgba(255, 255, 255, .08);
+  border-radius: var(--r-sm);
+  background: rgba(255, 255, 255, .06);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: var(--fs-2xs);
+  color: rgba(255, 255, 255, .72);
+}
+.tp-addr.is-playable { color: #86efac; background: rgba(34, 197, 94, .1); border-color: rgba(34, 197, 94, .25); }
+.tp-shell .tp-info .el-button { color: rgba(255, 255, 255, .68); }
+/* 画质条：脚本 trailer-quality-select 的 Electron 版 */
+.tp-quality-row { margin-top: 2px; }
+.tp-quality-select { width: 110px; flex: 0 0 auto; }
+.tp-hint {
+  flex: 0 0 auto;
+  font-size: var(--fs-2xs);
+  color: rgba(255, 255, 255, .45);
+  white-space: nowrap;
+}
+.tp-sources-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  width: 100%;
+  padding: 6px 10px;
+  border: 1px solid rgba(255, 255, 255, .1);
+  border-radius: var(--r-sm);
+  background: rgba(255, 255, 255, .045);
+  color: rgba(255, 255, 255, .6);
+  font-size: var(--fs-2xs);
+  cursor: pointer;
+}
+.tp-sources-head:hover { color: rgba(255, 255, 255, .9); background: rgba(255, 255, 255, .09); }
+.tp-sources {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  max-height: 150px;
+  overflow: auto;
+}
+.tp-source-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 5px 8px;
+  border: 1px solid transparent;
+  border-radius: var(--r-sm);
+  background: rgba(255, 255, 255, .04);
+  cursor: pointer;
+  font-size: var(--fs-2xs);
+  color: rgba(255, 255, 255, .72);
+}
+.tp-source-row:hover { background: rgba(255, 255, 255, .1); }
+.tp-source-row.is-current { border-color: rgba(56, 189, 248, .5); }
+.tp-source-row.is-ok { background: rgba(34, 197, 94, .12); }
+.tp-source-row.is-fail { opacity: .55; }
+.tp-idx { flex: 0 0 20px; text-align: center; opacity: .6; }
+.tp-src-name {
+  flex: 0 0 auto;
+  max-width: 170px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: var(--fw-bold);
+}
+.tp-src-label { flex: 0 0 auto; opacity: .6; }
+.tp-src-type {
+  flex: 0 0 auto;
+  padding: 0 5px;
+  border: 1px solid rgba(255, 255, 255, .18);
+  border-radius: 3px;
+  font-size: 10px;
+  line-height: 16px;
+  letter-spacing: .04em;
+  opacity: .75;
+}
+.tp-src-type.is-hls {
+  color: #7dd3fc;
+  border-color: rgba(125, 211, 252, .4);
+  background: rgba(56, 189, 248, .12);
+}
+.tp-src-url {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  opacity: .55;
+}
+.tp-src-state { flex: 0 0 auto; }
+.tp-source-row.is-ok .tp-src-state { color: #86efac; }
+.tp-source-row.is-fail .tp-src-state { color: #fca5a5; }
+@container tp (max-width: 760px) {
+  .tp-head { flex-wrap: wrap; gap: 2px; }
+  .tp-source-chip, .tp-state, .tp-memory-chip { max-width: 150px; }
+  .tp-hint, .tp-src-label, .tp-src-url { display: none; }
+  .tp-src-name { max-width: none; flex: 1 1 auto; }
+  .tp-addr-label { flex-basis: 64px; }
+}
+/* 错误态诊断：逐条列出尝试过的源与失败原因，便于定位网络/代理问题 */
+.trailer-diag {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-width: min(680px, 90%);
+  max-height: 108px;
+  overflow: auto;
+  margin-top: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+  border-radius: var(--r-sm);
+  background: rgba(255, 255, 255, .06);
+  text-align: left;
+}
+.trailer-diag-row {
+  font-size: var(--fs-2xs);
+  line-height: 1.5;
+  color: rgba(255, 255, 255, .6);
+  word-break: break-all;
+}
 
 /* 胶片条：直接跳页
    overflow-y 必须显式关掉：只写 overflow-x:auto 时另一个轴会算成 auto，

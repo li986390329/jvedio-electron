@@ -5,6 +5,13 @@ import { discoveryService } from '../services/discovery-service'
 import { logService } from '../services/log-service'
 import { discoveryWishlist } from '../services/discovery-wishlist'
 import type { WishInput } from '../services/discovery-wishlist'
+import { probeStreaming, listStreamingSites } from '../services/streaming-source.service'
+import {
+  prepareTrailer, resolveTrailer, resolveTrailerFallback, fetchTrailerSegment,
+  reportTrailerSuccess, forgetTrailerSuccess,
+} from '../services/trailer-source.service'
+import type { TrailerPlaybackResult } from '../shared/api-contract'
+import { blacklistedActorNames, isActorBlacklisted, toggleActorBlacklist } from '../services/actor-blacklist'
 import { ipcHandle } from '../utils/ipc-utils'
 
 /** 头像批量补全的取消控制器 */
@@ -276,5 +283,126 @@ export function registerDiscoveryIpc(
     } catch (e: any) {
       return { ok: false, error: e?.message || String(e) }
     }
+  })
+
+  // T2 在线片源探测：手动触发，主进程有总预算 / 熔断 / 低并发，避免拖慢应用
+  ipcHandle(ipcMain, 'discovery:probeStreaming', async (_e, params: {
+    vid: string; disabled?: string[]; hideFailed?: boolean; multipleNavi?: boolean;
+    force?: boolean; budgetMs?: number;
+  }) => {
+    try {
+      if (!params?.vid) return { ok: false, error: 'vid required' }
+      const results = await probeStreaming(params.vid, {
+        disabled: params.disabled,
+        hideFailed: params.hideFailed,
+        multipleNavi: params.multipleNavi,
+        force: params.force,
+        budgetMs: params.budgetMs,
+      })
+      return { ok: true, data: results }
+    } catch (e: any) {
+      return { ok: false, error: e?.message || String(e) }
+    }
+  })
+
+  // 在线片源站点清单（含默认隐藏标记），供 UI 渲染开关
+  ipcHandle(ipcMain, 'discovery:streamingSites', async () => {
+    try {
+      return { ok: true, data: listStreamingSites() }
+    } catch (e: any) {
+      return { ok: false, error: e?.message || String(e) }
+    }
+  })
+
+  // T3 演员黑名单：列出已屏蔽演员
+  ipcHandle(ipcMain, 'discovery:blacklistActors', async () => {
+    try {
+      return { ok: true, data: { names: blacklistedActorNames() } }
+    } catch (e: any) {
+      return { ok: false, error: e?.message || String(e) }
+    }
+  })
+
+  // T3 演员黑名单：切换某演员的屏蔽态，返回最新名单
+  ipcHandle(ipcMain, 'discovery:toggleActorBlacklist', async (_e, params?: {
+    name?: string; starId?: string;
+  }) => {
+    try {
+      const name = String(params?.name || '').trim()
+      if (!name) return { ok: false, error: 'name required' }
+      const r = toggleActorBlacklist(name, params?.starId)
+      return { ok: true, data: r }
+    } catch (e: any) {
+      return { ok: false, error: e?.message || String(e) }
+    }
+  })
+
+  // T1b 预告片①：照搬 other-func.js 的 TrailerResolver.get()
+  // 首次查询只传 vid；播放失败后渲染层把「已失败来源名」放进 skip 再调一次，
+  // 这里按脚本 fallbackJavxyResult 的规则补 source / purpose 并标记 DMM 失败。
+  ipcHandle(ipcMain, 'discovery:trailerSources', async (_e, params?: {
+    vid?: string; links?: Array<{ url: string; kind?: string }>; force?: boolean;
+    skip?: string[]; source?: string[]; playbackFallback?: boolean;
+    proxyPlayback?: boolean; requestID?: string; staleUrl?: string;
+  }) => {
+    const vid = String(params?.vid || '').trim()
+    if (!vid) return { ok: false, error: 'vid required' }
+    // 记忆里的地址本次播不了：先清掉，避免下次继续撞同一堵墙
+    const stale = !!params?.staleUrl && forgetTrailerSuccess(vid, params?.staleUrl)
+    try {
+      const r = (params?.playbackFallback || !!params?.skip?.length)
+        ? await resolveTrailerFallback(vid, params?.skip || [], params?.requestID)
+        : await resolveTrailer({
+          vid,
+          force: !!params?.force,
+          links: params?.links || [],
+          proxyPlayback: !!params?.proxyPlayback,
+          requestID: params?.requestID,
+        })
+      const diagnostics = stale
+        ? ['上次成功的源本次播放失败，已清除记忆并重新查询', ...r.diagnostics]
+        : r.diagnostics
+      return { ok: true, data: { ...r, diagnostics } }
+    } catch (e: any) {
+      return { ok: false, error: e?.message || String(e) }
+    }
+  })
+
+  // T1b 预告片④：起播成功后回报，主进程持久化该番号的可播放源（下次零请求复用）
+  ipcHandle(ipcMain, 'discovery:trailerSuccess', async (_e, params?: {
+    vid?: string; url?: string; result?: TrailerPlaybackResult; forget?: boolean;
+  }) => {
+    const vid = String(params?.vid || '').trim()
+    if (!vid) return { ok: false, error: 'vid required' }
+    if (params?.forget || !params?.url || !params?.result) {
+      forgetTrailerSuccess(vid)
+      return { ok: true, data: { remembered: false, vid } }
+    }
+    reportTrailerSuccess(vid, params.url, params.result as any)
+    return { ok: true, data: { remembered: true, vid } }
+  })
+
+  // T1b 预告片②：HLS 分片 / 播放列表的跨域请求（主进程发，等价 GM_xmlhttpRequest）
+  // 渲染层自定义 Hls loader 先试 fetch，失败才走这里；不用于 MP4 播放。
+  ipcHandle(ipcMain, 'discovery:trailerFetch', async (_e, params?: {
+    url?: string; binary?: boolean; timeout?: number; headers?: Record<string, string>;
+  }) => {
+    const url = String(params?.url || '').trim()
+    if (!url) return { ok: false, error: 'url required' }
+    const r = await fetchTrailerSegment({
+      url, binary: !!params?.binary, timeout: params?.timeout, headers: params?.headers,
+    })
+    return { ok: true, data: r }
+  })
+
+  // T1b 预告片③：把「当前播放地址」另存到本地并校验（播放通道不经过这里）
+  // 单个源失败是业务结果，不是 IPC 异常 → 信封固定 ok:true
+  ipcHandle(ipcMain, 'discovery:prepareTrailer', async (_e, params?: {
+    vid?: string; url?: string; force?: boolean;
+  }) => {
+    const vid = String(params?.vid || '').trim()
+    if (!vid) return { ok: false, error: 'vid required' }
+    const r = await prepareTrailer({ vid, url: params?.url, force: params?.force })
+    return { ok: true, data: r }
   })
 }

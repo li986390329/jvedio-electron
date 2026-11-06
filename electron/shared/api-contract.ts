@@ -23,6 +23,34 @@ import type {
 // ============================ 载荷类型 ============================
 export type WindowStateChange = { maximized?: boolean; fullscreen?: boolean };
 
+/**
+ * 预告片解析结果：与 Tampermonkey/other-func.js 的
+ * TrailerResolver.result() / showTrailerOverlay() 参数一一对应。
+ * 注意它不是「一堆候选 URL」，而是单个来源 + 画质表 + 备用线路。
+ */
+export type TrailerPlaybackResult = {
+  /** 当前播放地址（qualities[quality] || trailer） */
+  url: string;
+  /** 展示名，例如 "Javxy | JavTrailers" */
+  source: string;
+  /** 原始来源名，例如 "JavTrailers" */
+  javxySource: string;
+  /** 'hls' 必须由渲染层 hls.js 播放；'video' 用原生 <video src> */
+  type: 'hls' | 'video';
+  /** 画质表，例如 { hhb, hmb, mmb } */
+  qualities: Record<string, string>;
+  quality: string | null;
+  /** 备用画质 / 线路（播放失败先在这里换） */
+  urls: string[];
+  directUrl: string;
+  proxied: boolean;
+  requiresJP: boolean;
+  /** 备用来源名（不是 URL） */
+  fallbackSources: string[];
+  requestID: string;
+  endpoint: string;
+};
+
 export type IpcResult<T = any> = { ok: boolean; data?: T; error?: string };
 
 /** JavDB 内嵌视图的导航状态 */
@@ -594,6 +622,12 @@ export interface ApiContract {
     list: () => Promise<IpcResult<any[]>>;
     cancel: (taskId: string) => Promise<IpcResult<boolean>>;
     wait: (p: any) => Promise<IpcResult<boolean>>;
+    /**
+     * 下载任意外链文件（封面 / 预告片等）到本地，外链走浏览器栈代理。
+     * 返回落盘绝对路径（渲染层可用 toFileUrl 转 file:// 交给 <video>/<img>）。
+     * 同名非空文件默认直接复用，skipExist:false 可强制重下。
+     */
+    file: (p: { url: string; name?: string; vid?: string; subDir?: string; timeout?: number; skipExist?: boolean }) => Promise<IpcResult<string>>;
     onProgress: (cb: (list: any[]) => void) => () => void;
   };
   /** 任务状态桶：各状态计数 */
@@ -754,6 +788,85 @@ export interface ApiContract {
     wishlistNote: (p?: WishInput & { note?: string }) => Promise<IpcResult<{ updated: boolean }>>;
     /** 清空清单，返回清掉的数量 */
     wishlistClear: () => Promise<IpcResult<{ cleared: number }>>;
+    // ---- T2 在线片源探测 ----
+    /**
+     * 给定番号探测各在线片源：{ name, url, found, resultLink?, tags?, error? }[]。
+     * 手动触发；budgetMs 为本轮总预算（默认 12s，到点中止全部在途请求）。
+     */
+    probeStreaming: (p: { vid: string; disabled?: string[]; hideFailed?: boolean; multipleNavi?: boolean; force?: boolean; budgetMs?: number }) => Promise<IpcResult<Array<{ name: string; url: string; found: boolean; resultLink?: string; tags?: string; error?: string; multipleRes?: boolean }>>>;
+    /** 在线片源站点清单（含默认隐藏标记） */
+    streamingSites: () => Promise<IpcResult<Array<{ name: string; disabledByDefault: boolean }>>>;
+    /**
+     * 预告片取源（照搬 other-func.js TrailerResolver.get / fallbackJavxyResult）。
+     * 首次调用只传 vid；播放失败后把「已失败来源名」放进 skip 再调一次，
+     * 主进程会按脚本规则带 source=JavTrailers,JavDB + purpose=playback-fallback。
+     * 返回的是单个结构化 result（含画质表），不是平铺的候选 URL 列表。
+     */
+    trailerSources: (p: {
+      vid: string;
+      links?: Array<{ url: string; kind?: string }>;
+      force?: boolean;
+      skip?: string[];
+      source?: string[];
+      playbackFallback?: boolean;
+      proxyPlayback?: boolean;
+      requestID?: string;
+      /** 上次记忆成功的地址本次播放失败 → 主进程清除该记忆再重新查询 */
+      staleUrl?: string;
+    }) => Promise<IpcResult<{
+      result: TrailerPlaybackResult | null;
+      diagnostics: string[];
+      /** 来自「上次播放成功」记忆，本次零网络请求 */
+      fromSuccess?: boolean;
+    }>>;
+    /**
+     * 成功源记忆：起播确认后回报（result 为本次结构化结果，url 为实际播放地址）。
+     * forget=true 或不传 url 时清除该番号记忆。
+     */
+    trailerSuccess: (p: {
+      vid: string;
+      url?: string;
+      result?: TrailerPlaybackResult;
+      forget?: boolean;
+    }) => Promise<IpcResult<{ remembered: boolean; vid: string }>>;
+    /**
+     * HLS 播放列表 / 分片请求：自定义 Hls loader 的跨域兜底通道
+     * （等价于 other-func.js 的 GM_xmlhttpRequest，由主进程发请求）。
+     * binary=true 时返回 bytes（Uint8Array），否则返回 text。
+     */
+    trailerFetch: (p: {
+      url: string;
+      binary?: boolean;
+      timeout?: number;
+      headers?: Record<string, string>;
+    }) => Promise<IpcResult<{
+      ok: boolean;
+      status?: number;
+      url?: string;
+      text?: string;
+      bytes?: Uint8Array;
+      error?: string;
+    }>>;
+    /**
+     * 把「当前播放地址」另存到本地 + 校验（播放通道不依赖它）。
+     * 单源失败是业务结果而非异常，故信封恒为 ok:true，明细在 data.reason。
+     */
+    prepareTrailer: (p: {
+      vid: string;
+      url?: string;
+      force?: boolean;
+    }) => Promise<IpcResult<{
+      ok: boolean;
+      filePath?: string;
+      label?: string;
+      source?: string;
+      reason?: string;
+    }>>;
+    // ---- T3 演员黑名单 ----
+    /** 已屏蔽演员名单 */
+    blacklistActors: () => Promise<IpcResult<{ names: string[] }>>;
+    /** 切换某演员屏蔽态，返回 { blacklisted, list } */
+    toggleActorBlacklist: (p: { name: string; starId?: string }) => Promise<IpcResult<{ blacklisted: boolean; list: string[] }>>;
   };
   // ========== 发现 → JavDB 内嵌网页 ==========
   javdb: {

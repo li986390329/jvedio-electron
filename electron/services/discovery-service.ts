@@ -19,6 +19,7 @@ import { crawlerService } from './crawler-service'
 import { downloadService } from './download-service'
 import { resolveActorImage } from '../utils/path-resolver'
 import { resourcePaths } from './resource-paths'
+import { isActorBlacklisted } from './actor-blacklist'
 import { parseActorRankingHtml, parseVideoRankingHtml, parseActorWorksHtml } from './discovery-parser'
 import type { ActorRankItem, ActorWorksResult, VideoRankItem } from './discovery-parser'
 import { parseVideoDetailHtml } from './discovery-detail-parser'
@@ -809,6 +810,17 @@ export class DiscoveryService {
   }
 
   /**
+   * 演员排行榜屏蔽：按演员名（大小写不敏感）/ starId 命中本地黑名单者剔除。
+   * 【为什么返回新数组而不是原地 splice】loadWithCache 命中缓存时 onHit 拿到的
+   * 可能就是缓存对象本身，原地改会污染缓存 —— 用户后来取消屏蔽，该演员也回不来了
+   * （得等 force 刷新）。返回新数组交给调用方替换 list 则每次都基于完整榜单重算。
+   */
+  private filterBlacklistedActors(list: ActorRankItem[]): ActorRankItem[] {
+    if (!Array.isArray(list) || !list.length) return list || []
+    return list.filter(a => !isActorBlacklisted(a?.name, a?.starId))
+  }
+
+  /**
    * 演员排行榜（带缓存）
    * @param opts.force  true=忽略缓存强制重新抓取（UI「刷新」按钮）
    * @param opts.baseUrl 覆盖站点地址（默认取配置/内置镜像）
@@ -825,10 +837,11 @@ export class DiscoveryService {
       failText: '获取演员排行榜失败',
       read: () => this.readCache<ActorRankItem>(key),
       write: p => this.writeCache(key, p),
-      onHit: p => { this.enrichActors(p.list) },
+      onHit: p => { this.enrichActors(p.list); p.list = this.filterBlacklistedActors(p.list) },
       fetch: async () => {
         const payload = await this.fetchActorRanking(baseUrl)
         this.enrichActors(payload.list)
+        payload.list = this.filterBlacklistedActors(payload.list)
         return payload
       },
     })

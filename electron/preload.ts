@@ -405,6 +405,16 @@ const api = {
     wishlistNote: (params?: WishInput & { note?: string }) => invokeSafe('discovery:wishlistNote', params || {}),
     /** 清空清单：{ cleared } */
     wishlistClear: () => invokeSafe('discovery:wishlistClear'),
+    // ---- T2 在线片源探测 ----
+    probeStreaming: (params: any) => invokeSafe('discovery:probeStreaming', params),
+    streamingSites: () => invokeSafe('discovery:streamingSites'),
+    trailerSources: (params: any) => invokeSafe('discovery:trailerSources', params),
+    trailerFetch: (params: any) => invokeSafe('discovery:trailerFetch', params),
+    prepareTrailer: (params: any) => invokeSafe('discovery:prepareTrailer', params),
+    trailerSuccess: (params: any) => invokeSafe('discovery:trailerSuccess', params),
+    // ---- T3 演员黑名单 ----
+    blacklistActors: () => invokeSafe('discovery:blacklistActors'),
+    toggleActorBlacklist: (params: any) => invokeSafe('discovery:toggleActorBlacklist', params),
   },
 
   // ========== 发现 → JavDB 内嵌网页（主进程 WebContentsView 渲染）==========
@@ -534,6 +544,7 @@ const api = {
     list: () => invokeSafe('download:list'),
     cancel: (taskId: string) => invokeSafe('download:cancel', taskId),
     wait: (params: any) => invokeSafe('download:wait', params),
+    file: (params: any) => invokeSafe('download:file', params),
     onProgress: (callback: (list: any[]) => void) => {
       const handler = (_e: any, data: any) => callback(data);
       ipcRenderer.on('download:progress', handler);

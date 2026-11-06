@@ -47,6 +47,12 @@ export interface HttpClientOptions {
   dnsPrecheck?: boolean     // 是否在直连时先做 DNS 预检，默认 true
   /** 取消信号：传入后，在途请求可被立即中止（用于批量刮削取消） */
   signal?: AbortSignal
+  /**
+   * 静默模式：不写 info/warn/error 日志。
+   * 用于「在线片源探测 / 预告片多节点取源」这类批量、失败属常态的请求 ——
+   * 否则一个番号几十个境外站点超时会把日志刷屏，还会拖慢主进程（见 2026-11-04 卡死排查）。
+   */
+  quiet?: boolean
 }
 
 const DEFAULT_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
@@ -366,7 +372,7 @@ export class HttpClient {
     // 走 net（浏览器栈）：自动复用系统/会话代理、浏览器级 TLS 指纹，解决直连 ECONNRESET
     if (useNet(opts)) {
       if (opts.ignoreCert) ensureCertVerifyDisabled()
-      logService.info('HttpClient', `GET ${url} | 超时=${timeoutMs}ms 重试=${retries} 传输=net 代理=net(浏览器栈)`)
+      if (!opts.quiet) logService.info('HttpClient', `GET ${url} | 超时=${timeoutMs}ms 重试=${retries} 传输=net 代理=net(浏览器栈)`)
       const t0 = Date.now()
       let lastStatus = -1
       return withRetry(async () => {
@@ -377,11 +383,11 @@ export class HttpClient {
       }, retries, opts.retryDelay ?? 1000, (e: unknown) => {
         if (isAbortError(e)) return false
         const msg = e instanceof Error ? e.message : String(e)
-        logService.warn('HttpClient', `GET ${url} 重试中：${msg}`)
+        if (!opts.quiet) logService.warn('HttpClient', `GET ${url} 重试中：${msg}`)
         return true
       }).catch((e: any) => {
         const dur = Date.now() - t0
-        logService.error('HttpClient', `GET 失败 ${url} | 耗时=${dur}ms 最后状态=${lastStatus} 错误=${e?.message || e}`)
+        if (!opts.quiet) logService.error('HttpClient', `GET 失败 ${url} | 耗时=${dur}ms 最后状态=${lastStatus} 错误=${e?.message || e}`)
         throw Object.assign(new Error(`请求失败 ${url}（${e?.code || e?.message || e}），耗时 ${dur}ms`), { url, status: lastStatus, durMs: dur, error: e?.message || String(e), code: e?.code })
       })
     }
@@ -390,7 +396,7 @@ export class HttpClient {
     const cfg = buildAxiosConfig(opts)
     const proxy = normalizeProxy(opts)
     const proxyDesc = proxy && proxy.enabled ? `${proxy.type}://${proxy.host}:${proxy.port}` : '直连'
-    logService.info('HttpClient', `GET ${url} | 超时=${describeTimeout(opts)}ms 重试=${retries} 代理=${proxyDesc}`)
+    if (!opts.quiet) logService.info('HttpClient', `GET ${url} | 超时=${describeTimeout(opts)}ms 重试=${retries} 代理=${proxyDesc}`)
 
     // 直连时 DNS 预检，快速定位“域名解析失败”
     if ((opts.dnsPrecheck ?? true) && !(proxy && proxy.enabled)) {
@@ -406,14 +412,34 @@ export class HttpClient {
       return { data: r.data as string, status: r.status, headers: r.headers }
     }, retries, opts.retryDelay ?? 1000, (e: unknown) => {
       const msg = e instanceof Error ? e.message : String(e)
-      logService.warn('HttpClient', `GET ${url} 第 ${retries} 次重试中：${msg}`)
+      if (!opts.quiet) logService.warn('HttpClient', `GET ${url} 第 ${retries} 次重试中：${msg}`)
       return true
     }).catch((e: any) => {
       const dur = Date.now() - t0
       const brief = { url, status: lastStatus, durMs: dur, error: e?.message || String(e), code: e?.code }
-      logService.error('HttpClient', `GET 失败 ${url} | 耗时=${dur}ms 最后状态=${lastStatus} 错误=${e?.message || e}`)
+      if (!opts.quiet) logService.error('HttpClient', `GET 失败 ${url} | 耗时=${dur}ms 最后状态=${lastStatus} 错误=${e?.message || e}`)
       throw Object.assign(new Error(`请求失败 ${url}（${e?.code || e?.message || e}），耗时 ${dur}ms`), brief)
     })
+  }
+
+  /**
+   * GET 请求（二进制）：给预告片 HLS 的 m3u8 / 分片使用。
+   * 只走 net（Electron 浏览器栈）或显式代理下的 axios，均不受渲染层同源策略限制，
+   * 等价于网页脚本 GM_xmlhttpRequest 的跨域能力。返回原始 Buffer，不做文本解码。
+   */
+  static async getBuffer(
+    url: string, opts: HttpClientOptions = {},
+  ): Promise<{ data: Buffer; status: number; headers: any }> {
+    const timeoutMs = (opts.timeout ?? 15) * 1000
+    if (useNet(opts)) {
+      if (opts.ignoreCert) ensureCertVerifyDisabled()
+      const r = await netFetch(url, 'GET', netHeaders(opts), undefined, timeoutMs, 5, opts.signal)
+      return { data: r.data, status: r.status, headers: r.headers }
+    }
+    const cfg: any = buildAxiosConfig(opts)
+    cfg.responseType = 'arraybuffer'
+    const r: AxiosResponse = await axios.get(url, { ...cfg, signal: opts.signal })
+    return { data: Buffer.from(r.data), status: r.status, headers: r.headers }
   }
 
   /**
@@ -607,8 +633,11 @@ export class HttpClient {
       try { origin = new URL(url).origin + '/' } catch { /* ignore */ }
       const headers = {
         ...netHeaders(opts),
-        Accept: 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8',
-        Referer: origin,
+        // 调用方可自定义 Referer / Accept（DMM 预告片 CDN 要求 Referer 为 www.dmm.co.jp，
+        // 而不是 CDN 自己的 origin；旧代码无条件覆盖成 origin，必然 403）。
+        // downloadImage 会显式传入图片头，行为保持不变。
+        Accept: opts.headers?.Accept || '*/*',
+        Referer: opts.headers?.Referer || origin,
       }
       logService.info('HttpClient', `DOWNLOAD ${url} | 超时=${timeoutMs}ms 传输=net 代理=net(浏览器栈)`)
       return withRetry(async () => {

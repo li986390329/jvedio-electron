@@ -1,8 +1,17 @@
-// download.ipc.ts：下载 IPC（download:image / download:queue / download:status / download:cancel）
+// download.ipc.ts：下载 IPC（download:image / download:queue / download:status / download:cancel / download:file）
 import type { BrowserWindow, IpcMain } from 'electron'
+import { app } from 'electron'
+import * as fs from 'fs'
+import * as path from 'path'
 import { downloadService } from '../services/download-service'
 import { downloadManager } from '../services/task/download-manager'
+import { HttpClient } from '../utils/http-client'
 import { ipcHandle } from '../utils/ipc-utils'
+
+/** 给外链下载落盘：封面按 vid 进图片目录、其它进 userData/web-downloads */
+function webDownloadDir(): string {
+  return path.join(app.getPath('userData'), 'web-downloads')
+}
 
 export function registerDownloadIpc(ipcMain: IpcMain, getMainWindow: () => BrowserWindow | null = () => null): void {
   // 下载单张图片（快速）
@@ -69,6 +78,45 @@ export function registerDownloadIpc(ipcMain: IpcMain, getMainWindow: () => Brows
       if (!params?.taskId) return { ok: false, error: 'taskId required' }
       const ok = await downloadService.waitForTask(params.taskId, params.timeoutMs)
       return { ok: true, data: ok }
+    } catch (e: any) {
+      return { ok: false, error: e?.message || String(e) }
+    }
+  })
+
+  // 下载任意外链文件到本地（封面 / 预告片等）：用浏览器栈代理，自动带 Referer
+  // 【T1b】预告片内嵌播放也复用此通道：渲染层 <video> 直连墙外 CDN 会被 GFW 重置 /
+  // 被防盗链 403，改由主进程经代理落盘后用 file:// 播放，稳定且能拖动进度。
+  // 因此这里要保证：① 落盘文件带正确扩展名（否则 Chromium 认不出容器）
+  //                ② 同名文件已缓存则直接复用（播放/下载共用一份，秒开、不重复吃流量）
+  ipcHandle(ipcMain, 'download:file', async (_e, params: {
+    url: string; name?: string; vid?: string; subDir?: string; timeout?: number; skipExist?: boolean;
+  }) => {
+    try {
+      if (!params?.url) return { ok: false, error: 'url required' }
+      // URL pathname 的最后一段通常就是带扩展名的真实文件名
+      let urlBase = ''
+      try { urlBase = path.basename(new URL(params.url).pathname) } catch { /* magnet 等无 pathname */ }
+      let safeName = String(params.name || urlBase || 'file')
+        .replace(/[\\/:*?"<>|]+/g, '_').slice(0, 120)
+      // 调用方常传中文标题当 name（无扩展名）→ 从 URL 补一个，避免下载出「无后缀」文件
+      if (!/\.[a-z0-9]{2,5}$/i.test(safeName)) {
+        const m = /\.([a-z0-9]{2,5})(?:\?|#|$)/i.exec(urlBase || params.url)
+        if (m) safeName = `${safeName}.${m[1].toLowerCase()}`
+      }
+      const dir = params.subDir
+        ? path.join(webDownloadDir(), params.subDir)
+        : webDownloadDir()
+      if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true })
+      const savePath = path.join(dir, safeName)
+      // 已缓存且非空 → 直接复用（默认开；skipExist:false 可强制重下）
+      if (params.skipExist !== false && fs.existsSync(savePath) && fs.statSync(savePath).size > 0) {
+        return { ok: true, data: savePath }
+      }
+      const ok = await HttpClient.download(params.url, savePath, {
+        timeout: params.timeout ?? 60,
+      })
+      if (!ok) return { ok: false, error: '下载失败或文件为空' }
+      return { ok: true, data: savePath }
     } catch (e: any) {
       return { ok: false, error: e?.message || String(e) }
     }
