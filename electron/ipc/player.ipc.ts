@@ -13,6 +13,9 @@ import {
   listHistory, clearHistory, removeHistory, clearProgress, getProgressMap,
 } from '../services/player-service';
 import * as VideoService from '../services/video-service';
+import {
+  searchSubtitles, downloadSubtitle, previewSubtitle, codeFromVideoPath,
+} from '../services/subtitle-source.service'
 import { ConfigService } from '../services/config-service';
 import { ipcHandle } from '../utils/ipc-utils'
 
@@ -140,6 +143,46 @@ export function registerPlayerIpc(ipcMain: IpcMain): void {
       const playerPath = String(ConfigService.get('WindowConfig.Settings.VideoPlayerPath', '') || '').trim();
       const ok = await VideoService.playVideo(filePath, playerPath || undefined);
       return { ok };
+    } catch (e: any) {
+      return { ok: false, error: e?.message || String(e) };
+    }
+  });
+
+  // ---- 字幕搜索/预览/下载（other-func2 迅雷字幕接口移植）----
+  /** 按番号搜索远程字幕（番号从视频路径文件名提取） */
+  ipcHandle(ipcMain, 'player:subtitleSearch', async (_e, videoPath: string) => {
+    try {
+      const code = codeFromVideoPath(videoPath);
+      if (!code) return { ok: false, error: '无法从文件名识别番号' };
+      const items = await searchSubtitles(code);
+      return { ok: true, data: { code, items } };
+    } catch (e: any) {
+      return { ok: false, error: e?.message || String(e) };
+    }
+  });
+
+  /** 下载到视频同目录同基名（下次播放 mpv 自动加载），返回本地路径 */
+  ipcHandle(ipcMain, 'player:subtitleDownload', async (_e, p?: {
+    videoPath?: string; name?: string; ext?: string; url?: string;
+  }) => {
+    try {
+      if (!p?.url || !p?.videoPath) return { ok: false, error: '参数缺失' };
+      const r = await downloadSubtitle(
+        { name: p.name || '', ext: p.ext || '', url: p.url },
+        String(p.videoPath),
+      );
+      return { ok: true, data: r };
+    } catch (e: any) {
+      return { ok: false, error: e?.message || String(e) };
+    }
+  });
+
+  /** 预览字幕内容（文本类前 60 行） */
+  ipcHandle(ipcMain, 'player:subtitlePreview', async (_e, p?: { name?: string; ext?: string; url?: string }) => {
+    try {
+      if (!p?.url) return { ok: false, error: '参数缺失' };
+      const lines = await previewSubtitle({ name: p.name || '', ext: p.ext || '', url: p.url });
+      return { ok: true, data: { lines } };
     } catch (e: any) {
       return { ok: false, error: e?.message || String(e) };
     }

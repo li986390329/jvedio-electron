@@ -38,8 +38,10 @@ import { app } from 'electron'
 import { HttpClient } from '../utils/http-client'
 import { logService } from './log-service'
 
-/** other-func.js Ge.token() 的公开值；主站节点需要，worker 节点不需要 */
-const JAVXY_TOKEN = '73G-hqpdQmSKnRr8G87ry0ufXh7ruQn1dUZlA2uWOR8'
+/** other-func2.js（3.0.1.1）token() 的解码值：脚本以 XOR37 字节数组存储，
+ *  旧 token（73G-hqpd…）已失效 —— 401/403 会让主站节点全部报废只剩 worker，
+ *  这是「预告片播放经常失败」的根因（2026-11-12 对齐新版脚本） */
+const JAVXY_TOKEN = '2xSBaTwrvZiNlUwLan7zWLuIG8F_shdUuqpEmR-7Wcc'
 /** 脚本 Ge.principalID() 是持久化匿名 ID；这里进程内固定，避免每次请求都变 */
 const JAVXY_PRINCIPAL = `anon_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 12)}`
 /** 脚本 Ge.endpoints()：主站优先，worker 兜底（顺序不能反） */
@@ -282,6 +284,8 @@ export interface TrailerResolveParams {
   links?: Array<{ url: string; kind?: string }>
   /** 回落查询：已失败的来源名 */
   skip?: string[]
+  /** 【对齐 other-func2】偏好来源：服务端在可用范围内优先返回（fallback 查询用） */
+  prefer?: string[]
   /** 回落查询：指定备用来源 */
   source?: string[]
   playbackFallback?: boolean
@@ -333,6 +337,18 @@ function isHlsType(url: string, type: unknown): boolean {
 
 function createQueryRequestID(): string {
   return `jr_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`
+}
+
+/** 【对齐 other-func2 parseError】解析 Javxy 错误响应体里的错误码（如 ip_banned） */
+function parseJavxyError(body: string): string | null {
+  const t = String(body || '').trim()
+  if (!t) return null
+  try {
+    const parsed = JSON.parse(t)
+    return String(parsed?.code || '').trim() || null
+  } catch {
+    return null
+  }
 }
 
 function apiHeaders(ep: { auth: boolean }): Record<string, string> {
@@ -413,9 +429,12 @@ async function fromJavxyCcCd(
 ): Promise<TrailerResult | null> {
   const q = new URLSearchParams({ client: 'laosiji-new' })
   const skip = Array.from(new Set((opts.skip || []).map(normalizeJavxySource).filter(Boolean)))
-  const prefer = Array.from(new Set((opts.source || []).map(s => String(s || '').trim()).filter(Boolean)))
+  const prefer = Array.from(new Set((opts.prefer || []).map(s => String(s || '').trim()).filter(Boolean)))
+  const src = Array.from(new Set((opts.source || []).map(s => String(s || '').trim()).filter(Boolean)))
   if (skip.length) q.set('skip', skip.join(','))
-  if (prefer.length) q.set('source', prefer.join(','))
+  // 【对齐 other-func2】prefer = 偏好来源（服务端优先但不强制）；source = 指定来源
+  if (prefer.length) q.set('prefer', prefer.join(','))
+  if (src.length) q.set('source', src.join(','))
   if (opts.playbackFallback) q.set('purpose', 'playback-fallback')
   else if (opts.proxyPlayback) q.set('purpose', 'proxy-playback')
   const requestID = opts.requestID || createQueryRequestID()
@@ -443,7 +462,14 @@ async function fromJavxyCcCd(
       continue
     }
     if (r.status === 401 || r.status === 403) {
-      diagnostics.push(`${ep.label}：鉴权被拒 HTTP ${r.status}，尝试下一节点`)
+      // 【对齐 other-func2】401/403 先判 IP 封禁（响应 JSON code=ip_banned）：
+      // 被封后继续试下一节点是徒劳的，直接终止；非封禁则提示 token 可能失效
+      const banCode = parseJavxyError(r.data)
+      if (banCode === 'ip_banned') {
+        diagnostics.push(`${ep.label}：Javxy 返回 IP 封禁（ip_banned），已停止本次查询`)
+        return null
+      }
+      diagnostics.push(`${ep.label}：鉴权被拒 HTTP ${r.status}（token 可能已随脚本更新失效），尝试下一节点`)
       continue
     }
     if (r.status < 200 || r.status >= 400) {
@@ -515,11 +541,13 @@ export async function resolveTrailer(opts: TrailerResolveParams): Promise<Traile
         trustedSource: isTrustedSource(csrc) ? csrc : undefined,
       }
     }
-    // ② 【修复2】无显式偏好时填入跨影片信任源（其他影片验证可播的来源）
-    if (!opts.source?.length) {
+    // ② 【修复2】无显式偏好时填入跨影片信任源（其他影片验证可播的来源）。
+    //    用 prefer（服务端优先但不强制）而非 source（强制指定）——信任源没有
+    //    当前影片时仍能拿到其他可用来源
+    if (!opts.source?.length && !opts.prefer?.length) {
       const best = preferredSource()
       if (best) {
-        opts.source = [best]
+        opts.prefer = [best]
         diagnostics.push(`优先使用近期验证可播的来源 ${best}（其他影片成功过）`)
       }
     }
@@ -531,7 +559,20 @@ export async function resolveTrailer(opts: TrailerResolveParams): Promise<Traile
     diagnostics.push('DMM 近期播放失败，本次查询自动跳过（与脚本 30 分钟标记一致）')
   }
 
-  const result = await fromJavxyCcCd(vid, { ...opts, skip: autoSkip }, diagnostics)
+  let result = await fromJavxyCcCd(vid, { ...opts, skip: autoSkip }, diagnostics)
+  if (!result) {
+    // 【首查失败自动重试】用信任源（其他影片成功过的来源）硬指定再试一轮：
+    // 首查的 prefer 是软偏好（服务端可能仍返回无预告的源），且主站/worker 存在
+    // 网络抖动 —— 一次 source 硬指定的重试能救回大多数「点了三次才成功」的场景
+    const best = preferredSource()
+    if (best && !autoSkip.some(s => normalizeJavxySource(s) === normalizeJavxySource(best))) {
+      diagnostics.push(`本次查询未命中，自动用上次成功的来源 ${best} 重试`)
+      result = await fromJavxyCcCd(
+        vid, { ...opts, skip: autoSkip, source: [best], prefer: undefined, force: true },
+        diagnostics,
+      )
+    }
+  }
   if (!result) {
     diagnostics.push('预告片接口暂未返回可用地址（可点「重新解析」重试）')
     return { result: null, diagnostics }
@@ -556,26 +597,29 @@ export async function resolveTrailer(opts: TrailerResolveParams): Promise<Traile
 }
 
 /**
- * 脚本 fallbackResolver：播放失败后按「已失败来源」重新查询。
- * skip 里含 JavDB 时脚本返回 null（没有更多备用来源可换）。
- * 【修复2】其他影片验证过的来源若还没失败过，插到备用档位最前面优先尝试。
+ * 【对齐 other-func2 fallbackJavxyResult】播放失败后按「已失败来源」重新查询：
+ *   · **只传 skip + purpose=playback-fallback**，后续来源顺序由服务端后台决定
+ *     （新版脚本注释「仅跳过失败来源，后续顺序按服务端后台设置」——不再写死
+ *     source=JavTrailers,JavDB，也移除了旧版「skip 含 JavDB 判死」的限制）
+ *   · 【结合应用的源级记忆】其他影片成功过的信任源作为 prefer 传给服务端，
+ *     服务端在可用范围内优先返回它
  */
 export async function resolveTrailerFallback(
   vid: string, failedSources: string[], requestID?: string,
 ): Promise<TrailerResolveResult> {
   const normalized = Array.from(new Set(failedSources.map(normalizeJavxySource).filter(Boolean)))
-  if (normalized.includes('JavDB')) {
-    return { result: null, diagnostics: ['备用来源已全部尝试（JavDB 为最后一档）'] }
-  }
   if (normalized.includes('DMM')) markJpSourceTemporarilyFailed('DMM')
-  const source = normalized.includes('JavTrailers') ? ['JavDB'] : ['JavTrailers', 'JavDB']
+  const prefer: string[] = []
   const best = preferredSource()
-  if (best && !normalized.includes(normalizeJavxySource(best)) && !source.includes(best)) {
-    source.unshift(best)
+  if (best && !normalized.includes(normalizeJavxySource(best))) {
+    prefer.push(best)
   }
-  const diagnostics = [`播放失败回落：skip=${normalized.join(',') || '-'} → source=${source.join(',')}`]
+  const diagnostics = [
+    `播放失败回落：skip=${normalized.join(',') || '-'}${prefer.length ? ` · prefer=${prefer.join(',')}` : ''}（来源顺序由服务端决定）`,
+  ]
   const r = await resolveTrailer({
-    vid, skip: normalized, source, playbackFallback: true, requestID, force: true,
+    vid, skip: normalized, prefer: prefer.length ? prefer : undefined,
+    playbackFallback: true, requestID, force: true,
   })
   return { result: r.result, diagnostics: [...diagnostics, ...r.diagnostics] }
 }

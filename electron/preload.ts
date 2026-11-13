@@ -407,7 +407,20 @@ const api = {
     wishlistClear: () => invokeSafe('discovery:wishlistClear'),
     // ---- T2 在线片源探测 ----
     probeStreaming: (params: any) => invokeSafe('discovery:probeStreaming', params),
+    /** 探测进度实时推送（每站开始/完成一条） */
+    onStreamingProgress: (callback: (ev: any) => void) => {
+      const handler = (_e: any, data: any) => callback(data);
+      ipcRenderer.on('discovery:streamingProgress', handler);
+      return () => ipcRenderer.removeListener('discovery:streamingProgress', handler);
+    },
     streamingSites: () => invokeSafe('discovery:streamingSites'),
+    // ---- 磁力聚合搜索（other-func2 六引擎移植）----
+    magnetSearch: (params: any) => invokeSafe('discovery:magnetSearch', params),
+    onMagnetProgress: (callback: (ev: any) => void) => {
+      const handler = (_e: any, data: any) => callback(data);
+      ipcRenderer.on('discovery:magnetProgress', handler);
+      return () => ipcRenderer.removeListener('discovery:magnetProgress', handler);
+    },
     trailerSources: (params: any) => invokeSafe('discovery:trailerSources', params),
     trailerFetch: (params: any) => invokeSafe('discovery:trailerFetch', params),
     prepareTrailer: (params: any) => invokeSafe('discovery:prepareTrailer', params),
@@ -448,6 +461,15 @@ const api = {
       ipcRenderer.on('javdb:viewEvent', handler);
       return () => ipcRenderer.removeListener('javdb:viewEvent', handler);
     },
+  },
+
+  // ========== 在线片源 → 程序内观看（独立 BrowserWindow）==========
+  onlinewatch: {
+    /** 打开（或聚焦）观看窗口并加载目标站点地址；失败时渲染层回退系统浏览器 */
+    open: (p: { url: string; name?: string }) =>
+      invokeSafe('onlinewatch:open', p),
+    /** 兜底出口：交给系统浏览器打开 */
+    openExternal: (url: string) => invokeSafe('onlinewatch:openExternal', url),
   },
 
   // ========== 刮削全链路（抓取 → 入库 → 下载图片 → 演员 → 预览图）==========
@@ -699,7 +721,13 @@ const api = {
     /** 清除续播进度 */
     clearProgress: (filePath: string) => invokeSafe('player:clearProgress', filePath),
     /** 强制用外部播放器打开（内置播放器的降级通路，始终可用） */
-    playExternal: (filePath: string) => invokeSafe('player:playExternal', filePath)
+    playExternal: (filePath: string) => invokeSafe('player:playExternal', filePath),
+    // ---- 字幕搜索/预览/下载（other-func2 迅雷字幕接口）----
+    subtitleSearch: (videoPath: string) => invokeSafe('player:subtitleSearch', videoPath),
+    subtitleDownload: (params: { videoPath: string; name: string; ext: string; url: string }) =>
+      invokeSafe('player:subtitleDownload', params),
+    subtitlePreview: (params: { name: string; ext: string; url: string }) =>
+      invokeSafe('player:subtitlePreview', params),
   },
   // ========== mpv 播放内核（内置播放器的画面引擎，UI 走透明控制层）==========
   mpv: {

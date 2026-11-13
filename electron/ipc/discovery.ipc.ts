@@ -6,6 +6,7 @@ import { logService } from '../services/log-service'
 import { discoveryWishlist } from '../services/discovery-wishlist'
 import type { WishInput } from '../services/discovery-wishlist'
 import { probeStreaming, listStreamingSites } from '../services/streaming-source.service'
+import { searchMagnetAggregate } from '../services/magnet-aggregate.service'
 import {
   prepareTrailer, resolveTrailer, resolveTrailerFallback, fetchTrailerSegment,
   reportTrailerSuccess, forgetTrailerSuccess, markTrailerSourceFailed,
@@ -288,7 +289,7 @@ export function registerDiscoveryIpc(
   // T2 在线片源探测：手动触发，主进程有总预算 / 熔断 / 低并发，避免拖慢应用
   ipcHandle(ipcMain, 'discovery:probeStreaming', async (_e, params: {
     vid: string; disabled?: string[]; hideFailed?: boolean; multipleNavi?: boolean;
-    force?: boolean; budgetMs?: number;
+    force?: boolean; retrySites?: string[]; onlyNew?: boolean;
   }) => {
     try {
       if (!params?.vid) return { ok: false, error: 'vid required' }
@@ -297,7 +298,11 @@ export function registerDiscoveryIpc(
         hideFailed: params.hideFailed,
         multipleNavi: params.multipleNavi,
         force: params.force,
-        budgetMs: params.budgetMs,
+        retrySites: params.retrySites,
+        onlyNew: params.onlyNew,
+      }, (ev) => {
+        // 探测进度实时推给渲染层（UI 展示「正在探测谁/完成几个」，不假死）
+        emit('discovery:streamingProgress', ev)
       })
       return { ok: true, data: results }
     } catch (e: any) {
@@ -305,10 +310,27 @@ export function registerDiscoveryIpc(
     }
   })
 
-  // 在线片源站点清单（含默认隐藏标记），供 UI 渲染开关
+  // 在线片源站点清单（含默认隐藏标记与信誉统计），供 UI 渲染开关
   ipcHandle(ipcMain, 'discovery:streamingSites', async () => {
     try {
       return { ok: true, data: listStreamingSites() }
+    } catch (e: any) {
+      return { ok: false, error: e?.message || String(e) }
+    }
+  })
+
+  // 磁力聚合搜索（移植 other-func2 六引擎）：按番号并发搜索 → btih 去重 → 来源标注。
+  // 缓存 24h 优先（force=true 重搜）；进度经 discovery:magnetProgress 推给渲染层。
+  ipcHandle(ipcMain, 'discovery:magnetSearch', async (_e, params?: {
+    vid?: string; force?: boolean;
+  }) => {
+    const vid = String(params?.vid || '').trim()
+    if (!vid) return { ok: false, error: 'vid required' }
+    try {
+      const r = await searchMagnetAggregate(vid, { force: !!params?.force }, (ev) => {
+        emit('discovery:magnetProgress', ev)
+      })
+      return { ok: true, data: r }
     } catch (e: any) {
       return { ok: false, error: e?.message || String(e) }
     }

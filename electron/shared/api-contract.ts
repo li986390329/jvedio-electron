@@ -679,6 +679,10 @@ export interface ApiContract {
     clearProgress: (filePath: string) => Promise<IpcResult<boolean>>;
     /** 强制用外部播放器打开（降级通路，始终可用） */
     playExternal: (filePath: string) => Promise<IpcResult<boolean>>;
+    // ---- 字幕搜索/预览/下载（other-func2 迅雷字幕接口）----
+    subtitleSearch: (videoPath: string) => Promise<IpcResult<{ code: string; items: Array<{ name: string; ext: string; url: string; size?: string }> }>>;
+    subtitleDownload: (p: { videoPath: string; name: string; ext: string; url: string }) => Promise<IpcResult<{ file: string; reused: boolean }>>;
+    subtitlePreview: (p: { name: string; ext: string; url: string }) => Promise<IpcResult<{ lines: string[] }>>;
   };
   // ========== mpv 播放内核（内置播放器的画面引擎）==========
   mpv: {
@@ -790,12 +794,31 @@ export interface ApiContract {
     wishlistClear: () => Promise<IpcResult<{ cleared: number }>>;
     // ---- T2 在线片源探测 ----
     /**
-     * 给定番号探测各在线片源：{ name, url, found, resultLink?, tags?, error? }[]。
-     * 手动触发；budgetMs 为本轮总预算（默认 12s，到点中止全部在途请求）。
+     * 给定番号探测各在线片源：{ name, url, found, status, resultLink?, tags?, error? }[]。
+     * 逻辑：缓存 24h 内直接返回；force=true 重探但沿用 24h 内已成功的站点；
+     * retrySites 只重探指定站点；onlyNew 增量模式（已有站点全部沿用，只探新勾选的）；
+     * 过期则全量探全部启用站点。预算按站点数自适应（上限 90s）。
      */
-    probeStreaming: (p: { vid: string; disabled?: string[]; hideFailed?: boolean; multipleNavi?: boolean; force?: boolean; budgetMs?: number }) => Promise<IpcResult<Array<{ name: string; url: string; found: boolean; resultLink?: string; tags?: string; error?: string; multipleRes?: boolean }>>>;
-    /** 在线片源站点清单（含默认隐藏标记） */
-    streamingSites: () => Promise<IpcResult<Array<{ name: string; disabledByDefault: boolean }>>>;
+    probeStreaming: (p: { vid: string; disabled?: string[]; hideFailed?: boolean; multipleNavi?: boolean; force?: boolean; retrySites?: string[]; onlyNew?: boolean }) => Promise<IpcResult<Array<{ name: string; url: string; found: boolean; status?: 'ok' | 'miss' | 'error' | 'skipped'; resultLink?: string; tags?: string; error?: string; multipleRes?: boolean }>>>;
+    /** 探测进度实时推送（start 带站点名单，之后每站开始/完成一条），UI 卡片逐个点亮 */
+    onStreamingProgress: (callback: (ev: { vid: string; name?: string; status: 'start' | 'probing' | 'ok' | 'miss' | 'error' | 'skipped'; sites?: string[]; error?: string; done: number; total: number }) => void) => () => void;
+    /** 在线片源站点清单（含默认隐藏标记与信誉统计，按启用/未勾选分组排序） */
+    streamingSites: () => Promise<IpcResult<Array<{ name: string; disabledByDefault: boolean; ok: number; fail: number; timeout: number }>>>;
+    /**
+     * 磁力聚合搜索（other-func2 六引擎）：结果**入库持久化**（datas 库
+     * magnet_search_results 表，(VID,Engine,Hash) 唯一增量 upsert）。
+     * 本地优先：库里有该番号数据时直接返回（fromLocal=true，零网络）；
+     * force=true 联网重搜，结果**增量合并**入库（旧数据保留）。
+     * rows 为每引擎原始行（分源 tab 数据源），engines 为各引擎统计。
+     */
+    magnetSearch: (p: { vid: string; force?: boolean }) => Promise<IpcResult<{
+      rows: Array<{ title: string; maglink: string; size: string; date: string; src: string; files?: string; engine: string; hash: string; updatedAt: number }>;
+      engines: Array<{ name: string; url: string; status: 'ok' | 'empty' | 'error' | 'skipped' | 'pending' | 'loading'; count: number; error?: string }>;
+      fromLocal: boolean;
+      searchedAt: number;
+    }>>;
+    /** 磁力聚合搜索进度推送（每引擎状态变化一条） */
+    onMagnetProgress: (callback: (ev: { vid: string; engine: string; status: string; count?: number; error?: string; done?: number; total?: number }) => void) => () => void;
     /**
      * 预告片取源（照搬 other-func.js TrailerResolver.get / fallbackJavxyResult）。
      * 首次调用只传 vid；播放失败后把「已失败来源名」放进 skip 再调一次，
@@ -900,6 +923,13 @@ export interface ApiContract {
     openExternal: (url?: string) => Promise<IpcResult<boolean>>;
     /** 订阅视图事件 */
     onViewEvent: (callback: (e: JavDbViewEvent) => void) => () => void;
+  };
+  // ========== 在线片源 → 程序内观看（独立 BrowserWindow） ==========
+  onlinewatch: {
+    /** 打开（或聚焦）观看窗口并加载目标站点地址；失败时渲染层回退系统浏览器 */
+    open: (p: { url: string; name?: string }) => Promise<IpcResult<{ ok: boolean; focused?: boolean }>>;
+    /** 兜底出口：交给系统浏览器打开 */
+    openExternal: (url: string) => Promise<IpcResult<boolean>>;
   };
   // ========== NFO 导入/导出 ==========
   nfo: {

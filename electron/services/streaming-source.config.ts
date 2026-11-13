@@ -49,13 +49,19 @@ export const STREAMING_SITES: StreamingSite[] = [
     },
     domQuery: {},
   },
+  // jable 的 slug 是小写番号（other-func2 videoUrlMap 的 k = trim().toLowerCase()）
   { name: 'Jable', hostname: 'jable.tv', url: 'https://jable.tv/videos/{{code}}/',
-    fetchType: 'get', domQuery: { subQuery: '.info-header', leakQuery: '.info-header' } },
-  { name: 'MISSAV', hostname: 'missav.ws', url: 'https://missav.ws/{{code}}/',
+    fetchType: 'get', domQuery: { subQuery: '.info-header', leakQuery: '.info-header' },
+    codeFormater: (code: string) => code.toLowerCase() },
+  // 【2026-11-12 修正】missav.ws 已失效，改用 other-func2 videoUrlMap 当前维护的域名
+  //（missav123.com/cn/{code}）；字幕标签选择器的 href 同步更新；
+  // slug 用小写番号（videoUrlMap 的 k = trim().toLowerCase()）
+  { name: 'MISSAV', hostname: 'missav123.com', url: 'https://missav123.com/cn/{{code}}',
     fetchType: 'get', domQuery: {
-      subQuery: '.space-y-2 a.text-nord13[href="https://missav.ws/chinese-subtitle"]',
+      subQuery: '.space-y-2 a.text-nord13[href="https://missav123.com/chinese-subtitle"]',
       leakQuery: '.order-first div.rounded-md a[href]:last-child',
-    } },
+    },
+    codeFormater: (code: string) => code.toLowerCase() },
   { name: '123av', hostname: '123av.com', url: 'https://123av.com/zh/search?keyword={{code}}',
     fetchType: 'parser',
     domQuery: { strictParser: true, linkQuery: '.detail>a[href*=\'v/\']', titleQuery: '.detail>a[href*=\'v/\']' } },
@@ -123,4 +129,29 @@ export const STREAMING_SITES: StreamingSite[] = [
     domQuery: { linkQuery: '.movie-list>.item:first-child>a', titleQuery: '.video-title' } },
   { name: 'JAVLib', hostname: 'javlibrary.com', url: 'https://www.javlibrary.com/cn/vl_searchbyid.php?keyword={{code}}',
     fetchType: 'direct' },
+  // ---- 来自 online-view2.js（Njav 的 URL 模板结构完整，direct 只给链接）----
+  // 【2026-11-12 审计删除】Javgg（原模板写死示例番号 /jav/sdam-074/，无有效路径依据）、
+  // Javmost www5.javmost.com（与 javmost.cx 同站不同期域名，业务重复）
+  { name: 'Njav', hostname: 'njav.tv', url: 'https://njav.tv/zh/v/{{code}}', fetchType: 'direct' },
+  // ---- 以下两个来自 other-func.js 的 VIDEO_ENGINES（正片引擎站）：
+  //      WordPress 系搜索页，get+空 domQuery = 页面可达即算有资源（链接到搜索页）----
+  // 【2026-11-12 按 other-func2 videoUrlMap 修正】JavRate 是 www 域名 + /search/{编码番号}；
+  // JavDay 是 /videos/{无连字符小写番号}/（不是 ?s= 搜索）——两者都是影片/搜索页
+  // 可达性探测（get+空 domQuery），番号变换用 codeFormater 对齐 videoUrlMap
+  { name: 'JavRate', hostname: 'www.javrate.com', url: 'https://www.javrate.com/search/{{code}}',
+    fetchType: 'get', domQuery: {} },
+  { name: 'JavDay', hostname: 'javday.app', url: 'https://javday.app/videos/{{code}}/',
+    fetchType: 'get', domQuery: {},
+    // videoUrlMap: javday 用无连字符的小写番号（ABP-123 → abp123）
+    codeFormater: (code: string) => code.replace(/-/g, '').toLowerCase() },
+  // ---- 【2026-11-12 补全】other-func2 跳转表「资料库」分类的 3 个资源站（URL 原样转录）----
+  // 【证据 other-func2@802372】脚本对 JavFree 有完整解析：搜索页 .entry-title>a
+  // 标题匹配番号 → 详情页。单段 parser 即可表达（标题即链接文本，含番号）。
+  { name: 'JavFree', hostname: 'javfree.me', url: 'https://javfree.me/search/{{code}}',
+    fetchType: 'parser',
+    domQuery: { strictParser: true, linkQuery: '.entry-title>a', titleQuery: '.entry-title>a' } },
+  // 【证据 other-func2@803017/805255】JavStore（URL 路径尾段匹配番号）与 ProjectJav
+  // （搜索→/movie/ 详情两段式）的解析需要专用 fetcher，暂保持 direct 只给链接
+  { name: 'JavStore', hostname: 'javstore.net', url: 'https://javstore.net/search?q={{code}}', fetchType: 'direct' },
+  { name: 'ProjectJav', hostname: 'projectjav.com', url: 'https://projectjav.com/?searchTerm={{code}}', fetchType: 'direct' },
 ]

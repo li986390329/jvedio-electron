@@ -119,6 +119,8 @@ export async function startMpv(hwnd: number): Promise<boolean> {
     '--no-terminal',
     '--input-default-bindings=no',
     '--input-cursor=no',
+    // 同目录含视频名的字幕自动加载（下载的字幕与视频同基名，下次播放即生效）
+    '--sub-auto=all',
     // 硬件解码：auto-safe 在不支持时自动回落软解，不会像 auto 那样直接失败
     '--hwdec=auto-safe',
     '--ontop=no',

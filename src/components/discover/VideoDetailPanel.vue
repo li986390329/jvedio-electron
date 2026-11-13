@@ -328,7 +328,275 @@
                 </div>
               </section>
 
-              <!-- 下载 / 预览链接 -->
+              <!-- T2 在线片源探测：紧跟预览图之后，看图不顺眼就能直接跳站在线看 -->
+              <section v-if="detail?.vid" class="vd-sec">
+                <div class="sec-head">
+                  <h4 class="sec-title">
+                    在线片源
+                    <span class="sec-count ds-num">{{ streaming.results.length }}</span>
+                  </h4>
+                  <div class="sec-head-ops">
+                    <!-- 不用 :loading：el-button loading 态会禁用点击，探测 10-20s 期间
+                         再点「重新探测」完全没反应（用户反馈的 bug）。改为文案提示 +
+                         icon 旋转，点击可重入 —— 主进程会 abort 旧探测重启新的一轮。 -->
+                    <el-button size="small" text :class="{ 'ss-probing': streaming.loading }"
+                      @click="ensureSitesThenProbe(true)">
+                      {{ streaming.loading ? '探测中…' : (streaming.probed ? '重新探测' : '开始探测') }}
+                    </el-button>
+                    <el-popover placement="bottom-end" :width="320" trigger="click">
+                      <template #reference>
+                        <el-button size="small" text :icon="Setting">设置</el-button>
+                      </template>
+                      <div class="ss-set">
+                        <!-- 快捷项：单行紧凑排布，不再三行大开关占空间 -->
+                        <div class="ss-set-quick">
+                          <label class="ss-q-item">
+                            <el-switch v-model="streamingSettings.hideFailed" size="small" />
+                            <span>隐藏无资源</span>
+                          </label>
+                          <label class="ss-q-item">
+                            <el-switch v-model="streamingSettings.multipleNavi" size="small" />
+                            <span>多结果回搜索页</span>
+                          </label>
+                          <label class="ss-q-item">
+                            <span>打开方式</span>
+                            <el-radio-group v-model="streamingSettings.openMode" size="small">
+                              <el-radio-button value="app">程序内</el-radio-button>
+                              <el-radio-button value="browser">浏览器</el-radio-button>
+                            </el-radio-group>
+                          </label>
+                        </div>
+                        <div class="ss-set-title">
+                          启用站点
+                          <span class="ss-set-count ds-num">已扫 {{ probeScopedCount }}/{{ enabledSiteCount }}</span>
+                        </div>
+                        <div class="ss-set-list">
+                          <el-checkbox
+                            v-for="s in streamingSiteList"
+                            :key="s.name"
+                            :model-value="!streamingSettings.disabled.includes(s.name)"
+                            :label="s.name"
+                            @change="(v: any) => toggleStreamingSite(s.name, v)">
+                            <span class="ss-site-name">{{ s.name }}</span>
+                            <span v-if="s.ok || s.fail || s.timeout" class="ss-site-stat ds-num">✓{{ s.ok }} ✗{{ s.fail + s.timeout }}</span>
+                          </el-checkbox>
+                        </div>
+                        <p class="ss-set-note">勾选即探测名单，新勾选的只增量扫描</p>
+                      </div>
+                    </el-popover>
+                  </div>
+                </div>
+                <!-- 偏好筛选（对齐脚本 fullVideoPreference）：纯视图过滤，不重新发请求 -->
+                <div class="ss-prefs">
+                  <button v-for="p in PREF_OPTIONS" :key="p.key" type="button"
+                    class="ss-chip" :class="{ on: streamingPref === p.key }"
+                    @click="streamingPref = p.key">{{ p.label }}</button>
+                  <span class="ss-pref-note">按站点页面标记过滤</span>
+                </div>
+                <!-- 探测过程：一张张站点卡片逐个点亮（排队→探测中→终态）。
+                     【与结果区并存】重探/增量时已有结果继续展示，本轮探测中的
+                     站点单独列在这里，完成后本面板自动消失 -->
+                <div v-if="streaming.loading" class="ss-groups ss-probing-panel">
+                  <div class="ss-group-head">
+                    <span class="ss-dot is-probing" />
+                    <span>本轮探测中的站点（其余站点结果保持不变）</span>
+                    <span class="ds-num">{{ progressDone }}/{{ streamingProgress.order.length }}</span>
+                    <el-icon class="spin" :size="13"><Loading /></el-icon>
+                  </div>
+                  <div class="ss-grid">
+                    <div
+                      v-for="name in streamingProgress.order"
+                      :key="name"
+                      class="ss-card ss-probe-card"
+                      :class="'is-' + streamingProgress.items[name]?.status"
+                      :title="`${name}：${probeStateText(streamingProgress.items[name])}${streamingProgress.items[name]?.error ? ' · ' + streamingProgress.items[name].error : ''}`">
+                      <span class="ss-card-top">
+                        <span class="ss-name">{{ name }}</span>
+                        <span class="ss-probe-dot" />
+                      </span>
+                      <span class="ss-card-foot">
+                        <span class="ss-state">{{ probeStateText(streamingProgress.items[name]) }}</span>
+                      </span>
+                    </div>
+                  </div>
+                </div>
+                <div v-if="streaming.results.length" class="ss-groups">
+                  <div v-if="streamingFound.length" class="ss-group">
+                    <div class="ss-group-head">
+                      <span class="ss-dot is-found" />
+                      <span>有资源</span>
+                      <span class="ds-num">{{ streamingFound.length }}</span>
+                    </div>
+                    <div class="ss-grid">
+                      <!-- 点击在程序内观看（WebContentsView 闭环），不再跳系统浏览器；
+                           href 保留（中键/右键仍可走浏览器），左键被内嵌接管 -->
+                      <a
+                        v-for="r in streamingFound"
+                        :key="r.name"
+                        class="ss-card is-found"
+                        :href="streamingLink(r)"
+                        :title="`在程序内观看 ${r.name}（中键=浏览器打开）：${streamingLink(r)}`"
+                        @click.prevent="openEmbeddedWatch(r)">
+                        <span class="ss-card-top">
+                          <span class="ss-name">{{ r.name }}</span>
+                          <span class="ss-card-ops">
+                            <button type="button" class="ss-retry" title="只重新探测该站点"
+                              @click.stop.prevent="retrySite(r)">
+                              <el-icon :size="12"><Refresh /></el-icon>
+                            </button>
+                            <el-icon class="ss-card-link"><Monitor /></el-icon>
+                          </span>
+                        </span>
+                        <span class="ss-card-foot">
+                          <span class="ss-state">程序内观看</span>
+                          <span v-if="r.tags" class="ss-tag">{{ r.tags }}</span>
+                        </span>
+                      </a>
+                    </div>
+                  </div>
+                  <p v-else-if="streamingFoundAll.length" class="sec-hint">
+                    找到 {{ streamingFoundAll.length }} 个有资源的站点，但没有符合「{{ prefLabel }}」筛选的
+                  </p>
+                  <div v-if="streamingNoRes.length" class="ss-group is-collapsible">
+                    <!-- 组头可点：非「有资源」组默认收起，避免噪声淹没有效结果 -->
+                    <button type="button" class="ss-group-head"
+                      @click="groupCollapsed.noRes = !groupCollapsed.noRes">
+                      <span class="ss-dot is-miss" />
+                      <span>无资源</span>
+                      <span class="ds-num">{{ streamingNoRes.length }}</span>
+                      <el-icon class="ss-caret" :class="{ on: !groupCollapsed.noRes }"><ArrowRight /></el-icon>
+                    </button>
+                    <div v-show="!groupCollapsed.noRes" class="ss-grid">
+                      <a
+                        v-for="r in streamingNoRes"
+                        :key="r.name"
+                        class="ss-card is-miss"
+                        :href="r.url"
+                        :title="`${r.name}：${r.error || '未命中'}，程序内打开搜索页`"
+                        @click.prevent="openEmbeddedWatch(r)">
+                        <span class="ss-card-top">
+                          <span class="ss-name">{{ r.name }}</span>
+                          <button type="button" class="ss-retry" :title="`只重新探测 ${r.name}`"
+                            @click.stop.prevent="retrySite(r)">
+                            <el-icon :size="12"><Refresh /></el-icon>
+                          </button>
+                        </span>
+                        <span class="ss-card-foot">
+                          <span class="ss-state">{{ r.error || '打开搜索页' }}</span>
+                        </span>
+                      </a>
+                    </div>
+                  </div>
+                  <div v-if="streamingFailed.length" class="ss-group is-collapsible">
+                    <button type="button" class="ss-group-head"
+                      @click="groupCollapsed.failed = !groupCollapsed.failed">
+                      <span class="ss-dot is-failed" />
+                      <span>连接失败 / 未探测</span>
+                      <span class="ds-num">{{ streamingFailed.length }}</span>
+                      <el-icon class="ss-caret" :class="{ on: !groupCollapsed.failed }"><ArrowRight /></el-icon>
+                    </button>
+                    <div v-show="!groupCollapsed.failed" class="ss-grid">
+                      <a
+                        v-for="r in streamingFailed"
+                        :key="r.name"
+                        class="ss-card is-failed"
+                        :href="r.url"
+                        :title="`${r.name}：${r.error || '网络失败'}，程序内打开`"
+                        @click.prevent="openEmbeddedWatch(r)">
+                        <span class="ss-card-top">
+                          <span class="ss-name">{{ r.name }}</span>
+                          <button type="button" class="ss-retry" :title="`只重新探测 ${r.name}`"
+                            @click.stop.prevent="retrySite(r)">
+                            <el-icon :size="12"><Refresh /></el-icon>
+                          </button>
+                        </span>
+                        <span class="ss-card-foot">
+                          <span class="ss-state">{{ r.error || '连接失败' }}</span>
+                        </span>
+                      </a>
+                    </div>
+                  </div>
+                </div>
+                <div v-if="!streaming.loading && !streaming.results.length" class="ss-manual">
+                  <p class="sec-hint">结果缓存 24 小时；「重新探测」沿用已成功站点，只重探其余站点。</p>
+                  <el-button size="small" :icon="Refresh" @click="ensureSitesThenProbe(true)">全量探测</el-button>
+                </div>
+              </section>
+
+              <!-- 磁力聚合搜索（other-func2 六引擎）：结果入库持久化，本地优先 + 分源 tab 切换 -->
+              <section v-if="detail?.vid" class="vd-sec">
+                <div class="sec-head">
+                  <h4 class="sec-title">
+                    磁力搜索
+                    <span class="sec-count ds-num">{{ magnetAggView.length }}</span>
+                    <span v-if="magnetLocalTip" class="mg-local-chip" title="数据来自本地数据库，点击重新搜索联网更新">本地 · {{ magnetLocalTip }}</span>
+                  </h4>
+                  <div class="sec-head-ops">
+                    <el-select v-model="magnetAgg.sort" size="small" class="mag-sort">
+                      <el-option label="多站来源" value="sources" />
+                      <el-option label="体积最大" value="size" />
+                      <el-option label="最新发布" value="newest" />
+                    </el-select>
+                    <el-button size="small" text :icon="Refresh" :class="{ 'ss-probing': magnetAgg.loading }"
+                      @click="loadMagnetAgg(true)">
+                      {{ magnetAgg.loading ? '搜索中…' : '重新搜索' }}
+                    </el-button>
+                  </div>
+                </div>
+                <!-- 引擎 tab：可点击切换（全部=聚合去重；单引擎=该源原始列表）；搜索中逐个点亮 -->
+                <div class="mg-engines">
+                  <button type="button" class="mg-tab" :class="{ on: magnetAgg.activeTab === 'all' }"
+                    @click="magnetAgg.activeTab = 'all'">
+                    全部 · {{ magnetAggMerged.length }}
+                  </button>
+                  <button v-for="e in magnetEngines" :key="e.name" type="button"
+                    class="mg-tab" :class="[{ on: magnetAgg.activeTab === e.name }, 'is-' + e.status]"
+                    :title="e.name + '：' + (e.status === 'ok' ? e.count + ' 条' : e.status === 'loading' ? '搜索中' : e.status === 'empty' ? '无结果' : e.error || '失败')"
+                    @click="magnetAgg.activeTab = e.name">
+                    <span class="dot" />
+                    {{ e.name }}<template v-if="e.count"> · {{ e.count }}</template>
+                  </button>
+                  <span v-if="magnetAgg.loading && !magnetAgg.engines.length" class="sec-hint">正在连接磁力搜索引擎…</span>
+                </div>
+                <!-- 搜索结果：标题 + 体积/日期/来源 + 复制/打开/详情 -->
+                <div v-if="magnetAggView.length" class="mag-agg-list">
+                  <div v-for="(m, i) in (magnetAgg.showAll || magnetAggView.length <= 30 ? magnetAggView : magnetAggView.slice(0, 30))" :key="m.maglink + i" class="link-row mag-row">
+                    <div class="link-main">
+                      <div class="link-title" :title="m.title">{{ m.title || m.maglink }}</div>
+                      <div class="link-sub">
+                        <span v-if="m.size" class="mag-size ds-num">{{ m.size }}</span>
+                        <span v-if="m.date" class="ds-num">· {{ m.date }}</span>
+                        <template v-if="m.sources">
+                          <span class="mg-src-chip" :class="{ multi: m.sources.length > 1 }">{{ m.sources.length }} 站来源</span>
+                          <span v-for="s2 in m.sources" :key="s2" class="mag-tag">{{ s2 }}</span>
+                        </template>
+                        <span v-else class="mg-src-chip">{{ m.engine }}</span>
+                      </div>
+                    </div>
+                    <div class="link-ops">
+                      <el-button size="small" :icon="DocumentCopy" title="复制磁力链接"
+                        @click="copyText(m.maglink, '磁力链接已复制')">复制</el-button>
+                      <el-button size="small" type="primary" :icon="Link" title="唤起系统 BT 客户端"
+                        @click="openInBrowser(m.maglink)">打开</el-button>
+                      <el-button v-if="m.src" size="small" :icon="Download" title="打开引擎详情页"
+                        @click="openInBrowser(m.src)">详情</el-button>
+                    </div>
+                  </div>
+                  <el-button v-if="!magnetAgg.showAll && magnetAggView.length > 30"
+                    size="small" text class="mg-more"
+                    @click="magnetAgg.showAll = true">
+                    展开全部 {{ magnetAggView.length }} 条
+                  </el-button>
+                </div>
+                <p v-else-if="magnetAgg.searched && !magnetAgg.loading" class="sec-hint">
+                  <template v-if="magnetAgg.engines.some(e => e.count > 0)">
+                    引擎已返回 {{ magnetAgg.engines.reduce((n, e) => n + e.count, 0) }} 条但未能聚合展示，点「重新搜索」重试
+                  </template>
+                  <template v-else>六个磁力引擎均未搜索到该番号的资源（可点「重新搜索」重试）</template>
+                </p>
+              </section>
+
+                            <!-- 下载 / 预览链接 -->
               <section v-if="linkGroups.length" class="vd-sec">
                 <h4 class="sec-title">
                   资源链接
@@ -411,109 +679,6 @@
                 <p class="sec-hint">磁力链接来自站点评论区，由网友发布，请自行判断安全性</p>
               </section>
 
-              <!-- T2 在线片源探测：按番号探测主流站点，绿=有资源/红=无资源 -->
-              <section v-if="detail?.vid" class="vd-sec">
-                <div class="sec-head">
-                  <h4 class="sec-title">
-                    在线片源
-                    <span class="sec-count ds-num">{{ streaming.results.length }}</span>
-                  </h4>
-                  <div class="sec-head-ops">
-                    <el-button size="small" text :icon="Refresh" :loading="streaming.loading"
-                      @click="ensureSitesThenProbe(true)">
-                      {{ streaming.probed ? '重新探测' : '开始探测' }}
-                    </el-button>
-                    <el-popover placement="bottom-end" :width="320" trigger="click">
-                      <template #reference>
-                        <el-button size="small" text :icon="Setting">设置</el-button>
-                      </template>
-                      <div class="ss-set">
-                        <div class="ss-set-row">
-                        <el-switch v-model="streamingSettings.hideFailed" size="small" />
-                          <span>隐藏无资源站点</span>
-                        </div>
-                        <div class="ss-set-row">
-                        <el-switch v-model="streamingSettings.multipleNavi" size="small" />
-                          <span>多结果回退搜索页</span>
-                        </div>
-                        <el-divider />
-                        <div class="ss-set-title">启用站点</div>
-                        <div class="ss-set-list">
-                          <el-checkbox
-                            v-for="s in streamingSiteList"
-                            :key="s.name"
-                            :model-value="!streamingSettings.disabled.includes(s.name)"
-                            :label="s.name"
-                            @change="(v: any) => toggleStreamingSite(s.name, v)" />
-                        </div>
-                      </div>
-                    </el-popover>
-                  </div>
-                </div>
-                <p v-if="streaming.loading" class="sec-hint">
-                  正在探测在线片源（单次预算 12 秒，到点自动停止；结果缓存 30 分钟）…
-                </p>
-                <div v-else-if="streaming.results.length" class="ss-groups">
-                  <div v-if="streamingFound.length" class="ss-group">
-                    <div class="ss-group-head">
-                      <span class="ss-dot is-found" />
-                      <span>有资源</span>
-                      <span class="ds-num">{{ streamingFound.length }}</span>
-                    </div>
-                    <div class="ss-grid">
-                      <a
-                        v-for="r in streamingFound"
-                        :key="r.name"
-                        class="ss-card is-found"
-                        :href="streamingLink(r)"
-                        target="_blank"
-                        rel="noopener"
-                        :title="`打开 ${r.name}：${streamingLink(r)}`">
-                        <span class="ss-card-top">
-                          <span class="ss-name">{{ r.name }}</span>
-                          <el-icon class="ss-card-link"><Link /></el-icon>
-                        </span>
-                        <span class="ss-card-foot">
-                          <span class="ss-state">可观看</span>
-                          <span v-if="r.tags" class="ss-tag">{{ r.tags }}</span>
-                        </span>
-                      </a>
-                    </div>
-                  </div>
-                  <div v-if="streamingMiss.length" class="ss-group">
-                    <div class="ss-group-head">
-                      <span class="ss-dot is-miss" />
-                      <span>无资源 / 探测失败</span>
-                      <span class="ds-num">{{ streamingMiss.length }}</span>
-                    </div>
-                    <div class="ss-grid">
-                      <a
-                        v-for="r in streamingMiss"
-                        :key="r.name"
-                        class="ss-card is-miss"
-                        :href="r.url"
-                        target="_blank"
-                        rel="noopener"
-                        :title="`${r.name}：${r.error || '未命中'}，点开搜索页`">
-                        <span class="ss-card-top">
-                          <span class="ss-name">{{ r.name }}</span>
-                        </span>
-                        <span class="ss-card-foot">
-                          <span class="ss-state">{{ r.error || '点开搜索页' }}</span>
-                        </span>
-                      </a>
-                    </div>
-                  </div>
-                </div>
-                <div v-if="!streaming.loading && !streaming.results.length" class="ss-manual">
-                  <p class="sec-hint">
-                    探测会并发访问多个境外站点，因此不在打开详情时自动执行；按需点击右侧「开始探测」，
-                    单轮 12 秒内结束，连不上的站点会自动暂时跳过。
-                  </p>
-                  <el-button size="small" :icon="Refresh" @click="ensureSitesThenProbe(false)">开始探测</el-button>
-                </div>
-              </section>
-
               <!-- 评论 -->
               <section v-if="detail.comments.length" class="vd-sec">
                 <h4 class="sec-title">
@@ -550,7 +715,7 @@
               </section>
 
               <p v-if="payload?.fetchedAtText" class="vd-foot">
-                本次内容获取时间：{{ payload.fetchedAtText }}
+                {{ payload.fromCache ? '内容来自本地缓存 · ' : '本次内容获取时间：' }}{{ payload.fetchedAtText }}<template v-if="payload.fromCache">（点「刷新」可联网更新）</template>
               </p>
               </template>
             </StateBlock>
@@ -748,11 +913,11 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, reactive, ref, watch, type Component } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch, type Component } from 'vue';
 import { ElMessage } from 'element-plus';
 import {
   Refresh, Link, Close, Search, DocumentCopy, ZoomIn, PictureFilled, Download, VideoPlay, Setting,
-  ArrowLeft, ArrowRight, Star, StarFilled, Loading,
+  ArrowLeft, ArrowRight, Star, StarFilled, Loading, Monitor,
 } from '@element-plus/icons-vue';
 import { useApi } from '@/composables/use-api';
 import { runActionData } from '@/composables/use-async-action';
@@ -1143,6 +1308,16 @@ async function copyLink(l: VideoDetailLink): Promise<void> {
   }
 }
 
+/** 任意文本复制（磁力搜索结果用） */
+async function copyText(text: string, tip = '已复制'): Promise<void> {
+  try {
+    await navigator.clipboard?.writeText(text);
+    ElMessage.success(tip);
+  } catch {
+    ElMessage.warning('复制失败，请手动选取');
+  }
+}
+
 function openLink(l: VideoDetailLink): void {
   openInBrowser(l.url);
 }
@@ -1206,21 +1381,195 @@ interface StreamingResult {
   name: string;
   url: string;
   found: boolean;
+  /** 四态结果（主进程明确给出，UI 按它分组）：ok/miss/error/skipped */
+  status?: 'ok' | 'miss' | 'error' | 'skipped';
   resultLink?: string;
   tags?: string;
   error?: string;
   multipleRes?: boolean;
 }
-const streaming = reactive({ loading: false, results: [] as StreamingResult[], probed: false });
-/** 按「有资源 / 无资源」分组：混在一行时根本分不清哪个能看 */
-const streamingFound = computed(() => streaming.results.filter(r => r.found));
-const streamingMiss = computed(() => streamingSettings.hideFailed
-  ? [] : streaming.results.filter(r => !r.found));
-const streamingSettings = reactive({ hideFailed: false, multipleNavi: true, disabled: [] as string[] });
-const streamingSiteList = ref<{ name: string; disabledByDefault: boolean }[]>([]);
+const streaming = reactive({ loading: false, results: [] as StreamingResult[], probed: false, scope: '' as '' | 'auto' | 'full' });
+/**
+ * 探测过程：start 事件下发本轮站点名单 → 渲染成卡片网格（排队/探测中），
+ * 每站完成立即点亮终态（有资源/无资源/失败），全部完成后收拢成正常结果组。
+ */
+const streamingProgress = reactive({
+  active: false,
+  order: [] as string[],
+  items: {} as Record<string, { status: 'queued' | 'probing' | 'ok' | 'miss' | 'error' | 'skipped'; error?: string }>,
+});
+const progressDone = computed(() => streamingProgress.order
+  .filter(n => streamingProgress.items[n] && streamingProgress.items[n].status !== 'queued' && streamingProgress.items[n].status !== 'probing').length);
+function onStreamingProgress(ev: any): void {
+  // vid 用原始值比对（主进程事件里的 vid 未做规整转换）
+  const cur = normalizeVidOf(detail.value?.vid || props.item?.vid);
+  if (!ev || !ev.vid || String(ev.vid).trim().toLowerCase() !== cur) return;
+  if (ev.status === 'start') {
+    streamingProgress.active = true;
+    streamingProgress.order = Array.isArray(ev.sites) ? [...ev.sites] : [];
+    streamingProgress.items = {};
+    for (const n of streamingProgress.order) {
+      streamingProgress.items[n] = { status: 'queued' };
+    }
+    return;
+  }
+  if (!ev.name) return;
+  if (!(ev.name in streamingProgress.items)) streamingProgress.order.push(ev.name);
+  streamingProgress.items[ev.name] = { status: ev.status || 'probing', error: ev.error };
+}
+/** 与主进程 normalizeVid 对齐的轻量规整（大小写），用于过滤其他影片的进度事件 */
+function normalizeVidOf(raw?: string | null): string {
+  return String(raw || '').trim().toLowerCase();
+}
+/** 探测卡片的状态文案 */
+function probeStateText(it?: { status?: string; error?: string }): string {
+  const s = it?.status || 'queued';
+  if (s === 'queued') return '排队中';
+  if (s === 'probing') return '探测中…';
+  if (s === 'ok') return '有资源';
+  if (s === 'miss') return '无资源';
+  if (s === 'skipped') return '已跳过';
+  return it?.error || '连接失败';
+}
+/** 非「有资源」组默认收起：点组头展开查看 */
+const groupCollapsed = reactive({ noRes: true, failed: true });
+/** 探测进度监听注销句柄（onMounted 注册） */
+let unsubStreamingProgress: (() => void) | null = null;
+/** 磁力聚合搜索进度监听注销句柄 */
+let unsubMagnetProgress: (() => void) | null = null;
+
+/** 单站重探：只重探指定站点，其余沿用缓存结果（合并后覆盖展示） */
+async function retrySite(r: StreamingResult): Promise<void> {
+  const vid = detail.value?.vid || props.item?.vid;
+  if (!vid) return;
+  const seq = ++streamingSeq;
+  streaming.loading = true;
+  try {
+    const res = await runActionData(
+      () => api.discovery.probeStreaming({
+        vid,
+        hideFailed: false,
+        multipleNavi: false,
+        disabled: streamingSettings.disabled,
+        retrySites: [r.name],
+      }),
+      { silent: true },
+    );
+    if (res && seq === streamingSeq) {
+      streaming.results = res;
+      streaming.probed = true;
+      streaming.scope = 'full';
+    }
+  } finally {
+    if (seq === streamingSeq) streaming.loading = false;
+  }
+}
+/** 未筛选的「有资源」集合：偏好过滤后为空时用于提示「有结果但不匹配」 */
+const streamingFoundAll = computed(() => streaming.results.filter(r => r.found));
+/** 归一四态：旧缓存结果没有 status，按 error 文案推断（未匹配/无节点/HTTP=miss，其余=error） */
+function resultStatus(r: StreamingResult): 'ok' | 'miss' | 'error' | 'skipped' {
+  if (r.status) return r.status;
+  if (r.found) return 'ok';
+  const e = r.error || '';
+  return /未匹配|页面无影片|HTTP \d/.test(e) ? 'miss' : 'error';
+}
+/** 偏好筛选（对齐脚本 fullVideoPreference）：只过滤「有资源」组 */
+const PREF_OPTIONS: Array<{ key: 'all' | 'sub' | 'leak'; label: string }> = [
+  { key: 'all', label: '全部' },
+  { key: 'sub', label: '字幕' },
+  { key: 'leak', label: '无码' },
+];
+const streamingPref = ref<'all' | 'sub' | 'leak'>('all');
+const streamingFound = computed(() => streaming.results.filter(r => r.found && prefMatch(r)));
+/** 无资源：站点可达但该番号没内容（未匹配/404）——可打开搜索页手动找 */
+const streamingNoRes = computed(() => streamingSettings.hideFailed
+  ? [] : streaming.results.filter(r => resultStatus(r) === 'miss'));
+/** 连接失败 / 未探测：超时、被重置、熔断跳过——网络问题，点开也可能手动访问 */
+const streamingFailed = computed(() => streamingSettings.hideFailed
+  ? [] : streaming.results.filter(r => resultStatus(r) === 'error' || resultStatus(r) === 'skipped'));
+const prefLabel = computed(() => streamingPref.value === 'sub' ? '有字幕' : streamingPref.value === 'leak' ? '无码' : '全部');
+/** 启用站点数：设置里没勾掉的（= 本次探测的目标总数，与外侧结果数同口径） */
+const enabledSiteCount = computed(() => streamingSiteList.value
+  .filter(s => !streamingSettings.disabled.includes(s.name)).length);
+/** 本次已扫描数：当前探测结果里属于启用名单的站点数 —— 与外侧「在线片源 N」一致 */
+const probeScopedCount = computed(() => {
+  const enabled = new Set(streamingSiteList.value
+    .filter(s => !streamingSettings.disabled.includes(s.name)).map(s => s.name));
+  return streaming.results.filter(r => enabled.has(r.name)).length;
+});
+function prefMatch(r: StreamingResult): boolean {
+  if (streamingPref.value === 'all') return true;
+  const tags = r.tags || '';
+  return streamingPref.value === 'sub' ? /字幕/i.test(tags) : /无码/i.test(tags);
+}
+/* 设置持久化（对齐脚本的 GM_setValue）：hideFailed / multipleNavi / 站点开关 / 偏好
+   都写 localStorage，换片与重启后保留；探测走主进程 30 分钟缓存，不受影响 */
+const SS_PREFS_KEY = 'jvedio.discovery.streaming.prefs.v1';
+const savedPrefs = (() => {
+  try {
+    const p = JSON.parse(localStorage.getItem(SS_PREFS_KEY) || '{}');
+    const disabled: string[] = Array.isArray(p.disabled)
+      ? p.disabled.filter((x: any): x is string => typeof x === 'string')
+      : [];
+    return {
+      hideFailed: !!p.hideFailed,
+      multipleNavi: p.multipleNavi !== false,
+      disabled,
+      pref: p.pref === 'sub' || p.pref === 'leak' ? p.pref as 'sub' | 'leak' : 'all' as const,
+      /** 片源打开方式：app=程序内独立窗口（默认，失败回退浏览器）；browser=系统浏览器 */
+      openMode: p.openMode === 'browser' ? 'browser' as const : 'app' as const,
+    };
+  } catch {
+    return { hideFailed: false, multipleNavi: true, disabled: [] as string[], pref: 'all' as const, openMode: 'app' as const };
+  }
+})();
+const streamingSettings = reactive({ hideFailed: savedPrefs.hideFailed, multipleNavi: savedPrefs.multipleNavi, disabled: savedPrefs.disabled, openMode: savedPrefs.openMode });
+streamingPref.value = savedPrefs.pref;
+watch(
+  [() => streamingSettings.hideFailed, () => streamingSettings.multipleNavi, () => streamingSettings.disabled, streamingPref, () => streamingSettings.openMode],
+  () => {
+    try {
+      localStorage.setItem(SS_PREFS_KEY, JSON.stringify({
+        hideFailed: streamingSettings.hideFailed,
+        multipleNavi: streamingSettings.multipleNavi,
+        disabled: streamingSettings.disabled,
+        pref: streamingPref.value,
+        openMode: streamingSettings.openMode,
+      }));
+    } catch { /* 隐私模式等场景写不进去就算了 */ }
+  },
+  { deep: true },
+);
+const streamingSiteList = ref<Array<{ name: string; disabledByDefault: boolean; ok: number; fail: number; timeout: number }>>([]);
 const sitesLoaded = ref(false);
 /** 只认最后一次探测的结果，避免换片/连点时旧响应覆盖新结果 */
 let streamingSeq = 0;
+
+/* ---------- 在线片源打开（按设置选择在哪打开，只打开一次） ----------
+   openMode=app：主进程开独立观看窗口，加载失败时窗口保留显示 Chromium
+   错误页（可重试），**绝不自动跳浏览器**；
+   openMode=browser：直接交给系统浏览器。 */
+async function openEmbeddedWatch(r: StreamingResult): Promise<void> {
+  const target = (r.found ? (r.resultLink || r.url) : r.url).trim();
+  if (!target) {
+    ElMessage.warning('该站点没有可用链接');
+    return;
+  }
+  if (streamingSettings.openMode === 'browser') {
+    openInBrowser(target);
+    return;
+  }
+  if (!hasApi || !api?.onlinewatch?.open) {
+    openInBrowser(target);
+    return;
+  }
+  const res = await runActionData(
+    () => api.onlinewatch.open({ url: target, name: r.name }),
+    { label: '打开观看窗口', silent: true },
+  );
+  // 只有窗口本身没能创建才提示；页面加载失败由窗口内的错误页承载
+  if (!res?.ok) ElMessage.warning(`「${r.name}」观看窗口打开失败，可在设置里切换为浏览器打开`);
+}
 
 /** 「多结果回退搜索页」是纯视图选项，前端即时生效，不必重探 */
 function streamingLink(r: StreamingResult): string {
@@ -1231,7 +1580,11 @@ function streamingLink(r: StreamingResult): string {
 async function loadStreamingSites(): Promise<void> {
   const r = await runActionData(() => api.discovery.streamingSites(), { silent: true });
   if (r) {
-    streamingSiteList.value = r;
+    // 启用的整组在上、未勾选的整组在下（组内保持主进程的 未探测→信誉 顺序），
+    // 勾选面板一眼分两段，不用在一串混排里找
+    streamingSiteList.value = [...r].sort((a, b) =>
+      (streamingSettings.disabled.includes(a.name) ? 1 : 0)
+      - (streamingSettings.disabled.includes(b.name) ? 1 : 0));
     // 仅首次用脚本的默认禁用列表初始化，之后用户勾选的偏好保留（不随换片重置）
     if (!streamingSettings.disabled.length) {
       streamingSettings.disabled = r.filter(s => s.disabledByDefault).map(s => s.name);
@@ -1240,7 +1593,7 @@ async function loadStreamingSites(): Promise<void> {
   }
 }
 
-async function loadStreaming(force = false): Promise<void> {
+async function loadStreaming(force = false, onlyNew = false): Promise<void> {
   const vid = detail.value?.vid || props.item?.vid;
   if (!vid) return;
   const seq = ++streamingSeq;
@@ -1249,18 +1602,23 @@ async function loadStreaming(force = false): Promise<void> {
     const r = await runActionData(
       () => api.discovery.probeStreaming({
         vid,
-        // 这两个开关只影响展示，统一传 false 让主进程缓存不随开关分裂
+        // 这两个开关只影响展示，统一传 false 让缓存不随开关分裂
         hideFailed: false,
         multipleNavi: false,
         disabled: streamingSettings.disabled,
+        // force=true：「重新探测」沿用已成功站点，只重探其余；
+        // onlyNew=true：增量扫描（勾选站点用）——已有结果全部沿用，只探新启用的
         force,
-        budgetMs: force ? 20_000 : 12_000,
+        onlyNew,
       }),
       { silent: true },
     );
     if (r && seq === streamingSeq) {
-      streaming.results = r;
+      // 【增量保护】止损轮次可能返回空结果（本轮没有可沿用的）——
+      // 保留已有列表，不让一次止损把用户已看到的结果清掉
+      if (r.length || !streaming.results.length) streaming.results = r;
       streaming.probed = true;
+      streaming.scope = 'full';
     }
   } catch (e: any) {
     console.warn('VideoDetailPanel 在线片源探测失败：', e?.message || e);
@@ -1275,21 +1633,181 @@ async function ensureSitesThenProbe(force: boolean): Promise<void> {
   await loadStreaming(force);
 }
 
+/** 勾选防抖：快速连选多个站点时合并成一次增量探测 ——
+ *  之前每点一次就发一轮探测，后一轮 abort 前一轮，正探着的站点被掐成「已跳过」 */
+let toggleDebounce = 0;
 function toggleStreamingSite(name: string, v: any): void {
   const has = streamingSettings.disabled.includes(name);
   if (v && has) streamingSettings.disabled = streamingSettings.disabled.filter(n => n !== name);
   else if (!v && !has) streamingSettings.disabled = [...streamingSettings.disabled, name];
-  // 只有已经手动探测过才跟着刷新；未探测时保持「不自动发请求」
-  if (streaming.probed) void loadStreaming(false);
+  if (streaming.probed) {
+    window.clearTimeout(toggleDebounce);
+    toggleDebounce = window.setTimeout(() => {
+      toggleDebounce = 0;
+      // 增量扫描：只探「缓存里没有的站点」（本次勾选的全部新站点），已有结果全部沿用
+      void loadStreaming(false, true);
+    }, 600);
+  }
 }
 
 watch(detail, () => {
-  // 换片只清空上一部片子的探测结果，绝不自动访问境外站点
+  // 换片：清空上一部片子的结果，再走「缓存回显 → 信誉前 5 自动探测」
   streamingSeq++;
   streaming.results = [];
   streaming.probed = false;
   streaming.loading = false;
+  streaming.scope = '';
+  const vid = detail.value?.vid || props.item?.vid;
+  if (vid) void autoProbeStreaming(vid);
+  // 磁力聚合搜索：本地优先（库有数据零网络返回），无数据自动联网搜
+  magnetAggSeq++;
+  magnetAgg.rows = [];
+  magnetAgg.engines = [];
+  magnetAgg.searched = false;
+  magnetAgg.loading = false;
+  magnetAgg.fromLocal = false;
+  magnetAgg.searchedAt = 0;
+  magnetAgg.activeTab = 'all';
+  magnetAgg.showAll = false;
+  if (vid) void loadMagnetAgg(false);
 });
+
+/**
+ * 打开详情的默认探测（用户定义的逻辑）：
+ *   主进程 probeStreaming(force=false)：缓存 24h 内 → 直接返回展示（零网络）；
+ *   过期或没有 → 自动探测**设置中全部启用站点**（预算按站点数自适应，上限 40s）。
+ * 结果按信誉排序展示：有资源 / 无资源 / 连接失败 三组，失败站点不再隐身。
+ * 「重新探测」按钮 = force=true 绕过缓存立即全量重探。
+ */
+async function autoProbeStreaming(vid: string): Promise<void> {
+  // 站点名单先就绪：探测范围 = 设置中未勾掉的站点
+  if (!sitesLoaded.value) await loadStreamingSites();
+  const seq = ++streamingSeq;
+  streaming.loading = true;
+  const r = await runActionData(
+    () => api.discovery.probeStreaming({
+      vid,
+      disabled: streamingSettings.disabled,
+      // 这两个开关只影响展示，统一传 false 让缓存不随开关分裂
+      hideFailed: false,
+      multipleNavi: false,
+    }),
+    { silent: true },
+  );
+  if (seq !== streamingSeq) return;
+  if (r && r.length) {
+    streaming.results = r;
+    streaming.probed = true;
+    streaming.scope = 'full';
+  }
+  streaming.loading = false;
+}
+
+/* ---------- 磁力聚合搜索（other-func2 六引擎，在线片源下方） ----------
+   结果**入库持久化**：打开详情本地优先（零网络，标识「本地 + 搜索时间」）；
+   「重新搜索」联网增量合并入库。引擎 chips 可点击切换：全部（聚合去重）/
+   单引擎（该源原始列表）。 */
+interface MagnetAggRow {
+  title: string; maglink: string; size: string; date: string; src: string;
+  files?: string; engine: string; hash: string; updatedAt: number;
+}
+const magnetAgg = reactive({
+  loading: false,
+  searched: false,
+  rows: [] as MagnetAggRow[],
+  engines: [] as Array<{ name: string; status: string; count: number; error?: string }>,
+  activeTab: 'all' as string,
+  sort: 'sources' as 'sources' | 'size' | 'newest',
+  onlyMulti: false,
+  fromLocal: false,
+  searchedAt: 0,
+  showAll: false,
+});
+let magnetAggSeq = 0;
+/** 全部 tab 的聚合视图：按 hash 去重，sources=拥有该哈希的引擎 */
+const magnetAggMerged = computed(() => {
+  const byHash = new Map<string, MagnetAggRow & { sources: string[] }>();
+  for (const r of magnetAgg.rows) {
+    const found = byHash.get(r.hash);
+    if (found) {
+      if (!found.sources.includes(r.engine)) found.sources.push(r.engine);
+      if ((!found.title || found.title.startsWith('magnet:?')) && r.title && !r.title.startsWith('magnet:?')) {
+        found.title = r.title; found.size = r.size || found.size;
+        found.date = r.date || found.date; found.src = r.src || found.src;
+      }
+    } else {
+      byHash.set(r.hash, { ...r, sources: [r.engine] });
+    }
+  }
+  return [...byHash.values()];
+});
+const magnetEngines = computed(() => magnetAgg.engines);
+const magnetAggView = computed(() => {
+  // tab 切换：all=聚合视图；单引擎=该源原始行
+  let list: Array<MagnetAggRow & { sources?: string[] }> =
+    magnetAgg.activeTab === 'all'
+      ? magnetAggMerged.value
+      : magnetAgg.rows.filter(r => r.engine === magnetAgg.activeTab);
+  if (magnetAgg.onlyMulti && magnetAgg.activeTab === 'all') {
+    list = list.filter(i => (i.sources?.length || 1) > 1);
+  }
+  const out = [...list];
+  if (magnetAgg.sort === 'size') out.sort((a, b) => magSizeBytes(b.size) - magSizeBytes(a.size));
+  else if (magnetAgg.sort === 'newest') out.sort((a, b) => magDateTs(b.date) - magDateTs(a.date));
+  return out;
+});
+const magnetLocalTip = computed(() => {
+  if (!magnetAgg.searchedAt) return '';
+  const t = new Date(magnetAgg.searchedAt);
+  const pad = (n: number): string => String(n).padStart(2, '0');
+  return `${t.getMonth() + 1}-${t.getDate()} ${pad(t.getHours())}:${pad(t.getMinutes())}`;
+});
+function magSizeBytes(s: string): number {
+  const m = String(s || '').match(/([\d.,]+)\s*(TiB|GiB|MiB|KiB|TB|GB|MB|KB|B)/i);
+  if (!m) return 0;
+  const u: Record<string, number> = { b: 1, kb: 1024, kib: 1024, mb: 1048576, mib: 1048576, gb: 1073741824, gib: 1073741824, tb: 1099511627776, tib: 1099511627776 };
+  return Number(m[1].replace(/,/g, '')) * (u[m[2].toLowerCase()] || 1);
+}
+function magDateTs(s: string): number {
+  const m = String(s || '').match(/(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/);
+  return m ? Date.UTC(+m[1], +m[2] - 1, +m[3]) : 0;
+}
+function onMagnetProgress(ev: any): void {
+  const vid = detail.value?.vid || props.item?.vid;
+  if (!ev || !vid || String(ev.vid || '').toLowerCase() !== String(vid).toLowerCase()) return;
+  if (!Array.isArray(magnetAgg.engines)) return;
+  const eng = magnetAgg.engines.find(e => e.name === ev.engine);
+  if (eng && ev.status && ev.status !== 'start') {
+    eng.status = ev.status;
+    eng.count = ev.count ?? eng.count;
+    eng.error = ev.error;
+  }
+}
+async function loadMagnetAgg(force = false): Promise<void> {
+  const vid = detail.value?.vid || props.item?.vid;
+  if (!vid || !hasApi || !api?.discovery?.magnetSearch) return;
+  const seq = ++magnetAggSeq;
+  magnetAgg.loading = true;
+  try {
+    const r = await runActionData(
+      () => api.discovery.magnetSearch({ vid, force }),
+      { label: '磁力聚合搜索', silent: true },
+    );
+    if (r && seq === magnetAggSeq) {
+      magnetAgg.engines = r.engines || [];
+      magnetAgg.rows = r.rows || [];
+      magnetAgg.fromLocal = !!r.fromLocal;
+      magnetAgg.searchedAt = r.searchedAt || 0;
+      magnetAgg.searched = true;
+      magnetAgg.activeTab = 'all';
+      magnetAgg.showAll = false;
+    }
+  } catch (e: any) {
+    console.warn('磁力聚合搜索失败：', e?.message || e);
+  } finally {
+    if (seq === magnetAggSeq) magnetAgg.loading = false;
+  }
+}
 
 /* ---------- T3 下载封面 ---------- */
 const coverDownloading = ref(false);
@@ -2305,11 +2823,23 @@ watch(() => props.item?.videoId || props.item?.vid, () => {
   if (props.visible) void load(false);
 });
 
+/* ---------- 探测进度事件：组件挂载即订阅，随组件销毁注销 ---------- */
+onMounted(() => {
+  if (hasApi && api?.discovery?.onStreamingProgress) {
+    unsubStreamingProgress = api.discovery.onStreamingProgress(onStreamingProgress);
+  }
+  if (hasApi && api?.discovery?.onMagnetProgress) {
+    unsubMagnetProgress = api.discovery.onMagnetProgress(onMagnetProgress);
+  }
+});
+
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKey);
   cancelPreload();
   clearTrailerGuard();
   destroyHls();
+  if (unsubStreamingProgress) { unsubStreamingProgress(); unsubStreamingProgress = null; }
+  if (unsubMagnetProgress) { unsubMagnetProgress(); unsubMagnetProgress = null; }
 });
 
 defineExpose({ load });
@@ -2722,13 +3252,90 @@ html:not(.dark) .hero-bg { opacity: .3; }
   align-items: center;
   gap: var(--sp-2);
   margin: 0 0 var(--sp-2);
+  padding: 0;
+  border: none;
+  background: transparent;
   font-size: var(--fs-xs);
   font-weight: var(--fw-medium);
+  font-family: inherit;
   color: var(--window-muted-fg);
+  text-align: left;
+  cursor: default;
+  width: fit-content;
 }
+/* 可折叠组头：整行可点 + 箭头指示展开方向 */
+.ss-group.is-collapsible > .ss-group-head {
+  cursor: pointer;
+  width: 100%;
+  padding: 2px 0;
+  border-radius: var(--r-sm);
+  transition: color var(--dur-fast) var(--ease-standard);
+}
+.ss-group.is-collapsible > .ss-group-head:hover { color: var(--window-fg); }
+.ss-caret {
+  margin-left: auto;
+  font-size: 12px;
+  transition: transform var(--dur-fast) var(--ease-standard);
+}
+.ss-caret.on { transform: rotate(90deg); }
+/* 单站重探按钮：卡片右上角小刷新，点击只重探该站 */
+.ss-card-ops { display: inline-flex; align-items: center; gap: 4px; flex: 0 0 auto; }
+.ss-retry {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border: 1px solid var(--divider-color);
+  border-radius: var(--r-sm);
+  background: var(--card-bg);
+  color: var(--window-muted-fg);
+  cursor: pointer;
+  padding: 0;
+  transition: color var(--dur-fast) var(--ease-standard), border-color var(--dur-fast) var(--ease-standard);
+}
+.ss-retry:hover {
+  color: var(--el-color-primary);
+  border-color: color-mix(in srgb, var(--el-color-primary) 45%, transparent);
+}
+.ss-retry :deep(.el-icon) { animation: none; }
+.ss-probing .ss-retry :deep(.el-icon) { animation: ss-spin 1s linear infinite; }
+
+/* 探测过程：站点卡片逐个点亮（排队灰 → 探测中蓝闪 → 终态绿/灰/红），完成后收拢 */
+.ss-probing-panel .ss-dot.is-probing { background: var(--el-color-primary); animation: ss-blink 0.9s ease-in-out infinite; }
+.ss-probe-card { cursor: default; }
+.ss-probe-card.is-queued { opacity: .45; }
+.ss-probe-card.is-probing {
+  border-left-color: var(--el-color-primary);
+  animation: ss-pulse 1.4s ease-in-out infinite;
+}
+.ss-probe-card.is-ok { border-left-color: var(--el-color-success); }
+.ss-probe-card.is-ok .ss-state { color: var(--fg-success); }
+.ss-probe-card.is-miss { opacity: .7; }
+.ss-probe-card.is-error, .ss-probe-card.is-skipped { border-left-color: var(--el-color-danger); opacity: .6; }
+.ss-probe-card.is-error .ss-state, .ss-probe-card.is-skipped .ss-state { color: var(--el-color-danger); }
+.ss-probe-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+  background: var(--divider-color);
+}
+.ss-probe-card.is-probing .ss-probe-dot { background: var(--el-color-primary); animation: ss-blink 0.9s ease-in-out infinite; }
+.ss-probe-card.is-ok .ss-probe-dot { background: var(--el-color-success); }
+.ss-probe-card.is-error .ss-probe-dot, .ss-probe-card.is-skipped .ss-probe-dot { background: var(--el-color-danger); }
+.ss-probe-card.is-miss .ss-probe-dot { background: var(--window-muted-fg); }
+@keyframes ss-pulse {
+  0%, 100% { background: var(--card-bg); }
+  50% { background: color-mix(in srgb, var(--el-color-primary) 8%, var(--card-bg)); }
+}
+@keyframes ss-blink { 0%, 100% { opacity: 1; } 50% { opacity: .25; } }
+.spin { animation: ss-spin 1s linear infinite; }
+@keyframes ss-spin { to { transform: rotate(360deg); } }
 .ss-dot { width: 7px; height: 7px; border-radius: 50%; flex: 0 0 auto; }
 .ss-dot.is-found { background: var(--el-color-success); }
 .ss-dot.is-miss { background: var(--window-muted-fg); opacity: .55; }
+.ss-dot.is-failed { background: var(--el-color-danger); opacity: .8; }
 .ss-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(148px, 1fr));
@@ -2752,6 +3359,7 @@ html:not(.dark) .hero-bg { opacity: .3; }
 }
 .ss-card.is-found { border-left-color: var(--el-color-success); }
 .ss-card.is-miss { opacity: .68; }
+.ss-card.is-failed { opacity: .55; border-left-color: var(--el-color-danger); }
 .ss-card:hover {
   opacity: 1;
   border-color: var(--el-color-primary);
@@ -2788,7 +3396,22 @@ html:not(.dark) .hero-bg { opacity: .3; }
 }
 /* 设置 popover：开关与站点勾选也补上布局，否则同样挤成一行 */
 .ss-set { display: flex; flex-direction: column; gap: var(--sp-2); }
-.ss-set-row { display: flex; align-items: center; gap: var(--sp-2); font-size: var(--fs-sm); color: var(--window-fg); }
+/* 快捷项单行横排：三个设置挤一行，不再各占一大行 */
+.ss-set-quick {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px var(--sp-3);
+}
+.ss-q-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-xs);
+  color: var(--window-fg);
+  cursor: pointer;
+  white-space: nowrap;
+}
 .ss-set-title { font-size: var(--fs-xs); font-weight: var(--fw-medium); color: var(--window-muted-fg); }
 .ss-set-list {
   display: grid;
@@ -2798,10 +3421,42 @@ html:not(.dark) .hero-bg { opacity: .3; }
   overflow-y: auto;
 }
 .ss-set-list :deep(.el-checkbox) { margin-right: 0; height: 24px; }
+.ss-set-list :deep(.el-checkbox__label) {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+  gap: 4px;
+}
+/* 站点信誉统计：成功/失败/超时三段计数，帮助用户决定要禁用哪个死站 */
+.ss-site-name { font-size: var(--fs-sm); }
+.ss-site-stat { margin-left: auto; padding-left: 8px; font-size: var(--fs-2xs); color: var(--window-muted-fg); white-space: nowrap; }
+.ss-set-title { display: inline-flex; align-items: center; gap: 8px; }
+.ss-set-count { font-weight: var(--fw-semibold); color: var(--el-color-primary); }
+.ss-set-note {
+  margin: 4px 0 0;
+  font-size: var(--fs-xs);
+  line-height: 1.5;
+  color: var(--window-muted-fg);
+}
+/* 探测中的按钮：icon 旋转提示进行中；不用 el-button loading（会禁用点击，
+   探测 10-20s 期间「重新探测」点了没反应） */
+.ss-probing :deep(.el-icon) { animation: ss-spin 1s linear infinite; }
+@keyframes ss-spin { to { transform: rotate(360deg); } }
 
-/* 磁力：标签筛选 chips */
+/* 在线片源偏好筛选：chips 与磁力标签同一视觉语言 */
+.ss-prefs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 2px 0 var(--sp-3);
+}
+.ss-pref-note { font-size: var(--fs-xs); color: var(--window-muted-fg); }
+
+/* 磁力：标签筛选 chips（ss-chip 复用同一套规则） */
 .mag-tags { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: var(--sp-3); }
-.mag-tag-chip {
+.mag-tag-chip, .ss-chip {
   padding: 2px 10px;
   border-radius: var(--r-full);
   border: 1px solid var(--divider-color);
@@ -2813,8 +3468,8 @@ html:not(.dark) .hero-bg { opacity: .3; }
               border-color var(--dur-fast) var(--ease-standard),
               background var(--dur-fast) var(--ease-standard);
 }
-.mag-tag-chip:hover { color: var(--el-color-primary); border-color: color-mix(in srgb, var(--el-color-primary) 45%, transparent); }
-.mag-tag-chip.on {
+.mag-tag-chip:hover, .ss-chip:hover { color: var(--el-color-primary); border-color: color-mix(in srgb, var(--el-color-primary) 45%, transparent); }
+.mag-tag-chip.on, .ss-chip.on {
   color: #fff;
   background: var(--el-color-primary);
   border-color: var(--el-color-primary);
@@ -2823,6 +3478,63 @@ html:not(.dark) .hero-bg { opacity: .3; }
 /* 磁力行：在原有 link-row 基础上补标签与体积 */
 .mag-row { flex-wrap: wrap; }
 .mag-size { color: var(--window-sub-fg); }
+/* 磁力聚合搜索：引擎状态 chips + 来源徽标 */
+/* 引擎 tab：可点击切换（全部/分源），复用探测卡片的状态色 */
+.mg-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 10px;
+  border-radius: var(--r-full);
+  border: 1px solid var(--divider-color);
+  background: var(--card-bg);
+  color: var(--window-sub-fg);
+  font-size: var(--fs-xs);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color var(--dur-fast) var(--ease-standard),
+              border-color var(--dur-fast) var(--ease-standard),
+              background var(--dur-fast) var(--ease-standard);
+}
+.mg-tab:hover { color: var(--el-color-primary); border-color: color-mix(in srgb, var(--el-color-primary) 45%, transparent); }
+.mg-tab.on { color: #fff; background: var(--el-color-primary); border-color: var(--el-color-primary); }
+.mg-tab .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--divider-color); flex: 0 0 auto; }
+.mg-tab.is-loading .dot { background: var(--el-color-primary); animation: ss-blink 0.9s ease-in-out infinite; }
+.mg-tab.is-ok .dot { background: var(--el-color-success); }
+.mg-tab.is-empty { opacity: .6; }
+.mg-tab.is-error .dot { background: var(--el-color-danger); }
+/* 本地数据标识：标题旁的小徽标（库内数据 + 最近搜索时间） */
+.mg-local-chip {
+  padding: 1px 8px;
+  border-radius: var(--r-full);
+  font-size: var(--fs-2xs);
+  line-height: 16px;
+  color: var(--fg-success);
+  background: color-mix(in srgb, var(--el-color-success) 12%, transparent);
+  vertical-align: middle;
+}
+.mg-engines {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: var(--sp-3);
+}
+.mg-src-chip {
+  padding: 0 6px;
+  border-radius: var(--r-full);
+  font-size: var(--fs-2xs);
+  line-height: 16px;
+  color: var(--window-muted-fg);
+  background: color-mix(in srgb, var(--window-muted-fg) 12%, transparent);
+}
+.mg-src-chip.multi {
+  color: #fff;
+  background: var(--el-color-primary);
+  font-weight: var(--fw-semibold);
+}
+.mg-more { margin-top: var(--sp-2); }
+.mg-filter-row { display: flex; align-items: center; gap: var(--sp-2); margin-top: var(--sp-2); }
 .mag-tags-inline { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
 .mag-tag {
   padding: 0 6px;

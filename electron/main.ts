@@ -14,6 +14,7 @@ if (process.env.JVEDIO_NO_GPU === '1') {
 import { registerIpcHandlers } from './ipc';
 // 「发现 → JavDB」内嵌网页：主进程持有的 WebContentsView
 import { javDbViewService } from './services/javdb-view.service';
+import { onlineWatchService } from './services/online-view.service';
 import { DBConnection } from './db/connection';
 import { initializeAll } from './db/schema';
 import { configureNetProxy } from './utils/http-client';
@@ -961,6 +962,8 @@ function createWindow(): void {
     win = null;
     // 主窗口没了 → JavDB 的 WebContentsView 一起销毁，避免残留隐藏的网页进程
     try { javDbViewService.destroy(); } catch { /* ignore */ }
+    // 独立观看窗口也一并关闭（应用退出不留孤窗）
+    try { onlineWatchService.destroy(); } catch { /* ignore */ }
   });
 }
 

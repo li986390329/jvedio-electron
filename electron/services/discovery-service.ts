@@ -9,6 +9,7 @@
 import * as fs from 'fs'
 import * as path from 'path'
 import * as crypto from 'crypto'
+import { pathToFileURL } from 'url'
 import { app } from 'electron'
 import { HttpClient } from '../utils/http-client'
 import { DBConnection } from '../db/connection'
@@ -336,6 +337,81 @@ export class DiscoveryService {
 
   // ==================== 影片详情（应用内查看，替代跳转浏览器） ====================
 
+  /**
+   * 【2026-11-13 入库】详情 payload 的 DB 读写（discovery_detail_cache 表）。
+   * 读取不做 TTL 判定（loadWithCache 的 maxAgeMs 负责），只做结构校验。
+   */
+  private readDetailCacheDb(key: string): (VideoDetailPayload & { cacheDate?: string }) | null {
+    try {
+      const row = DBConnection.getDatasDB()
+        .prepare('SELECT Payload, FetchedAt FROM discovery_detail_cache WHERE CacheKey = ?')
+        .get(key) as { Payload: string; FetchedAt: number } | undefined
+      if (!row) return null
+      const obj = JSON.parse(row.Payload) as VideoDetailPayload
+      if (!obj?.detail) return null
+      return obj
+    } catch (e: any) {
+      logService.warn('Discovery', `读取详情缓存失败(${key})：${e?.message || e}`)
+      return null
+    }
+  }
+
+  /** 写入 + 裁剪：按数量保留最近 200 份，物理删除 15 天前的（与旧文件缓存口径一致） */
+  private writeDetailCacheDb(key: string, payload: VideoDetailPayload): void {
+    try {
+      const db = DBConnection.getDatasDB()
+      const fetchedAt = (payload as any).fetchedAt || Date.now()
+      db.prepare('INSERT OR REPLACE INTO discovery_detail_cache (CacheKey, Payload, FetchedAt) VALUES (?, ?, ?)')
+        .run(key, JSON.stringify(payload), fetchedAt)
+      const cutoff = Date.now() - WISHED_DETAIL_TTL_MS
+      db.prepare('DELETE FROM discovery_detail_cache WHERE FetchedAt < ?').run(cutoff)
+      const cnt = (db.prepare('SELECT COUNT(*) AS n FROM discovery_detail_cache').get() as { n: number }).n
+      if (cnt > DETAIL_CACHE_MAX) {
+        db.prepare('DELETE FROM discovery_detail_cache WHERE CacheKey IN (SELECT CacheKey FROM discovery_detail_cache ORDER BY FetchedAt ASC LIMIT ?)')
+          .run(cnt - DETAIL_CACHE_MAX)
+      }
+    } catch (e: any) {
+      logService.warn('Discovery', `写入详情缓存失败(${key})：${e?.message || e}`)
+    }
+  }
+
+  /**
+   * 【2026-11-13 新增】预览图本地磁盘缓存：把 detail.thumbs 的远程图下载到
+   * userData/imgcache/{key}/ 并把 payload 里的 URL 替换为本地 file:// 路径 ——
+   * 渲染层不再每次点开都向图床拉图（图床被墙时预览图全裂的老问题一并解决）。
+   * 已存在的文件直接复用；单张失败保留远程 URL 兜底。
+   */
+  private async cacheDetailThumbs(key: string, detail: VideoDetail): Promise<void> {
+    const thumbs = detail?.thumbs || []
+    if (!thumbs.length) return
+    const dir = path.join(app.getPath('userData'), 'imgcache', key)
+    try { fs.mkdirSync(dir, { recursive: true }) } catch { return }
+    const jobs: Array<Promise<void>> = []
+    const download = async (url: string, file: string): Promise<boolean> => {
+      try {
+        if (fs.existsSync(file) && fs.statSync(file).size > 0) return true
+        const okDl = await HttpClient.download(url, file, {
+          timeout: 10, retries: 0, headers: { Referer: new URL(url).origin, Accept: 'image/*,*/*' },
+        })
+        return !!okDl && fs.existsSync(file) && fs.statSync(file).size > 0
+      } catch { return false }
+    }
+    const toFileUrl = (f: string): string => pathToFileURL(f).href
+    thumbs.forEach((t, i) => {
+      const pair: Array<'thumb' | 'full'> = ['thumb', 'full']
+      for (const k of pair) {
+        const url = String(t[k] || '')
+        if (!/^https?:\/\//i.test(url)) continue
+        const ext = (url.match(/\.(jpe?g|png|webp)(?:[?#]|$)/i)?.[1] || 'jpg').toLowerCase()
+        const file = path.join(dir, `${i}_${k}.${ext}`)
+        jobs.push(download(url, file).then(got => {
+          if (got) (t as any)[k] = toFileUrl(file)
+        }))
+      }
+    })
+    await Promise.all(jobs)
+  }
+
   /** 缓存键：有 videoId 用它（可读），否则用 URL 的短哈希 */
   private detailCacheKey(opts: { videoId?: string; url?: string }): string {
     const id = (opts.videoId || '').trim()
@@ -420,13 +496,17 @@ export class DiscoveryService {
       maxAgeMs: wished ? WISHED_DETAIL_TTL_MS : DETAIL_TTL_MS,
       label: `影片详情(${key})`,
       failText: '获取影片详情失败',
-      read: () => this.readJsonCache<VideoDetailPayload>('detail', key, o => !!o?.detail),
-      // 详情缓存按最长 TTL（15 天，意向收藏档）物理留存：普通档 7 天与收藏档 15 天的
-      // 有效期由 loadWithCache 的 maxAgeMs 在读取时判定，这里只保证文件不会被提前删掉。
-      write: p => this.writeJsonCache('detail', key, p, { max: DETAIL_CACHE_MAX, pruneAgeMs: WISHED_DETAIL_TTL_MS }),
+      // 【2026-11-13 入库】详情 payload 持久化到 datas 库 discovery_detail_cache
+      //（替代 detail/*.json 文件缓存）；TTL 判定仍由 loadWithCache 的 maxAgeMs 负责
+      read: () => this.readDetailCacheDb(key),
+      write: p => this.writeDetailCacheDb(key, p),
       onHit: p => { this.enrichDetail(p.detail) },
       fetch: async () => {
         const detail = this.enrichDetail(await this.fetchVideoDetail(url, baseUrl))
+        // 预览图本地缓存：下载到 imgcache 并把 thumbs 替换为本地 file:// 路径
+        try { await this.cacheDetailThumbs(key, detail) } catch (e: any) {
+          logService.warn('Discovery', `预览图本地缓存失败(${key})：${e?.message || e}`)
+        }
         const fetchedAt = Date.now()
         return { detail, fetchedAt, fetchedAtText: formatFetchTime(fetchedAt), fromCache: false }
       },

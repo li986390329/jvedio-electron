@@ -180,6 +180,11 @@
       </div>
     </div>
 
+    <!-- 远程字幕搜索面板（右键菜单/功能栏/字幕设置共用入口） -->
+    <SubtitleSearchDialog
+      ref="subSearchRef"
+      @downloaded="onRemoteSubtitleDownloaded" />
+
     <!-- 字幕设置面板（设置项映射到 mpv 的 sub-* 属性） -->
     <el-dialog
       v-model="showSubSettings"
@@ -196,6 +201,7 @@
               {{ subSettings.file ? basename(subSettings.file) : '未加载字幕' }}
             </span>
             <button class="sub-btn primary" @click="pickSubtitle">添加字幕</button>
+            <button class="sub-btn" @click="openSubtitleSearch">搜索远程</button>
             <button class="sub-btn" :disabled="!subSettings.file" @click="removeSubtitle">移除</button>
           </div>
           <label class="sub-check">
@@ -258,6 +264,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus';
 import { Scissor, Setting } from '@element-plus/icons-vue';
 import { useApi } from '@/composables/use-api';
+import SubtitleSearchDialog from './SubtitleSearchDialog.vue';
 import { basename, formatClock } from '@/utils/format';
 import {
   loadSubtitleSettings, saveSubtitleSettings,
@@ -328,6 +335,7 @@ let flashTimer: any = null;
 
 /* ==================== 字幕 ==================== */
 const showSubSettings = ref(false);
+const subSearchRef = ref<InstanceType<typeof SubtitleSearchDialog> | null>(null);
 const subSettings = reactive<SubtitleSettings>(loadSubtitleSettings());
 const hasSubtitle = computed(() => !!subSettings.file);
 
@@ -427,7 +435,30 @@ function onSubtitleBtn(): void {
     subSettings.hide = !subSettings.hide;
     persistSub();
   } else {
-    void pickSubtitle();
+    // 无字幕：默认打开远程搜索面板（本地文件在面板/设置里仍可选）
+    openSubtitleSearch();
+  }
+}
+
+/** 远程字幕搜索面板（功能栏/右键菜单/字幕设置共用入口） */
+function openSubtitleSearch(): void {
+  if (!props.path) {
+    ElMessage.warning('没有正在播放的本地视频');
+    return;
+  }
+  subSearchRef.value?.open(props.path);
+}
+
+/** 远程字幕下载完成：挂载 mpv + 持久化（与视频同目录同基名，下次播放 --sub-auto=all 自动加载） */
+async function onRemoteSubtitleDownloaded(file: string): Promise<void> {
+  subSettings.file = file;
+  subSettings.hide = false;
+  persistSub();
+  try {
+    await api.mpv.subtitle(file);
+    ElMessage.success(`字幕已下载并加载：${basename(file)}（已保存到视频同目录）`);
+  } catch {
+    ElMessage.success(`字幕已下载：${basename(file)}（下次播放自动加载）`);
   }
 }
 
@@ -821,6 +852,7 @@ defineExpose({
   /** 父级浮层（播放记录抽屉）上鼠标活动时调用：全屏下别让控制栏/抽屉自己收掉 */
   bumpControls,
   openSubtitleSettings: () => { showSubSettings.value = true; },
+  openSubtitleSearch: () => { openSubtitleSearch(); },
   get currentTime(): number {
     return current.value;
   },

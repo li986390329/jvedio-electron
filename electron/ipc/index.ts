@@ -20,6 +20,7 @@ import { registerActorIpc } from './actor.ipc';
 import { registerR18Ipc } from './r18.ipc';
 import { registerDiscoveryIpc } from './discovery.ipc';
 import { registerJavDbIpc } from './javdb.ipc';
+import { registerOnlineViewIpc } from './online-view.ipc';
 import { registerPlayerIpc } from './player.ipc';
 import { registerResourceIpc } from './resource.ipc';
 
@@ -45,6 +46,8 @@ export function registerIpcHandlers(ipcMain: IpcMain, getMainWindow: () => Brows
   registerR18Ipc(ipcMain);
   registerDiscoveryIpc(ipcMain, getMainWindow);
   registerJavDbIpc(ipcMain, getMainWindow);
+  // 在线片源程序内观看（独立 BrowserWindow 闭环）
+  registerOnlineViewIpc(ipcMain);
   // 内置播放器（媒体协议 / 播放进度 / 播放记录）
   registerPlayerIpc(ipcMain);
   // 关键资源目录（数据库 / 图片 / 缓存 / 日志）的查看与迁移

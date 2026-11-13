@@ -311,6 +311,21 @@ export const APP_DATAS_TABLES: Record<string, string> = {
       ImageUrl TEXT,
       ImagePath TEXT
     )`,
+
+  // ---- 发现栏：详情 payload 持久化（入库替代 detail/*.json 文件缓存）----
+  discovery_detail_cache: `
+    CREATE TABLE IF NOT EXISTS discovery_detail_cache (
+      CacheKey TEXT PRIMARY KEY,
+      Payload TEXT NOT NULL,
+      FetchedAt INTEGER NOT NULL
+    )`,
+  // ---- 发现栏：在线片源探测结果持久化（本地优先 + 24h 增量更新）----
+  discovery_streaming_cache: `
+    CREATE TABLE IF NOT EXISTS discovery_streaming_cache (
+      VID TEXT PRIMARY KEY,
+      Results TEXT NOT NULL,
+      UpdateDate INTEGER NOT NULL
+    )`,
 }
 
 // ==================== 索引（名称与 Sqlite.cs 完全一致）====================
