@@ -361,9 +361,12 @@ function pickCached(code: string): StreamingResult[] | null {
 function saveCached(code: string, results: StreamingResult[]): void {
   try {
     ensureCacheTable()
-    DBConnection.getDatasDB()
-      .prepare('INSERT OR REPLACE INTO discovery_streaming_cache (VID, Results, UpdateDate) VALUES (?, ?, ?)')
+    const db = DBConnection.getDatasDB()
+    db.prepare('INSERT OR REPLACE INTO discovery_streaming_cache (VID, Results, UpdateDate) VALUES (?, ?, ?)')
       .run(code, JSON.stringify(results), Date.now())
+    // 顺手清 7 天前的旧探测（TTL 24h 的 7 倍宽限，防表无限增长）
+    db.prepare('DELETE FROM discovery_streaming_cache WHERE UpdateDate < ?')
+      .run(Date.now() - 7 * 24 * 60 * 60 * 1000)
   } catch (e: any) {
     logService.warn('StreamingSource', `探测缓存写入失败：${String(e?.message || e).slice(0, 120)}`)
   }

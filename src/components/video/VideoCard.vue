@@ -81,7 +81,7 @@
       </label>      <!-- 标签戳：未看/已看/中字/不同步 -->
       <div class="card-stamps">
         <span v-if="video.HideSync" class="stamp nosync">不同步</span>
-        <span v-if="video.Watched" class="stamp watched">已看</span>
+        <span v-if="isWatched" class="stamp watched">已看</span>
         <span v-else class="stamp unwatched">未看</span>
         <span v-if="hasSubtitle" class="stamp subtitle">中字</span>
       </div>
@@ -256,6 +256,13 @@ const player = usePlayer();
 const videoStore = useVideoStore();
 
 /**
+ * 已看角标：不读 video.Watched（那是 DB 的 ViewCount/ViewDate 快照，
+ * 含历史误标数据、且外部播放不写进度），统一按 store 里的真实播放进度判定。
+ * 播放进度 >0 才显示「已看」，否则一律「未看」。
+ */
+const isWatched = computed<boolean>(() => videoStore.watchedOf(props.video));
+
+/**
  * 续播进度（来自内置播放器写入的播放进度）。
  * 返回 0~1 的比例；没有记录 / 已看完 / 时长未知时返回 null（不显示进度条）。
  */
@@ -297,7 +304,9 @@ const resumePct = computed(() => Math.round((shownResume.value ?? 0) * 100));
 const resumeTip = computed(() => {
   const p = String(props.video?.Path || '');
   const rec = videoStore.playbackProgress?.[p];
-  if (!rec) return '';
+  // playbackProgress 现在保留已看完 / 不足 5s 的记录（供已看角标判定），
+  // 但这些记录不画续播条，tooltip 也必须跟着过滤。
+  if (!rec || rec.Finished || rec.PositionSec < 5 || rec.DurationSec <= 0) return '';
   return `上次播到 ${formatClock(rec.PositionSec, 'never')} / ${formatClock(rec.DurationSec, 'never')}，点击播放可续播`;
 });
 const selection = useSelectionStore();

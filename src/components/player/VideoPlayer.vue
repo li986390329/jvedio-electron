@@ -550,6 +550,20 @@ function resetPlaybackState(): void {
   playing.value = false;
   current.value = 0;
   duration.value = 0;
+  // 【字幕串载修复】换片时检查持久化的字幕路径：文件基名以新视频基名开头
+  // （下载命名即 视频基名.语言.ext）才保留 —— 否则是上一个视频的字幕，清掉。
+  // 只清渲染层状态与 UI；mpv 侧由 loadfile 的 external-files= 兜底。
+  const newPath = props.path || '';
+  const prevSub = subSettings.file;
+  if (prevSub) {
+    const newBase = (newPath || '').replace(/\.[^.]*$/, '').trim();
+    const subName = basename(prevSub);
+    if (!newBase || !subName.toLowerCase().startsWith(newBase.toLowerCase())) {
+      subSettings.file = '';
+      subSettings.hide = true;
+      persistSub();
+    }
+  }
 }
 // 换片即复位（父级 path 变化：点播放记录 / player:open / 自动接下一段）
 watch(() => props.path, resetPlaybackState);

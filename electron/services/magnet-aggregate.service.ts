@@ -590,5 +590,11 @@ export async function searchMagnetAggregate(
     return { rows: [], engines, fromLocal: false, searchedAt: 0 }
   }
   logService.info('MagnetAggregate', `${key} 搜索完成：新入库 ${added} 条，库内共 ${allRows.length} 条`)
+  // 顺手清 90 天未更新的行（防表无限增长；有效数据会被下次搜索刷新时间戳）
+  try {
+    DBConnection.getDatasDB()
+      .prepare('DELETE FROM magnet_search_results WHERE UpdateDate < ?')
+      .run(Date.now() - 90 * 24 * 60 * 60 * 1000)
+  } catch { /* 清理失败不影响返回 */ }
   return { rows: allRows.map(dbRowToMagnetRow), engines, fromLocal: false, searchedAt }
 }

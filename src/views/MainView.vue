@@ -75,7 +75,7 @@
             :watched-filter="videoStore.filters.watched"
             :fav-filter="videoStore.filters.fav"
             :rating-filter="videoStore.filters.rating"
-            :scraped-filter="videoStore.filters.scraped || 'all'"
+            :scraped-filter="videoStore.filters.scraped || 'scraped'"
             :video-type="videoStore.filters.videoType"
             :year-from="videoStore.filters.yearFrom"
             :year-to="videoStore.filters.yearTo"
@@ -161,6 +161,11 @@
               @goto-actor="onDiscoverGotoActor"
               @change="onDiscoverKindChange" />
 
+            <!-- Netflav 浏览（发现栏同级：热门女优/推荐/年度精选/分类影片） -->
+            <NetflavPanel v-else-if="currentTab?.type === 'GeoNetflav'"
+              :kind="(currentTab?.payload?.kind as any) || 'recommended'"
+              @change="onNetflavKindChange" />
+
             <!-- 任务 -->
             <TaskPanelPlaceholder
               v-else-if="currentTab?.type === 'GeoTask'"
@@ -232,6 +237,7 @@ import EmptyDbHint from '@/components/hints/EmptyDbHint.vue';
 import EmptyTabHint from '@/components/hints/EmptyTabHint.vue';
 import ActorView from '@/views/ActorView.vue';
 import DiscoverView from '@/views/DiscoverView.vue';
+import NetflavPanel from '@/components/discover/NetflavPanel.vue';
 import LabelBrowser from '@/components/hints/LabelBrowser.vue';
 import TaskPanelPlaceholder from '@/components/hints/TaskPanelPlaceholder.vue';
 // 扫描新增 / 扫描进度 / 批量同步 三个对话框
@@ -365,9 +371,9 @@ const activeScopeLabel = computed(() => {
 const discoverKind = computed<DiscoverKind>(
   () => (currentTab.value?.payload?.kind as DiscoverKind) || 'actorRanking');
 
-/** 视频工具栏只服务视频列表型 Tab（演员/分类/任务/发现都有自己的头部） */
+/** 视频工具栏只服务视频列表型 Tab（演员/任务/发现/Netflav 都有自己的头部） */
 const showVideoToolbar = computed(() =>
-  !!currentTab.value && !['GeoActor', 'GeoDiscover', 'GeoTask'].includes(currentTab.value.type));
+  !!currentTab.value && !['GeoActor', 'GeoDiscover', 'GeoTask', 'GeoNetflav'].includes(currentTab.value.type));
 
 const DISCOVER_TITLES: Record<DiscoverKind, string> = {
   actorRanking: '演员排行榜',
@@ -383,6 +389,17 @@ function onDiscoverKindChange(kind: DiscoverKind): void {
   if (!t) return;
   t.payload = { ...(t.payload || {}), kind };
   t.name = DISCOVER_TITLES[kind] || t.name;
+}
+
+/** Netflav 面板内切换栏目：同样同步回 Tab 的 payload 与标题 */
+const NETFLAV_TITLES: Record<string, string> = {
+  recommended: '推荐给你', actress: '热门女优', year: '年度精选', others: '其他影片',
+};
+function onNetflavKindChange(kind: string): void {
+  const t = appStore.tabItems.find(x => x.selected);
+  if (!t) return;
+  t.payload = { ...(t.payload || {}), kind };
+  t.name = NETFLAV_TITLES[kind] || t.name;
 }
 
 /** 点击排行榜演员卡片 → 切到视频列表并按演员名搜索其本地作品 */
@@ -572,7 +589,7 @@ function onFilterCmd(cmd: string): void {
   // 目前工具栏只发 'clear'；其余命令不再弹「开发中」——未实现的命令静默忽略，
   // 避免给用户无意义的提示（新增命令时在此显式处理）。
   if (cmd === 'clear') {
-    // 清空全部筛选（排序/每页条数作为浏览偏好保留）
+    // 重置为默认筛选（保留默认「有刮削」；排序/每页条数作为浏览偏好保留）
     videoStore.resetFilters();
     void videoStore.loadList();
   }
@@ -1011,6 +1028,8 @@ let navFilterUnsub: (() => void) | null = null;
 let infoSavedUnsub: (() => void) | null = null;
 /** 播放器续播进度订阅的卸载函数 */
 let progressUnsub: (() => void) | null = null;
+/** 已观看状态广播（video:watched）订阅的卸载函数 */
+let watchedUnsub: (() => void) | null = null;
 /** 外接磁盘上下线订阅的卸载函数 */
 let driveUnsub: (() => void) | null = null;
 function onSelectClassify(classify: string, value: string): void {
@@ -1157,6 +1176,14 @@ onMounted(async () => {
           try { videoStore.applyProgressUpdate(p); } catch { /* ignore */ }
         });
       }
+      // 【已看状态实时回传】任何窗口播放/打开详情写库成功后，主进程会广播
+      // DataID + 新的 ViewCount/ViewDate；这里就地更新当前页缓存，卡片角标立刻变「已看」。
+      // 刻意不 loadList()：默认排序是 random，重取会洗牌，刚点过的卡片会跳到别处。
+      if (api.window?.onVideoWatched && typeof api.window.onVideoWatched === 'function') {
+        watchedUnsub = api.window.onVideoWatched((p) => {
+          try { videoStore.applyWatchedUpdate(p); } catch { /* ignore */ }
+        });
+      }
       // 【外接磁盘】U 盘/移动硬盘拔出 → 自动隐藏其影片；插回 → 自动恢复
       if (api.drive?.onDriveChanged && typeof api.drive.onDriveChanged === 'function') {
         driveUnsub = api.drive.onDriveChanged((e: { root: string; online: boolean; count: number; allRestored?: boolean }) => {
@@ -1240,6 +1267,11 @@ onBeforeUnmount(() => {
   if (typeof progressUnsub === 'function') {
     try { progressUnsub(); } catch {}
     progressUnsub = null;
+  }
+  // 清理已看状态广播订阅
+  if (typeof watchedUnsub === 'function') {
+    try { watchedUnsub(); } catch {}
+    watchedUnsub = null;
   }
   // 清理外接磁盘订阅
   if (typeof driveUnsub === 'function') {

@@ -26,7 +26,7 @@ import { registerResourceIpc } from './resource.ipc';
 
 export function registerIpcHandlers(ipcMain: IpcMain, getMainWindow: () => BrowserWindow | null = () => null): void {
   registerDatabaseIpc(ipcMain);
-  registerVideoIpc(ipcMain);
+  registerVideoIpc(ipcMain, getMainWindow);
   registerVideoOpsIpc(ipcMain);
   registerScanIpc(ipcMain, getMainWindow);
   registerCrawlerIpc(ipcMain, getMainWindow);

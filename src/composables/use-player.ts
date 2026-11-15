@@ -52,9 +52,15 @@ export function usePlayer() {
   }
 
   /**
-   * 播放视频：自动选择内置/外部，并标记「最近观看」。
+   * 播放视频：自动选择内置/外部播放器。
+   *
+   * 【已看不在这里写】用户定义：只有「打开过播放窗口且播放进度不为 0」才算已看。
+   * 打开窗口（或退回外部播放器）时还没起播，此刻标记会把「点开就关」也算成看过。
+   * 真正的写入在主进程 mpv-service.flushProgress()：观察到 lastPos>0 才调一次，
+   * 再由主窗口广播 video:watched 就地更新角标。
+   *
    * @param path   本地视频绝对路径
-   * @param dataId 库内 DataID（可选，用于标记已观看）
+   * @param dataId 库内 DataID（传给播放器窗口写播放记录 / 续播进度）
    */
   async function play(path: string, dataId?: number | string): Promise<boolean> {
     if (!path) return false;
@@ -68,18 +74,12 @@ export function usePlayer() {
       ok = await openExternal(path);
     }
 
-    if (ok && dataId && api?.video?.markWatched) {
-      void api.video.markWatched(String(dataId)).catch(() => {});
-    }
     return ok;
   }
 
   /** 强制用外部播放器打开（右键菜单 / 播放器内降级按钮） */
   async function playExternal(path: string, dataId?: number | string): Promise<boolean> {
     const ok = await openExternal(path);
-    if (ok && dataId && api?.video?.markWatched) {
-      void api.video.markWatched(String(dataId)).catch(() => {});
-    }
     return ok;
   }
 

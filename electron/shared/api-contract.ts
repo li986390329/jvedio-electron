@@ -244,6 +244,10 @@ export interface ApiContract {
     onPlayerProgress: (callback: (p: {
       Path: string; PositionSec: number; DurationSec: number; Finished: number;
     }) => void) => () => void;
+    /** 已观看状态回传（播放进度首次 >0 写库后广播，主窗口就地更新卡片角标） */
+    onVideoWatched: (callback: (p: {
+      DataID: number; ViewCount: number; ViewDate: string;
+    }) => void) => () => void;
     /** 详情窗口点击演员 → 通知主窗口聚焦并筛选该演员作品（send） */
     showActorFromDetail: (name: string) => void;
     /** 详情窗口点击导演/系列/工作室/发行商/类型/标签 → 通知主窗口按该值筛选（send） */
@@ -341,8 +345,13 @@ export interface ApiContract {
     renameList: (oldName: string, newName: string) => Promise<IpcResult<{ changed: number }>>;
     /** 删除清单（只解除关联，不删影片） */
     deleteList: (name: string) => Promise<IpcResult<{ removed: number }>>;
-    /** 标记已观看（写入 ViewDate，供「最近观看」使用） */
-    markWatched: (i: string | number) => Promise<IpcResult<any>>;
+    /**
+     * 手动标记已观看（ViewCount+1 / ViewDate=今天），data 是写库后读回的真实值。
+     * ⚠ 自动链路不调它：内置播放器起播且进度 >0 时由主进程直接写并广播本事件。
+     */
+    markWatched: (i: string | number) => Promise<IpcResult<{
+      DataID: number; ViewCount: number; ViewDate: string;
+    }>>;
     /** 收藏 / 取消收藏（写库，FavoriteCount 作 0/1 标记） */
     toggleFavorite: (i: string | number, fav: boolean) => Promise<IpcResult<boolean>>;
   };
@@ -670,7 +679,7 @@ export interface ApiContract {
     }[]>>;
     clearHistory: () => Promise<IpcResult<boolean>>;
     removeHistory: (id: number) => Promise<IpcResult<boolean>>;
-    /** 批量查询播放进度（列表页一次性取本页续播位置） */
+    /** 批量查询播放进度（列表页一次性取本页进度；同时是「已看」角标的唯一真源，含已看完记录） */
     progressMap: (paths: string[]) => Promise<IpcResult<Record<string, {
       PositionSec: number; DurationSec: number; Finished: boolean;
     }>>>;
@@ -689,7 +698,8 @@ export interface ApiContract {
     ready: () => Promise<IpcResult<boolean> & { running?: boolean }>;
     load: (p: {
       path: string; dataId?: number; dbId?: number;
-      startSec?: number; durationSec?: number;
+      startSec?: number; durationSec?: number;      /** 拉流 HTTP 头（正片 HLS 需 Referer/Origin；值内不得含逗号） */
+      headers?: Record<string, string>;
     }) => Promise<IpcResult<boolean>>;
     play: () => Promise<IpcResult<boolean>>;
     pause: () => Promise<IpcResult<boolean>>;
@@ -816,6 +826,44 @@ export interface ApiContract {
       engines: Array<{ name: string; url: string; status: 'ok' | 'empty' | 'error' | 'skipped' | 'pending' | 'loading'; count: number; error?: string }>;
       fromLocal: boolean;
       searchedAt: number;
+    }>>;
+    /**
+     * 完整正片播放：解析 MissAV 正片流（HLS）。返回 mpv 拉流地址与所需 HTTP 头，
+     * 渲染层拿到后调 mpv.load({ path: url, headers }) 播放。
+     */
+    fullVideoResolve: (p: { vid: string; preference?: 'censored' | 'uncensored' | 'chinese-subtitle' | '' }) => Promise<IpcResult<{
+      url: string;
+      headers: { Referer: string; Origin: string };
+      slug: string;
+      alternatives: string[];
+    }>>;
+    /**
+     * Netflav 浏览：主页聚合（推薦給你轮播 / 熱門女優 / 三分类影片）。
+     * 入库持久化（discovery_netflav_cache），24h 本地优先（fromLocal=true 零网络）。
+     */
+    netflavHome: (p: { force?: boolean }) => Promise<IpcResult<{
+      recommended: Array<{ videoId: string; title: string; date: string; cover: string; desc?: string; code?: string }>;
+      actresses: Array<{ name: string; listPath: string; avatar?: string; videoCount?: number }>;
+      censored: Array<{ videoId: string; title: string; date: string; cover: string; missav?: boolean; code?: string }>;
+      uncensored: Array<{ videoId: string; title: string; date: string; cover: string; missav?: boolean; code?: string }>;
+      chineseSub: Array<{ videoId: string; title: string; date: string; cover: string; missav?: boolean; code?: string }>;
+      years: string[];
+      fetchedAt: number;
+    }>>;
+    /** Netflav 图片代理（影片封面 / 女优头像）：主进程二进制拉取 → imgcache 本地持久化 → 本地文件路径。
+     *  videoId 传 'actress:{listPath}' 时主进程会哈希成安全文件名。 */
+    netflavImage: (p: { videoId: string; url: string }) => Promise<IpcResult<{ file: string }>>;
+    /** Netflav 列表页（分类 / 女優影片页）解析 */
+    netflavList: (p: { path: string; title?: string; force?: boolean }) => Promise<IpcResult<{
+      path: string; title: string;
+      cards: Array<{ videoId: string; title: string; date: string; cover: string; missav?: boolean; code?: string }>;
+      fromLocal: boolean; fetchedAt: number;
+    }>>;
+    /** Netflav 年度精選：抓站点 /{year} 页面（force 绕过 24h 缓存）；站点不可达时降级本地聚合 */
+    netflavYear: (p: { year: string; force?: boolean }) => Promise<IpcResult<{
+      path: string; title: string;
+      cards: Array<{ videoId: string; title: string; date: string; cover: string; missav?: boolean; code?: string; sources?: string[] }>;
+      fromLocal: boolean; fetchedAt: number;
     }>>;
     /** 磁力聚合搜索进度推送（每引擎状态变化一条） */
     onMagnetProgress: (callback: (ev: { vid: string; engine: string; status: string; count?: number; error?: string; done?: number; total?: number }) => void) => () => void;

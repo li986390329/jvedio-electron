@@ -1,4 +1,10 @@
 <template>
+  <!-- 【获取中横幅】置顶：刷新已有数据时骨架不出现（state 还是 content），必须独立于三态提示 -->
+  <div v-if="loading" class="ds-fetching">
+    <el-icon class="is-loading"><Loading /></el-icon>
+    <span>{{ loadingText || '正在获取数据…' }}</span>
+  </div>
+
   <!-- 错误独占：一条数据都没有，给个明确交代 -->
   <div v-if="state === 'error'" class="ds-error">
     <el-icon><WarningFilled /></el-icon>
@@ -45,7 +51,7 @@
  * CSS 里；这里只统一「骨架不该有 hover 反馈」这类共性（.ds-skeleton-card）。
  */
 import { computed } from 'vue';
-import { Box, InfoFilled, WarningFilled } from '@element-plus/icons-vue';
+import { Box, InfoFilled, Loading, WarningFilled } from '@element-plus/icons-vue';
 import { resolveViewState, showStateNote } from '@/utils/view-state';
 
 const props = withDefaults(
@@ -59,6 +65,8 @@ const props = withDefaults(
     emptyText?: string;
     /** 父容器是 flex 列且已占满高度时，空态自己撑开（榜单面板用） */
     fill?: boolean;
+    /** 获取中横幅文案（默认「正在获取数据…」） */
+    loadingText?: string;
   }>(),
   { blocking: true, emptyText: '暂无数据' },
 );
@@ -69,4 +77,21 @@ const note = computed(() => showStateNote(props));
 
 <style scoped>
 .sb-err-text { min-width: 0; }
+
+/* 【获取中横幅】骨架屏不显眼时容易被忽略——显式提示条置顶，主色描边 + 旋转图标 */
+.ds-fetching {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  margin-bottom: 10px;
+  border: 1px solid color-mix(in srgb, var(--el-color-primary) 40%, transparent);
+  border-radius: var(--r-md, 8px);
+  background: color-mix(in srgb, var(--el-color-primary) 8%, transparent);
+  color: var(--el-color-primary);
+  font-size: var(--fs-sm, 13px);
+  font-weight: 600;
+}
+.ds-fetching .is-loading { animation: ds-fetch-spin 1s linear infinite; }
+@keyframes ds-fetch-spin { to { transform: rotate(360deg); } }
 </style>

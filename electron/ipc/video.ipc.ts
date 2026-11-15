@@ -1,5 +1,5 @@
 // video.ipc.ts：视频列表/详情/增删改 IPC
-import type { IpcMain } from 'electron'
+import type { BrowserWindow, IpcMain } from 'electron'
 import * as fs from 'fs'
 import * as path from 'path'
 import { DBConnection } from '../db/connection'
@@ -13,6 +13,7 @@ import type { MetadataVideoRepo } from '../db/repositories/metadata-video.repo'
 import type { VideoListQuery } from '../../src/types/video'
 import { resolveImagePath, findImageWithExt, getImageTypeDir } from '../utils/path-resolver'
 import { logService } from '../services/log-service'
+import { recordWatched } from '../services/watch-state.service'
 import { imagePathService, LOCAL_KEYS, parseImageUrls } from '../services/image-path-service'
 import { ImageType, PathType } from '../types/enums'
 import { ConfigService } from '../services/config-service'
@@ -20,7 +21,10 @@ import { locateInBrowse, browseAt } from '../services/detail-browse.service'
 import type { BrowseRow } from '../services/detail-browse.service'
 import { ipcHandle } from '../utils/ipc-utils'
 
-export function registerVideoIpc(ipcMain: IpcMain): void {
+export function registerVideoIpc(
+  ipcMain: IpcMain,
+  getMainWindow: () => BrowserWindow | null = () => null,
+): void {
   function getRepos() {
     const db = DBConnection.getDatasDB()
     return {
@@ -605,13 +609,25 @@ export function registerVideoIpc(ipcMain: IpcMain): void {
     }
   })
 
+  /**
+   * 手动标记已看（留给将来「右键 → 标记已看」这类显式操作）。
+   *
+   * ⚠ 自动链路**不走这里**：内置播放器起播且进度 >0 时由 mpv-service 直接调
+   * watch-state.service.recordWatched()，因为「打开详情页 / 打开播放窗口」都不算看过。
+   * 两处共用同一个写入口，避免 SQL 与判定口径分叉。
+   * 写库成功后广播 video:watched，主窗口就地更新缓存的列表角标。
+   */
   ipcHandle(ipcMain, 'video:markWatched', async (_e, id: string | number) => {
     try {
       const dataId = typeof id === 'string' ? parseInt(id, 10) : id
       if (isNaN(dataId)) return { ok: false, error: 'invalid id' }
-      const { metadataRepo } = getRepos()
-      metadataRepo.markWatched(dataId)
-      return { ok: true }
+      const payload = recordWatched(dataId)
+      if (!payload) return { ok: false, error: 'DataID 不存在或写库失败' }
+      try {
+        const win = getMainWindow()
+        if (win && !win.isDestroyed()) win.webContents.send('video:watched', payload)
+      } catch { /* 广播失败不影响已经写库的结果 */ }
+      return { ok: true, data: payload }
     } catch (e: any) {
       return { ok: false, error: e?.message || String(e) }
     }

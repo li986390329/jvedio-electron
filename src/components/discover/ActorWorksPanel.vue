@@ -124,6 +124,7 @@
             <!-- 三态块：错误块 / 提示条 / 骨架 / 空态 / 主体，判据统一走 view-state.ts -->
             <StateBlock
               :loading="loading"
+            loading-text="正在获取演员作品列表…"
               :error="errorText"
               :has-data="!!payload?.list?.length"
               empty-text="没有解析到作品，点击「刷新」重试或改用浏览器打开">

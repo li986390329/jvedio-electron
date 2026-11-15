@@ -340,8 +340,13 @@ export interface ProgressEntry {
 }
 
 /**
- * 批量查询播放进度：供列表页一次性拿到本页所有影片的续播位置，
+ * 批量查询播放进度：供列表页一次性拿到本页所有影片的进度，
  * 避免每张卡片各查一次造成 IPC 风暴。
+ *
+ * 【不可在此过滤】这份 map 现在是渲染层「已看」角标的唯一真源：
+ * 用户定义「没有播放进度或进度为 0 就显示未看」，因此凡是真实播放过的记录
+ * （含「已看完」Finished=1、只看了 3 秒 PositionSec<5）都必须返回，
+ * 否则看完的片会被显示成未看。续播进度条是否可见由渲染层 resumeRatio 自己判断。
  */
 export function getProgressMap(paths: string[]): Record<string, ProgressEntry> {
   const out: Record<string, ProgressEntry> = {}
@@ -365,18 +370,22 @@ export function getProgressMap(paths: string[]): Record<string, ProgressEntry> {
         )
         .all(...chunk) as { Path: string; PositionSec: number; DurationSec: number; Finished: number }[]
       for (const r of rows) {
-        // 已看完 / 几乎没看（<5s）的不展示进度条
-        if (r.Finished || Number(r.PositionSec) < 5) continue
+        // 全量返回：Finished 保留真实值，PositionSec 保留真实值（可能是 0）。
+        // 「这条进度能不能画续播条」由渲染层决定，这里只负责如实反映库里有什么。
         out[r.Path] = {
           PositionSec: Number(r.PositionSec) || 0,
           DurationSec: Number(r.DurationSec) || 0,
-          Finished: false,
+          Finished: !!r.Finished,
         }
       }
     }
     void stmt // 预编译占位，实际按 chunk 用
   } catch (e: any) {
     logService.warn('PlayerService', `getProgressMap failed: ${e?.message || e}`)
+    // 关键：读库失败要向上抛，让 player:progressMap 回 ok:false。
+    // 若在这里吞成空对象（ok:true + data:{}），渲染层会把「查询失败」误当成
+    // 「这些片都没有进度」，整页角标瞬间全变未看，下次刷新又跳回来。
+    throw e
   }
   return out
 }

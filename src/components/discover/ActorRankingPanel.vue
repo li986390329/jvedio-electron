@@ -60,6 +60,7 @@
     <!-- 三态块：错误提示条 / 骨架 / 空态 / 主体，判据统一走 view-state.ts -->
     <StateBlock
       :loading="loading"
+      loading-text="正在获取演员排行榜…"
       :error="errorText"
       :has-data="!!payload?.list?.length"
       :blocking="false"
@@ -202,8 +203,11 @@ const autoTargets = computed(() =>
 
 /** 头像降级：本地头像 → 远程头像（都挂了返回 '' 走首字母占位） */
 const avatars = useImageFallbackGroup<ActorRankItem>((item) => [
-  item.localAvatarPath ? pickImage(item.localAvatarPath, '') : '',
-  item.avatarUrl,
+  // 【修复】空候选不进链：此前空 localAvatarPath 占了第 0 级，onError 推进后
+  // pickAt 跳空取到的还是同一个坏 URL，src 不变化 → @error 不再触发 →
+  // 「加载失败显示名字首字」永不生效。空候选直接剔除，失败一次即落到首字。
+  ...(item.localAvatarPath ? [pickImage(item.localAvatarPath, '')] : []),
+  ...(item.avatarUrl ? [item.avatarUrl] : []),
 ]);
 
 /** 头像地址：本地优先 → 远程兜底 */
@@ -286,7 +290,18 @@ async function fillAvatars(items?: ActorRankItem[]): Promise<void> {
 function applyAvatarResult(name: string, path: string, ok: boolean): void {
   if (!name) return;
   avatarStates[name] = ok ? 'done' : 'failed';
-  if (!ok || !path) return;
+  if (!ok) {
+    // 补全失败：强制回退首字（srcOf 置空由模板 v-if/v-else 处理）
+    const list = payload.value?.list || [];
+    for (const it of list) {
+      if (it.name === name) {
+        it.localAvatarPath = '';
+        avatars.resetOne(it);
+        avatars.onError(it);
+      }
+    }
+    return;
+  }
   const list = payload.value?.list || [];
   for (const it of list) {
     if (it.name === name) {

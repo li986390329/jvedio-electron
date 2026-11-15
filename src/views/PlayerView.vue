@@ -827,6 +827,7 @@ async function playHistory(h: HistoryItem): Promise<void> {
   if (!h?.Path) return;
   path.value = h.Path;
   dataId.value = h.DataID ? Number(h.DataID) : undefined;
+  // 已看不再由「切源」触发：mpv 起播且进度 >0 时主进程自己会写并广播。
   await loadSrc();
 }
 
@@ -893,6 +894,8 @@ async function openExternal(): Promise<void> {
     ElMessage.info('当前环境不支持外部播放');
     return;
   }
+  // 外部播放器不产生播放进度，按「已看 = 打开过播放窗口且进度不为 0」的定义不算已看，
+  // 因此这里不写已看状态。
   await runAction(() => api.player.playExternal(path.value), { label: '打开外部播放器' });
 }
 

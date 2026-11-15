@@ -26,7 +26,11 @@ export const useVideoStore = defineStore('video', () => {
   /* ---------- state (对齐 VieModel_VideoList) ---------- */
   const videoList = ref<Video[]>([]);
   const totalCount = ref(0);
-  /** 当前页影片的播放进度（path → 续播位置），由内置播放器写入、列表加载后批量拉取 */
+  /**
+   * 当前页影片的播放进度（path → 真实进度），由内置播放器写入、列表加载后批量拉取。
+   * 两个用途共用一个 map：画续播进度条，以及判定卡片「已看 / 未看」角标。
+   * 因此**不能只留可续播的记录**：已看完（Finished）或只看了几秒也算播放过。
+   */
   const playbackProgress = ref<Record<string, {
     PositionSec: number; DurationSec: number; Finished: boolean;
   }>>({});
@@ -43,8 +47,9 @@ export const useVideoStore = defineStore('video', () => {
   const showImageMode = ref<ShowImageMode>(1); // 1海报 2缩略 3表格 4GIF
   const editMode = ref(false);
 
-  // 排序（旧 API，与 filters.sort/asc 互相映射）
-  const sortField = ref<SortFieldKey>('release');
+  // 排序（旧 API，与 filters.sort/asc 互相映射；初始值必须与 filters.sort 一致，
+  // 否则 buildQuery() 同步前的第一帧会按旧值取数）
+  const sortField = ref<SortFieldKey>('random');
   const sortDescending = ref(true);
 
   // 筛选/UI
@@ -80,7 +85,9 @@ export const useVideoStore = defineStore('video', () => {
   const filters = reactive<VideoFilterState>({
     keyword: '',
     searchField: 'code',
-    sort: 'default',
+    // 首页默认随机排序：每次打开片库先看到一批不同的影片，而不是永远按番号从头排。
+    // 注意「默认排序」是下拉里一个独立选项（映射到 v.VID），与这里说的「初始值」不是一回事。
+    sort: 'random',
     asc: false,
     watched: null,
     fav: null,
@@ -99,12 +106,18 @@ export const useVideoStore = defineStore('video', () => {
     classify: null,
     classifyValue: null,
     listName: null,
-    scraped: 'all',
+    // 首页默认只看信息完整的影片：库里常有大量未刮削的脏数据（标题=番号、无图无日期），
+    // 混在网格里既没信息量又占位。需要看全部时在筛选面板把「刮削」切到「全部」。
+    scraped: 'scraped',
     page: 1,
     pageSize: 48,
   });
 
-  /** 默认筛选值（resetFilters 用；排序/分页大小不在重置范围内，属于用户偏好） */
+  /**
+   * 默认筛选值（resetFilters 用；排序/分页大小不在重置范围内，属于用户偏好）。
+   * scraped 与上面的初始值必须一致：切库、切 Tab、点「重置筛选」都回到这个默认态，
+   * 否则用户切一次栏目默认筛选就悄悄消失了。
+   */
   const DEFAULT_FILTERS: Omit<VideoFilterState, 'sort' | 'asc' | 'page' | 'pageSize'> = {
     keyword: '',
     searchField: 'code',
@@ -125,11 +138,12 @@ export const useVideoStore = defineStore('video', () => {
     classify: null,
     classifyValue: null,
     listName: null,
-    scraped: 'all',
+    scraped: 'scraped',
   };
 
   /**
-   * 清空所有筛选条件（切库 / 左侧导航切换 / 点「清空筛选」时调用）。
+   * 重置为默认筛选条件（切库 / 左侧导航切换 / 点「重置筛选」时调用）。
+   * 「有刮削」是默认态而非用户临时加的条件，所以重置后依然保留；
    * 排序与每页条数属于浏览偏好，保留不动；页码回到第 1 页。
    */
   function resetFilters(): void {
@@ -236,7 +250,8 @@ export const useVideoStore = defineStore('video', () => {
     const [field, order] = (() => {
       // SortDict 映射（SortFieldKey → metadata(m)/metadata_video(v) 表字段，必须带表别名）
       // 关键：两表都有 DataID 列，未限定的 DataID 会触发 "ambiguous column name" 使查询整条失败、列表为空。
-      // 默认排序 = v.VID（番号排序），满足「默认应该是 VID 排序」的诉求。
+      // key 为 'default' 的下拉选项映射到 v.VID（番号排序）；
+      // 程序初始选中项由 filters.sort 决定（现为 'random' → RANDOM()）。
       const m: Record<string, string> = {
         default: 'v.VID', release: 'm.ReleaseDate', id: 'm.DataID',
         rating: 'm.Rating', hits: 'm.ViewCount', duration: 'm.Duration',
@@ -363,12 +378,11 @@ export const useVideoStore = defineStore('video', () => {
     for (const [k, v] of Object.entries(map as Record<string, any>)) {
       if (wanted.has(k) && v) next[k] = v;
     }
-    // 【关键】空结果不可信：进度库偶发读不到（配置库尚未就绪 / 正在重开）时，
-    // 一纸空响应会把已经显示的进度条整片抹掉，下一次刷新又回来 —— 就是肉眼看到的
-    // 「闪几下然后消失」。只有当「上一份进度里本来就没有本次这些路径」时，
-    // 空结果才是真的空，才允许清空。
-    const hadAny = Object.keys(playbackProgress.value).some(k => wanted.has(k));
-    if (!Object.keys(next).length && hadAny) return;
+    // 【成功空结果必须生效】此前这里有一条「上一份有值就丢弃空结果」的保护，
+    // 用于避免配置库偶发读不到时进度条闪烁。但现在这份 map 同时决定「已看」角标：
+    // 清掉续播进度 / 换到一批没看过的片之后，空响应若被丢弃，角标会永远停在已看。
+    // 读取失败已在上面 `if (!map) return` 拦下（player:progressMap 回 ok:false →
+    // runActionData 给 undefined），所以能走到这里的空对象就是库里真的没有进度。
     playbackProgress.value = next;
   }
 
@@ -385,8 +399,12 @@ export const useVideoStore = defineStore('video', () => {
     const pos = Number(p?.PositionSec) || 0;
     const dur = Number(p?.DurationSec) || 0;
     const finished = !!p?.Finished;
-    // 与 getProgressMap 一致：看完 / 几乎没看（<5s）就不显示进度条
-    if (finished || pos < 5 || dur <= 0) {
+    // 【不能按 finished / pos<5 删记录】playbackProgress 同时是「已看」角标的真源：
+    // 看完时 pos=片长（>0）、只播了几秒时 0<pos<5，两者都属于「播放过」，
+    // 删掉会让刚播完的卡片角标当场变回未看。续播条由 VideoCard.resumeRatio
+    // 自己按 Finished / pos<5 / dur<=0 过滤，两者互不干扰。
+    // 只有「进度确实为 0 且未看完」才清除（对应从头播放 / 进度归零）。
+    if (!finished && pos <= 0) {
       if (!playbackProgress.value[path]) return;
       const next = { ...playbackProgress.value };
       delete next[path];
@@ -395,8 +413,58 @@ export const useVideoStore = defineStore('video', () => {
     }
     playbackProgress.value = {
       ...playbackProgress.value,
-      [path]: { PositionSec: pos, DurationSec: dur, Finished: false },
+      [path]: { PositionSec: pos, DurationSec: dur, Finished: finished },
     };
+  }
+
+  /**
+   * 展示层「已看」的唯一判定：**本片在播放进度表里有记录且进度不为 0**。
+   *
+   * 不再读 DB 的 ViewCount / ViewDate / video.Watched —— 历史上「打开详情即 +1」
+   * 留下的脏数据、以及外部播放器（根本不产生进度）都不应该显示成已看。
+   * 用户明确要求不动数据，只在前端展示时按进度校验，因此历史误标行会显示未看。
+   *
+   * 卡片角标与列表视图都必须走这里，避免两处判定口径再次分叉。
+   */
+  function watchedOf(v: { Path?: string } | null | undefined): boolean {
+    const path = String(v?.Path || '');
+    if (!path) return false;                    // 没有本地路径 → 无进度可校验
+    const rec = playbackProgress.value[path];
+    return !!rec && Number(rec.PositionSec) > 0;
+  }
+
+  /**
+   * 已观看状态就地更新（主进程 video:watched 广播驱动）。
+   *
+   * 【注意】卡片「已看 / 未看」角标已改为由 watchedOf() 读播放进度判定，
+   * 这里写回的 ViewCount / ViewDate / Watched 只负责让内存里的 DB 字段与库一致、
+   * 并失效侧栏统计；筛选（按 ViewDate）和「最近观看」计数仍以这两个字段为准。
+   *
+   * 【为什么不用 loadList() 重取】首页默认排序是 random，重取会重新洗牌，
+   * 用户刚点过的卡片当场跳到别处；而播放只改了一条记录的两个字段，
+   * 顺序 / 总数都没变。就地改 videoList 里的那一项，list computed 会重算；
+   * VideoGrid 的 listSig 只由长度+Id 序列构成，签名不变，
+   * 所以滚动位置和增量挂载数量都不被打回，和收藏的乐观更新是同一套做法。
+   *
+   * 【为什么同时 bumpStats】侧栏「最近观看」是另一条 SQL 聚合，不失效就停在旧值。
+   */
+  function applyWatchedUpdate(p: {
+    DataID: number; ViewCount?: number; ViewDate?: string;
+  }): void {
+    const id = Number(p?.DataID);
+    if (!Number.isFinite(id) || id <= 0) return;
+    const item = videoList.value.find(
+      v => Number(v.DataID ?? (v as any).Id) === id,
+    ) as any;
+    if (item) {
+      item.ViewCount = Number(p?.ViewCount) || (Number(item.ViewCount) || 0) + 1;
+      item.ViewDate = p?.ViewDate || new Date().toISOString().slice(0, 10);
+      // 有些来源会直接带一个 Watched 布尔（没有 ViewCount），显式置真，
+      // 免得旧值 false 压过刚写进 DB 的真实状态
+      item.Watched = true;
+    }
+    // 该片不在当前页也要让侧栏计数刷新
+    bumpStats();
   }
 
   /**
@@ -540,7 +608,7 @@ export const useVideoStore = defineStore('video', () => {
     // actions
     loadList, setPage, setPageSize, setSort,
     setViewMode, setImageWidth, doSearch, clearSearch, toggleFavoriteOnly,
-    resetFilters, applyTabFilters, loadPlaybackProgress, applyProgressUpdate,
-    buildQuery, syncDetailScope, bumpStats,
+    resetFilters, applyTabFilters, loadPlaybackProgress, applyProgressUpdate, watchedOf,
+    applyWatchedUpdate, buildQuery, syncDetailScope, bumpStats,
   };
 });

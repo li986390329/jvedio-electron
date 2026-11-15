@@ -19,7 +19,8 @@ export type TabType =
   | 'GeoActor'       // 演员
   | 'GeoLabel'       // 标签/类型/系列/工作室/导演
   | 'GeoTask'        // 任务
-  | 'GeoDiscover';   // 发现（在线榜单：演员排行榜/高评价/新发行）
+  | 'GeoDiscover'   // 发现（在线榜单：演员排行榜/高评价/新发行）
+  | 'GeoNetflav';    // Netflav 浏览（热门女优/推荐/年度精选/分类影片）
 
 export interface TabItem {
   id: string;            // 唯一id
@@ -49,7 +50,7 @@ export interface SideNavItem {
   label: string;         // 显示文本（AllVideo/Favorites/...）
   icon: string;          // element-plus 图标名（VideoStar/Star/Clock/User/CollectionTag等）
   countKey?: string;     // 计数绑定（AllVideoCount/FavoriteVideoCount...）
-  group: 'default' | 'classify' | 'discover' | 'list';
+  group: 'default' | 'classify' | 'discover' | 'list' | 'netflav';
   /** 点击后打开的 Tab 类型 */
   openTab: TabType;
   /** 额外Tab payload */

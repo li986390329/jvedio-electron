@@ -62,8 +62,9 @@
       <el-select v-model="localSort" size="small" class="sort-sel" @change="onSortChange">
         <el-option v-for="s in sortFields" :key="s.key" :label="s.label" :value="s.key" />
       </el-select>
-      <el-tooltip :content="localAsc ? '当前升序，点击切降序' : '当前降序，点击切升序'">
-        <el-button size="small" circle text class="asc-btn" :icon="localAsc ? Top : Bottom" @click="toggleAsc" />
+      <el-tooltip :content="isRandomSort ? '随机排序无需升降序' : (localAsc ? '当前升序，点击切降序' : '当前降序，点击切升序')">
+        <el-button size="small" circle text class="asc-btn" :icon="localAsc ? Top : Bottom"
+          :disabled="isRandomSort" @click="toggleAsc" />
       </el-tooltip>
 
       <el-dropdown trigger="click" :hide-on-click="false" placement="bottom-start">
@@ -188,8 +189,8 @@
                【移除】高级搜索：与这里的筛选面板条件完全重合，等于同一个功能两个入口。 -->
 
           <div class="fp-foot">
-            <el-button link size="small" type="danger" @click="clearFilters">
-              <el-icon style="margin-right:4px"><RefreshRight /></el-icon>清空筛选
+            <el-button link size="small" type="danger" title="恢复默认筛选（有刮削）；要看全部请把上方「刮削」切到「全部」" @click="clearFilters">
+              <el-icon style="margin-right:4px"><RefreshRight /></el-icon>重置筛选
             </el-button>
           </div>
         </div>
@@ -316,13 +317,14 @@ const props = withDefaults(defineProps<{
   fields?: SearchField[];
 }>(), {
   viewMode: 'grid',
-  sort: 'default',
+  sort: 'random',
   asc: false,
   isEdit: false,
   watchedFilter: null,
   favFilter: null,
   ratingFilter: null,
-  scrapedFilter: 'all',
+  // 与 video.store 的 filters.scraped 初始值、DEFAULT_FILTERS 保持同一默认态
+  scrapedFilter: 'scraped',
   videoType: null,
   yearFrom: null,
   yearTo: null,
@@ -373,11 +375,13 @@ const localSort     = ref(props.sort);
 const localAsc      = ref(props.asc);
 const localKeyword  = ref(props.keyword);
 const localField    = ref(props.searchField);
+/** RANDOM() 每次查询重新洗牌，升/降序没有意义 —— 按钮置灰，避免给出无效的交互暗示 */
+const isRandomSort  = computed(() => localSort.value === 'random');
 
 const watchedVal = ref(props.watchedFilter ?? 'all');
 const favVal     = ref(props.favFilter ?? 'all');
 const ratingVal  = ref(props.ratingFilter ?? 'all');
-const scrapedVal = ref(props.scrapedFilter ?? 'all');
+const scrapedVal = ref(props.scrapedFilter ?? 'scraped');
 /* ---- 新增筛选项：类型 / 年份 / 时长 / 文件大小 ---- */
 const videoTypeVal = ref<number | ''>(props.videoType ?? '');
 const yearFromVal  = ref<number | null>(props.yearFrom ?? null);
@@ -397,7 +401,7 @@ watch(() => props.searchField,v => localField.value = v);
 watch(() => props.watchedFilter, v => watchedVal.value = v ?? 'all');
 watch(() => props.favFilter,     v => favVal.value = v ?? 'all');
 watch(() => props.ratingFilter,  v => ratingVal.value = v ?? 'all');
-watch(() => props.scrapedFilter, v => scrapedVal.value = v ?? 'all');
+watch(() => props.scrapedFilter, v => scrapedVal.value = v ?? 'scraped');
 watch(() => props.videoType,    v => videoTypeVal.value = v ?? '');
 watch(() => props.yearFrom,     v => yearFromVal.value = v ?? null);
 watch(() => props.yearTo,       v => yearToVal.value = v ?? null);
@@ -458,7 +462,8 @@ function clearFilters(): void {
   watchedVal.value = 'all';
   favVal.value = 'all';
   ratingVal.value = 'all';
-  scrapedVal.value = 'all';
+  // 「有刮削」是默认态，重置后仍保留；要看全部由用户在这一行手动切「全部」
+  scrapedVal.value = 'scraped';
   videoTypeVal.value = '';
   yearFromVal.value = null;
   yearToVal.value = null;

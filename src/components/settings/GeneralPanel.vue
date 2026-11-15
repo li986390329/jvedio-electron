@@ -58,9 +58,12 @@
             </div>
           </el-form-item>
 
-          <el-form-item label="卡片宽度">
+          <el-form-item label="卡片尺寸">
             <el-slider v-model="general.cardWidth" :min="120" :max="360" class="card-width-slider" />
-            <span class="set-hint-inline ds-num">{{ general.cardWidth }}px</span>
+            <span class="set-hint-inline ds-num"
+              title="布局基准刻度：网格视图按 75%、紧凑网格按 50% 换算成列宽下限；数值越大卡片越大、列数越少">
+              {{ general.cardWidth }}
+            </span>
           </el-form-item>
         </el-form>
       </div>

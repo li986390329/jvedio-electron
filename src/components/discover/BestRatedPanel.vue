@@ -50,6 +50,7 @@
       :loading="loading"
       :error="errorText"
       :has-data="!!payload?.list?.length"
+            loading-text="正在获取高评价榜单…"
       :blocking="false"
       fill
       empty-text="暂无榜单数据，点击「刷新」重新获取">

@@ -7,6 +7,16 @@ import { discoveryWishlist } from '../services/discovery-wishlist'
 import type { WishInput } from '../services/discovery-wishlist'
 import { probeStreaming, listStreamingSites } from '../services/streaming-source.service'
 import { searchMagnetAggregate } from '../services/magnet-aggregate.service'
+import { resolveFullVideo } from '../services/fullvideo-source.service'
+import {
+  fetchNetflavHome, fetchNetflavList, fetchNetflavYear,
+} from '../services/netflav-browse.service'
+import * as fsMod from 'fs'
+import * as pathMod from 'path'
+import * as cryptoMod from 'crypto'
+import { app } from 'electron'
+import * as urlMod from 'url'
+import { HttpClient } from '../utils/http-client'
 import {
   prepareTrailer, resolveTrailer, resolveTrailerFallback, fetchTrailerSegment,
   reportTrailerSuccess, forgetTrailerSuccess, markTrailerSourceFailed,
@@ -14,6 +24,67 @@ import {
 import type { TrailerPlaybackResult } from '../shared/api-contract'
 import { blacklistedActorNames, isActorBlacklisted, toggleActorBlacklist } from '../services/actor-blacklist'
 import { ipcHandle } from '../utils/ipc-utils'
+
+/**
+ * 图片魔数（JPEG/PNG/WEBP/GIF）。用来识别被文本解码写坏的缓存文件，
+ * 让它们自动重新下载 —— 旧代理只判断「文件存在」，坏图一旦落盘就永远修不回来。
+ */
+function hasImageMagic(buf: Buffer): boolean {
+  if (!Buffer.isBuffer(buf) || buf.length < 12) return false
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return true
+  if (buf.slice(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return true
+  const head = buf.slice(0, 12).toString('ascii')
+  if (head.startsWith('RIFF') && head.slice(8) === 'WEBP') return true
+  if (head.startsWith('GIF87a') || head.startsWith('GIF89a')) return true
+  return false
+}
+
+function isValidImageFile(file: string): boolean {
+  try {
+    if (!fsMod.existsSync(file) || fsMod.statSync(file).size < 64) return false
+    const fd = fsMod.openSync(file, 'r')
+    try {
+      const head = Buffer.alloc(12)
+      fsMod.readSync(fd, head, 0, 12, 0)
+      return hasImageMagic(head)
+    } finally { fsMod.closeSync(fd) }
+  } catch { return false }
+}
+
+/** DMM 对不存在的封面路径不返回 404，而是 HTTP 200 + 一张很小的
+ *  "Now Printing" 占位 JPEG。历史反推封面把这类坏图落了盘，魔数检查发现不了，
+ *  这里按「DMM 域 + 体积/内容指纹」识别，让缓存自愈重下、重下仍是占位就判失败回落占位块。
+ *  【2026-11-15】旧阈值 14KB 挡不住竖版占位图（实测 19378 字节，31 个缓存文件中招）——
+ *  占位图字节内容恒定，用 md5 黑名单精确命中 + 体积兜底双保险。 */
+const DMM_PLACEHOLDER_MAX = 24 * 1024
+/** 已知 "Now Printing" 占位图的 md5（发现新变体时往这里补） */
+const DMM_PLACEHOLDER_MD5 = new Set([
+  '8c6455760bf9c0c487142280fcef1877', // 竖版 600x765（19378 字节，用户缓存中 31 个）
+])
+function isDmmHost(url: string): boolean { return /dmm\.co\.jp/i.test(url) }
+function md5Of(buf: Buffer): string {
+  return cryptoMod.createHash('md5').update(buf).digest('hex')
+}
+function isDmmPlaceholderBuffer(buf: Buffer, url: string): boolean {
+  if (!isDmmHost(url) || !Buffer.isBuffer(buf) || buf.length === 0) return false
+  if (buf.length < DMM_PLACEHOLDER_MAX && buf[0] === 0xff && buf[1] === 0xd8) return true
+  return DMM_PLACEHOLDER_MD5.has(md5Of(buf))
+}
+function isDmmPlaceholderFile(file: string, url: string): boolean {
+  if (!isDmmHost(url)) return false
+  try {
+    const stat = fsMod.statSync(file)
+    if (stat.size < DMM_PLACEHOLDER_MAX) {
+      const head = Buffer.alloc(3)
+      const fd = fsMod.openSync(file, 'r')
+      try { fsMod.readSync(fd, head, 0, 3, 0) } finally { fsMod.closeSync(fd) }
+      return head[0] === 0xff && head[1] === 0xd8
+    }
+    // 大文件只查内容指纹（占位图有比 24KB 更大的变体时仍能命中）
+    const buf = fsMod.readFileSync(file)
+    return DMM_PLACEHOLDER_MD5.has(md5Of(buf))
+  } catch { return false }
+}
 
 /** 头像批量补全的取消控制器 */
 let avatarController: AbortController | null = null
@@ -314,6 +385,87 @@ export function registerDiscoveryIpc(
   ipcHandle(ipcMain, 'discovery:streamingSites', async () => {
     try {
       return { ok: true, data: listStreamingSites() }
+    } catch (e: any) {
+      return { ok: false, error: e?.message || String(e) }
+    }
+  })
+
+  // Netflav 图片代理：主进程拉取封面/头像 → imgcache/netflav/ 本地持久化 → file:// 返回
+  // （dmm / imgur 图床被墙，渲染层直连 img 全部裂图——走主进程 net 通道+本地缓存解决）
+  // 【关键】必须用 getBuffer：HttpClient.get() 把响应当 UTF-8 文本解码，
+  // JPEG 里的非 ASCII 字节会变成 U+FFFD，再 `Buffer.from(str,'binary')` 回转已不可逆，
+  // 落盘的是损坏文件 —— 这是「几个 Tab 下影片图片都不对」的根因。
+  ipcHandle(ipcMain, 'discovery:netflavImage', async (_e, params?: { videoId?: string; url?: string }) => {
+    const url = String(params?.url || '').trim()
+    const key = String(params?.videoId || '').trim()
+    if (!/^https?:\/\//i.test(url)) return { ok: false, error: '非法图片地址' }
+    try {
+      const dir = pathMod.join(app.getPath('userData'), 'imgcache', 'netflav')
+      fsMod.mkdirSync(dir, { recursive: true })
+      const ext = url.match(/\.(jpe?g|png|webp|gif)(?:[?#]|$)/i)?.[1] || 'jpg'
+      // 女优头像的 key 是 `actress:/all?actress=...`（含 ? / 与日文），不能直接当文件名；
+      // 哈希成短 key，影片封面仍沿用 videoId 保持旧缓存文件名。
+      const safeKey = key.startsWith('actress:')
+        ? 'ava-' + cryptoMod.createHash('md5').update(key).digest('hex').slice(0, 16)
+        : (key || pathMod.basename(url, pathMod.extname(url)))
+      const file = pathMod.join(dir, `${safeKey}.${ext}`.replace(/[<>:"|?*\\/]/g, '_'))
+      // 魔数校验让历史上写坏的缓存文件自动重下（旧逻辑只判断「文件存在」，
+      // 损坏图一旦落盘就永远修不回来）。
+      const placeholder = isDmmPlaceholderFile(file, url)
+      if (!isValidImageFile(file) || placeholder) {
+        if (placeholder) { try { fsMod.unlinkSync(file) } catch { /* ignore */ } }
+        const r = await HttpClient.getBuffer(url, {
+          timeout: 12, retries: 0, quiet: true,
+          headers: { Accept: 'image/*,*/*', Referer: 'https://netflav5.com/' },
+        })
+        if (!r || r.status < 200 || r.status >= 400) return { ok: false, error: `HTTP ${r?.status || 0}` }
+        if (!hasImageMagic(r.data)) return { ok: false, error: '响应不是有效图片' }
+        if (isDmmPlaceholderBuffer(r.data, url)) return { ok: false, error: 'DMM Now Printing 占位封面' }
+        fsMod.writeFileSync(file, r.data)
+      }
+      return { ok: true, data: { file } }
+    } catch (e: any) {
+      return { ok: false, error: e?.message || String(e) }
+    }
+  })
+
+  // Netflav 浏览（发现栏同级）：主页聚合/列表/年度，24h 本地优先
+  ipcHandle(ipcMain, 'discovery:netflavHome', async (_e, params?: { force?: boolean }) => {
+    try {
+      const r = await fetchNetflavHome({ force: !!params?.force })
+      return { ok: true, data: r }
+    } catch (e: any) {
+      return { ok: false, error: e?.message || String(e) }
+    }
+  })
+  ipcHandle(ipcMain, 'discovery:netflavList', async (_e, params?: {
+    path?: string; title?: string; force?: boolean;
+  }) => {
+    try {
+      const r = await fetchNetflavList(String(params?.path || ''), String(params?.title || ''), { force: !!params?.force })
+      return { ok: true, data: r }
+    } catch (e: any) {
+      return { ok: false, error: e?.message || String(e) }
+    }
+  })
+  ipcHandle(ipcMain, 'discovery:netflavYear', async (_e, params?: { year?: string; force?: boolean }) => {
+    try {
+      const r = await fetchNetflavYear(String(params?.year || ''), { force: !!params?.force })
+      return { ok: true, data: r }
+    } catch (e: any) {
+      return { ok: false, error: e?.message || String(e) }
+    }
+  })
+
+  // 完整正片播放：MissAV 正片流解析（移植 other-func2 JAVDB_FULL_VIDEO）
+  ipcHandle(ipcMain, 'discovery:fullVideoResolve', async (_e, params?: {
+    vid?: string; preference?: 'censored' | 'uncensored' | 'chinese-subtitle' | '';
+  }) => {
+    const vid = String(params?.vid || '').trim()
+    if (!vid) return { ok: false, error: 'vid required' }
+    try {
+      const r = await resolveFullVideo(vid, { preference: params?.preference || '' })
+      return { ok: true, data: r }
     } catch (e: any) {
       return { ok: false, error: e?.message || String(e) }
     }

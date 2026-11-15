@@ -708,8 +708,8 @@ async function loadDetail(): Promise<void> {
         // DB 返回的是 flat Video 对象 → 必须经 VideoUtils.toViewModel 转 VideoItemDetail，
         // 否则 ActorList/GenreList/LabelList/Code 等展示字段全是 undefined
         currentVideo.value = VideoUtils.toViewModel(r.data as any);
-        // 标记「最近观看」：打开详情即视为已浏览，写入 ViewDate（侧栏「最近观看」依赖该字段）
-        if (hasApi) void api.video?.markWatched?.(id).catch(() => {});
+        // 【已看语义】打开详情 ≠ 观看。已看由主进程在「播放进度首次 >0」时写入，
+        // 这里刻意不调 markWatched —— 以前每次打开/翻页都 +1，把观看数撑得虚高。
       } else if (r && !r.ok) {
         ElMessage.error('加载视频详情失败：' + (r.error || '未知错误'));
       }
@@ -1016,7 +1016,7 @@ function onOpenThumb(src: string): void {
 
 function onPlay(): void {
   if (!currentVideo.value?.Path) { ElMessage.warning('无播放路径'); return; }
-  // 统一入口：按设置走内置/外部播放器，内部已处理失败降级与「标记已观看」
+  // 统一入口：按设置走内置/外部播放器，内部处理失败降级；已看由播放进度驱动
   void player.play(currentVideo.value.Path, dataId.value);
 }
 

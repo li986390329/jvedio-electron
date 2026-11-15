@@ -23,6 +23,17 @@ import * as path from 'path';
 import { app } from 'electron';
 import { logService } from './log-service';
 import { saveProgress, addHistory } from './player-service';
+import { qualifiesAsWatched, recordWatched, type WatchedState } from './watch-state.service';
+
+/** 一次进度落盘后向主进程回报的内容（仅本模块与回调方共用，不对外导出） */
+interface ProgressSavedEvent {
+  path: string;
+  positionSec: number;
+  durationSec: number;
+  finished: boolean;
+  /** 本次播放会话首次「进度 >0」写下的已看状态；主进程据此广播 video:watched */
+  watched?: WatchedState | null;
+}
 
 /** JSON IPC 管道名（Windows 命名管道）；带 pid 后缀避免多实例 / 残留进程抢占同名管道 */
 let pipeName = '\\\\.\\pipe\\jvedio-mpv';
@@ -47,9 +58,7 @@ const waiters = new Map<number, { resolve: (v: any) => void; reject: (e: any) =>
 let propListener: ((name: string, value: any) => void) | null = null;
 let eventListener: ((ev: any) => void) | null = null;
 /** 进度写入回调（主进程注册 → 转发给主窗口，让卡片进度实时刷新） */
-let progressSavedListener: ((p: {
-  path: string; positionSec: number; durationSec: number; finished: boolean;
-}) => void) | null = null;
+let progressSavedListener: ((p: ProgressSavedEvent) => void) | null = null;
 
 /** 当前片源上下文（写播放记录/续播进度用） */
 let currentCtx: { path: string; dataId: number; dbId: number } | null = null;
@@ -57,6 +66,8 @@ let currentCtx: { path: string; dataId: number; dbId: number } | null = null;
 let lastPos = 0;
 let lastDur = 0;
 let ended = false;
+/** 本次播放会话是否已经记过「已看」；每 5s 的 flush 只允许写一次，loadFile 换片时重置 */
+let watchedMarked = false;
 let progressTimer: NodeJS.Timeout | null = null;
 
 /* ============ mpv.exe 定位 ============ */
@@ -120,7 +131,7 @@ export async function startMpv(hwnd: number): Promise<boolean> {
     '--input-default-bindings=no',
     '--input-cursor=no',
     // 同目录含视频名的字幕自动加载（下载的字幕与视频同基名，下次播放即生效）
-    '--sub-auto=all',
+    '--sub-auto=fuzzy',
     // 硬件解码：auto-safe 在不支持时自动回落软解，不会像 auto 那样直接失败
     '--hwdec=auto-safe',
     '--ontop=no',
@@ -293,6 +304,8 @@ export interface LoadOptions {
   startSec?: number;
   /** 时长（已知时用于写记录，省一次探测） */
   durationSec?: number;
+  /** 拉流 HTTP 头（在线正片 HLS 需 Referer/Origin；值内不得含逗号） */
+  headers?: Record<string, string>
 }
 
 /**
@@ -317,8 +330,23 @@ export async function loadFile(o: LoadOptions): Promise<boolean> {
   if (!p) return false;
   currentCtx = { path: p, dataId: Number(o.dataId || 0), dbId: Number(o.dbId || 0) };
   ended = false;
+  // 【关键】换片必须清掉上一部残留的 time-pos：否则新片刚 loadfile（还没起播）
+  // 就带着旧的 lastPos>0，会被误判为「已看过」。续播 seek 会在 file-loaded 后
+  // 由 mpv 重新推 time-pos，不依赖这里的旧值。
+  lastPos = 0;
+  lastDur = 0;
+  watchedMarked = false;
   try {
-    await command(['loadfile', p, 'replace']);
+    // 【字幕串载修复】mpv 常驻进程中 sub-add 过的外部字幕会进 external-files，
+    // loadfile 换片时 mpv 会把它们重新挂到新视频上（上一个视频的字幕串到下一个）。
+    // 用 file-local 选项清空本轮的外部字幕列表 —— 新视频只挂自己的字幕。
+    // file-local options：external-files 清空 + 拉流头（正片 HLS 用）
+    const fileOpts = ['external-files=']
+    if (o.headers && Object.keys(o.headers).length) {
+      const fields = Object.entries(o.headers).map(([k, v]) => `${k}:${v}`).join(',')
+      fileOpts.push(`http-header-fields=${fields}`)
+    }
+    await command(['loadfile', p, 'replace', -1, fileOpts.join(',')]);
   } catch (e: any) {
     logService.warn('MpvService', `loadfile 失败：${e?.message || e}`);
     return false;
@@ -370,10 +398,8 @@ export function snapshot(): { pos: number; duration: number; ended: boolean } {
 export function onProp(fn: ((name: string, value: any) => void) | null): void {
   propListener = fn;
 }
-/** 注册进度写入回调（主进程把进度转发给主窗口，驱动卡片实时刷新） */
-export function onProgressSaved(fn: ((p: {
-  path: string; positionSec: number; durationSec: number; finished: boolean;
-}) => void) | null): void {
+/** 注册进度写入回调（主进程把进度 + 首次起播的已看状态转发给主窗口） */
+export function onProgressSaved(fn: ((p: ProgressSavedEvent) => void) | null): void {
   progressSavedListener = fn;
 }
 
@@ -407,12 +433,24 @@ export function flushProgress(finished = false): void {
     currentCtx.dbId,
     isFinished
   );
+
+  // 【已看唯一写入时机】真实播放位置 > 0 才算看过。
+  // 必须用 lastPos（mpv 观察到的 time-pos），不能用 pos —— finished 时
+  // pos 会被写成 lastDur，一个「打开就关」的片也会被伪装成有进度。
+  // 打开播放器窗口、打开详情页、退回外部播放器都走不到这里。
+  let watched: WatchedState | null = null;
+  if (qualifiesAsWatched(lastPos, currentCtx.dataId, watchedMarked)) {
+    watchedMarked = true;   // 先置位：5s 定时 / stop / quit 的重复 flush 只记一次
+    watched = recordWatched(currentCtx.dataId);
+  }
+
   try {
     progressSavedListener?.({
       path: currentCtx.path,
       positionSec: pos,
       durationSec: lastDur,
       finished: isFinished,
+      watched,
     });
   } catch { /* 回调异常不影响播放 */ }
 }

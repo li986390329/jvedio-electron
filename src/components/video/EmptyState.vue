@@ -12,6 +12,9 @@
       </div>
       <h3 class="empty-title">{{ title }}</h3>
       <p class="empty-desc">{{ desc }}</p>
+      <!-- 首页默认带「有刮削」筛选：库里全是未刮削影片时列表会是空的，
+           此时说「数据库是空的」会把人带偏，必须点明是筛选没命中。 -->
+      <p v-if="hint" class="empty-hint">{{ hint }}</p>
       <p v-if="mode==='error'" class="empty-err">{{ error }}</p>
       <div v-if="mode==='empty'" class="empty-actions">
         <el-button type="primary" @click="$emit('scan-new')">
@@ -49,7 +52,9 @@ const props = withDefaults(defineProps<{
   classifyKey?: string;
   /** mode='error' 时的失败原因（列表接口返回的错误文本） */
   error?: string;
-}>(), { mode: 'empty', keyword: '', classifyKey: '', error: '' });
+  /** 生效中的默认筛选提示（如「有刮削」），为空则不显示 */
+  hint?: string;
+}>(), { mode: 'empty', keyword: '', classifyKey: '', error: '', hint: '' });
 
 defineEmits<{
   'scan-new': []; 'goto-startup': []; 'clear-search': []; 'retry': [];
@@ -121,6 +126,15 @@ const desc = computed(() => {
   line-height: var(--lh-normal);
   color: var(--window-muted-fg);
   margin: 0 0 var(--sp-4);
+}
+.empty-hint {
+  margin: calc(-1 * var(--sp-2)) 0 var(--sp-4);
+  padding: var(--sp-2) var(--sp-3);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-normal);
+  color: var(--fg-info, var(--el-color-primary));
+  background: var(--el-color-primary-light-9, rgba(64, 158, 255, .08));
+  border-radius: var(--r-md);
 }
 .empty-actions {
   display: flex; gap: var(--sp-3); justify-content: center; flex-wrap: wrap;

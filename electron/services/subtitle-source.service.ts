@@ -5,9 +5,14 @@
 //   响应  { data: [...] } 或 { data: { list: [...] } }，条目字段
 //         url|link|download_url（下载地址）、name|filename|title（显示名）、ext
 //   去重  url|displayName（脚本同款）
-//   下载  文本类（ass/srt/ssa/vtt）取文本、其余取二进制（脚本 requestText/requestBlob 等价）
-// 下载落盘：**与视频同目录同基名**（video.abp123.chs.srt）——mpv --sub-auto=all
-// 下次播放同目录自动加载；播放中则经 mpv IPC sub-add 立即生效（渲染层调 mpv.subtitle）。
+// 下载落盘：**与视频同目录同基名**（ABP-123.mp4 + ABP-123.srt）——
+// mpv --sub-auto=fuzzy 下次播放自动加载；播放中经 mpv IPC sub-add 立即生效。
+//
+// 【2026-11-14 下载链路修正】
+//   · 统一走 get 通道（与预览一致——预览成功说明该通道对该 URL 可达）
+//   · **不发送 Referer**：迅雷字幕 CDN（geilijiasu）以 invalid referrer 取消
+//     带迅雷 API 地址的请求（net 层 Cancelling request 日志），Referer 一带就死
+//   · 分步日志：失败必须留下 阶段 + 原因 + URL（此前失败全程静默无法排查）
 import * as fs from 'fs'
 import * as path from 'path'
 import { HttpClient } from '../utils/http-client'
@@ -96,48 +101,62 @@ export async function previewSubtitle(item: SubtitleItem, maxLines = 60): Promis
   return text.split('\n').slice(0, maxLines)
 }
 
+/** 加载响应体为 Buffer（HttpClient.get 的 data 声明为 string，二进制经 as 断言） */
+function toBuffer(data: unknown): Buffer {
+  if (Buffer.isBuffer(data)) return data
+  return Buffer.from(String(data || ''), 'utf-8')
+}
+
 /**
- * 下载到视频同目录同基名（用户要求：与 video 本地同路径，下次播放自动加载）：
- *   {videoDir}/{videoBase}.{ext}           首选（与视频完全同名 → mpv exact 自动加载）
- *   {videoDir}/{videoBase}.{lang}.{ext}    同名已存在时按语言标记防覆盖
- * 返回保存路径；渲染层拿到后调 mpv.subtitle(file) 立即挂载。
+ * 下载到视频同目录同基名（用户要求：与 video 本地同路径，下次播放自动加载）。
+ * 失败时抛出 **带阶段与原因** 的错误（渲染层透传显示；主进程日志同步留痕）。
  */
 export async function downloadSubtitle(item: SubtitleItem, videoPath: string): Promise<SubtitleDownloadResult> {
   const video = String(videoPath || '').trim()
-  if (!video || !fs.existsSync(video)) throw new Error('找不到本地视频文件')
+  if (!video || !fs.existsSync(video)) {
+    logService.warn('SubtitleSource', `字幕下载失败：找不到本地视频文件 ${video}`)
+    throw new Error('找不到本地视频文件')
+  }
   const dir = path.dirname(video)
   const base = path.basename(video, path.extname(video))
-  const ext = item.ext || 'srt'
-  let target = path.join(dir, `${base}.${ext}`)
-  let reused = fs.existsSync(target)
-  if (!reused) {
-    // 同基名已存在：加语言标记防覆盖（chs/cht/eng 按 ext 名猜测无意义，用序号+ext）
-    if (TEXT_EXTS.has(ext)) {
-      const text = await fetchText(item.url)
-      // 先写首选名（临时文本），若首选名其实已存在则走 reuse 分支
-      if (fs.existsSync(target)) {
-        reused = true
-      } else {
-        fs.writeFileSync(target, text, 'utf-8')
-      }
-    } else {
-      const tmp = target + '.download'
-      const okDl = await HttpClient.download(item.url, tmp, {
-        timeout: 60, retries: 0, headers: { Referer: new URL(item.url).origin, Accept: '*/*' },
-      })
-      const got = !!okDl && fs.existsSync(tmp) && fs.statSync(tmp).size > 0
-      if (!got) { try { fs.unlinkSync(tmp) } catch { /* ignore */ } throw new Error('字幕下载失败（地址不可达）') }
-      if (fs.existsSync(target)) {
-        reused = true
-        try { fs.unlinkSync(tmp) } catch { /* ignore */ }
-      } else {
-        fs.renameSync(tmp, target)
-      }
-    }
+  const ext = (item.ext || 'srt').toLowerCase()
+  const target = path.join(dir, `${base}.${ext}`)
+  const reused = fs.existsSync(target)
+  if (reused) {
+    logService.info('SubtitleSource', `字幕已存在，直接复用：${target}`)
+    return { file: target, reused: true }
   }
-  if (reused) logService.info('SubtitleSource', `字幕已存在，直接复用：${target}`)
-  else logService.info('SubtitleSource', `字幕已下载：${target}`)
-  return { file: target, reused }
+  logService.info('SubtitleSource', `字幕下载开始：${item.name || item.url} → ${target}`)
+
+  const fail = (stage: string, reason: string): never => {
+    logService.warn('SubtitleSource', `字幕下载失败（${stage}）：${reason}｜URL：${item.url.slice(0, 120)}`)
+    throw new Error(`${stage}失败：${reason}`)
+  }
+
+  // ① 拉取（get 通道，与预览一致；不发送 Referer —— CDN 会以 invalid referrer 取消）
+  let buf: Buffer | null = null
+  try {
+    const r = await HttpClient.get(item.url, {
+      timeout: 25, retries: 0, quiet: true,
+      headers: { Accept: '*/*' },
+    })
+    if (!r || r.status < 200 || r.status >= 400) fail('拉取', `HTTP ${r?.status || 0}`)
+    buf = toBuffer(r.data)
+    if (buf.length < 16) fail('校验', `响应内容过短（${buf.length} 字节，疑似空响应或防爬页）`)
+  } catch (e: any) {
+    fail('拉取', String(e?.message || e || '未知原因').slice(0, 160))
+  }
+
+  // ② 落盘（视频同目录；写失败多为目录只读/被占用）
+  try {
+    fs.writeFileSync(target, buf as Buffer)
+  } catch (e: any) {
+    logService.warn('SubtitleSource', `字幕写盘失败：${String(e?.message || e).slice(0, 120)}`)
+    throw new Error(`字幕写盘失败（目录不可写？）：${String(e?.message || e).slice(0, 120)}`)
+  }
+
+  logService.info('SubtitleSource', `字幕已下载：${target}（${ext}，${(buf as Buffer).length} 字节）`)
+  return { file: target, reused: false }
 }
 
 async function fetchText(url: string): Promise<string> {

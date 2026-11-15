@@ -1049,6 +1049,10 @@ app.whenReady().then(async () => {
 
   // 3.3 【进度实时回传】播放器每写一次续播进度（每 5s / 关闭窗口时）就推给主窗口，
   //     主页卡片即时更新进度条 —— 不用等关掉播放器再刷新页面。
+  //     同时：首次「播放进度 >0」时 mpv-service 已写好 metadata 的 ViewCount/ViewDate，
+  //     这里把同一份状态广播出去，主窗口就地改角标 + 失效侧栏统计。
+  //     （写库在 mpv-service 里完成，不依赖主窗口是否在线；窗口不在只是丢一次广播，
+  //       下次刷新列表仍能从 DB 读到正确状态。）
   onProgressSaved((p) => {
     try {
       const w = getMainWindow();
@@ -1059,6 +1063,7 @@ app.whenReady().then(async () => {
           DurationSec: p.durationSec,
           Finished: p.finished ? 1 : 0,
         });
+        if (p.watched) w.webContents.send('video:watched', p.watched);
       }
     } catch { /* ignore */ }
   });

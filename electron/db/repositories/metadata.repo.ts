@@ -395,11 +395,8 @@ export class MetadataRepo {
     this.db.prepare(`UPDATE metadata SET FavoriteCount=?, UpdateDate=STRFTIME('%Y-%m-%d %H:%M:%S','NOW','localtime') WHERE DataID=?`).run(fav ? 1 : 0, dataId)
   }
 
-  /** 标记已观看（ViewCount+1，ViewDate=今天） */
-  markWatched(dataId: number): void {
-    const today = new Date().toISOString().slice(0, 10)
-    this.db.prepare(`UPDATE metadata SET ViewCount=ViewCount+1, ViewDate=?, UpdateDate=STRFTIME('%Y-%m-%d %H:%M:%S','NOW','localtime') WHERE DataID=?`).run(today, dataId)
-  }
+  // 「标记已观看」已收敛到 services/watch-state.service.ts 的 recordWatched()：
+  // 只有内置播放器起播且进度 >0 才写，避免这里被「打开详情/打开窗口」随手调用。
 
   /** 批量更新 PathExist（重新扫描后） */
   setPathExist(dataId: number, exist: number): void {

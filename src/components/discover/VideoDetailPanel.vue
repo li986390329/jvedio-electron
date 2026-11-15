@@ -98,6 +98,7 @@
               :loading="loading"
               :error="errorText"
               :has-data="!!detail"
+              loading-text="正在获取影片详情（首次含预览图，稍后自动本地化）…"
               empty-text="没有解析到影片详情">
               <template #error-action>
                 <el-button size="small" :icon="Link" @click="openSource">改为浏览器打开</el-button>
@@ -339,6 +340,10 @@
                     <!-- 不用 :loading：el-button loading 态会禁用点击，探测 10-20s 期间
                          再点「重新探测」完全没反应（用户反馈的 bug）。改为文案提示 +
                          icon 旋转，点击可重入 —— 主进程会 abort 旧探测重启新的一轮。 -->
+                    <el-button size="small" type="warning" plain :icon="VideoPlay"
+                      :loading="fullVideoLoading"
+                      title="解析 MissAV 正片流并用内置播放器播放"
+                      @click="playFullVideo">播放正片</el-button>
                     <el-button size="small" text :class="{ 'ss-probing': streaming.loading }"
                       @click="ensureSitesThenProbe(true)">
                       {{ streaming.loading ? '探测中…' : (streaming.probed ? '重新探测' : '开始探测') }}
@@ -369,6 +374,11 @@
                         <div class="ss-set-title">
                           启用站点
                           <span class="ss-set-count ds-num">已扫 {{ probeScopedCount }}/{{ enabledSiteCount }}</span>
+                          <span class="ss-set-batch">
+                            <button type="button" class="ss-batch-btn" @click="batchSites('all')">全选</button>
+                            <button type="button" class="ss-batch-btn" @click="batchSites('none')">全不选</button>
+                            <button type="button" class="ss-batch-btn" @click="batchSites('default')">默认</button>
+                          </span>
                         </div>
                         <div class="ss-set-list">
                           <el-checkbox
@@ -795,7 +805,14 @@
              MP4 → el.src = url；HLS → hls.js attachMedia 生成 blob: URL。
              舞台内所有提示层都是绝对定位遮罩，与视频互斥，不再叠加。 -->
         <Transition name="lb">
-          <div v-if="trailer.open" class="lb-root tp-root" @click.self="resetTrailer()">
+          <div v-if="trailer.open && !trailer.minimized" class="lb-root tp-root" :class="{ 'is-minimized': trailer.minimized }" @click.self="resetTrailer()">
+            <div v-if="trailer.minimized" class="tp-mini-row" @click="trailer.minimized = false">
+              <el-icon><VideoPlay /></el-icon>
+              <span class="text-ellipsis">{{ trailer.title }}</span>
+              <span class="tp-state" :class="'is-' + trailerState">{{ trailerStateText }}</span>
+              <button class="tp-mini-btn" @click.stop="trailer.minimized = false">恢复</button>
+              <button class="tp-mini-btn" @click.stop="resetTrailer()">关闭</button>
+            </div>
             <div class="tp-shell">
               <header class="tp-head">
                 <div class="tp-head-main">
@@ -808,6 +825,9 @@
                   <el-button size="small" text :icon="Refresh" :loading="trailer.loading" @click="openTrailer(true)">重新解析</el-button>
                   <el-button v-if="trailer.fromSuccess" size="small" text @click="forgetTrailerSource">忘记此源</el-button>
                   <el-button size="small" text :icon="Download" :disabled="!trailer.playableUrl" @click="downloadTrailer">下载</el-button>
+                  <button class="icon-btn tp-min" title="最小化（后台继续解析/播放）" @click.stop="trailer.minimized = true">
+                    <el-icon><Minus /></el-icon>
+                  </button>
                   <button class="icon-btn tp-close" title="关闭（Esc）" @click.stop="resetTrailer()">
                     <el-icon><Close /></el-icon>
                   </button>
@@ -920,7 +940,7 @@ import {
   ArrowLeft, ArrowRight, Star, StarFilled, Loading, Monitor,
 } from '@element-plus/icons-vue';
 import { useApi } from '@/composables/use-api';
-import { runActionData } from '@/composables/use-async-action';
+import { runAction, runActionData } from '@/composables/use-async-action';
 import { useImageFallback, useImageFallbackGroup } from '@/composables/use-image-fallback';
 import { toFileUrl } from '@/utils/image.utils';
 import { openInBrowser } from '@/utils/open-external';
@@ -1563,12 +1583,12 @@ async function openEmbeddedWatch(r: StreamingResult): Promise<void> {
     openInBrowser(target);
     return;
   }
-  const res = await runActionData(
+  const res = await runAction(
     () => api.onlinewatch.open({ url: target, name: r.name }),
     { label: '打开观看窗口', silent: true },
   );
   // 只有窗口本身没能创建才提示；页面加载失败由窗口内的错误页承载
-  if (!res?.ok) ElMessage.warning(`「${r.name}」观看窗口打开失败，可在设置里切换为浏览器打开`);
+  if (!res.ok || !res.data?.ok) ElMessage.warning(`「${r.name}」观看窗口打开失败，可在设置里切换为浏览器打开`);
 }
 
 /** 「多结果回退搜索页」是纯视图选项，前端即时生效，不必重探 */
@@ -1636,6 +1656,19 @@ async function ensureSitesThenProbe(force: boolean): Promise<void> {
 /** 勾选防抖：快速连选多个站点时合并成一次增量探测 ——
  *  之前每点一次就发一轮探测，后一轮 abort 前一轮，正探着的站点被掐成「已跳过」 */
 let toggleDebounce = 0;
+/** 批量勾选：all=全部启用 / none=全部禁用 / default=恢复脚本默认名单 */
+function batchSites(mode: 'all' | 'none' | 'default'): void {
+  const names = streamingSiteList.value.map(s => s.name);
+  if (!names.length) return;
+  if (mode === 'all') streamingSettings.disabled = [];
+  else if (mode === 'none') streamingSettings.disabled = [...names];
+  else streamingSettings.disabled = names.filter(n => {
+    const s = streamingSiteList.value.find(x => x.name === n);
+    return s?.disabledByDefault;
+  });
+  // 增量探测：新启用的站点补扫，其余沿用本地数据
+  if (streaming.probed) void loadStreaming(false, true);
+}
 function toggleStreamingSite(name: string, v: any): void {
   const has = streamingSettings.disabled.includes(name);
   if (v && has) streamingSettings.disabled = streamingSettings.disabled.filter(n => n !== name);
@@ -1783,6 +1816,46 @@ function onMagnetProgress(ev: any): void {
     eng.error = ev.error;
   }
 }
+/** 播放正片：解析 MissAV 正片流 → mpv 拉流播放（带 Referer/Origin 头） */
+const fullVideoLoading = ref(false);
+async function playFullVideo(): Promise<void> {
+  const vid = detail.value?.vid || props.item?.vid;
+  if (!vid || !hasApi || !api?.discovery?.fullVideoResolve) {
+    ElMessage.warning('当前环境不支持正片播放');
+    return;
+  }
+  fullVideoLoading.value = true;
+  try {
+    const r = await runActionData(
+      () => api.discovery.fullVideoResolve({ vid }),
+      { label: '正片解析', silent: true },
+    );
+    const d = (r as any)?.url ? r : null;
+    if (!d?.url) {
+      ElMessage.warning(String((r as any)?.error || 'MissAV 暂无该番号的可播放正片'));
+      return;
+    }
+    // 交给 mpv：正片 URL 当 path（进度/播放记录 keyed by URL），带拉流头
+    const okLoad = await runActionData(
+      () => api.mpv.load({
+        path: d.url,
+        headers: d.headers,
+        dataId: detail.value?.dataId ? Number(detail.value.dataId) : undefined,
+      }),
+      { label: '播放正片', silent: true },
+    );
+    if (okLoad) {
+      ElMessage.success('正片已加载到播放器');
+      emit('close');
+    } else {
+      ElMessage.warning('播放器加载正片失败（mpv 未运行或流不可达）');
+    }
+  } catch (e: any) {
+    ElMessage.warning(String(e?.message || e || '正片解析失败'));
+  } finally {
+    fullVideoLoading.value = false;
+  }
+}
 async function loadMagnetAgg(force = false): Promise<void> {
   const vid = detail.value?.vid || props.item?.vid;
   if (!vid || !hasApi || !api?.discovery?.magnetSearch) return;
@@ -1896,6 +1969,8 @@ interface TrailerState {
   trustedSource: string;
   /** 【修复2】信任源同源重查计数（本窗口内），key=javxySource */
   sourceVerify: Record<string, number>;
+  /** 【最小化】浮层缩成右下角小条：解析/播放后台继续，主页面可操作 */
+  minimized: boolean;
 }
 function initialTrailer(): TrailerState {
   return {
@@ -1905,6 +1980,8 @@ function initialTrailer(): TrailerState {
     playableUrl: '', endpoint: '', gen: 0, status: {},
     // 默认收起：备用线路列表展开会把舞台压成中间一小块
     showSources: false,
+  /** 【最小化】预告片浮层缩成右下角小条：解析/播放后台继续，主页面可操作 */
+  minimized: false,
     attempts: [], diagnostics: [], failedSources: [], statusText: '',
     startedAt: 0, force: false, fromSuccess: false, memoryUrl: '',
     memorySource: '', trustedSource: '', sourceVerify: {},
@@ -2157,6 +2234,7 @@ async function openTrailer(force = false): Promise<void> {
     gen: trailerGen,
     startedAt: Date.now(),
     loading: true,
+    minimized: false,
     loadingText: '正在解析预告片来源（Javxy 主站 → Worker）…',
     title: `${trailerVid()} 预告片`.trim(),
   });
@@ -3433,6 +3511,18 @@ html:not(.dark) .hero-bg { opacity: .3; }
 .ss-site-stat { margin-left: auto; padding-left: 8px; font-size: var(--fs-2xs); color: var(--window-muted-fg); white-space: nowrap; }
 .ss-set-title { display: inline-flex; align-items: center; gap: 8px; }
 .ss-set-count { font-weight: var(--fw-semibold); color: var(--el-color-primary); }
+.ss-set-batch { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; }
+.ss-batch-btn {
+  padding: 1px 8px;
+  border: 1px solid var(--divider-color);
+  border-radius: var(--r-sm);
+  background: var(--card-bg);
+  color: var(--window-sub-fg);
+  font-size: var(--fs-2xs);
+  cursor: pointer;
+  transition: color var(--dur-fast) var(--ease-standard), border-color var(--dur-fast) var(--ease-standard);
+}
+.ss-batch-btn:hover { color: var(--el-color-primary); border-color: color-mix(in srgb, var(--el-color-primary) 45%, transparent); }
 .ss-set-note {
   margin: 4px 0 0;
   font-size: var(--fs-xs);
@@ -4031,7 +4121,39 @@ html:not(.dark) .hero-bg { opacity: .3; }
   pointer-events: none;
 }
 /* ===== 预告片播放页（tp-*）：标题条 + 全尺寸舞台 + 紧凑信息区 ===== */
-.tp-root { padding: var(--sp-3); }
+.tp-root { padding: var(--sp-3); background: rgba(0, 0, 0, .78); }
+/* 【最小化态】浮层缩成右下角小条：只显示标题与恢复按钮，解析/播放后台继续 */
+.tp-root.is-minimized {
+  top: auto;
+  left: auto;
+  right: 16px;
+  bottom: 16px;
+  width: 320px;
+  height: auto;
+  padding: var(--sp-2) var(--sp-3);
+  background: rgba(16, 24, 32, .92);
+  justify-content: flex-start;
+  cursor: pointer;
+}
+.tp-root.is-minimized .tp-shell { display: none; }
+.tp-root.is-minimized .tp-mini-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  color: #fff;
+  font-size: 13px;
+}
+.tp-root.is-minimized .tp-mini-row .el-icon { color: var(--el-color-primary); }
+.tp-mini-btn {
+  border: none;
+  background: transparent;
+  color: #fff;
+  cursor: pointer;
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-size: 12px;
+}
+.tp-mini-btn:hover { background: rgba(255, 255, 255, .16); }
 .tp-shell {
   container-type: inline-size;
   container-name: tp;

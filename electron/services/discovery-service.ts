@@ -366,9 +366,22 @@ export class DiscoveryService {
       const cutoff = Date.now() - WISHED_DETAIL_TTL_MS
       db.prepare('DELETE FROM discovery_detail_cache WHERE FetchedAt < ?').run(cutoff)
       const cnt = (db.prepare('SELECT COUNT(*) AS n FROM discovery_detail_cache').get() as { n: number }).n
+      let evicted: string[] = []
       if (cnt > DETAIL_CACHE_MAX) {
+        // 先取被裁名单（用于同步删 imgcache 目录），再删行
+        evicted = (db.prepare('SELECT CacheKey FROM discovery_detail_cache ORDER BY FetchedAt ASC LIMIT ?')
+          .all(cnt - DETAIL_CACHE_MAX) as Array<{ CacheKey: string }>).map(r => r.CacheKey)
         db.prepare('DELETE FROM discovery_detail_cache WHERE CacheKey IN (SELECT CacheKey FROM discovery_detail_cache ORDER BY FetchedAt ASC LIMIT ?)')
           .run(cnt - DETAIL_CACHE_MAX)
+      } else {
+        // 过期行也要删目录：查出过期的 key
+        evicted = (db.prepare('SELECT CacheKey FROM discovery_detail_cache WHERE FetchedAt < ?')
+          .all(cutoff) as Array<{ CacheKey: string }>).map(r => r.CacheKey)
+      }
+      // imgcache 目录闭环：删行后同步删目录（缺席即跳过）
+      const imgRoot = path.join(app.getPath('userData'), 'imgcache')
+      for (const k of evicted) {
+        try { fs.rmSync(path.join(imgRoot, k), { recursive: true, force: true }) } catch { /* ignore */ }
       }
     } catch (e: any) {
       logService.warn('Discovery', `写入详情缓存失败(${key})：${e?.message || e}`)
@@ -503,11 +516,15 @@ export class DiscoveryService {
       onHit: p => { this.enrichDetail(p.detail) },
       fetch: async () => {
         const detail = this.enrichDetail(await this.fetchVideoDetail(url, baseUrl))
-        // 预览图本地缓存：下载到 imgcache 并把 thumbs 替换为本地 file:// 路径
-        try { await this.cacheDetailThumbs(key, detail) } catch (e: any) {
-          logService.warn('Discovery', `预览图本地缓存失败(${key})：${e?.message || e}`)
-        }
         const fetchedAt = Date.now()
+        // 【2026-11-14 后台化】预览图缓存不再阻塞详情返回（此前首次打开要等
+        // 十几张图下载完，几十秒白屏）。payload 先按远程 URL 返回立即展示；
+        // 图在后台下载，完成后静默更新库内 payload —— 下次打开即用本地文件。
+        void this.cacheDetailThumbs(key, detail)
+          .then(() => this.writeDetailCacheDb(key, {
+            detail, fetchedAt, fetchedAtText: formatFetchTime(fetchedAt), fromCache: false,
+          }))
+          .catch((e: any) => logService.warn('Discovery', `预览图本地缓存失败(${key})：${e?.message || e}`))
         return { detail, fetchedAt, fetchedAtText: formatFetchTime(fetchedAt), fromCache: false }
       },
     })
@@ -917,6 +934,8 @@ export class DiscoveryService {
       failText: '获取演员排行榜失败',
       read: () => this.readCache<ActorRankItem>(key),
       write: p => this.writeCache(key, p),
+      // 【2026-11-13 持久化】演员排行榜信息当天内直接复用；抓取失败降级旧数据（stale）
+      maxAgeMs: 7 * 24 * 60 * 60 * 1000,
       onHit: p => { this.enrichActors(p.list); p.list = this.filterBlacklistedActors(p.list) },
       fetch: async () => {
         const payload = await this.fetchActorRanking(baseUrl)

@@ -7,7 +7,8 @@
   <div class="video-grid-container" :class="['view-' + viewMode]">
     <!-- 加载骨架：首个结果回来之前先给出版位，避免「白闪一下 → 整片弹出」的割裂感。
          骨架沿用真实网格的列宽与封面比例，数据到达时不会有版式位移。 -->
-    <div v-if="loading && !list.length" class="grid-inner view-grid skeleton-grid" aria-busy="true"
+    <div v-if="loading && !list.length" class="grid-inner skeleton-grid" aria-busy="true"
+      :class="viewMode === 'compact-grid' ? 'compact' : 'view-grid'"
       :style="{ '--card-width': videoStore.globalImageWidth + 'px' }">
       <div v-for="n in SKELETON_COUNT" :key="'sk' + n" class="sk-card">
         <div class="sk-cover ds-skeleton" />
@@ -21,7 +22,7 @@
     <div v-else-if="list.length"
       ref="gridInnerRef"
       class="grid-inner"
-      :style="{ '--card-width': effCardWidth + 'px' }"
+      :style="{ '--card-width': videoStore.globalImageWidth + 'px' }"
       :class="{
         'view-grid': viewMode==='grid',
         'compact':    viewMode==='compact-grid',
@@ -111,7 +112,7 @@
               <el-icon v-if="it.IsFavorite" :color="'var(--jvedio-star-color)'"><Star /></el-icon>
             </span>
             <span class="col-watched">
-              <el-icon v-if="it.Watched" color="var(--el-color-success)"><Select /></el-icon>
+              <el-icon v-if="videoStore.watchedOf(it)" color="var(--el-color-success)"><Select /></el-icon>
             </span>
           </div>
         </el-scrollbar>
@@ -149,6 +150,7 @@
       :keyword="keyword"
       :classify-key="classifyKey"
       :error="error"
+      :hint="filterHint"
       @retry="emit('refresh')"
       @scan-new="emit('scan-new')"
       @goto-startup="emit('goto-startup')"
@@ -415,15 +417,20 @@ useMarquee({
 const { api, hasApi } = useApi();
 const videoStore = useVideoStore();
 
-/* 【修复】网格/紧凑网格列宽无区别：
-   --card-width 之前内联绑定的是同一个设置值（globalImageWidth），
-   CSS 里 .view-grid(224px) 与 .compact(184px) 的 fallback 永远不会生效，
-   两种视图只剩 gap 有细微差别。现在紧凑网格按设置值等比缩小（约 7 折，
-   保底 130px，低于设置下限 150 以保证最小设置下仍有差异），
-   列数明显变多，两种视图的差异立刻可见。 */
-const effCardWidth = computed(() => {
-  const w = videoStore.globalImageWidth;
-  return props.viewMode === 'compact-grid' ? Math.max(130, Math.round(w * 0.7)) : w;
+/* 两种网格共用同一个设置值（globalImageWidth）作为「卡片宽度基准」，
+   各自在 CSS 里按不同比例换算成 minmax() 的列宽下限：
+     网格 75%（默认 300 → 225）／紧凑 50%（默认 300 → 150）。
+   换算放在 CSS 而非这里，是因为加载骨架也带 .view-grid 类，
+   骨架与真实网格会自动用同一套列宽，数据到达时不会跳版。
+   详见下方 .grid-inner.view-grid / .grid-inner.compact 的规则注释。 */
+
+/** 首页默认带「有刮削」筛选：结果为空时点明是筛选没命中，而不是「数据库是空的」 */
+const filterHint = computed(() => {
+  const s = videoStore.filters.scraped;
+  if (!s || s === 'all') return '';
+  return s === 'scraped'
+    ? '当前启用了默认筛选「有刮削」：只显示信息完整的影片。若库里影片尚未刮削，请在工具栏「筛选」中把刮削改为「全部」。'
+    : '当前筛选为「无刮削」：只显示信息残缺的影片，切换回「全部」可查看所有影片。';
 });
 
 /* ---------- 右键「加入清单」/「标签管理」：整个网格共用一份对话框 ---------- */
@@ -671,12 +678,21 @@ function dateText(d?: number | string): string {
   background: var(--window-muted-fg);
   background-clip: content-box;
 }
+/* 列数由 repeat(auto-fill, minmax(列宽下限, 1fr)) 按容器实际宽度算，
+   列宽下限 = 设置值（--card-width，默认 300） × 视图系数：
+     网格 0.75 → 225px，紧凑 0.50 → 150px。
+   1280×760 默认窗口去掉侧栏/内边距后内容区约 1040px：
+     网格 = 4 列（5 列需 1173px），紧凑 = 6 列（7 列需 1098px）。
+   此前两种视图共用 300 / 210 的下限，算出来是 3 列 vs 4 列，只差一列，
+   肉眼几乎分不出「网格」与「紧凑网格」—— 这就是本次要修的点。
+   max() 是滑块拉到最左时的保底，避免列宽塌到几十像素（保底刻意取小，
+   否则滑块低段会被 clamp 吃掉、拖了没反应）；
+   滑块拉到最右（360）则是 270 / 180，仍是「紧凑明显更多列」。
+   注意 minmax 的第一个参数只是下限，卡片实际宽度由 1fr 均分剩余空间，
+   所以设置值从来不等于像素宽度，两个系数只是把它换算成不同视图的密度。 */
 .grid-inner.view-grid {
   display: grid;
-  /* 列下限由设置页「卡片宽度」滑块驱动（--card-width，默认 224px）；
-     封面改横构图后卡片矮了约四成，列宽可以放开一些 ——
-     画面更有分量，同时一屏能看到的卡片数反而比竖框时期更多。 */
-  grid-template-columns: repeat(auto-fill, minmax(var(--card-width, 224px), 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(max(140px, calc(var(--card-width, 300px) * .75)), 1fr));
   /* 关键修复：auto 轨道在容器高度不足时会停在 min-content，导致卡片被压缩成"长条"；
      显式用 max-content 让行高按卡片完整内容（封面+信息区）撑开，溢出交给滚动 */
   grid-auto-rows: max-content;
@@ -684,10 +700,25 @@ function dateText(d?: number | string): string {
 }
 .grid-inner.compact {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(var(--card-width, 184px), 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(max(96px, calc(var(--card-width, 300px) * .5)), 1fr));
   grid-auto-rows: max-content;
   gap: var(--sp-3) var(--sp-2);
 }
+/* 紧凑网格不只是「更窄」：信息区也收敛成「番号 + 标题」两行，
+   封面比例与网格视图保持一致（缩略图形状不变，只是更小更密）。
+   借助 :deep() 穿透子组件作用域，无需给 VideoCard 再加一个 mode prop。 */
+/* 窄列时封面按 16:10 只有 60~90px 高，会被 VideoCard 的 min-height:96px
+   撑成近方形、反而比网格视图更高 —— 紧凑模式把这个兜底放低。 */
+.grid-inner.compact :deep(.card-cover-wrap) { min-height: 72px; }
+.grid-inner.compact :deep(.card-meta) { padding: var(--sp-2); gap: var(--sp-1); }
+.grid-inner.compact :deep(.meta-row + .meta-row) { display: none; }
+.grid-inner.compact :deep(.code-chip) { padding: 1px 6px; font-size: var(--fs-2xs); }
+.grid-inner.compact :deep(.meta-title) {
+  -webkit-line-clamp: 1;
+  line-clamp: 1;
+  font-size: var(--fs-sm);
+}
+.grid-inner.compact :deep(.meta-labels) { display: none; }
 /* 卡片入场：交给卡片自身的 .ds-enter（按 index 错峰，见 VideoCard）。
    这里不再统一声明 animation —— 同选择器优先级更高会整条覆盖 .ds-enter，
    且原先的 both 填充会长期锁定终值，悄悄吃掉卡片的 hover 抬升。

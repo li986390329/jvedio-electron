@@ -85,6 +85,16 @@
           :accent="accentOf(it.tag)"
           @click="onNavClick(it)" />
       </div>
+
+      <!-- Netflav 组（与发现同级） -->
+      <div class="nav-group">
+        <div class="nav-group-title">Netflav</div>
+        <SideNavItem
+          v-for="it in netflavItems" :key="it.tag"
+          :item="it" :count="0" :active="activeTag===it.tag"
+          :accent="accentOf(it.tag)"
+          @click="onNavClick(it)" />
+      </div>
     </el-scrollbar>
 
     <!-- Row2：Logo + 设置（与状态栏同处窗口底部一行，需居中对齐、图标够大） -->
@@ -224,6 +234,11 @@ const ACCENTS: Record<string, string> = {
   JavDb: '#F4803C',
   // 意向收藏是「我自己留下的」，不是外部数据源 → 用收藏语义色
   Wishlist: 'var(--el-color-warning)',
+  // Netflav 组：独立品牌色（Teal 青绿系，与发现组暖橙区分）
+  NfRecommended: '#14B8A6',
+  NfActress: '#EC4899',
+  NfYear: '#F59E0B',
+  NfOthers: '#8B5CF6',
 };
 /** 取强调色；未登记的项回落到中性灰（而不是主色，避免默认项被误读为「推荐」） */
 function accentOf(tag: string): string {
@@ -318,6 +333,15 @@ const discoverItems: SNItem[] = [
   { tag: 'Wishlist',   label: '意向收藏',   icon: 'Star',       group: 'discover', openTab: 'GeoDiscover', tabPayload: { kind: 'wishlist' } },
   { tag: 'JavDb',      label: 'JavDB',      icon: 'ChromeFilled', group: 'discover', openTab: 'GeoDiscover', tabPayload: { kind: 'javdb' } },
 ];
+
+/** Netflav 组：netflav5.com 浏览（热门女优/推荐/年度精选/分类影片） */
+const netflavItems: SNItem[] = [
+  { tag: 'NfRecommended', label: '推荐给你', icon: 'VideoPlay', group: 'netflav', openTab: 'GeoNetflav', tabPayload: { kind: 'recommended' } },
+  { tag: 'NfActress',     label: '热门女优', icon: 'User',      group: 'netflav', openTab: 'GeoNetflav', tabPayload: { kind: 'actress' } },
+  { tag: 'NfYear',        label: '年度精选', icon: 'Trophy',    group: 'netflav', openTab: 'GeoNetflav', tabPayload: { kind: 'year' } },
+  { tag: 'NfOthers',      label: '其他影片', icon: 'Film',      group: 'netflav', openTab: 'GeoNetflav', tabPayload: { kind: 'others' } },
+];
+
 
 /**
  * 侧边栏每个导航项的真实计数

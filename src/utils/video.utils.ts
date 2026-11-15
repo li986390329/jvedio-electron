@@ -86,7 +86,14 @@ export const VideoUtils = {
         (Number(v?.FavoriteCount ?? 0) > 0) ||
         (Number(v?.Grade ?? 0) >= 4)
       ),
-      Watched: !!(v?.Watched ?? (v?.ViewCount ? v.ViewCount > 0 : false)),
+      // 这里只是把 DB 列快照下来，供筛选/统计/详情使用，**不是卡片角标的判定真源**。
+      // 卡片与列表视图的「已看 / 未看」统一走 videoStore.watchedOf()：
+      // 必须存在播放进度且进度不为 0，否则历史误标数据和外部播放器都显示未看。
+      // 旧写法只看 ViewCount，且显式 Watched:false 会把它整个压掉，与
+      // 「已看/未看」筛选（按 ViewDate）和迁移老数据（只带 ViewCount）都对不上。
+      Watched: Number(v?.ViewCount ?? 0) > 0
+        || !!(v?.ViewDate && String(v.ViewDate).trim())
+        || !!v?.Watched,
       Progress: v?.Progress ? Number(v.Progress) : undefined,
       Size: size,
       Duration: duration,

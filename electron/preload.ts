@@ -134,6 +134,18 @@ const api = {
       ipcRenderer.on('player:progress', handler);
       return () => ipcRenderer.removeListener('player:progress', handler);
     },
+    /**
+     * 已观看状态回传：内置播放器起播且播放进度首次 >0 后，主进程写库成功即推送。
+     * 打开详情页 / 打开播放器窗口（还没起播）/ 外部播放器都不会推。
+     * 统一由主窗口收广播更新列表，避免「播放完卡片角标还停在未看」。
+     */
+    onVideoWatched: (callback: (p: {
+      DataID: number; ViewCount: number; ViewDate: string;
+    }) => void) => {
+      const handler = (_e: any, data: any) => callback(data);
+      ipcRenderer.on('video:watched', handler);
+      return () => ipcRenderer.removeListener('video:watched', handler);
+    },
     onStateChange: (callback: (state: { maximized?: boolean; fullscreen?: boolean }) => void) => {
       const handler = (_e: any, data: any) => callback(data);
       ipcRenderer.on('window:stateChange', handler);
@@ -415,6 +427,11 @@ const api = {
     },
     streamingSites: () => invokeSafe('discovery:streamingSites'),
     // ---- 磁力聚合搜索（other-func2 六引擎移植）----
+    netflavHome: (params: any) => invokeSafe('discovery:netflavHome', params),
+    netflavList: (params: any) => invokeSafe('discovery:netflavList', params),
+    netflavImage: (params: any) => invokeSafe('discovery:netflavImage', params),
+    netflavYear: (params: any) => invokeSafe('discovery:netflavYear', params),
+    fullVideoResolve: (params: any) => invokeSafe('discovery:fullVideoResolve', params),
     magnetSearch: (params: any) => invokeSafe('discovery:magnetSearch', params),
     onMagnetProgress: (callback: (ev: any) => void) => {
       const handler = (_e: any, data: any) => callback(data);
