@@ -16,6 +16,8 @@ import * as pathMod from 'path'
 import * as cryptoMod from 'crypto'
 import { app } from 'electron'
 import * as urlMod from 'url'
+import { fetchJavdbTab } from '../services/javdb-browse.service'
+import { fetchPreviewImage } from '../services/preview-source.service'
 import { HttpClient } from '../utils/http-client'
 import {
   prepareTrailer, resolveTrailer, resolveTrailerFallback, fetchTrailerSegment,
@@ -36,6 +38,12 @@ function hasImageMagic(buf: Buffer): boolean {
   const head = buf.slice(0, 12).toString('ascii')
   if (head.startsWith('RIFF') && head.slice(8) === 'WEBP') return true
   if (head.startsWith('GIF87a') || head.startsWith('GIF89a')) return true
+  // AVIF：imgur 对现代 UA 会把 .jpg 请求回成 AVIF（浏览器能显示，旧魔数表不认 →
+  // 误判「响应不是有效图片」→ 头像/封面全失败）。ISO BMFF 头 ftyp + avif/avis/mif1。
+  if (buf.length >= 12 && buf.slice(4, 8).toString('ascii') === 'ftyp') {
+    const brand = buf.slice(8, 12).toString('ascii')
+    if (brand === 'avif' || brand === 'avis' || brand === 'mif1') return true
+  }
   return false
 }
 
@@ -54,36 +62,89 @@ function isValidImageFile(file: string): boolean {
 /** DMM 对不存在的封面路径不返回 404，而是 HTTP 200 + 一张很小的
  *  "Now Printing" 占位 JPEG。历史反推封面把这类坏图落了盘，魔数检查发现不了，
  *  这里按「DMM 域 + 体积/内容指纹」识别，让缓存自愈重下、重下仍是占位就判失败回落占位块。
- *  【2026-11-15】旧阈值 14KB 挡不住竖版占位图（实测 19378 字节，31 个缓存文件中招）——
- *  占位图字节内容恒定，用 md5 黑名单精确命中 + 体积兜底双保险。 */
-const DMM_PLACEHOLDER_MAX = 24 * 1024
+ *  【2026-11-15 两轮校准】竖版占位图实测 19378 字节（31 个缓存文件中招）→ md5 黑名单精确命中；
+ *  但阈值一度调到 24KB，误杀 18KB 级的 dmm 真头像（actjpgs）——回退 14KB，占位图的
+ *  大变体一律靠 md5 指纹（内容恒定，比体积可靠），体积只兜底旧的小横版变体。 */
+const DMM_PLACEHOLDER_MAX = 14 * 1024
 /** 已知 "Now Printing" 占位图的 md5（发现新变体时往这里补） */
 const DMM_PLACEHOLDER_MD5 = new Set([
   '8c6455760bf9c0c487142280fcef1877', // 竖版 600x765（19378 字节，用户缓存中 31 个）
 ])
 function isDmmHost(url: string): boolean { return /dmm\.co\.jp/i.test(url) }
+/** 【关键】"Now Printing" 占位图只出现在番号封面路径 pics.dmm.co.jp/digital/video/...，
+ *  女优头像是 pics.dmm.co.jp/mono/actjpgs/xxx.jpg（真实小图，常 <14KB）。
+ *  旧逻辑对所有 dmm 域的小 JPEG 一律判占位 → actjpgs 头像被全部误杀（用户反馈「头像一直加载失败」）。
+ *  体积启发式必须限定封面路径；内容 md5 指纹仍对全 dmm 域生效（恒定内容，误伤概率极低）。 */
+function isDmmCoverUrl(url: string): boolean { return /pics\.dmm\.co\.jp\/digital\/video\//i.test(url) }
 function md5Of(buf: Buffer): string {
   return cryptoMod.createHash('md5').update(buf).digest('hex')
 }
+/** 【性能关键】占位图内容恒定为 ~19KB，体积上限超过这个值就绝不可能是占位图。
+ *  命中缓存时若对每个大图都 readFileSync(整文件)+md5（缓存中位数 172KB、最大 1.3MB），
+ *  120 张片单封面重的图片代理会卡在同步 IO 上 —— 用户反馈「缓存了却秒不开」的直接原因。
+ *  设 32KB 硬上限：只有小图才值得算内容指纹，大图直接判「非占位」零读取。 */
+const DMM_MD5_SCAN_MAX = 32 * 1024
 function isDmmPlaceholderBuffer(buf: Buffer, url: string): boolean {
   if (!isDmmHost(url) || !Buffer.isBuffer(buf) || buf.length === 0) return false
-  if (buf.length < DMM_PLACEHOLDER_MAX && buf[0] === 0xff && buf[1] === 0xd8) return true
+  // 体积启发式只用于番号封面（digital/video），绝不能碰女优头像（mono/actjpgs）
+  if (isDmmCoverUrl(url) && buf.length < DMM_PLACEHOLDER_MAX && buf[0] === 0xff && buf[1] === 0xd8) return true
+  if (buf.length > DMM_MD5_SCAN_MAX) return false // 大图不可能命中已知小占位图，跳过 md5
   return DMM_PLACEHOLDER_MD5.has(md5Of(buf))
 }
 function isDmmPlaceholderFile(file: string, url: string): boolean {
   if (!isDmmHost(url)) return false
   try {
     const stat = fsMod.statSync(file)
-    if (stat.size < DMM_PLACEHOLDER_MAX) {
+    if (isDmmCoverUrl(url) && stat.size < DMM_PLACEHOLDER_MAX) {
       const head = Buffer.alloc(3)
       const fd = fsMod.openSync(file, 'r')
       try { fsMod.readSync(fd, head, 0, 3, 0) } finally { fsMod.closeSync(fd) }
       return head[0] === 0xff && head[1] === 0xd8
     }
-    // 大文件只查内容指纹（占位图有比 24KB 更大的变体时仍能命中）
+    // 只有小图才读全文算指纹；32KB 以上的真封面一律跳过（避免同步读大文件拖慢每页 120 张图）
+    if (stat.size > DMM_MD5_SCAN_MAX) return false
     const buf = fsMod.readFileSync(file)
     return DMM_PLACEHOLDER_MD5.has(md5Of(buf))
   } catch { return false }
+}
+
+/** 【性能】图片验证 memo：file → stat 签名（mtime+size）。签名未变 = 有效且非占位，零读取直放行。
+ *  此前每张图片请求都 stat+openSync 读魔数（+mkdirSync）——年度片单一页 120 张封面
+ *  全部同步 IO 堆在主进程，渲染层等图、界面卡顿。文件被删/重写（占位图清理）后签名失配自动重验。 */
+const imageValidMemo = new Map<string, string>()
+function isValidImageCached(file: string, url: string): boolean {
+  try {
+    const stat = fsMod.statSync(file)
+    if (stat.size < 64) return false
+    const sig = `${Math.round(stat.mtimeMs)}:${stat.size}`
+    if (imageValidMemo.get(file) === sig) return true
+    if (!isValidImageFile(file) || isDmmPlaceholderFile(file, url)) return false
+    imageValidMemo.set(file, sig)
+    return true
+  } catch { return false }
+}
+function invalidateImageMemo(file: string): void {
+  imageValidMemo.delete(file)
+}
+
+/** 由 key + url 计算本地缓存文件绝对路径。单独抽出供单张代理与批量预检共用，
+ *  保证两处文件名规则完全一致（否则预检查到 file://、单张却另存一份，缓存永远对不上）。 */
+function netflavImageFile(key: string, url: string): string {
+  const dir = pathMod.join(app.getPath('userData'), 'imgcache', 'netflav')
+  const ext = url.match(/\.(jpe?g|png|webp|gif)(?:[?#]|$)/i)?.[1] || 'jpg'
+  const safeKey = key.startsWith('actress:')
+    ? 'ava-' + cryptoMod.createHash('md5').update(key).digest('hex').slice(0, 16)
+    : (key || pathMod.basename(url, pathMod.extname(url)))
+  return pathMod.join(dir, `${safeKey}.${ext}`.replace(/[<>:"|?*\\/]/g, '_'))
+}
+
+/** JavDB 封面缓存路径（imgcache/javdb/{videoId}.{ext}，键即 /v/{code} 路径码）。
+ *  与 netflav 同一套「单张代理 + 批量预检共用文件名」规则。 */
+function javdbImageFile(key: string, url: string): string {
+  const dir = pathMod.join(app.getPath('userData'), 'imgcache', 'javdb')
+  const ext = url.match(/\.(jpe?g|png|webp|gif)(?:[?#]|$)/i)?.[1] || 'jpg'
+  const safeKey = (key || pathMod.basename(url, pathMod.extname(url)))
+  return pathMod.join(dir, `${safeKey}.${ext}`.replace(/[<>:"|?*\\/]/g, '_'))
 }
 
 /** 头像批量补全的取消控制器 */
@@ -139,6 +200,7 @@ export function registerDiscoveryIpc(
    */
   ipcHandle(ipcMain, 'discovery:videoDetail', async (_e, params?: {
     videoId?: string; url?: string; force?: boolean; baseUrl?: string;
+    seed?: { vid?: string; title?: string; cover?: string; score?: number; date?: string };
   }) => {
     try {
       const data = await discoveryService.getVideoDetail(params || {})
@@ -400,27 +462,95 @@ export function registerDiscoveryIpc(
     const key = String(params?.videoId || '').trim()
     if (!/^https?:\/\//i.test(url)) return { ok: false, error: '非法图片地址' }
     try {
+      const file = netflavImageFile(key, url)
+      // 【memo 命中】签名未变 = 有效且非占位：零读取直放行（mkdirSync 也省掉）。
+      // 魔数校验仅在 memo 失配（首次/文件被删重写）时执行，坏图仍自动重下。
+      if (isValidImageCached(file, url)) return { ok: true, data: { file } }
       const dir = pathMod.join(app.getPath('userData'), 'imgcache', 'netflav')
       fsMod.mkdirSync(dir, { recursive: true })
-      const ext = url.match(/\.(jpe?g|png|webp|gif)(?:[?#]|$)/i)?.[1] || 'jpg'
-      // 女优头像的 key 是 `actress:/all?actress=...`（含 ? / 与日文），不能直接当文件名；
-      // 哈希成短 key，影片封面仍沿用 videoId 保持旧缓存文件名。
-      const safeKey = key.startsWith('actress:')
-        ? 'ava-' + cryptoMod.createHash('md5').update(key).digest('hex').slice(0, 16)
-        : (key || pathMod.basename(url, pathMod.extname(url)))
-      const file = pathMod.join(dir, `${safeKey}.${ext}`.replace(/[<>:"|?*\\/]/g, '_'))
-      // 魔数校验让历史上写坏的缓存文件自动重下（旧逻辑只判断「文件存在」，
-      // 损坏图一旦落盘就永远修不回来）。
       const placeholder = isDmmPlaceholderFile(file, url)
       if (!isValidImageFile(file) || placeholder) {
-        if (placeholder) { try { fsMod.unlinkSync(file) } catch { /* ignore */ } }
-        const r = await HttpClient.getBuffer(url, {
-          timeout: 12, retries: 0, quiet: true,
-          headers: { Accept: 'image/*,*/*', Referer: 'https://netflav5.com/' },
-        })
+        if (placeholder) { try { fsMod.unlinkSync(file) } catch { /* ignore */ } invalidateImageMemo(file) }
+        // 【镜像源防盗链重试】女优作品列表后段混有 7mmtv/99av 等镜像站的封面，
+        //  它们做 Referer 防盗链：无 Referer 被拒 → 带 netflav 页面 Referer 重试一次。
+        const baseHeaders = { Accept: 'image/*,*/*' }
+        const attempts = isDmmHost(url)
+          ? [{ ...baseHeaders, Referer: 'https://netflav5.com/' }]
+          : [baseHeaders, { ...baseHeaders, Referer: 'https://netflav5.com/' }]
+        let r: { status: number; data: Buffer } | null = null
+        for (const headers of attempts) {
+          const t = await HttpClient.getBuffer(url, { timeout: 12, retries: 0, quiet: true, headers })
+          if (t && t.status >= 200 && t.status < 400 && hasImageMagic(t.data)) { r = t; break }
+          r = t
+        }
         if (!r || r.status < 200 || r.status >= 400) return { ok: false, error: `HTTP ${r?.status || 0}` }
         if (!hasImageMagic(r.data)) return { ok: false, error: '响应不是有效图片' }
         if (isDmmPlaceholderBuffer(r.data, url)) return { ok: false, error: 'DMM Now Printing 占位封面' }
+        fsMod.writeFileSync(file, r.data)
+        invalidateImageMemo(file) // 新写入：下次请求按新签名入 memo
+      }
+      return { ok: true, data: { file } }
+    } catch (e: any) {
+      return { ok: false, error: e?.message || String(e) }
+    }
+  })
+
+  // 【批量预检】一次 IPC 返回所有「已缓存且有效」的本地路径，未命中/失效的 key 不返回。
+  //  背景：应用重启后渲染层的内存映射全空，若逐张走 netflavImage（并发 5），
+  //  片单页 120 张封面 = 24 批进程往返，即使全部命中缓存也要几百 ms 才铺满 ——
+  //  用户感知「缓存了却秒不开」。批量预检只在主进程做 stat+12B 魔数读（零网络、零 md5），
+  //  一次返回全部命中，渲染层直接 set file://；只有 miss 的才进单张下载队列。
+  ipcHandle(ipcMain, 'discovery:netflavImageBatch', async (
+    _e, params?: { items?: Array<{ key?: string; url?: string }> },
+  ) => {
+    const items = Array.isArray(params?.items) ? params!.items! : []
+    const files: Array<{ key: string; file: string }> = []
+    try {
+      for (const it of items) {
+        const url = String(it?.url || '').trim()
+        const key = String(it?.key || '').trim()
+        if (!/^https?:\/\//i.test(url) || !key) continue
+        const file = netflavImageFile(key, url)
+        // 只判「文件有效且非占位」（memo 命中零读取）；大图跳过 md5
+        if (!isValidImageCached(file, url)) continue
+        files.push({ key, file })
+      }
+      return { ok: true, data: { files } }
+    } catch (e: any) {
+      return { ok: false, error: e?.message || String(e) }
+    }
+  })
+
+  // JavDB 列表（发现栏 DB tab / 新片速递）：固定 tab + 筛选档（vft）+ 多页合并，24h 本地优先
+  ipcHandle(ipcMain, 'discovery:javdbTab', async (
+    _e, params?: { tab?: string; filter?: string; force?: boolean },
+  ) => {
+    try {
+      const r = await fetchJavdbTab(String(params?.tab || 'all'), {
+        force: !!params?.force, filter: String(params?.filter || 'all'),
+      })
+      return { ok: true, data: r }
+    } catch (e: any) {
+      return { ok: false, error: e?.message || String(e) }
+    }
+  })
+
+  // JavDB 图片代理（封面在 c0.jdbstatic.com，与 netflavImage 同一套：getBuffer + 落盘 + 魔数校验）
+  ipcHandle(ipcMain, 'discovery:javdbImage', async (_e, params?: { videoId?: string; url?: string }) => {
+    const url = String(params?.url || '').trim()
+    const key = String(params?.videoId || '').trim()
+    if (!/^https?:\/\//i.test(url)) return { ok: false, error: '非法图片地址' }
+    try {
+      const file = javdbImageFile(key, url)
+      if (isValidImageCached(file, url)) return { ok: true, data: { file } }
+      {
+        fsMod.mkdirSync(pathMod.dirname(file), { recursive: true })
+        const r = await HttpClient.getBuffer(url, {
+          timeout: 12, retries: 0, quiet: true,
+          headers: { Accept: 'image/*,*/*' }, // jdbstatic 不带站外 Referer（外域 Referer 被拒的坑）
+        })
+        if (!r || r.status < 200 || r.status >= 400) return { ok: false, error: `HTTP ${r?.status || 0}` }
+        if (!hasImageMagic(r.data)) return { ok: false, error: '响应不是有效图片' }
         fsMod.writeFileSync(file, r.data)
       }
       return { ok: true, data: { file } }
@@ -429,7 +559,39 @@ export function registerDiscoveryIpc(
     }
   })
 
-  // Netflav 浏览（发现栏同级）：主页聚合/列表/年度，24h 本地优先
+  // JavDB 图片批量预检（与 netflavImageBatch 同模式：重启后一次 IPC 铺满已缓存封面）
+  ipcHandle(ipcMain, 'discovery:javdbImageBatch', async (
+    _e, params?: { items?: Array<{ key?: string; url?: string }> },
+  ) => {
+    const items = Array.isArray(params?.items) ? params!.items! : []
+    const files: Array<{ key: string; file: string }> = []
+    try {
+      for (const it of items) {
+        const url = String(it?.url || '').trim()
+        const key = String(it?.key || '').trim()
+        if (!/^https?:\/\//i.test(url) || !key) continue
+        const file = javdbImageFile(key, url)
+        if (!isValidImageCached(file, url)) continue
+        files.push({ key, file })
+      }
+      return { ok: true, data: { files } }
+    } catch (e: any) {
+      return { ok: false, error: e?.message || String(e) }
+    }
+  })
+
+  // 在线预览（三源预览大图，对齐 other-func2.js v3.0.7 的 Ka 模块）：
+  // 依次尝试 javfree → projectjav → javstore，返回预览大图 URL；三源都无图返回 null
+  ipcHandle(ipcMain, 'discovery:previewImage', async (_e, params?: { vid?: string }) => {
+    try {
+      const r = await fetchPreviewImage(String(params?.vid || ''))
+      return { ok: true, data: r }
+    } catch (e: any) {
+      return { ok: false, error: e?.message || String(e) }
+    }
+  })
+
+  // Netflav 浏览（发现栏同级）：主页聚合/列表/年度，7 天本地优先
   ipcHandle(ipcMain, 'discovery:netflavHome', async (_e, params?: { force?: boolean }) => {
     try {
       const r = await fetchNetflavHome({ force: !!params?.force })

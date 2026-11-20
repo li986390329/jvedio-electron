@@ -430,7 +430,12 @@ const api = {
     netflavHome: (params: any) => invokeSafe('discovery:netflavHome', params),
     netflavList: (params: any) => invokeSafe('discovery:netflavList', params),
     netflavImage: (params: any) => invokeSafe('discovery:netflavImage', params),
+    netflavImageBatch: (params: any) => invokeSafe('discovery:netflavImageBatch', params),
     netflavYear: (params: any) => invokeSafe('discovery:netflavYear', params),
+    javdbTab: (params: any) => invokeSafe('discovery:javdbTab', params),
+    javdbImage: (params: any) => invokeSafe('discovery:javdbImage', params),
+    javdbImageBatch: (params: any) => invokeSafe('discovery:javdbImageBatch', params),
+    previewImage: (params: any) => invokeSafe('discovery:previewImage', params),
     fullVideoResolve: (params: any) => invokeSafe('discovery:fullVideoResolve', params),
     magnetSearch: (params: any) => invokeSafe('discovery:magnetSearch', params),
     onMagnetProgress: (callback: (ev: any) => void) => {

@@ -164,7 +164,14 @@
             <!-- Netflav 浏览（发现栏同级：热门女优/推荐/年度精选/分类影片） -->
             <NetflavPanel v-else-if="currentTab?.type === 'GeoNetflav'"
               :kind="(currentTab?.payload?.kind as any) || 'recommended'"
-              @change="onNetflavKindChange" />
+              @change="onNetflavKindChange"
+              @search-vid="onDiscoverSearchVid"
+              @goto-actor="onDiscoverGotoActor" />
+
+            <!-- DB 列表浏览（javdb580 固定 tab：全部/有码/欧美） -->
+            <JavDbListPanel v-else-if="currentTab?.type === 'GeoJavDbList'"
+              :tab="(currentTab?.payload?.tab as any) || 'all'"
+              @search-vid="onDiscoverSearchVid" />
 
             <!-- 任务 -->
             <TaskPanelPlaceholder
@@ -238,6 +245,7 @@ import EmptyTabHint from '@/components/hints/EmptyTabHint.vue';
 import ActorView from '@/views/ActorView.vue';
 import DiscoverView from '@/views/DiscoverView.vue';
 import NetflavPanel from '@/components/discover/NetflavPanel.vue';
+import JavDbListPanel from '@/components/discover/JavDbListPanel.vue';
 import LabelBrowser from '@/components/hints/LabelBrowser.vue';
 import TaskPanelPlaceholder from '@/components/hints/TaskPanelPlaceholder.vue';
 // 扫描新增 / 扫描进度 / 批量同步 三个对话框
@@ -373,7 +381,7 @@ const discoverKind = computed<DiscoverKind>(
 
 /** 视频工具栏只服务视频列表型 Tab（演员/任务/发现/Netflav 都有自己的头部） */
 const showVideoToolbar = computed(() =>
-  !!currentTab.value && !['GeoActor', 'GeoDiscover', 'GeoTask', 'GeoNetflav'].includes(currentTab.value.type));
+  !!currentTab.value && !['GeoActor', 'GeoDiscover', 'GeoTask', 'GeoNetflav', 'GeoJavDbList'].includes(currentTab.value.type));
 
 const DISCOVER_TITLES: Record<DiscoverKind, string> = {
   actorRanking: '演员排行榜',

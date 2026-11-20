@@ -94,6 +94,7 @@ function iconFor(tab: TabItem): any {
     GeoLabel: ICONS.CollectionTag,
     GeoTask: ICONS.List,
     GeoNetflav: ICONS.Compass, GeoDiscover: ICONS.Compass,
+    GeoJavDbList: ICONS.DataAnalysis,
   };
   return m[tab.type] || ICONS.Grid;
 }

@@ -178,6 +178,23 @@ interface SideStats {
 const sideWidth = computed(() => appStore.sideGridWidth);
 const localDbId = ref(appStore.currentDbId);
 const activeTag = ref<SNItem['tag'] | ''>('');
+/** 【tab ↔ 侧栏联动】当前选中 tab 的 payload 反推侧栏高亮项：
+ *  页面内分段控件切换（发现/Netflav 面板 emit change → MainView 写回 tab.payload）
+ *  时，左侧对应项同步点亮；切到其它类型 tab（视频/任务等）时清空。 */
+watch(() => {
+  const t = appStore.tabItems.find(x => x.selected);
+  if (!t) return '';
+  if (t.type === 'GeoDiscover') {
+    const kind = String(t.payload?.kind || '');
+    return ({ actorRanking: 'ActorRank', bestRated: 'BestRated', newRelease: 'NewRelease', wishlist: 'Wishlist', javdb: 'JavDb' } as Record<string, string>)[kind] || '';
+  }
+  if (t.type === 'GeoNetflav') {
+    const kind = String(t.payload?.kind || 'recommended');
+    return ({ recommended: 'NfRecommended', actress: 'NfActress', year: 'NfYear', others: 'NfOthers' } as Record<string, string>)[kind] || '';
+  }
+  if (t.type === 'GeoJavDbList') return 'JavDbList';
+  return '';
+}, tag => { activeTag.value = (tag as SNItem['tag']) || ''; }, { immediate: true });
 /** 多目录扫描对话框 */
 const multiScanRef = ref<InstanceType<typeof MultiScanDialog> | null>(null);
 /** 扫描新增（同步）对话框 */
@@ -232,6 +249,8 @@ const ACCENTS: Record<string, string> = {
   BestRated: '#F4803C',
   NewRelease: '#F4803C',
   JavDb: '#F4803C',
+  // DB 列表（javdb580 解析浏览）：品牌蓝，与内嵌浏览的 JavDB 区分
+  JavDbList: '#2F80ED',
   // 意向收藏是「我自己留下的」，不是外部数据源 → 用收藏语义色
   Wishlist: 'var(--el-color-warning)',
   // Netflav 组：独立品牌色（Teal 青绿系，与发现组暖橙区分）
@@ -332,6 +351,7 @@ const discoverItems: SNItem[] = [
   { tag: 'NewRelease', label: '新发行',     icon: 'Promotion',  group: 'discover', openTab: 'GeoDiscover', tabPayload: { kind: 'newRelease' } },
   { tag: 'Wishlist',   label: '意向收藏',   icon: 'Star',       group: 'discover', openTab: 'GeoDiscover', tabPayload: { kind: 'wishlist' } },
   { tag: 'JavDb',      label: 'JavDB',      icon: 'ChromeFilled', group: 'discover', openTab: 'GeoDiscover', tabPayload: { kind: 'javdb' } },
+  { tag: 'JavDbList',  label: '新片速递',   icon: 'DataAnalysis', group: 'discover', openTab: 'GeoJavDbList', tabPayload: { tab: 'all' } },
 ];
 
 /** Netflav 组：netflav5.com 浏览（热门女优/推荐/年度精选/分类影片） */

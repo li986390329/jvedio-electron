@@ -25,6 +25,9 @@ import { parseActorRankingHtml, parseVideoRankingHtml, parseActorWorksHtml } fro
 import type { ActorRankItem, ActorWorksResult, VideoRankItem } from './discovery-parser'
 import { parseVideoDetailHtml } from './discovery-detail-parser'
 import type { VideoDetail } from './discovery-detail-parser'
+import { fetchNetflavVideoDetail } from './netflav-browse.service'
+import { fetchJavdbVideoDetail } from './javdb-browse.service'
+import type { JavdbSeed } from './javdb-browse.service'
 import {
   findLibraryHit, localCoverFrom, lookupActorByName, lookupLibraryByVids, type LibraryHit,
 } from './discovery-library'
@@ -394,9 +397,33 @@ export class DiscoveryService {
    * 渲染层不再每次点开都向图床拉图（图床被墙时预览图全裂的老问题一并解决）。
    * 已存在的文件直接复用；单张失败保留远程 URL 兜底。
    */
+  /** 首次打开时内联缓存封面（单张 1~3s）：被墙图床下封面直连必裂，
+   *  为一张图多等一下值得；缩略图仍然后台化不阻塞。成功后 coverUrl 改写 file://。 */
+  private async cacheDetailCover(key: string, detail: VideoDetail): Promise<void> {
+    const coverUrl = String(detail?.coverUrl || '')
+    if (!/^https?:\/\//i.test(coverUrl)) return
+    try {
+      const dir = path.join(app.getPath('userData'), 'imgcache', key)
+      fs.mkdirSync(dir, { recursive: true })
+      const ext = (coverUrl.match(/\.(jpe?g|png|webp)(?:[?#]|$)/i)?.[1] || 'jpg').toLowerCase()
+      const coverFile = path.join(dir, `cover.${ext}`)
+      if (fs.existsSync(coverFile) && fs.statSync(coverFile).size > 0) {
+        detail.coverUrl = pathToFileURL(coverFile).href
+        return
+      }
+      const okDl = await HttpClient.download(coverUrl, coverFile, {
+        timeout: 8, retries: 0, headers: { Referer: new URL(coverUrl).origin, Accept: 'image/*,*/*' },
+      })
+      if (okDl && fs.existsSync(coverFile) && fs.statSync(coverFile).size > 0) {
+        detail.coverUrl = pathToFileURL(coverFile).href
+      }
+    } catch { /* 封面缓存失败不影响详情返回 */ }
+  }
+
   private async cacheDetailThumbs(key: string, detail: VideoDetail): Promise<void> {
     const thumbs = detail?.thumbs || []
-    if (!thumbs.length) return
+    const coverUrl = String(detail?.coverUrl || '')
+    if (!thumbs.length && !/^https?:\/\//i.test(coverUrl)) return
     const dir = path.join(app.getPath('userData'), 'imgcache', key)
     try { fs.mkdirSync(dir, { recursive: true }) } catch { return }
     const jobs: Array<Promise<void>> = []
@@ -410,6 +437,15 @@ export class DiscoveryService {
       } catch { return false }
     }
     const toFileUrl = (f: string): string => pathToFileURL(f).href
+    // 【封面也持久化】详情弹窗封面此前每次打开都是远程直连（被墙图床裂图）——
+    // 下载后改写 coverUrl 为 file://，与缩略图同一套缓存生命周期
+    if (/^https?:\/\//i.test(coverUrl)) {
+      const ext = (coverUrl.match(/\.(jpe?g|png|webp)(?:[?#]|$)/i)?.[1] || 'jpg').toLowerCase()
+      const coverFile = path.join(dir, `cover.${ext}`)
+      jobs.push(download(coverUrl, coverFile).then(got => {
+        if (got) detail.coverUrl = toFileUrl(coverFile)
+      }))
+    }
     thumbs.forEach((t, i) => {
       const pair: Array<'thumb' | 'full'> = ['thumb', 'full']
       for (const k of pair) {
@@ -491,13 +527,35 @@ export class DiscoveryService {
    */
   async getVideoDetail(opts: {
     videoId?: string; url?: string; force?: boolean; baseUrl?: string;
+    /** 列表页已知字段种子：JavDB 详情解析缺字段时兜底补齐 vid/title/cover */
+    seed?: JavdbSeed;
   } = {}): Promise<VideoDetailPayload> {
     const baseUrl = (opts.baseUrl || '').trim() || this.getLibraryBaseUrl()
     const videoId = (opts.videoId || '').trim()
-    const url = (opts.url || '').trim() || (videoId ? this.videoDetailUrl(baseUrl, videoId) : '')
+    // 【调用方是否自带 url】要在大 url 被默认值填充之前记录 ——
+    // nf- 缓存探测只在「调用方没给 url」时才有意义
+    const callerUrl = (opts.url || '').trim()
+    const url = callerUrl || (videoId ? this.videoDetailUrl(baseUrl, videoId) : '')
     if (!url) throw new Error('缺少详情页地址（videoId 与 url 均为空）')
 
-    const key = this.detailCacheKey({ videoId, url })
+    // Netflav 影片页（netflav5.com/video?id=xxx）分支：解析走 netflav-browse 的
+    // JSON 提取，enrich/入库缓存/预览图后台化与 javdb 详情完全复用（Netflav 卡片
+    // 点击直接弹发现页的 VideoDetailPanel）；key 加 nf- 前缀防与 javdb videoId 撞缓存。
+    // 【键分叉防护】只传 videoId 不传 url 时（历史调用方/刷新路径可能省略 url），
+    // 先探测 nf- 缓存行 —— 命中则按 netflav 处理，避免落到 javlib 默认 URL 且缓存键分裂。
+    const isNetflav = /netflav/i.test(callerUrl)
+      || (!!videoId && !callerUrl && !!this.readDetailCacheDb(`nf-${videoId}`))
+    // JavDB 影片页（javdbNNN.com/v/{code}）分支：DB tab 卡片点击弹详情；
+    // 解析按真实页面结构（movie-panel-info 区块）+ 种子兜底。
+    // 【键前缀带解析版本】v1 的 og-guess 解析把空字段/错误预览图缓存了 7 天，
+    // 修解析器后旧缓存仍供数（用户实测「只有识别码」）—— 前缀升级让污染行全部失效。
+    const isJavdb = /javdb\d*\.com/i.test(callerUrl)
+      || (!!videoId && !callerUrl && !!this.readDetailCacheDb(`jdb-v2-${videoId}`))
+    const key = isNetflav
+      ? `nf-${videoId || this.hashKey(url)}`
+      : isJavdb
+        ? `jdb-v2-${videoId || this.hashKey(url)}`
+        : this.detailCacheKey({ videoId, url })
     // 收藏过的片子给更长的缓存期（15 天 vs 7 天）。这里只用 videoId 查：
     // 决定有效期发生在抓取之前，此时还没有番号 vid（要抓到才知道）。
     const wished = videoId ? discoveryWishlist.has({ videoId }).has : false
@@ -515,7 +573,17 @@ export class DiscoveryService {
       write: p => this.writeDetailCacheDb(key, p),
       onHit: p => { this.enrichDetail(p.detail) },
       fetch: async () => {
-        const detail = this.enrichDetail(await this.fetchVideoDetail(url, baseUrl))
+        // 抓取分支只看 url（键分类在上方，含 videoId-only 的 nf-/jdb- 缓存探测）；
+        // 极端情况（force + 只传 videoId + 缓存命中）会走 javlib 默认 URL 抓取失败，
+        // loadWithCache 自动降级回过期缓存并标 stale —— 行为安全。
+        const detail = this.enrichDetail(
+          /netflav/i.test(url) ? await fetchNetflavVideoDetail(url)
+            : /javdb\d*\.com/i.test(url) ? await fetchJavdbVideoDetail(url, opts.seed)
+              : await this.fetchVideoDetail(url, baseUrl),
+        )
+        // 【首次打开封面持久化】内联缓存封面（单张），payload 直接带 file:// ——
+        // 被墙图床下首次打开封面就正常，不用等后台/重开
+        await this.cacheDetailCover(key, detail)
         const fetchedAt = Date.now()
         // 【2026-11-14 后台化】预览图缓存不再阻塞详情返回（此前首次打开要等
         // 十几张图下载完，几十秒白屏）。payload 先按远程 URL 返回立即展示；

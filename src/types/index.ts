@@ -20,7 +20,8 @@ export type TabType =
   | 'GeoLabel'       // 标签/类型/系列/工作室/导演
   | 'GeoTask'        // 任务
   | 'GeoDiscover'   // 发现（在线榜单：演员排行榜/高评价/新发行）
-  | 'GeoNetflav';    // Netflav 浏览（热门女优/推荐/年度精选/分类影片）
+  | 'GeoNetflav'    // Netflav 浏览（热门女优/推荐/年度精选/分类影片）
+  | 'GeoJavDbList';  // JavDB 列表浏览（DB tab：全部/有码/欧美）
 
 export interface TabItem {
   id: string;            // 唯一id

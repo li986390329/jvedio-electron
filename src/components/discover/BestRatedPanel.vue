@@ -49,7 +49,7 @@
     <StateBlock
       :loading="loading"
       :error="errorText"
-      :has-data="!!payload?.list?.length"
+      :has-data="items.length > 0"
             loading-text="正在获取高评价榜单…"
       :blocking="false"
       fill
@@ -62,8 +62,8 @@
       <div v-if="!loading && !errorText" class="alert-line">
         <el-icon><InfoFilled /></el-icon>
         <span>
-          共 {{ payload?.list?.length ?? 0 }} 部 · 本地已收录 {{ inLibraryCount }} 部 ·
-          {{ currentModeLabel }} · 第 {{ payload?.page || 1 }}{{ payload?.pageCount ? ` / ${payload.pageCount}` : '' }} 页
+          共 {{ payload?.pageCount ? payload.pageCount * 20 : items.length }} 部 · 本地已收录 {{ inLibraryCount }} 部 ·
+          {{ currentModeLabel }} · 已加载 {{ payload?.page || 1 }}{{ payload?.pageCount ? ` / ${payload.pageCount}` : '' }} 页
         </span>
       </div>
 
@@ -79,10 +79,10 @@
       </template>
 
       <!-- 列表 -->
-      <el-scrollbar class="panel-body">
+      <el-scrollbar ref="listScrollRef" class="panel-body" @scroll="onListScroll">
       <div class="grid">
         <div
-          v-for="(item, i) in payload?.list ?? []"
+          v-for="(item, i) in items"
           :key="item.videoId || item.vid"
           class="card ds-enter"
           :class="{ owned: item.inLibrary }"
@@ -124,17 +124,10 @@
       @search-vid="vid => emit('searchVid', vid)"
       @goto-actor="(...a) => emit('gotoActor', ...a)" />
 
-    <!-- 翻页 -->
-    <div v-if="payload" class="pager">
-      <el-pagination
-        size="small"
-        layout="prev, pager, next, jumper"
-        :current-page="payload.page || 1"
-        :page-size="20"
-        :total="(payload.pageCount || (payload.page || 1)) * 20"
-        :pager-count="7"
-        :disabled="loading"
-        @current-change="onPageChange" />
+    <!-- 无限滚动：到底自动追加下一页（不再需要点页码） -->
+    <div v-if="loadingMore" class="load-more-hint">
+      <span class="load-more-spin"></span>
+      正在加载下一页…
     </div>
   </div>
 </template>
@@ -162,6 +155,10 @@ const { api, hasApi } = useApi();
 
 const loading = ref(false);
 const payload = ref<DiscoveryPayload<VideoRankItem> | null>(null);
+const items = ref<VideoRankItem[]>([]);
+/** 列表滚动容器（ElScrollbar 实例，wrapRef 提供真实滚动尺寸） */
+const listScrollRef = ref<any>(null);
+const loadingMore = ref(false);
 const errorText = ref('');
 const mode = ref<'month' | 'all'>('month');
 /**
@@ -202,7 +199,13 @@ const currentModeLabel = computed(() => {
   return (payload.value?.mode === 'all' ? m.all : m.month);
 });
 
-const inLibraryCount = computed(() => (payload.value?.list || []).filter(x => x.inLibrary).length);
+const inLibraryCount = computed(() => items.value.filter(x => x.inLibrary).length);
+/** 还有下一页（解析器从站点分页栏提取的总页数） */
+const hasMore = computed(() => {
+  const p = payload.value;
+  if (!p) return false;
+  return (p.page || 1) < (p.pageCount || 1);
+});
 
 /** 封面：本地已入库 → 远程主图 → onerror 镜像 */
 function coverSrc(item: VideoRankItem): string {
@@ -213,12 +216,12 @@ function onCoverError(item: VideoRankItem): void {
   covers.onError(item);
 }
 
-async function load(force = false, page = payload.value?.page || 1): Promise<void> {
+async function load(force = false, page = 1): Promise<void> {
   if (!hasApi || !api?.discovery?.videoRanking) {
     errorText.value = '当前环境不支持在线榜单（缺少 discovery IPC）';
     return;
   }
-  loading.value = true;
+  if (page > 1) loadingMore.value = true; else loading.value = true;
   errorText.value = '';
   try {
     const r = await api.discovery.videoRanking({
@@ -229,7 +232,15 @@ async function load(force = false, page = payload.value?.page || 1): Promise<voi
     });
     if (r?.ok && r.data) {
       payload.value = r.data;
-      covers.reset();
+      const list = (r.data.list || []) as VideoRankItem[];
+      if (page > 1) {
+        // 无限滚动追加：按 videoId 去重（站点偶发重复条目）
+        const seen = new Set(items.value.map(x => x.videoId));
+        for (const it of list) if (!seen.has(it.videoId)) items.value.push(it);
+      } else {
+        items.value = list;
+        covers.reset();
+      }
       if (r.data.stale) {
         errorText.value = `重新获取失败，当前展示上次缓存内容：${r.data.error || '网络错误'}`;
       } else if (force) {
@@ -242,16 +253,25 @@ async function load(force = false, page = payload.value?.page || 1): Promise<voi
     errorText.value = e?.message || String(e);
   } finally {
     loading.value = false;
+    loadingMore.value = false;
   }
 }
 
 function onModeChange(v: any): void {
   mode.value = v === 'all' ? 'all' : 'month';
+  items.value = [];
   void load(false, 1);
 }
 
-function onPageChange(p: number): void {
-  void load(false, p);
+/** 列表滚动到底（余量 400px）→ 追加下一页（无限滚动，不再需要点页码） */
+function onListScroll(): void {
+  // ElScrollbar 的 @scroll 只带 scrollTop/scrollLeft —— 真实尺寸要从 wrapRef 读
+  const wrap = (listScrollRef.value as any)?.wrapRef as HTMLElement | undefined;
+  if (!wrap) return;
+  if (loading.value || loadingMore.value || !hasMore.value) return;
+  if (wrap.scrollTop + wrap.clientHeight >= wrap.scrollHeight - 400) {
+    void load(false, (payload.value?.page || 1) + 1);
+  }
 }
 
 /**
@@ -287,6 +307,7 @@ watch(
   () => props.kind,
   () => {
     payload.value = null;
+    items.value = [];
     covers.reset();
     errorText.value = '';
     mode.value = 'month';
@@ -486,13 +507,27 @@ defineExpose({ load });
   overflow: hidden;
 }
 
-.pager {
+/* 无限滚动：底部追加中提示 */
+.load-more-hint {
   display: flex;
+  align-items: center;
   justify-content: center;
-  padding: var(--sp-2) var(--sp-4) var(--sp-3);
+  gap: var(--sp-2);
+  padding: var(--sp-3) var(--sp-4) var(--sp-4);
   border-top: 1px solid var(--divider-color);
   flex-shrink: 0;
+  font-size: var(--fs-xs);
+  color: var(--window-muted-fg);
 }
+.load-more-spin {
+  width: 14px;
+  height: 14px;
+  border-radius: var(--r-full);
+  border: 2px solid color-mix(in srgb, var(--el-color-primary) 25%, transparent);
+  border-top-color: var(--el-color-primary);
+  animation: lm-spin .8s linear infinite;
+}
+@keyframes lm-spin { to { transform: rotate(360deg); } }
 
 /* 骨架屏：卡片外形的 hover 屏蔽由 .ds-skeleton-card 统一负责，这里只留几何 */
 .ph-img {

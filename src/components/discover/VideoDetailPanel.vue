@@ -284,11 +284,19 @@
               <section v-if="detail.thumbs.length || hasTrailerEntry" class="vd-sec">
                 <h4 class="sec-title">
                   预览图
-                  <span class="sec-count ds-num">{{ detail.thumbs.length + (hasTrailerEntry ? 1 : 0) }}</span>
+                  <span class="sec-count ds-num">{{ detail.thumbs.length + (hasTrailerEntry ? 1 : 0) + (previewSrc ? 1 : 0) }}</span>
                   <!-- 预加载进度：看不到这一行时说明图已经全在本地缓存里了 -->
                   <span v-if="preload.running" class="sec-load ds-num">
                     预加载 {{ preload.done }}/{{ preload.total }}
                   </span>
+                  <!-- 在线预览：三源（javfree/projectjav/javstore）预览大图，对齐 other-func2 v3.0.7 -->
+                  <el-button
+                    class="online-preview-btn"
+                    size="small" type="primary" plain
+                    :loading="previewLoading"
+                    @click="loadOnlinePreview">
+                    在线预览
+                  </el-button>
                 </h4>
                 <p v-if="thumbsAllBroken" class="sec-hint">
                   站点预览图在当前网络下不可达（多为图床被墙），可点「浏览器打开」在网页中查看
@@ -310,13 +318,23 @@
                       <span class="trailer-tile-text">预告片</span>
                     </span>
                   </button>
+                  <!-- 在线预览结果图（三源命中后插入） -->
+                  <button
+                    v-if="previewSrc"
+                    type="button"
+                    class="thumb-tile online-preview-tile"
+                    :title="`在线预览（${previewSourceName || '三源'}）`"
+                    @click="openLightbox(galleryOffset)">
+                    <img class="ds-img-cover" :src="previewSrc" alt="在线预览" referrerpolicy="no-referrer" />
+                    <span class="online-preview-badge">在线预览</span>
+                  </button>
                   <button
                     v-for="(t, i) in detail.thumbs"
                     :key="`${t.full}-${i}`"
                     type="button"
                     class="thumb-tile"
                     :class="{ broken: thumbBroken(i) }"
-                    @click="openLightbox(i + 1)">
+                    @click="openThumbLightbox(i)">
                     <img class="ds-img-cover"
                       v-if="!thumbBroken(i)"
                       :src="t.thumb"
@@ -943,7 +961,7 @@ import { useApi } from '@/composables/use-api';
 import { runAction, runActionData } from '@/composables/use-async-action';
 import { useImageFallback, useImageFallbackGroup } from '@/composables/use-image-fallback';
 import { toFileUrl } from '@/utils/image.utils';
-import { openInBrowser } from '@/utils/open-external';
+import { openInBrowser, openInSiteWindow } from '@/utils/open-external';
 import { preloadImages } from '@/utils/image-preload';
 import StateBlock from '@/components/common/StateBlock.vue';
 import FetchStateTag from './FetchStateTag.vue';
@@ -1046,7 +1064,12 @@ async function toggleCastBlacklist(c: VideoDetailCast): Promise<void> {
   }
 }
 
-watch(detail, () => { void loadCastBlacklist(); });
+watch(detail, () => {
+  // 换片：在线预览结果清空（主进程会话缓存会兜底，重新点按钮即时回显）
+  previewSrc.value = '';
+  previewSourceName.value = '';
+  void loadCastBlacklist();
+});
 
 /* ---------- 预览图 ---------- */
 const thumbImgs = useImageFallbackGroup<number>((i) => [detail.value?.thumbs?.[i]?.thumb || '']);
@@ -1068,11 +1091,47 @@ const thumbsAllBroken = computed(() => {
    openLightbox(0) 是封面，预览图从第 1 项起。 */
 interface GalleryItem { thumb: string; full: string; label: string }
 
+/* ---------- 在线预览（三源预览大图，对齐 other-func2.js v3.0.7 的 Ka 模块） ----------
+ *  依次尝试 javfree → projectjav → javstore 抽预览大图；结果插入灯箱画廊（封面之后）。
+ *  截图索引因此 +1，模板统一走 openThumbLightbox(i) 计算偏移。 */
+const previewSrc = ref('');
+const previewSourceName = ref('');
+const previewLoading = ref(false);
+const galleryOffset = computed(() => 1 + (previewSrc.value ? 1 : 0));
+function openThumbLightbox(i: number): void {
+  openLightbox(galleryOffset.value + i);
+}
+async function loadOnlinePreview(): Promise<void> {
+  const vid = detail.value?.vid || props.item?.vid || '';
+  if (!vid) return;
+  // 已拿到过预览图：直接看大图，不再请求（主进程会话缓存同样兜底）
+  if (previewSrc.value) { openLightbox(galleryOffset.value); return; }
+  if (!hasApi || !api?.discovery?.previewImage) {
+    ElMessage.warning('当前环境不支持在线预览');
+    return;
+  }
+  previewLoading.value = true;
+  const r = await runAction(() => api.discovery.previewImage({ vid }), {
+    silent: true, label: '在线预览',
+  });
+  previewLoading.value = false;
+  if (r.ok && r.data?.url) {
+    previewSrc.value = r.data.url;
+    previewSourceName.value = r.data.source === 'cache' ? '缓存' : (r.data.source || '');
+    openLightbox(galleryOffset.value);
+  } else {
+    ElMessage.warning('未找到预览图（已尝试 javfree / projectjav / javstore 三源）');
+  }
+}
+
 const gallery = computed<GalleryItem[]>(() => {
   const d = detail.value;
   if (!d) return [];
   const out: GalleryItem[] = [];
   if (coverSrc.value) out.push({ thumb: coverSrc.value, full: coverSrc.value, label: '封面' });
+  if (previewSrc.value) {
+    out.push({ thumb: previewSrc.value, full: previewSrc.value, label: `在线预览${previewSourceName.value ? `（${previewSourceName.value}）` : ''}` });
+  }
   (d.thumbs || []).forEach((t, i) => {
     out.push({ thumb: t.thumb || t.full, full: t.full || t.thumb, label: `截图 ${i + 1}` });
   });
@@ -1338,7 +1397,14 @@ async function copyText(text: string, tip = '已复制'): Promise<void> {
   }
 }
 
-function openLink(l: VideoDetailLink): void {
+/** 在线详情跳转（对齐 other-func2 v3.0.8 的 dialogOpenDetail）：
+ *  预览类链接（在线播放页）→ 应用内窗口打开，不离开应用；失败兜底系统浏览器。
+ *  下载/网盘类保持系统浏览器（窗口里没有网盘登录态）。 */
+async function openLink(l: VideoDetailLink): Promise<void> {
+  if (l.kind === 'preview') {
+    const opened = await openInSiteWindow(l.url, detail.value?.vid || '在线预览');
+    if (opened) return;
+  }
   openInBrowser(l.url);
 }
 
@@ -1373,8 +1439,11 @@ const crossSearchLinks = computed<CrossSiteLink[]>(() => {
     { name: 'FANZA', mode: '搜索', icon: Search, url: `https://video.dmm.co.jp/av/list/?key=${q}` },
   ];
 });
-function openCrossSearch(s: { url: string }): void {
-  openInBrowser(s.url);
+/** 跨站搜索按钮（对齐 dialogOpenDetail）：应用内窗口打开，失败兜底系统浏览器 */
+async function openCrossSearch(s: { url: string; name?: string }): Promise<void> {
+  const vid = String(detail.value?.vid || props.item?.vid || '').trim();
+  const opened = await openInSiteWindow(s.url, vid ? `${s.name ?? '站点'} · ${vid}` : (s.name ?? '站点'));
+  if (!opened) openInBrowser(s.url);
 }
 /** 复制番号：粘到任意站点 / 下载工具 / 播放器里搜索，比逐个点站点更通用 */
 async function copyVid(): Promise<void> {
@@ -2846,6 +2915,8 @@ async function load(force = false): Promise<void> {
       videoId: it.videoId || '',
       url: it.detailUrl || '',
       force,
+      // 列表页已知字段种子：JavDB 详情解析缺字段时兜底补齐 vid/title/cover
+      seed: { vid: it.vid, title: it.title, cover: it.coverUrl },
     });
     if (r?.ok && r.data) {
       payload.value = r.data;
@@ -3257,6 +3328,16 @@ html:not(.dark) .hero-bg { opacity: .3; }
 .vd-sec { margin-top: var(--sp-5); }
 .xsite-row { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
 .xsite-mode { margin-left: 4px; font-size: 10px; opacity: .6; }
+/* 在线预览：按钮挂在预览图区标题行右侧；结果图块带来源角标 */
+.online-preview-btn { margin-left: auto; }
+.online-preview-tile { position: relative; }
+.online-preview-badge {
+  position: absolute; left: var(--sp-1); bottom: var(--sp-1);
+  padding: 0 var(--sp-2); border-radius: var(--r-full);
+  font-size: var(--fs-2xs); line-height: 18px;
+  color: #fff;
+  background: color-mix(in srgb, var(--el-color-success) 78%, transparent);
+}
 .sec-title {
   display: flex;
   align-items: center;
@@ -3950,7 +4031,7 @@ html:not(.dark) .hero-bg { opacity: .3; }
   border: 1px solid var(--divider-color);
   border-radius: var(--r-lg);
 }
-.sk-cover { width: 100%; aspect-ratio: 147 / 200; border-radius: var(--r-md); }
+.sk-cover { width: 100%; aspect-ratio: 16 / 10; border-radius: var(--r-md); }
 .sk-lines { display: flex; flex-direction: column; gap: var(--sp-3); padding-top: var(--sp-2); }
 .sk-line { height: 14px; border-radius: var(--r-sm); }
 

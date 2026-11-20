@@ -7,7 +7,7 @@
 //   其他影片 = 主页三分类区块（有碼 /censored、無碼 /uncensored、中文字幕 /chinese-sub）
 //   年度精選 = 站点 footer 的 /2019../2025 年度精選页（直接抓 HTML 解析，不再本地按日期聚合）
 // 影片页 https://netflav5.com/video?id={hash} 由观看窗口打开（站内含播放源）。
-// 结果**入库持久化**（discovery_netflav_cache，TTL 24h 本地优先 + 增量更新语义同磁力）。
+// 结果**入库持久化**（discovery_netflav_cache，TTL 7 天本地优先，只有主动刷新才重抓）。
 //
 // 【2026-11-15】封面只认「站点给出的真实图片直链」，绝不按番号猜 DMM 路径：
 //   旧 dmmCoverFromCode() 反推对 FC2/Mgstage 无码片、带 1 前缀的中文片
@@ -20,10 +20,13 @@ import { app } from 'electron'
 import { DBConnection } from '../db/connection'
 import { HttpClient } from '../utils/http-client'
 import { logService } from './log-service'
+import type { VideoDetail } from './discovery-detail-parser'
 
 const BASE = 'https://netflav5.com'
 const FETCH_TIMEOUT_SEC = 15
-const CACHE_TTL_MS = 24 * 60 * 60 * 1000
+/** 缓存保留 7 天（用户要求）：7 天内任何本地命中都直接用，只有主动「刷新」才重新抓取。
+ *  旧值 24h 导致隔天就重抓年度页（120 个详情页补封面）非常慢。 */
+const CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000
 /** /actress 专页分页：每页 50 位，第 1 页是熱門女優（与主页 swiper 前 30 位重合）。
  *  主页 actorSwiper 只有 30 位，用户反馈「女优太少」；并发取前 3 页 ≈ 150 位。 */
 const ACTRESS_PAGES = 3
@@ -82,13 +85,48 @@ export interface NetflavListResult {
   fetchedAt: number
 }
 
+/** 年度精選页的「热门片单」条目（/share?c={code} 分享页，站内含片单影片） */
+export interface NetflavYearPlaylist {
+  /** 片单分享码（05W8006K） */
+  code: string
+  /** 片单页地址（/share?c=xxx） */
+  href: string
+  /** 片单封面堆叠图（前几张影片封面） */
+  covers: string[]
+}
+
+/** 年度精選页解析结果：布局不是单纯影片网格 —— 顶部是「最喜愛的演員」
+ *  和「最喜愛的片單」两条横排，下面才是「愛看的有碼影片」120 部 +
+ *  「愛看的中文字幕影片」120 部两个独立网格。 */
+export interface NetflavYearResult {
+  path: string
+  title: string
+  topActresses: NetflavActress[]
+  playlists: NetflavYearPlaylist[]
+  censored: NetflavCard[]
+  chineseSub: NetflavCard[]
+  fromLocal: boolean
+  fetchedAt: number
+}
+
 /** 番号提取（标题 → 主码；对齐 normalizeSubCode 宽松口径）。
  *  FC2 无码片单独处理：旧正则会把 "fc2-ppv 5004146" 误截成 PPV-500414。 */
 export function extractCodeFromTitle(title: string): string {
-  const t = String(title || '').replace(/\[[^\]]*\]|【[^】]*】/g, ' ')
+  const raw = String(title || '')
+  // ① 【镜像源卡片】番号常包在方括号里（"[KWBD-316]标题"）——先在各括号组里找番号。
+  //    旧逻辑先剥掉全部括号组再匹配，把括号里的番号一起剥掉了 → 番号全空（用户实测）。
+  const codeRe = /([A-Z][A-Z0-9]{1,14})[-_ ]?0*(\d{2,6})/i
+  for (const m of raw.matchAll(/[\[【]([^\]】]{3,40})[\]】]/g)) {
+    const inner = String(m[1] || '').trim()
+    const c = inner.match(codeRe)
+    if (c) return `${c[1].toUpperCase()}-${c[2]}`
+  }
+  // ② FC2 优先（剥掉日期等噪声后匹配）
+  const t = raw.replace(/\[[^\]]*\]|【[^】]*】/g, ' ')
   const fc = t.match(/fc2[-_ ]?ppv\s*0*(\d{6,8})/i)
   if (fc) return `FC2-PPV-${fc[1]}`
-  const m = t.match(/([A-Z][A-Z0-9]{1,14})[-_ ]?0*(\d{2,6})/i)
+  // ③ 无括号兜底：剥掉括号组后的标题直接匹配
+  const m = t.match(codeRe)
   return m ? `${m[1].toUpperCase()}-${m[2]}` : ''
 }
 
@@ -101,10 +139,15 @@ export function normCode(s: string): string {
   return m ? m[1] + String(Number(m[2])) : t
 }
 
-async function fetchPage(url: string, signal?: AbortSignal, timeoutSec = FETCH_TIMEOUT_SEC): Promise<string | null> {
+async function fetchPage(url: string, signal?: AbortSignal, timeoutSec = FETCH_TIMEOUT_SEC, retries = 1): Promise<string | null> {
   try {
+    // retries 0→1：用户实测 GFW 环境下主页抓取偶发失败（日志有「主页抓取失败，降级返回过期缓存」），
+    // 女优列表页同样会因一次抖动就抛「列表抓取失败」且错误条无法自愈。给 1 次重试（共 2 次尝试）
+    // 抵消抖动；异常仍静默返回 null 交给调用方降级/报错。
+    // retries 可被调用方上调（片单 share 页首抓用 2，共 3 次尝试）——用户反馈片单跳转偶发
+    // 「列表抓取失败：/share?c=...」，日志证明同链路其它片单能成功，就是抖动，多给两次机会。
     const r = await HttpClient.get(url, {
-      timeout: timeoutSec, retries: 0, signal, quiet: true,
+      timeout: timeoutSec, retries, signal, quiet: true,
       headers: { Accept: 'text/html,application/xhtml+xml' },
     })
     if (!r || r.status < 200 || r.status >= 400) return null
@@ -196,24 +239,121 @@ export function extractCoverFromDetailPage(html: string): string {
   return ''
 }
 
-/** 对缺封面的卡片整批并发补漏；每张单独超时预算、失败静默，不阻塞主流程太久 */
-async function enrichMissingCovers(cards: NetflavCard[]): Promise<void> {
-  const missing = cards.filter(c => !c.cover && c.videoId).slice(0, LAZY_COVER_LIMIT)
+/** 影片详情页解析（https://netflav5.com/video?id={hash}）。
+ *  数据源是页面内嵌的 `__NEXT_DATA__.props.initialState.video.data`（真实字段齐全：
+ *  code/标题/简介/演员/标签/时长/发行日/10 张横版阅览图/观看数），比 DOM 解析稳 ——
+ *  类名 hash 会随 Next.js 构建变，JSON 字段名是站点的 API 契约。
+ *  输出对齐 discovery-detail-parser 的 VideoDetail，让 Netflav 卡片点击后能复用
+ *  发现页的 VideoDetailPanel 弹窗（流媒体探测/磁力/预告片都按 vid 自动工作）。
+ *  JSON 缺失时降级 og: meta + DOM 文本兜底，拿不到就返回 null（上层报错）。 */
+export function parseNetflavVideoDetail(html: string, url: string): VideoDetail | null {
+  let data: any = null
+  try {
+    const d = JSON.parse(cheerio.load(html)('#__NEXT_DATA__').html() || '{}')
+    data = d?.props?.initialState?.video?.data || null
+  } catch { /* 坏 JSON 走降级 */ }
+
+  const $ = cheerio.load(html)
+  const og = (k: string): string =>
+    String($(`meta[property="og:${k}"]`).attr('content') || $(`meta[name="og:${k}"]`).attr('content') || '').trim()
+
+  const videoId = String(data?.videoId || url.match(/[?&]id=([^&]+)/)?.[1] || '').trim()
+  const vid = String(data?.code || '').trim()
+  const rawTitle = String(data?.title || data?.title_zh || og('title') || '')
+    .replace(/^Netflav\s*-\s*/i, '').trim()
+  const coverUrl = String(data?.preview_hp || data?.preview || og('image') || '').trim()
+  // 「真的解析到了」判定，与 fetchVideoDetail 同口径：三者全空视为被反爬挡住
+  if (!videoId && !vid && !rawTitle && !coverUrl) return null
+
+  // 标题剥离开头番号与「[中文字幕][中字]」类前导标记组（VideoDetail 语义：
+  // vid 单独展示、title 是纯标题；标签信息已在 genres 里，不丢内容）
+  let title = rawTitle.replace(/^\s*(?:\[[^\]]*\]|【[^】]*】)+\s*/, '').trim()
+  if (vid) {
+    const esc = vid.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    title = title.replace(new RegExp(`^\\[?${esc}\\]?[\\s:：-]*`, 'i'), '').trim()
+  }
+  title = title || rawTitle
+
+  // 演员："jp:天川そら" / "en:Sora Amakawa" → 去前缀 + 按名字去重
+  //（同一演员常有 jp/en 两个变体条目，不去重详情页会列出重复人头）
+  const actors: Array<{ name: string; starId: string; starUrl: string }> = []
+  const seenActors = new Set<string>()
+  if (Array.isArray(data?.actors)) {
+    for (const a of data.actors) {
+      const name = String(a || '').replace(/^(?:jp|en|zh):/i, '').trim()
+      if (name && !seenActors.has(name)) {
+        seenActors.add(name)
+        actors.push({ name, starId: '', starUrl: '' })
+      }
+    }
+  }
+
+  const previewImages: string[] = Array.isArray(data?.previewImages)
+    ? data.previewImages.filter((u: unknown) => /^https?:\/\//i.test(String(u)))
+    : []
+
+  // 时长 "124分鐘" → 124
+  const durM = String(data?.duration || '').match(/(\d+)/)
+
+  return {
+    videoId,
+    vid,
+    title,
+    coverUrl,
+    coverFallbackUrl: previewImages[0] || '',
+    releaseDate: String(data?.videoDate || '').slice(0, 10),
+    duration: durM ? Number(durM[1]) : 0,
+    director: String(data?.director || '').trim(),
+    maker: String(data?.producer || '').trim(),
+    label: String(data?.label || '').trim(),
+    rating: 0, // Netflav 无评分数据
+    genres: Array.isArray(data?.tags) ? data.tags.map((t: unknown) => String(t)).filter(Boolean) : [],
+    cast: actors,
+    thumbs: previewImages.map(u => ({ thumb: u, full: u })),
+    links: [],
+    comments: [],
+    wanted: 0,
+    watched: Number(data?.views) || 0,
+    owned: 0,
+    sourceUrl: url,
+  }
+}
+
+/** 抓取 Netflav 影片详情页并解析（discovery-service 的 netflav 分支用） */
+export async function fetchNetflavVideoDetail(url: string): Promise<VideoDetail> {
+  const html = await fetchPage(url)
+  if (html == null) throw new Error('Netflav 影片页抓取失败（站点不可达）')
+  const detail = parseNetflavVideoDetail(html, url)
+  if (!detail || (!detail.vid && !detail.title && !detail.coverUrl)) {
+    throw new Error('未解析到影片信息（页面结构可能已变化，或需要验证）')
+  }
+  return detail
+}
+
+/** 对缺封面的卡片补漏；每张单独超时预算、失败静默。
+ *  limit 控制最多补几张（首页/分类页用小值避免拖慢首屏；年度页封面全是懒加载空壳，
+ *  必须全量补）。分批并发（每批 12）避免一次打 120 个请求被站点限流。 */
+async function enrichMissingCovers(cards: NetflavCard[], limit = LAZY_COVER_LIMIT): Promise<void> {
+  const missing = cards.filter(c => !c.cover && c.videoId).slice(0, limit)
   if (!missing.length) return
-  await Promise.all(missing.map(async c => {
-    const html = await fetchPage(`${BASE}/video?id=${encodeURIComponent(c.videoId)}`, undefined, LAZY_COVER_TIMEOUT_SEC)
-    if (!html) return
-    const u = extractCoverFromDetailPage(html)
-    if (u) c.cover = u
-  }))
+  const BATCH = 12
+  for (let i = 0; i < missing.length; i += BATCH) {
+    await Promise.all(missing.slice(i, i + BATCH).map(async c => {
+      const html = await fetchPage(`${BASE}/video?id=${encodeURIComponent(c.videoId)}`, undefined, LAZY_COVER_TIMEOUT_SEC)
+      if (!html) return
+      const u = extractCoverFromDetailPage(html)
+      if (u) c.cover = u
+    }))
+  }
 }
 
 /** 多组卡片补漏：同一 videoId 只请求一次，补到的封面同步回所有分组
- *  （头条轮播和三分类本来就会复用同一部影片，却是不同的对象实例）。 */
-export async function enrichCovers(...groups: NetflavCard[][]): Promise<void> {
+ *  （头条轮播和三分类本来就会复用同一部影片，却是不同的对象实例）。
+ *  limit 透传给 enrichMissingCovers；年度页传 Infinity 表示全量补。 */
+export async function enrichCovers(groups: NetflavCard[][], limit = LAZY_COVER_LIMIT): Promise<void> {
   const all = groups.flat()
   const unique = [...new Map(all.map(c => [c.videoId, c])).values()]
-  await enrichMissingCovers(unique)
+  await enrichMissingCovers(unique, limit)
   const byId = new Map(unique.filter(c => c.cover).map(c => [c.videoId, c.cover]))
   for (const c of all) {
     if (!c.cover && byId.has(c.videoId)) c.cover = byId.get(c.videoId)!
@@ -313,14 +453,17 @@ export function parseActresses($: cheerio.CheerioAPI, root?: any): NetflavActres
   const out: NetflavActress[] = []
   const seen = new Set<string>()
   const scope: any = root ?? $.root()
-  scope.find('a[href^="/all?actress="]').each((_: unknown, a: any) => {
+  scope.find('a[href*="actress="]').each((_: unknown, a: any) => {
     const el = $(a)
     const listPath = el.attr('href') || ''
     const text = el.text().replace(/\s+/g, ' ').trim()
-    const name = el.find('.actorSwiperItem_name').text().trim()
+    let name = el.find('.actorSwiperItem_name').text().trim()
       || el.find('[class*="name"]').first().text().trim()
       || (el.find('img').attr('alt') || '').trim()
       || text.split(' ')[0].trim()
+    // 名字尾部混进的影片数（页面结构把「88 影片」挤进同一文本节点时，
+    // 兜底分支会把 "名字88" 当名字）—— 名字本身不会以数字结尾，剥掉。
+    name = name.replace(/\d[\d,，\s]*$/, '').trim()
     if (!name || !listPath) return
     const avatar = realImageSrc($, el)
     const countM = text.match(/(\d[\d,]*)\s*影片/)
@@ -371,7 +514,9 @@ function parseSections($: cheerio.CheerioAPI, idx?: CoverIndex): Pick<NetflavHom
   const out: Pick<NetflavHome, 'censored' | 'uncensored' | 'chineseSub'> = {
     censored: [], uncensored: [], chineseSub: [],
   }
-  $('.block_container').each((_: unknown, sec: any) => {
+  // 区块容器有两种类名（block_container / block_container_with_max_width，
+  // 站点样式表并存），只选一种会整块漏解析 —— 用户实测「演員 0」的可能根因
+  $('.block_container, .block_container_with_max_width').each((_: unknown, sec: any) => {
     const el = $(sec)
     const t = el.find('.container_header_title_large').first().text().trim()
     const key = /有[碼码]/.test(t) ? 'censored'
@@ -432,12 +577,15 @@ export function parseYearLinks(html: string): string[] {
   return [...set].sort().reverse()
 }
 
-/** 年份列表优先用站点 footer 真链接；抓不到才用兜底 + 卡片日期补集 */
-function yearsWithFallback(html: string, cards: NetflavCard[]): string[] {
-  const links = parseYearLinks(html)
+/** 年份上限：站点年度精選只到 2025（主页 footer 就是 25 年及之前那排），
+ *  卡片日期里出现的 2026 是「未发行的预告/日期字段」而不是年度页 —— 不采信。 */
+const YEAR_MAX = '2025'
+/** 年份列表：站点 footer 真链接（≤2025）优先；抓不到才用兜底年份。
+ *  【不再用卡片日期补集】旧逻辑把卡片 date 的 2026 也混进年份列表，切过去 404。 */
+function yearsWithFallback(html: string, _cards: NetflavCard[]): string[] {
+  const links = parseYearLinks(html).filter(y => y <= YEAR_MAX)
   if (links.length) return links
-  return [...new Set([...FALLBACK_YEARS, ...yearsFromCards(cards)])]
-    .filter(y => /^20\d{2}$/.test(y)).sort().reverse()
+  return [...FALLBACK_YEARS].sort().reverse()
 }
 
 /* ---------------- 持久化（discovery_netflav_cache） ---------------- */
@@ -448,8 +596,11 @@ let tableEnsured = false
 /** 缓存版本：解析逻辑变更时递增，旧版本数据自动失效。
  *  v3：三分类按区块切分 + 封面过滤 data: 占位 + 女优头像/影片数 + /actress 专页合并
  *  v4：封面改为站点真实直链（移除 DMM 番号反推，杜绝 Now Printing 占位图）+
- *      年度精選改为抓 /{year} 站点页面，旧缓存里的错误封面全部作废 */
-const NF_CACHE_VERSION = 4
+ *      年度精選改为抓 /{year} 站点页面，旧缓存里的错误封面全部作废
+ *  v5：年度精選改回真实页布局（演员/片单/有碼/中文四区块），年份上限 2025
+ *  v6：年度演员回退改用 initialState.actress.docs（真机演员 0 → 30 位）+
+ *      年度影片封面全量补漏（8 → 全部，解决 60 部仅 2 部有封面） */
+const NF_CACHE_VERSION = 6
 function ensureTable(): void {
   if (tableEnsured) return
   tableEnsured = true
@@ -490,19 +641,32 @@ function writeCache(kind: string, payload: any): void {
     DBConnection.getDatasDB()
       .prepare('INSERT OR REPLACE INTO discovery_netflav_cache (Kind, Payload, UpdateDate) VALUES (?, ?, ?)')
       .run(kind, JSON.stringify({ nfv: NF_CACHE_VERSION, data: payload }), Date.now())
-    // 顺手清 7 天前（TTL 24h 的 7 倍宽限）
+    // 顺手清 30 天前的行：TTL 已是 7 天，过期缓存仍留作「站点不可达时的降级兜底」，
+    // 清理阈值必须明显大于 TTL，否则一次写入就把可降级的旧数据删光了。
     DBConnection.getDatasDB()
       .prepare('DELETE FROM discovery_netflav_cache WHERE UpdateDate < ?')
-      .run(Date.now() - 7 * 24 * 60 * 60 * 1000)
+      .run(Date.now() - 30 * 24 * 60 * 60 * 1000)
   } catch (e: any) {
     logService.warn('NetflavBrowse', `缓存写入失败：${String(e?.message || e).slice(0, 120)}`)
   }
 }
 
-/** 主页（推荐/女優/三分类一次抓取，24h 本地优先） */
+/** 空数据防线（2026-11-15 用户反馈「年度精選无数据且刷新无效」的根因）：
+ *  站点返回反爬页/验证页时，解析得到全空结果 —— 旧逻辑把它当有效数据缓存 24h，
+ *  之后每次刷新都命中空缓存，且 UI 只显示「暂无影片」毫无原因可查。
+ *  ① 缓存行全空 → readCache 判为无效（自愈，下次走重抓）；
+ *  ② 解析全空 → 抛错（渲染层错误提示条能看到原因），绝不写空缓存。 */
+function isBlankPayload(p: any): boolean {
+  if (!p) return true
+  const arrs = [p.cards, p.recommended, p.censored, p.uncensored, p.chineseSub,
+    p.topActresses, p.playlists, p.actresses]
+  return arrs.every(a => !Array.isArray(a) || a.length === 0)
+}
+
+/** 主页（推荐/女優/三分类一次抓取，7 天本地优先） */
 export async function fetchNetflavHome(opts: { force?: boolean } = {}, onProgress?: (ev: { phase: string }) => void): Promise<NetflavHome> {
   const local = readCache('home')
-  if (local && !opts.force) {
+  if (local && !opts.force && !isBlankPayload(local.payload)) {
     return { ...local.payload as NetflavHome, fetchedAt: local.updatedAt }
   }
   onProgress?.({ phase: 'fetch' })
@@ -516,7 +680,7 @@ export async function fetchNetflavHome(opts: { force?: boolean } = {}, onProgres
         .get('home') as { Payload: string; UpdateDate: number } | undefined
       if (row) {
         const old = parseCachePayload(row.Payload)
-        if (old) {
+        if (old && !isBlankPayload(old)) {
           logService.warn('NetflavBrowse', '主页抓取失败，降级返回过期缓存')
           return { ...old, fetchedAt: row.UpdateDate }
         }
@@ -525,6 +689,12 @@ export async function fetchNetflavHome(opts: { force?: boolean } = {}, onProgres
     throw new Error('Netflav 主页抓取失败（站点不可达）')
   }
   const parsed = parseNetflavHome(html)
+  const parsedTotal = parsed.recommended.length + parsed.actresses.length
+    + parsed.censored.length + parsed.uncensored.length + parsed.chineseSub.length
+  if (!parsedTotal) {
+    logService.warn('NetflavBrowse', `主页解析为空（可能被反爬或改版）：html=${html.length}B`)
+    throw new Error('主页未解析到内容（站点可能需要验证或已改版），请稍后重试')
+  }
   // 主页 actorSwiper 只渲染 30 位女優；站点 /actress 分页每页 50 位且带「N 影片」
   // 计数与头像。并发取前 3 页合并，全部失败就降级用主页的 30 位。
   try {
@@ -533,7 +703,7 @@ export async function fetchNetflavHome(opts: { force?: boolean } = {}, onProgres
   } catch { /* 专页不可达不影响主页数据 */ }
   // SSR 懒加载卡片（img_shinner）没有 src，浏览器靠 JS 拉详情才有图；
   // 这里用详情页把缺的封面补回来，补不到就留空显示番号占位块。
-  await enrichCovers(parsed.recommended, parsed.censored, parsed.uncensored, parsed.chineseSub)
+  await enrichCovers([parsed.recommended, parsed.censored, parsed.uncensored, parsed.chineseSub])
   const years = yearsWithFallback(html, [
     ...parsed.recommended, ...parsed.censored, ...parsed.uncensored, ...parsed.chineseSub,
   ])
@@ -543,7 +713,14 @@ export async function fetchNetflavHome(opts: { force?: boolean } = {}, onProgres
   return home
 }
 
-/** 分类页/女優影片页列表（grid 结构，24h 本地优先） */
+/** 列表页分页上限：女优作品常是几百部而每页只有十几条；page=N 连续抓，
+ *  到上限还没抓完就截断（比一次几百条请求温和，且 UI 有「加载更多」翻不了页的场景）。 */
+const LIST_MAX_PAGES = 12
+
+/** 分类页/女優影片页/片单页列表（grid 结构，7 天本地优先）。
+ *  【分页合并】站点列表页每页只有十几条（女优作品外部标 200+ 部、进来只有十几条
+ *  就是只抓了第一页）——分页用 page=N 查询参数（/actress 专页已验证同一约定），
+ *  连续抓后续页按 videoId 去重合并：一页没有新影片 / 抓取失败 / 到上限即停。 */
 export async function fetchNetflavList(
   listPath: string, title: string,
   opts: { force?: boolean } = {},
@@ -552,11 +729,14 @@ export async function fetchNetflavList(
   if (!p.startsWith('/')) throw new Error('非法列表路径')
   const kind = `list:${p}`
   const local = readCache(kind)
-  if (local && !opts.force) {
+  if (local && !opts.force && !isBlankPayload(local.payload)) {
     return { path: p, title, cards: local.payload.cards || [], fromLocal: true, fetchedAt: local.updatedAt }
   }
   const url = BASE + p
-  const html = await fetchPage(url)
+  // 片单分享页（/share?c=xxx）用户反馈偶发「列表抓取失败」，日志证明同链路其它片单能成功
+  // → 就是网络抖动。首抓给 3 次尝试（retries=2），别一次抖动就整屏报错。
+  const isShare = /^\/share\?/i.test(p)
+  const html = await fetchPage(url, undefined, FETCH_TIMEOUT_SEC, isShare ? 2 : 1)
   if (html == null) {
     // 降级：过期缓存
     try {
@@ -566,55 +746,261 @@ export async function fetchNetflavList(
         .get(kind) as { Payload: string; UpdateDate: number } | undefined
       if (row) {
         const old = parseCachePayload(row.Payload)
-        if (old) {
+        if (old && !isBlankPayload(old)) {
           logService.warn('NetflavBrowse', `列表抓取失败，降级过期缓存：${p}`)
           return { path: p, title, cards: old.cards || [], fromLocal: true, fetchedAt: row.UpdateDate }
         }
       }
     } catch { /* ignore */ }
-    throw new Error(`Netflav 列表抓取失败：${p}`)
+    // 文案保持简洁：内容名（女優名/片单码/分类名）由渲染层的上下文前缀提供，
+    // 这里只给「抓取失败 + 路径」供排查，避免「片单 X：片单 X 列表抓取失败」重复。
+    // 用户能一眼看到是「片单 FAU3DWU0：Netflav 列表抓取失败（/share?c=FAU3DWU0）」。
+    throw new Error(`Netflav 列表抓取失败（${p}）`)
   }
   const cards = parseNetflavList(html, title)
-  await enrichCovers(cards)
+  if (!cards.length && html.includes('/video?id=')) {
+    // 页面有影片卡但解析为 0 —— 结构变化/反爬，宁可报错也不能缓存空数据
+    logService.warn('NetflavBrowse', `列表解析为空但页面含影片卡（结构可能已变化）：${p}`)
+    throw new Error('Netflav 列表未解析到影片（站点可能已改版），请稍后重试')
+  }
+  // 分页合并（page=2..N）：任何一页零新影片就停。
+  // 【每页独立缓存 + 失败重试】用户实测：抓到第 2 页网络抖动一下就被 break，
+  //  女优 200+ 部只显示第 1 页的 20 部。加固：
+  //  ① 每页独立缓存（list:{path}:p{n}，24h）——重开女优时旧页秒回，只补新页；
+  //  ② 单页失败重试 1 次（间隔 600ms），仍失败才停；
+  //  ③ 页间加 400ms 间隔，降低站点限流概率。
+  const seen = new Set(cards.map(c => c.videoId))
+  const sep = p.includes('?') ? '&' : '?'
+  const pageUrl = (n: number): string => `${BASE}${p}${sep}page=${n}`
+  let pages = 1
+  for (let page = 2; page <= LIST_MAX_PAGES; page++) {
+    // 每页缓存命中（非 force）：直接合并该页已抓过的卡片，不发请求。
+    // 缓存页不参与「零新即停」判定（可能是已知空页/与首页重叠的页），继续尝试下一页。
+    const pageCached = !opts.force ? readCache(`list:${p}:p${page}`) : null
+    if (pageCached && Array.isArray(pageCached.payload?.cards)) {
+      let cachedFresh = 0
+      for (const c of pageCached.payload.cards as NetflavCard[]) {
+        if (seen.has(c.videoId)) continue
+        seen.add(c.videoId); cards.push(c); cachedFresh++
+      }
+      if (cachedFresh) pages = page
+      continue
+    }
+    let nextHtml = await fetchPage(pageUrl(page))
+    if (!nextHtml) {
+      await new Promise(r => setTimeout(r, 600))
+      nextHtml = await fetchPage(pageUrl(page)) // 单页重试 1 次（网络抖动/限流）
+    }
+    if (!nextHtml) {
+      logService.warn('NetflavBrowse', `分页抓取失败（重试后仍失败），停在 ${pages} 页：${p} page=${page}`)
+      break
+    }
+    await new Promise(r => setTimeout(r, 400)) // 页间间隔，降低限流概率
+    const pageCards = parseNetflavList(nextHtml, title)
+    const fresh = pageCards.filter(c => !seen.has(c.videoId))
+    writeCache(`list:${p}:p${page}`, { cards: pageCards })
+    if (!fresh.length) break
+    for (const c of fresh) { seen.add(c.videoId); cards.push(c) }
+    pages = page
+  }
+  await enrichCovers([cards])
   writeCache(kind, { cards, years: yearsFromCards(cards) })
-  logService.info('NetflavBrowse', `列表解析完成：${p} → ${cards.length} 条`)
+  logService.info('NetflavBrowse', `列表解析完成：${p} → ${cards.length} 条（${pages} 页）`)
   return { path: p, title, cards, fromLocal: false, fetchedAt: Date.now() }
 }
 
-/** 年度精選：直接抓站点 /{year} 页面（首页 footer 2019~2025 那排按钮），24h 缓存。
- *  旧实现只从本地缓存按 date 聚合，卡片多半没封面 → 年度 tab 全是首字占位「F」。 */
-export async function fetchNetflavYear(year: string, opts: { force?: boolean } = {}): Promise<NetflavListResult> {
+/** 年度精選页解析（https://netflav5.com/{year}）：
+ *  布局不是单纯影片网格 —— 四个 .block_container 依次是
+ *  「最喜愛的演員」（actorSwiper 30 位）→「最喜愛的片單」（/share?c=xxx 卡片堆叠封面）→
+ *  「愛看的有碼影片」（120 部）→「愛看的中文字幕影片」（120 部）。按标题文本分区块，
+ *  不依赖 CSS 类名 hash。 */
+export function parseNetflavYearPage(html: string, url: string): {
+  topActresses: NetflavActress[]; playlists: NetflavYearPlaylist[]; censored: NetflavCard[]; chineseSub: NetflavCard[];
+} {
+  const $ = cheerio.load(html)
+  const idx = buildCoverIndex(html, $)
+  const out = { topActresses: [] as NetflavActress[], playlists: [] as NetflavYearPlaylist[], censored: [] as NetflavCard[], chineseSub: [] as NetflavCard[] }
+  const seenVideo = new Set<string>()
+  const pushCards = (key: 'censored' | 'chineseSub', sec: any): void => {
+    for (const c of parseVideoCards($, sec, idx)) {
+      if (seenVideo.has(c.videoId)) continue
+      seenVideo.add(c.videoId)
+      out[key].push(c)
+    }
+  }
+  $('.block_container, .block_container_with_max_width').each((_: unknown, secEl: any) => {
+    const sec = $(secEl)
+    const t = sec.find('.container_header_title_large').first().text().trim()
+    if (/演[員员]/.test(t)) out.topActresses = parseActresses($, sec)
+    else if (/片[單单]/.test(t)) {
+      sec.find('a[href^="/share?c="]').each((_: unknown, a: any) => {
+        const el = $(a)
+        const href = el.attr('href') || ''
+        const code = href.match(/[?&]c=([^&]+)/)?.[1] || ''
+        if (!code) return
+        const covers: string[] = []
+        el.find('img').each((_: unknown, img: any) => {
+          const u = String($(img).attr('src') || '').trim()
+          // 【全量封面】站点片单卡把片单内影片封面全部叠进一行（样本 18~20 张不等），不设上限
+          if (/^https?:\/\//i.test(u)) covers.push(u)
+        })
+        out.playlists.push({ code, href, covers })
+      })
+    } else if (/有[碼码]/.test(t)) pushCards('censored', sec)
+    else if (/中文字幕/.test(t)) pushCards('chineseSub', sec)
+  })
+  return out
+}
+
+/** 年度精選：直接抓站点 /{year} 页面（首页 footer 2019~2025 那排按钮），7 天缓存。
+ *  返回年度页的真实布局（演员/片单/有碼/中文），不再是混在一起的卡片平铺。 */
+/** 年度页身份校验：演員/片單区块是年度页特有的，两个都缺 = 拿到的不是年度页 */
+function hasYearOnlySections(parsed: { topActresses: unknown[]; playlists: unknown[] }): boolean {
+  return parsed.topActresses.length > 0 || parsed.playlists.length > 0
+}
+
+/** 抓年度页：拿到非年度页（重定向/反爬）时带尾部斜杠重试一次。
+ *  样本页 canonical 指向主页 —— 站点对 /2025 存在回主页的重定向路径，
+ *  重试换个 URL 形态常能绕开。 */
+async function fetchYearPage(y: string): Promise<string | null> {
+  const first = await fetchPage(`${BASE}/${y}`)
+  if (first == null) return null
+  if (isYearPageHtml(first)) return first
+  logService.warn('NetflavBrowse', `年度页首抓内容异常（疑似重定向/反爬），带尾部斜杠重试：/${y}`)
+  const second = await fetchPage(`${BASE}/${y}/`)
+  if (second != null && isYearPageHtml(second)) return second
+  return first // 都不像年度页就返回首抓结果，由身份校验抛错并留下诊断日志
+}
+
+/** 年度页指纹：四个区块标题都以「最喜愛的」开头 —— 主页 footer 虽然也有
+ *  「年度精選」字样（按钮文本），但绝没有「最喜愛的」，用后者区分才可靠 */
+function isYearPageHtml(html: string): boolean {
+  return html.includes('最喜愛的')
+}
+
+/** 演員区块回退链：SSR 原始 HTML 的演員 swiper 是异步水合空壳（有碼/中文/片單
+ *  是 SSR 直出），DOM 解析常得 0 —— 这就是「演員 0 但其他正确」。
+ *  实测（用户提供的浏览器渲染后 2025.html）：__NEXT_DATA__.props.initialState.actress.docs
+ *  有完整 30 位（name/icon/videoCount），是零网络、最稳的第一数据源。旧注释误判
+ *  「演員名在 __NEXT_DATA__ 里无副本」，只查 cache['actress--1']，真机该字段常空 → 演員 0。
+ *  ① __NEXT_DATA__.actress.docs（SSR 内嵌，首选）
+ *  ② __NEXT_DATA__.cache['actress--1'].data.docs（同上，另一处副本）
+ *  ③ Next.js 数据端点 /_next/data/{buildId}/{y}.json 递归找「name+icon 数组」 */
+function actressesFromDocs(docs: any, source: string): NetflavActress[] {
+  if (!Array.isArray(docs)) return []
+  const list: NetflavActress[] = []
+  for (const doc of docs.slice(0, 30)) {
+    const name = String(doc?.name || '').trim()
+    if (!name) continue
+    list.push({
+      name,
+      listPath: `/all?actress=${encodeURIComponent(name)}`,
+      ...(/^https?:\/\//i.test(String(doc?.icon || '')) ? { avatar: String(doc.icon) } : {}),
+      ...(Number(doc?.videoCount) > 0 ? { videoCount: Number(doc.videoCount) } : {}),
+    })
+  }
+  if (list.length) logService.info('NetflavBrowse', `年度演員回退：${source} → ${list.length} 位`)
+  return list
+}
+
+async function fallbackYearActresses(y: string, html: string): Promise<NetflavActress[]> {
+  try {
+    const d = JSON.parse(cheerio.load(html)('#__NEXT_DATA__').html() || '{}')
+    const st = d?.props?.initialState || {}
+    // ①② SSR 内嵌的两处副本，零网络，优先
+    for (const [label, docs] of [
+      ['initialState.actress.docs', st.actress?.docs],
+      ['cache.actress--1', st.cache?.['actress--1']?.data?.docs],
+    ] as Array<[string, any]>) {
+      const list = actressesFromDocs(docs, label)
+      if (list.length) return list
+    }
+  } catch { /* 坏 JSON 走数据端点 */ }
+  const buildId = html.match(/"buildId":"([^"]+)"/)?.[1]
+  if (buildId) {
+    const raw = await fetchPage(`${BASE}/_next/data/${buildId}/${y}.json`)
+    if (raw) {
+      try {
+        const found = findActressArray(JSON.parse(raw), 0)
+        if (found.length) {
+          logService.info('NetflavBrowse', `年度演員回退：_next/data 端点命中 ${found.length} 位`)
+          return found
+        }
+      } catch { /* 坏 JSON 走下一级 */ }
+    }
+  }
+  return []
+}
+
+/** 递归找第一个「像女优列表」的数组：≥5 项、每项都有 name 字符串 + http 图像字段 */
+function findActressArray(node: any, depth: number): NetflavActress[] {
+  if (depth > 6 || !node || typeof node !== 'object') return []
+  if (Array.isArray(node)) {
+    if (node.length < 5) return []
+    const list: NetflavActress[] = []
+    for (const it of node) {
+      if (!it || typeof it !== 'object') return []
+      const name = String(it.name || '').trim()
+      if (!name) return [] // 有不像女优的项 → 整个数组不算
+      const avatar = [it.icon, it.avatar, it.cover]
+        .find(u => /^https?:\/\//i.test(String(u || '')))
+      list.push({
+        name,
+        listPath: `/all?actress=${encodeURIComponent(name)}`,
+        ...(avatar ? { avatar: String(avatar) } : {}),
+        ...(Number(it?.videoCount) > 0 ? { videoCount: Number(it.videoCount) } : {}),
+      })
+    }
+    return list
+  }
+  for (const v of Object.values(node)) {
+    const r = findActressArray(v, depth + 1)
+    if (r.length) return r
+  }
+  return []
+}
+
+export async function fetchNetflavYear(year: string, opts: { force?: boolean } = {}): Promise<NetflavYearResult> {
   const y = String(year || '').trim()
   if (!/^20\d{2}$/.test(y)) throw new Error('非法年份')
   const kind = `year:${y}`
   const title = `${y} 年度精選`
   const local = readCache(kind)
-  if (local && !opts.force) {
-    return { path: `/${y}`, title, cards: local.payload.cards || [], fromLocal: true, fetchedAt: local.updatedAt }
+  // 缓存行同样要过身份校验：演員/片單全缺的行是被重定向污染的脏数据（主页伪装），
+  // 不能让「演員 0」的错误数据在 7 天 TTL 里一直有效
+  if (local && !opts.force && hasYearOnlySections(local.payload)) {
+    return { path: `/${y}`, title, ...local.payload, fromLocal: true, fetchedAt: local.updatedAt }
   }
-  const html = await fetchPage(`${BASE}/${y}`)
+  const html = await fetchYearPage(y)
   if (html != null) {
-    const cards = parseNetflavList(html, title)
-    await enrichCovers(cards)
-    writeCache(kind, { cards })
-    logService.info('NetflavBrowse', `年度精選解析完成：${y} → ${cards.length} 条`)
-    return { path: `/${y}`, title, cards, fromLocal: false, fetchedAt: Date.now() }
-  }
-  // 站点不可达：先吃该年份的过期缓存，再降级为本地聚合（至少不空白）
-  try {
-    ensureTable()
-    const row = DBConnection.getDatasDB()
-      .prepare('SELECT Payload, UpdateDate FROM discovery_netflav_cache WHERE Kind = ?')
-      .get(kind) as { Payload: string; UpdateDate: number } | undefined
-    if (row) {
-      const old = parseCachePayload(row.Payload)
-      if (old?.cards?.length) {
-        logService.warn('NetflavBrowse', `年度页抓取失败，降级过期缓存：${y}`)
-        return { path: `/${y}`, title, cards: old.cards, fromLocal: true, fetchedAt: row.UpdateDate }
-      }
+    const parsed = parseNetflavYearPage(html, `${BASE}/${y}`)
+    const parsedTotal = parsed.topActresses.length + parsed.playlists.length
+      + parsed.censored.length + parsed.chineseSub.length
+    // 【年度页身份校验】演員/片單是年度页特有区块。两个都缺说明拿到的是别的页 ——
+    // 最典型的是 /2025 被重定向回主页（主页只有 熱門女優/有碼/中文字幕 区块，
+    // 解析结果正好「演員 0 / 片單 0 / 有碼 20 / 中文 20」，还会被当有效数据缓存 7 天）。
+    if (!parsedTotal || !hasYearOnlySections(parsed)) {
+      const pageTitle = (html.match(/<title[^>]*>([^<]*)<\/title>/i)?.[1] || '').trim()
+      logService.warn('NetflavBrowse',
+        `年度页校验失败：${y} title="${pageTitle.slice(0, 60)}" html=${html.length}B 演員=${parsed.topActresses.length} 片單=${parsed.playlists.length} 有碼=${parsed.censored.length} 中文=${parsed.chineseSub.length}`)
+      throw new Error('年度页返回内容异常（可能被重定向到主页或需要验证），请稍后重试')
     }
-  } catch { /* ignore */ }
-  return { path: `/${y}`, title, cards: aggregateYearFromCache(y), fromLocal: true, fetchedAt: Date.now() }
+    // 演員区块是前端异步水合的 —— SSR 空壳时走回退链（数据端点 → 全局热门女优）
+    let topActresses = parsed.topActresses
+    if (!topActresses.length) topActresses = await fallbackYearActresses(y, html)
+    // 年度页影片卡在 SSR 里全是懒加载空壳（无封面 URL，__NEXT_DATA__ 封面索引也不重合），
+    // 只能逐详情页补。全量补（不设 8 张上限），结果 7 天缓存，首次慢后续秒开。
+    await enrichCovers([parsed.censored, parsed.chineseSub], Infinity)
+    writeCache(kind, { topActresses, playlists: parsed.playlists, censored: parsed.censored, chineseSub: parsed.chineseSub })
+    logService.info('NetflavBrowse', `年度精選解析完成：${y} → 演員 ${topActresses.length} / 片單 ${parsed.playlists.length} / 有碼 ${parsed.censored.length} / 中文 ${parsed.chineseSub.length}`)
+    return { path: `/${y}`, title, topActresses, playlists: parsed.playlists, censored: parsed.censored, chineseSub: parsed.chineseSub, fromLocal: false, fetchedAt: Date.now() }
+  }
+  // 站点不可达：先吃过期缓存（同样要过身份校验），再降级为本地聚合兜底
+  if (local && !isBlankPayload(local.payload) && hasYearOnlySections(local.payload)) {
+    return { path: `/${y}`, title, ...local.payload, fromLocal: true, fetchedAt: local.updatedAt }
+  }
+  const cards = aggregateYearFromCache(y)
+  return { path: `/${y}`, title, topActresses: [], playlists: [], censored: cards, chineseSub: [], fromLocal: true, fetchedAt: Date.now() }
 }
 
 /** 离线降级：从本地所有缓存行里按日期聚合（旧逻辑保留，仅年度页不可达时使用） */

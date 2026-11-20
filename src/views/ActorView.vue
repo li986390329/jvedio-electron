@@ -409,12 +409,29 @@ const listPaneRef = ref<HTMLElement | null>(null)
 const PAGE_STEP = 60
 const displayCount = ref(PAGE_STEP)
 const visibleList = computed(() => list.value.slice(0, displayCount.value))
+function nearBottom(el: HTMLElement): boolean {
+  return el.scrollHeight - el.scrollTop - el.clientHeight < 200
+}
 function onListScroll(e: Event): void {
   const el = e.target as HTMLElement | null
   if (!el) return
   // scroll 事件不冒泡，模板里用 .capture 才能收到 el-table 内层的滚动
-  if (el.scrollHeight - el.scrollTop - el.clientHeight < 200 && displayCount.value < list.value.length) {
+  if (!nearBottom(el) || displayCount.value >= list.value.length) return
+  displayCount.value = Math.min(displayCount.value + PAGE_STEP, list.value.length)
+  // 补一页后仍贴着底部（大屏一屏能装下好几页）就继续补，别让用户滚一下停一下
+  void nextTick(fillViewport)
+}
+/**
+ * 视口没被填满时主动补页。卡片缩小后一屏能容纳的数量变多，首批 60 张
+ * 可能撑不满视口 —— 内容比视口短时根本没有滚动条，用户想滚也无从滚起，
+ * 后续追加就永远等不到 scroll 事件。这里补到能滚为止（或全部展示完）。
+ */
+function fillViewport(): void {
+  const el = listPaneRef.value
+  if (!el || viewMode.value !== 'grid') return
+  if (nearBottom(el) && displayCount.value < list.value.length) {
     displayCount.value = Math.min(displayCount.value + PAGE_STEP, list.value.length)
+    void nextTick(fillViewport)
   }
 }
 const current = ref<ActorRow | null>(null)
@@ -756,6 +773,8 @@ async function reload(): Promise<void> {
   displayCount.value = PAGE_STEP
   // 换了排序却停在第 3 屏的位置，等于让人看不见排序结果
   try { listPaneRef.value?.scrollTo({ top: 0 }) } catch { /* ignore */ }
+  // 重置后若首批撑不满视口，主动补到能滚（与 fillViewport 的动机一致）
+  void nextTick(fillViewport)
 }
 
 /**
@@ -1232,10 +1251,28 @@ html:not(.dark) .sort-dir:hover { background: var(--sidebar-hover-bg); }
   display:grid; grid-template-columns: minmax(0,1fr) clamp(320px, 32%, 380px);
   gap: var(--sp-5); overflow:hidden;
 }
-.actor-list-pane { overflow:auto; min-height:0; padding-right: 4px; }
+/* 列表窗格的滚动条必须能读出「列表还剩多少」：全局滚动条 thumb 用
+   --divider-color（亮色下 #EBEEF5），对白底几乎不可见，长列表滚到哪全靠猜。
+   这里局部加粗加深 —— thumb 的高度就是 视口/总量 的真实比例，一眼可读。 */
+.actor-list-pane {
+  overflow:auto; min-height:0; padding-right: 4px;
+  scrollbar-width: auto;
+  scrollbar-color: var(--window-muted-fg) transparent;
+}
+.actor-list-pane::-webkit-scrollbar { width: 12px; height: 12px; }
+.actor-list-pane::-webkit-scrollbar-thumb {
+  background: var(--window-muted-fg);
+  border: 3px solid transparent;
+  background-clip: content-box;
+}
+.actor-list-pane::-webkit-scrollbar-thumb:hover {
+  background: var(--window-sub-fg);
+  background-clip: content-box;
+}
+/* 卡片收窄一档（126→104）：同屏能多排两三列，扫库时按图找人的密度更高 */
 .actor-grid {
-  display:grid; grid-template-columns: repeat(auto-fill, minmax(126px,1fr));
-  gap: var(--sp-4) var(--sp-3); padding: 2px;
+  display:grid; grid-template-columns: repeat(auto-fill, minmax(104px,1fr));
+  gap: var(--sp-3) var(--sp-2); padding: 2px;
 }
 .actor-table { height:100%; min-height:0; }
 .actor-table :deep(.el-table) { border-radius: var(--r-lg); overflow:hidden; }
@@ -1283,7 +1320,7 @@ html:not(.dark) .sort-dir:hover { background: var(--sidebar-hover-bg); }
     linear-gradient(152deg, hsl(var(--h, 210) 40% 46%) 0%, hsl(calc(var(--h, 210) + 32) 44% 30%) 100%);
 }
 .a-ph span {
-  font-size: 30px; font-weight: var(--fw-bold); color:#fff; line-height:1;
+  font-size: 26px; font-weight: var(--fw-bold); color:#fff; line-height:1;
   letter-spacing: var(--ls-tight); opacity:.94;
   text-shadow: 0 2px 10px rgba(0,0,0,.3);
   transition: transform var(--dur-base) var(--ease-spring);
@@ -1310,10 +1347,10 @@ html:not(.dark) .sort-dir:hover { background: var(--sidebar-hover-bg); }
 
 .a-foot {
   position:absolute; left:0; right:0; bottom:0; z-index:2;
-  padding: var(--sp-2) var(--sp-2) 9px;
+  padding: var(--sp-1) var(--sp-2) 7px;
 }
 .a-name {
-  color:#fff; font-size: var(--fs-base); font-weight: var(--fw-semibold);
+  color:#fff; font-size: var(--fs-sm); font-weight: var(--fw-semibold);
   line-height: var(--lh-snug); letter-spacing: var(--ls-snug);
   text-shadow: 0 1px 6px rgba(0,0,0,.45);
   transition: color var(--dur-fast) var(--ease-standard);
@@ -1329,6 +1366,10 @@ html:not(.dark) .sort-dir:hover { background: var(--sidebar-hover-bg); }
    常态完全透明（不干扰看图），悬停对应区域才浮现。 */
 .a-hint {
   position:absolute; z-index:2; display:inline-flex; align-items:center; gap:3px;
+  /* 悬浮提示必须单行：绝对定位 + left:50% 时可用宽度只剩容器的一半，
+     CJK 在任意字间折行会把胶囊折成竖条（卡片缩窄后必现）。
+     white-space 锁单行 + max-content 宽度，配合 translate(-50%) 依然居中。 */
+  white-space: nowrap; width: max-content;
   padding: 3px 9px; border-radius: var(--r-full);
   font-size: var(--fs-2xs); font-weight: var(--fw-semibold);
   letter-spacing: var(--ls-wide); color:#fff;
@@ -1661,8 +1702,8 @@ html.dark .av-group { background: rgba(255,255,255,.05); }
 }
 /* ④ 更窄：海报列收一档，避免每张卡被压成一条 */
 @container actorview (max-width: 560px) {
-  .actor-grid { grid-template-columns: repeat(auto-fill, minmax(108px,1fr)); gap: var(--sp-3) var(--sp-2); }
-  .a-ph span { font-size: 26px; }
+  .actor-grid { grid-template-columns: repeat(auto-fill, minmax(92px,1fr)); gap: var(--sp-2) var(--sp-2); }
+  .a-ph span { font-size: 22px; }
   .actor-body { padding: var(--sp-3) var(--sp-3) var(--sp-4); }
 }
 /* 详情面板自身偏窄时 hero 改竖排：120px 海报 + 文字并排在 280px 里必挤 */

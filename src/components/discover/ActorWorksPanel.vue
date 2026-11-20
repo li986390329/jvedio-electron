@@ -98,35 +98,22 @@
             </el-radio-group>
 
             <span class="count ds-num">
-              共 {{ payload.list.length }} 部
+              共 {{ items.length }} 部
               <template v-if="libraryCount">· 本地已收录 {{ libraryCount }} 部</template>
             </span>
 
-            <div class="pager">
-              <button class="pg" :disabled="page <= 1" title="上一页" @click="goPage(page - 1)">
-                <el-icon><ArrowLeft /></el-icon>
-              </button>
-              <span class="pg-num ds-num">
-                {{ payload.page || 1 }}<template v-if="payload.pageCount"> / {{ payload.pageCount }}</template>
-              </span>
-              <button
-                class="pg"
-                :disabled="!!payload.pageCount && page >= payload.pageCount"
-                title="下一页"
-                @click="goPage(page + 1)">
-                <el-icon><ArrowRight /></el-icon>
-              </button>
-            </div>
+            <!-- 进度：已加载 X / 共 Y 页（无限滚动，不再需要上一页/下一页） -->
+            <span v-if="payload.pageCount" class="ds-num">{{ payload.page || 1 }} / {{ payload.pageCount }} 页</span>
           </div>
 
           <!-- ===== 主体 ===== -->
-          <el-scrollbar class="aw-body">
+          <el-scrollbar ref="awScrollRef" class="aw-body" @scroll="onListScroll">
             <!-- 三态块：错误块 / 提示条 / 骨架 / 空态 / 主体，判据统一走 view-state.ts -->
             <StateBlock
               :loading="loading"
             loading-text="正在获取演员作品列表…"
               :error="errorText"
-              :has-data="!!payload?.list?.length"
+              :has-data="items.length > 0"
               empty-text="没有解析到作品，点击「刷新」重试或改用浏览器打开">
               <template #error-action>
                 <el-button size="small" :icon="Link" @click="openSource">改为浏览器打开</el-button>
@@ -145,7 +132,7 @@
 
               <div class="grid">
                 <div
-                  v-for="(item, i) in payload?.list ?? []"
+                  v-for="(item, i) in items"
                   :key="item.videoId || item.vid"
                   class="card ds-enter"
                   :class="{ owned: item.inLibrary }"
@@ -195,7 +182,7 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { ElMessage } from 'element-plus';
 import {
-  Refresh, Link, Close, Search, Film, ArrowLeft, ArrowRight, User,
+  Refresh, Link, Close, Search, Film, User,
 } from '@element-plus/icons-vue';
 import { useApi } from '@/composables/use-api';
 import { useImageFallback, useImageFallbackGroup } from '@/composables/use-image-fallback';
@@ -225,7 +212,13 @@ const mode = ref<ActorWorksMode>('comments');
 const page = ref(1);
 const actorName = computed(() => payload.value?.actorName || props.actor?.name || '');
 const modes = computed(() => payload.value?.modes || []);
-const libraryCount = computed(() => (payload.value?.list || []).filter(x => x.inLibrary).length);
+const libraryCount = computed(() => items.value.filter(x => x.inLibrary).length);
+/** 无限滚动：已累积的作品（跨页追加，按 videoId 去重） */
+const items = ref<VideoRankItem[]>([]);
+/** 列表滚动容器（ElScrollbar 实例，wrapRef 提供真实滚动尺寸） */
+const awScrollRef = ref<any>(null);
+const loadingMore = ref(false);
+const hasMore = computed(() => (payload.value?.page || 1) < (payload.value?.pageCount || 1));
 
 /* ---------- 演员头像：本地优先（与排行榜卡片一致） ---------- */
 /**
@@ -269,7 +262,7 @@ function onPick(item: VideoRankItem): void {
 }
 
 /* ---------- 加载 ---------- */
-async function load(force = false): Promise<void> {
+async function load(force = false, page = 1): Promise<void> {
   const a = props.actor;
   if (!a) return;
   if (!hasApi || !api?.discovery?.actorWorks) {
@@ -285,12 +278,20 @@ async function load(force = false): Promise<void> {
       url: a.starUrl || '',
       name: a.name || '',
       mode: mode.value,
-      page: page.value,
+      page,
       force,
     });
     if (r?.ok && r.data) {
       payload.value = r.data;
-      covers.reset();
+      const list = (r.data.list || []) as VideoRankItem[];
+      if (page > 1) {
+        // 无限滚动追加：按 videoId 去重
+        const seen = new Set(items.value.map(x => x.videoId));
+        for (const it of list) if (!seen.has(it.videoId)) items.value.push(it);
+      } else {
+        items.value = list;
+        covers.reset();
+      }
       if (r.data.stale) {
         errorText.value = `重新获取失败，当前展示上次缓存内容：${r.data.error || '网络错误'}`;
       }
@@ -301,18 +302,26 @@ async function load(force = false): Promise<void> {
     errorText.value = e?.message || String(e);
   } finally {
     loading.value = false;
+    loadingMore.value = false;
   }
 }
 
 function onModeChange(): void {
   page.value = 1;
-  void load(false);
+  items.value = [];
+  void load(false, 1);
 }
-function goPage(p: number): void {
-  const next = Math.max(1, p);
-  if (next === page.value) return;
-  page.value = next;
-  void load(false);
+/** 列表滚动到底（余量 400px）→ 追加下一页（无限滚动，不再需要点上一页/下一页） */
+function onListScroll(): void {
+  if (loading.value || loadingMore.value || !hasMore.value) return;
+  // ElScrollbar 的 @scroll 只带 scrollTop/scrollLeft —— 真实尺寸要从 wrapRef 读
+  const wrap = (awScrollRef.value as any)?.wrapRef as HTMLElement | undefined;
+  if (!wrap) return;
+  if (wrap.scrollTop + wrap.clientHeight >= wrap.scrollHeight - 400) {
+    const next = (payload.value?.page || 1) + 1;
+    page.value = next;
+    void load(false, next); // 显式传页码（不传=默认抓第 1 页，等于永远刷第一页）
+  }
 }
 
 function onSearchActor(): void {
@@ -513,6 +522,26 @@ html:not(.dark) .aw-mask {
 /* ===== 主体 ===== */
 .aw-body { flex: 1 1 auto; min-height: 0; }
 .aw-body :deep(.el-scrollbar__wrap) { padding: var(--sp-4) var(--sp-4) var(--sp-6); }
+
+/* 无限滚动：底部追加中提示 */
+.aw-load-more {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-2);
+  padding: var(--sp-3) 0;
+  font-size: var(--fs-xs);
+  color: var(--window-muted-fg);
+}
+.aw-load-spin {
+  width: 14px;
+  height: 14px;
+  border-radius: var(--r-full);
+  border: 2px solid color-mix(in srgb, var(--el-color-primary) 25%, transparent);
+  border-top-color: var(--el-color-primary);
+  animation: aw-spin .8s linear infinite;
+}
+@keyframes aw-spin { to { transform: rotate(360deg); } }
 
 .grid {
   display: grid;

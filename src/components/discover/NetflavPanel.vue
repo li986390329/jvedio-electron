@@ -5,8 +5,8 @@
     .ds-view-root 根容器 + 具名容器 / DiscoverView 同款分段控件头 /
     .panel-head 工具栏 / StateBlock 三态 / .grid + .card 网格（147:200 封面）/ .pager。
   四个栏目：推荐给你 / 热门女优（列表→影片）/ 年度精选（年份）/ 其他影片（分类）。
-  数据：discovery_netflav_cache 24h 本地优先；封面走主进程代理落盘。
-  卡片：点击整卡在观看窗口打开站内影片页；番号 chip 点击复制。
+  数据：discovery_netflav_cache 7 天本地优先（仅主动刷新重抓）；封面走主进程代理落盘。
+  卡片：点击整卡弹影片详情；番号 chip 点击复制；年度片单封面点开大图灯箱（.stop 不进片单）。
 -->
 <template>
   <div class="nf-panel ds-view-root">
@@ -31,16 +31,15 @@
           {{ t.label }}
         </button>
       </div>
-      <p class="head-hint">{{ currentHint }}</p>
     </div>
 
     <!-- 面板工具栏：标题 / 获取时间 / 数量 + 二级筛选 / 刷新 -->
     <div class="panel-head">
       <div class="head-left">
         <el-button
-          v-if="showingActressFilms"
+          v-if="showingActressFilms || showingPlaylistFilms"
           link size="small" :icon="ArrowLeft"
-          @click="backToActress">返回</el-button>
+          @click="showingPlaylistFilms ? backToYear() : backToActress()">返回</el-button>
         <span class="panel-title">{{ panelTitle }}</span>
         <span v-if="localTip" class="fetch-time">获取于 {{ localTip }}</span>
         <span v-if="!loading && displayCount" class="head-stat ds-num">共 {{ displayCount }} 条</span>
@@ -63,20 +62,136 @@
       </div>
     </div>
 
-    <!-- 三态：错误提示条 / 骨架 / 空态 / 正文，判据统一走 view-state.ts -->
+    <!-- 年度精選：子 tab 导航常驻（不受数据态影响）——空态/加载/错误都在视图区内联展示 -->
+    <el-scrollbar v-if="showingYear" class="panel-body">
+      <div class="nf-year-subnav">
+        <el-radio-group v-model="yearView" size="small">
+          <el-radio-button value="playlist">片单 {{ yearData?.playlists.length ?? '—' }}</el-radio-button>
+          <el-radio-button value="censored">有码 {{ yearData?.censored.length ?? '—' }}</el-radio-button>
+          <el-radio-button value="chinese">中文 {{ yearData?.chineseSub.length ?? '—' }}</el-radio-button>
+        </el-radio-group>
+      </div>
+
+      <template v-if="yearData">
+        <!-- 片单：一行一片单（站点原样式）——头部片单码 + 「前往片单」按钮，封面网格展示全部 -->
+        <template v-if="yearView === 'playlist'">
+          <div v-if="yearData.playlists.length" class="nf-playlist-list">
+            <div
+              v-for="(p, i) in pagedYearPlaylists"
+              :key="p.code"
+              class="nf-playlist-row ds-enter"
+              :style="{ '--i': i }"
+              :title="`前往片单 ${p.code}`"
+              @click="openPlaylist(p)">
+              <div class="pl-row-head">
+                <span class="pl-code ds-num">{{ p.code }}</span>
+                <button type="button" class="pl-go" @click.stop="openPlaylist(p)">前往片单 →</button>
+              </div>
+              <div class="pl-strip" @scroll.passive="onStripScroll(p, $event)">
+                <!-- 【占位满宽】全部槽位都渲染（数量×宽度已知 → 滚动条长度真实反映图片总数），
+                     但只有前 N 张（visibleCount）实际加载/解码图片，其余是轻量空槽；
+                     横向滚动到接近末尾时自动追加加载（onStripScroll → extendPlaylist） -->
+                <div
+                  v-for="(c, ci) in p.covers"
+                  :key="ci"
+                  class="pl-slot"
+                  :class="{
+                    'is-previewable': ci < visibleCountOf(p) && imageSrc[plKey(p, ci)],
+                    'is-pending': ci >= visibleCountOf(p),
+                  }"
+                  :title="ci >= visibleCountOf(p) ? '横向滚动加载此图' : (imageSrc[plKey(p, ci)] ? '点击查看大图' : '封面加载中')"
+                  @click.stop="openCoverPreview(p, ci)">
+                  <img
+                    v-if="ci < visibleCountOf(p) && imageSrc[plKey(p, ci)]"
+                    :src="imageSrc[plKey(p, ci)]"
+                    class="ds-img-cover"
+                    loading="lazy"
+                decoding="async" referrerpolicy="no-referrer"
+                    @error="onImgFail(plKey(p, ci))" />
+                  <div v-else-if="ci < visibleCountOf(p)" class="pl-slot-ph ds-skeleton"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div v-else class="nf-year-blank">该年度未解析到片单数据，点击「刷新」重试</div>
+          <el-pagination
+            v-if="yearData.playlists.length > PLAYLIST_PAGE_SIZE"
+            v-model:current-page="yearPlaylistPage"
+            class="nf-pager" layout="prev, pager, next" :page-size="PLAYLIST_PAGE_SIZE"
+            :total="yearData.playlists.length" hide-on-single-page />
+        </template>
+
+        <!-- 有码 / 中文：影片网格（点击弹详情），各自分页 -->
+        <template v-else>
+          <div v-if="(yearView === 'censored' ? yearCensored : yearChineseSub).length" class="grid">
+            <div
+              v-for="(m, i) in (yearView === 'censored' ? pagedYearCensored : pagedYearChineseSub)"
+              :key="m.videoId + i"
+              class="card ds-enter"
+              :style="{ '--i': i }"
+              :title="`点击查看详情：${m.title}`"
+              @click="openDetail(m)">
+              <div class="cover-box">
+                <img
+                  v-if="imageSrc[m.videoId]"
+                  :src="imageSrc[m.videoId]"
+                  class="ds-img-cover" loading="lazy"
+                decoding="async" referrerpolicy="no-referrer"
+                  @error="onImgFail(m.videoId)" />
+                <div v-else class="cover-fallback">{{ m.code || '暂无封面' }}</div>
+                <span v-if="m.missav" class="missav-flag">MissAV</span>
+              </div>
+              <div class="vid text-ellipsis">{{ m.code || 'Netflav' }}</div>
+              <div class="title clamp-2">{{ m.title }}</div>
+            </div>
+          </div>
+          <div v-else class="nf-year-blank">该区块未解析到影片，点击「刷新」重试</div>
+          <el-pagination
+            v-if="yearView === 'censored' && yearCensored.length > PAGE_SIZE"
+            v-model:current-page="yearCensoredPage"
+            class="nf-pager" layout="prev, pager, next" :page-size="PAGE_SIZE"
+            :total="yearCensored.length" hide-on-single-page />
+          <el-pagination
+            v-if="yearView === 'chinese' && yearChineseSub.length > PAGE_SIZE"
+            v-model:current-page="yearChinesePage"
+            class="nf-pager" layout="prev, pager, next" :page-size="PAGE_SIZE"
+            :total="yearChineseSub.length" hide-on-single-page />
+        </template>
+      </template>
+
+      <!-- 数据未到：加载骨架 / 空态或错误（原因内联展示，不再被整体顶掉） -->
+      <template v-else-if="loading">
+        <div class="grid">
+          <div v-for="n in 10" :key="n" class="card ds-skeleton-card">
+            <div class="ph-img ds-skeleton"></div>
+            <div class="ph-line ds-skeleton"></div>
+            <div class="ph-line short ds-skeleton"></div>
+          </div>
+        </div>
+      </template>
+      <div v-else class="nf-year-blank">
+        <el-icon :size="34"><Film /></el-icon>
+        <p>{{ error || '暂无年度数据，点击「刷新」重新获取' }}</p>
+      </div>
+    </el-scrollbar>
+
+    <!-- 三态：错误提示条 / 骨架 / 空态 / 正文，判据统一走 view-state.ts（年度分支在外，自行管理） -->
     <StateBlock
+      v-else
       :loading="loading"
       :error="error"
       :has-data="displayCount > 0"
       :blocking="false"
       fill
-      loading-text="正在获取 Netflav 内容…"
-      :empty-text="emptyText">
+      dismissible
+      :loading-text="loadingText"
+      :empty-text="emptyText"
+      @dismiss="error = ''">
       <template #empty-icon><el-icon :size="36"><Film /></el-icon></template>
 
-      <div v-if="!loading && !error" class="alert-line">
+      <div v-if="showingActresses && !loading && !error" class="alert-line">
         <el-icon><InfoFilled /></el-icon>
-        <span>{{ showingActresses ? '点击女优查看其影片' : '点击卡片在观看窗口打开 Netflav 影片页；点击番号可复制' }}</span>
+        <span>点击女优查看其影片</span>
       </div>
 
       <template #skeleton>
@@ -89,22 +204,23 @@
         </div>
       </template>
 
-      <!-- 热门女优一级列表：与演员排行榜同款「圆形头像 + 名称」，头像走主进程代理 -->
-      <el-scrollbar v-if="showingActresses" class="panel-body">
+      <!-- 热门女优一级列表：小尺寸头像卡片 + 无限滚动（到底自动追加，滚动条真实反映已加载量） -->
+      <el-scrollbar v-if="showingActresses" ref="actressScrollRef" class="panel-body" @scroll="onActressScroll">
         <div class="actress-grid">
           <div
             v-for="(a, i) in visibleActresses"
             :key="a.listPath"
             class="card actress-card ds-enter"
-            :style="{ '--i': i }"
+            :style="{ '--i': i % ACTRESS_STEP }"
             :title="`查看 ${a.name} 的影片`"
             @click="openActress(a)">
-            <div class="nf-avatar" :class="{ 'is-loading': imageLoading[avatarKey(a)] && !imageSrc[avatarKey(a)] }">
+            <div class="nf-avatar nf-avatar-sm" :class="{ 'is-loading': imageLoading[avatarKey(a)] && !imageSrc[avatarKey(a)] }">
               <img
                 v-if="imageSrc[avatarKey(a)]"
                 :src="imageSrc[avatarKey(a)]"
                 :alt="a.name"
                 loading="lazy"
+                decoding="async"
                 referrerpolicy="no-referrer"
                 @error="onImgFail(avatarKey(a))" />
               <div v-else-if="imageLoading[avatarKey(a)]" class="nf-avatar-loading" aria-label="头像加载中">
@@ -115,30 +231,36 @@
             <span class="nf-name text-ellipsis">{{ a.name }}</span>
             <span v-if="a.videoCount" class="nf-count ds-num">{{ a.videoCount }} 影片</span>
           </div>
+          <!-- 加载中占位：滚动到底追加下一批时显示 -->
+          <div v-if="visibleActresses.length < (home?.actresses?.length ?? 0) && loading" class="nf-more-loading ds-num">
+            正在加载更多…
+          </div>
         </div>
       </el-scrollbar>
 
-      <!-- 影片卡片网格（推荐 / 年度 / 分类 / 女优影片共用） -->
+
+      <!-- 影片卡片网格（推荐 / 分类 / 女优影片共用） -->
       <el-scrollbar v-else class="panel-body">
         <div class="grid">
           <div
-            v-for="(m, i) in visibleCards"
+            v-for="(m, i) in pagedCards"
             :key="m.videoId + i"
             class="card ds-enter"
             :style="{ '--i': i }"
-            :title="`点击观看：${m.title}`"
-            @click="watchOnNetflav(m)">
+            :title="`点击查看详情：${m.title}`"
+            @click="openDetail(m)">
             <div class="cover-box">
               <img
                 v-if="imageSrc[m.videoId]"
                 :src="imageSrc[m.videoId]"
                 class="ds-img-cover"
                 loading="lazy"
+                decoding="async"
                 referrerpolicy="no-referrer"
                 @error="onImgFail(m.videoId)" />
               <div v-else class="cover-fallback">{{ m.code || '暂无封面' }}</div>
               <span v-if="m.missav" class="missav-flag">MissAV</span>
-              <span class="cover-hint">点击观看</span>
+              <span class="cover-hint">查看详情</span>
             </div>
             <div class="vid text-ellipsis">{{ m.code || 'Netflav' }}</div>
             <div class="title clamp-2">{{ m.title }}</div>
@@ -154,21 +276,41 @@
             </div>
           </div>
         </div>
+        <el-pagination
+          v-if="cards.length > PAGE_SIZE"
+          v-model:current-page="pageNo"
+          class="nf-pager" layout="prev, pager, next" :page-size="PAGE_SIZE"
+          :total="cards.length" hide-on-single-page />
       </el-scrollbar>
     </StateBlock>
 
-    <div v-if="hasMore" class="pager">
-      <el-button size="small" text @click="loadMore">
-        加载更多（还有 {{ remainCount }}{{ showingActresses ? ' 位' : ' 条' }}）
-      </el-button>
-    </div>
+    <!-- 影片详情弹窗：与发现页（高评价/新发行/演员作品）同一套 VideoDetailPanel。
+         详情从 Netflav 影片页 JSON 解析（主进程 discovery:videoDetail 的 netflav 分支），
+         番号对上后在线片源探测 / 磁力 / 预告片等能力全部自动复用。 -->
+    <VideoDetailPanel
+      :visible="detailVisible"
+      :item="detailItem"
+      @close="detailVisible = false"
+      @search-vid="vid => emit('searchVid', vid)"
+      @goto-actor="(...a) => emit('gotoActor', ...a)" />
+
+    <!-- 片单封面大图预览：点击单张封面打开灯箱，在该片单的全部封面间左右切换。
+         teleport 到 body + z-index 3500（高于 title-bar 3000），避免被浮层容器裁切/遮挡。
+         只放已缓存的 file:// 图（原 URL 在浏览器里多半裂图），未加载的不放进列表。 -->
+    <ElImageViewer
+      v-if="coverPreview.visible"
+      :url-list="coverPreview.list"
+      :initial-index="coverPreview.index"
+      :z-index="3500"
+      teleported
+      @close="coverPreview.visible = false" />
   </div>
 </template>
 
 <script lang="ts">
 /* ---------- 模块级缓存（跨挂载，对齐发现 tab 的秒开体验） ----------
  *  面板随侧栏 tab 切换反复 unmount/mount，数据与图片代理结果若留在组件
- *  实例里就全丢了：数据还好（主进程 24h DB 缓存），但 70+ 张封面/头像
+ *  实例里就全丢了：数据还好（主进程 7 天 DB 缓存），但 70+ 张封面/头像
  *  每次都要重新过一遍 IPC 队列，看起来就像整页在重新请求。
  *  模块级保留后：再次进入 tab 直接渲染上一次的数据与 file:// 图片，零 IPC。
  *  （vue/reactive 不在这里 import —— 与 <script setup> 合并成同一模块，那边已有。） */
@@ -187,17 +329,33 @@ export interface NfHome {
   fetchedAt: number;
 }
 
+export interface NfYearPlaylist {
+  code: string; href: string; covers: string[];
+}
+/** 年度页数据（站点年度页真实布局：片单横排 + 有碼/中文两个影片网格；演员横排已从 UI 移除，
+ *  topActresses 仍保留在数据里供主进程身份校验，渲染层不展示） */
+export interface NfYearPage {
+  topActresses: Array<{ name: string; listPath: string; avatar?: string; videoCount?: number }>;
+  playlists: NfYearPlaylist[];
+  censored: NfCard[];
+  chineseSub: NfCard[];
+}
+
 /** 主页聚合（推荐/女优/三分类）：整个会话一份 */
 let moduleHome: NfHome | null = null;
-/** 女优影片页 listPath → cards / 年份 → cards（本次会话内有效） */
+/** 女优影片页 listPath → cards / 年份 → 年度页数据 / 片单 href → cards（本次会话内有效） */
 const moduleActressFilms = new Map<string, NfCard[]>();
-const moduleYearCards = new Map<string, NfCard[]>();
+const moduleYearPages = new Map<string, NfYearPage>();
+const modulePlaylistFilms = new Map<string, NfCard[]>();
 /** 图片代理结果（file:// 路径）：磁盘持久化在主进程，内存映射跨挂载保留 ——
  *  头像/封面第二次进入 tab 不再逐张重新加载 */
 const moduleImageSrc = reactive<Record<string, string>>({});
 const moduleImageLoading = reactive<Record<string, boolean>>({});
+/** 代理失败的 key 负缓存：失败图（图床不可达/被拒）不再逐次挂载重试 ——
+ *  失败本身也是「持久在本地」的一部分；强制刷新时清空允许重试 */
+const moduleImageFailed = new Set<string>();
 
-/** 判断模块缓存里的数据是否够新（主进程 TTL 24h，会话内直接信模块缓存） */
+/** 判断模块缓存里的数据是否够新（主进程 TTL 7 天，会话内直接信模块缓存） */
 function moduleHomeUsable(): boolean {
   return !!moduleHome;
 }
@@ -205,11 +363,13 @@ function moduleHomeUsable(): boolean {
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
-import { ElMessage } from 'element-plus';
+import { ElImageViewer, ElMessage } from 'element-plus';
 import { ArrowLeft, DocumentCopy, Film, InfoFilled, Refresh } from '@element-plus/icons-vue';
 import StateBlock from '@/components/common/StateBlock.vue';
+import VideoDetailPanel from '@/components/discover/VideoDetailPanel.vue';
 import { useApi } from '@/composables/use-api';
 import { runAction } from '@/composables/use-async-action';
+import type { VideoRankItem } from '@/types';
 
 const props = withDefaults(defineProps<{
   /** 侧栏 payload.kind：recommended / actress / year / others */
@@ -217,13 +377,19 @@ const props = withDefaults(defineProps<{
 }>(), { kind: 'recommended' });
 
 const { api, hasApi } = useApi();
-const emit = defineEmits<{ change: [kind: 'recommended' | 'actress' | 'year' | 'others'] }>();
+const emit = defineEmits<{
+  change: [kind: 'recommended' | 'actress' | 'year' | 'others'];
+  /** 详情弹窗里点「按番号搜索」→ MainView 切视频列表搜索（与发现页同款） */
+  searchVid: [vid: string];
+  /** 点已收录演员 → 打开演员列表并选中（与发现页同款） */
+  gotoActor: [actorId: number, name: string];
+}>();
 
 const TABS = [
-  { key: 'recommended', label: '推荐给你', hint: '站点首页「推薦給你」的头条影片，点击卡片在观看窗口打开站内影片页' },
-  { key: 'actress',     label: '热门女优', hint: '站點熱門女優；先选女优，再浏览她的影片' },
-  { key: 'year',        label: '年度精选', hint: '站点首页底部的 2019~2025 年度精選页；切换年份重新抓取，点「刷新」强制更新' },
-  { key: 'others',      label: '其他影片', hint: '有碼 / 無碼 / 中文字幕 三类影片' },
+  { key: 'recommended', label: '推荐给你' },
+  { key: 'actress',     label: '热门女优' },
+  { key: 'year',        label: '年度精选' },
+  { key: 'others',      label: '其他影片' },
 ] as const;
 const CATS = [
   { key: 'censored',   label: '有码', field: 'censored' },
@@ -234,38 +400,116 @@ const CATS = [
 type TabKey = typeof TABS[number]['key'];
 type CatKey = typeof CATS[number]['key'];
 
-const PAGE_STEP = 30;
-/** 女优专页合并后可能有上百位，一次全渲染会触发上百个头像代理请求 → 分批 */
-const ACTRESS_STEP = 60;
+const PAGE_SIZE = 30;
+/** 女优专页合并后可能有上百位，一次全渲染会触发上百个头像代理请求 → 分页 */
+const ACTRESS_PAGE_SIZE = 40;
+/** 无限滚动追加步长 */
+const ACTRESS_STEP = ACTRESS_PAGE_SIZE;
 const loading = ref(false);
 const error = ref('');
+/** 正在获取的内容名（如「片单 FAU3DWU0」「东条奈奈的影片」），用于 loading/error 文案区分。
+ *  以前所有请求共用「正在获取 Netflav 内容…」+ 裸路径错误，用户切到别的页面后
+ *  分不清是哪个请求还在转、哪个列表失败了。 */
+const loadingLabel = ref('');
+/** 请求序号：每次发起请求自增，只有最新一次能写回 loading/error/数据。
+ *  切换栏目/视图时 cancelPending() 让旧请求失效——否则片单页的请求返回后
+ *  仍会把「抓取失败」写进已经切走的页面，提示条关不掉、loading 也一直转。 */
+let reqSeq = 0;
+/** 让当前进行中的请求作废并清理提示态（切栏目/视图/返回时调用） */
+function cancelPending(): void {
+  reqSeq += 1;
+  loading.value = false;
+  loadingLabel.value = '';
+  error.value = '';
+}
 const home = ref<NfHome | null>(null);
 const activeTab = ref<TabKey>((props.kind as TabKey) || 'recommended');
-const view = ref<'actressList' | 'actressFilms'>('actressList');
+const view = ref<'actressList' | 'actressFilms' | 'playlistFilms'>('actressList');
 const listTitle = ref('');
 const currentListPath = ref('');
 const yearSel = ref('');
 const catSel = ref<CatKey>('censored');
-const visibleCount = ref(PAGE_STEP);
-const actressVisibleCount = ref(ACTRESS_STEP);
+/** 分页状态（替代「加载更多」）：当前页码 */
+const pageNo = ref(1);
+const actressVisibleCount = ref(ACTRESS_PAGE_SIZE);
+/** 女优列表滚动容器（ElScrollbar 实例，wrapRef 提供真实滚动尺寸） */
+const actressScrollRef = ref<any>(null);
+/** 年度页子 tab（片单/有码/中文）+ 各自的分页页码。演员 tab 已按用户要求移除。 */
+type YearView = 'playlist' | 'censored' | 'chinese';
+const yearView = ref<YearView>('playlist');
+const PLAYLIST_PAGE_SIZE = 6; // 一页 6 个片单，每个网格封面墙
+const yearPlaylistPage = ref(1);
+const yearCensoredPage = ref(1);
+const yearChinesePage = ref(1);
 const localTip = ref('');
-const yearCards = ref<NfCard[]>([]);
+const yearData = ref<NfYearPage | null>(null);
 const actressFilms = ref<NfCard[]>([]);
+const playlistFilms = ref<NfCard[]>([]);
 
 /* ---------- 派生状态 ---------- */
 const showingActresses = computed(() => activeTab.value === 'actress' && view.value === 'actressList');
 const showingActressFilms = computed(() => activeTab.value === 'actress' && view.value === 'actressFilms');
+const showingYear = computed(() => activeTab.value === 'year' && view.value !== 'playlistFilms');
+const showingPlaylistFilms = computed(() => activeTab.value === 'year' && view.value === 'playlistFilms');
 
 const cards = computed<NfCard[]>(() => {
   const h = home.value;
   if (!h) return [];
   if (activeTab.value === 'recommended') return h.recommended;
-  if (activeTab.value === 'year') return yearCards.value;
+  if (showingPlaylistFilms.value) return playlistFilms.value; // 片单影片列表（StateBlock 通用网格渲染）
+  if (showingYear.value) return []; // 年度子 tab 有独立布局（演员/片单行/两网格）
   if (activeTab.value === 'actress') return actressFilms.value;
   return h[catSel.value] || [];
 });
-const visibleCards = computed(() => cards.value.slice(0, visibleCount.value));
-const visibleActresses = computed(() => (home.value?.actresses ?? []).slice(0, actressVisibleCount.value));
+const pagedCards = computed(() =>
+  cards.value.slice((pageNo.value - 1) * PAGE_SIZE, pageNo.value * PAGE_SIZE));
+const visibleActresses = computed(() =>
+  (home.value?.actresses ?? []).slice(0, actressVisibleCount.value));
+/** 女优列表滚动到底 → 追加下一批（无限滚动，滚动条高度真实反映已加载量） */
+function onActressScroll(): void {
+  // ElScrollbar 的 @scroll 只带 scrollTop/scrollLeft —— 真实尺寸要从 wrapRef 读
+  const wrap = (actressScrollRef.value as any)?.wrapRef as HTMLElement | undefined;
+  if (!wrap) return;
+  const total = home.value?.actresses?.length ?? 0;
+  if (actressVisibleCount.value >= total) return;
+  if (wrap.scrollTop + wrap.clientHeight >= wrap.scrollHeight - 400) {
+    actressVisibleCount.value = Math.min(actressVisibleCount.value + ACTRESS_STEP, total);
+  }
+}
+/** 年度页各区块数据 + 当前子 tab 的分页切片 */
+const yearCensored = computed(() => yearData.value?.censored ?? []);
+const yearChineseSub = computed(() => yearData.value?.chineseSub ?? []);
+const pagedYearPlaylists = computed(() =>
+  (yearData.value?.playlists ?? []).slice(
+    (yearPlaylistPage.value - 1) * PLAYLIST_PAGE_SIZE, yearPlaylistPage.value * PLAYLIST_PAGE_SIZE));
+const pagedYearCensored = computed(() =>
+  yearCensored.value.slice((yearCensoredPage.value - 1) * PAGE_SIZE, yearCensoredPage.value * PAGE_SIZE));
+const pagedYearChineseSub = computed(() =>
+  yearChineseSub.value.slice((yearChinesePage.value - 1) * PAGE_SIZE, yearChinesePage.value * PAGE_SIZE));
+/** 片单封面走图片代理的 key（逐张独立缓存） */
+function plKey(p: NfYearPlaylist, i: number): string {
+  return `pl:${p.code}:${i}`;
+}
+
+/* ---------- 片单封面分批渲染（性能：单页 6 行 × 20 张一次性渲染会卡顿） ----------
+ *  每个片单只渲染前 5 张大图；其余封面在横向滚动到条尾（或点尾部 +N）时追加 5 张，
+ *  图片代理队列只排「已渲染」的槽位 —— 未滚到的图不下载不解码。 */
+const PL_ROW_VISIBLE = 5;
+const plVisible = reactive<Record<string, number>>({});
+function visibleCountOf(p: NfYearPlaylist): number {
+  return plVisible[p.code] || PL_ROW_VISIBLE;
+}
+function extendPlaylist(p: NfYearPlaylist): void {
+  plVisible[p.code] = Math.min(visibleCountOf(p) + 5, p.covers.length);
+}
+/** 封面条横向滚动到接近末尾 → 追加渲染下一批 */
+function onStripScroll(p: NfYearPlaylist, e: Event): void {
+  const el = e.currentTarget as HTMLElement | null;
+  if (!el) return;
+  if (el.scrollLeft + el.clientWidth >= el.scrollWidth - 60) {
+    if (visibleCountOf(p) < p.covers.length) extendPlaylist(p);
+  }
+}
 /** 头像加载进度：只统计有真实头像 URL 的可见女优，代理成功写入 imageSrc 即算完成。
  *  头像图床要逐张走主进程代理，用户需要看到「加载到第几张」而不是一片首字占位。 */
 const avatarProgress = computed(() => {
@@ -274,27 +518,34 @@ const avatarProgress = computed(() => {
   const done = list.filter(a => !!imageSrc[avatarKey(a)]).length;
   return { done, total: list.length, pct: list.length ? Math.round(done / list.length * 100) : 0 };
 });
-const displayCount = computed(() => showingActresses.value
-  ? (home.value?.actresses?.length ?? 0)
-  : cards.value.length);
-const remainCount = computed(() => showingActresses.value
-  ? Math.max(0, (home.value?.actresses?.length ?? 0) - actressVisibleCount.value)
-  : Math.max(0, cards.value.length - visibleCount.value));
-const hasMore = computed(() => remainCount.value > 0);
+const displayCount = computed(() => {
+  if (showingActresses.value) return home.value?.actresses?.length ?? 0;
+  if (showingPlaylistFilms.value) return playlistFilms.value.length;
+  if (showingYear.value) {
+    return ({ playlist: yearData.value?.playlists.length,
+      censored: yearCensored.value.length, chinese: yearChineseSub.value.length } as Record<YearView, number | undefined>)[yearView.value] ?? 0;
+  }
+  return cards.value.length;
+});
 const years = computed(() => [...(home.value?.years || [])].sort().reverse());
-const currentHint = computed(() => TABS.find(t => t.key === activeTab.value)?.hint || '');
 const panelTitle = computed(() => {
   const base = TABS.find(t => t.key === activeTab.value)?.label || 'Netflav';
   if (showingActressFilms.value) return `${base} · ${listTitle.value}`;
+  if (showingPlaylistFilms.value) return `${base} · 片单 ${listTitle.value}`;
   if (activeTab.value === 'year' && yearSel.value) return `${base} · ${yearSel.value}`;
   if (activeTab.value === 'others') return `${base} · ${CATS.find(c => c.key === catSel.value)?.label || ''}`;
   return base;
 });
 const emptyText = computed(() => {
   if (showingActresses.value) return '暂无女优数据，点击「刷新」重新获取';
-  if (activeTab.value === 'year' && !years.value.length) return '暂无年份数据，点击「刷新」重新获取';
+  if (showingYear.value && !years.value.length) return '暂无年份数据，点击「刷新」重新获取';
+  if (showingYear.value && !yearData.value) return '暂无年度数据，点击「刷新」重新获取';
   return '该栏目暂无影片，点击「刷新」重新获取';
 });
+/** 加载文案带内容名：切到片单页就显示「正在获取「片单 FAU3DWU0」…」，
+ *  不再所有请求都是同一句「正在获取 Netflav 内容…」让人分不清在等什么。 */
+const loadingText = computed(() =>
+  loadingLabel.value ? `正在获取「${loadingLabel.value}」…` : '正在获取 Netflav 内容…');
 
 /* ---------- 图片代理：影片封面 + 女优头像共用一条并发队列 ----------
  *  dmm / imgur 图床被墙，渲染层直连 img 全部裂图。走 discovery:netflavImage
@@ -315,13 +566,48 @@ function avatarKey(a: { listPath: string }): string {
 }
 
 function queueImages(items: Array<{ key: string; url?: string }>): void {
+  const pending: Array<{ key: string; url: string }> = [];
   for (const it of items) {
     if (!it.url || !/^https?:\/\//i.test(it.url)) continue;
-    if (imageSrc[it.key] || imageLoading[it.key]) continue;
+    if (imageSrc[it.key] || imageLoading[it.key] || moduleImageFailed.has(it.key)) continue;
+    // 同步标记 loading 占位，防止批量预检在途时 watch 再次触发导致重复入队
     imageLoading[it.key] = true;
-    imageQueue.push({ key: it.key, url: it.url });
+    pending.push({ key: it.key, url: it.url });
   }
-  void drainImages();
+  if (!pending.length) return;
+  void precheckAndQueue(pending);
+}
+
+/** 批量预检：一次 IPC 拿回所有「已缓存且有效」的 file://，命中的直接显示（零网络、零逐张往返）；
+ *  只有 miss 的才进单张下载队列。应用重启后内存映射全空，这一步决定「能不能秒开」。 */
+async function precheckAndQueue(pending: Array<{ key: string; url: string }>): Promise<void> {
+  const cachedKeys = new Set<string>();
+  if (hasApi && api?.discovery?.netflavImageBatch) {
+    try {
+      const r = await api.discovery.netflavImageBatch({
+        items: pending.map(p => ({ key: p.key, url: p.url })),
+      });
+      if (r?.ok && Array.isArray(r.data?.files)) {
+        for (const f of r.data.files) {
+          if (!f?.key || !f?.file) continue;
+          imageSrc[f.key] = pathToFileUrlOf(f.file);
+          cachedKeys.add(f.key);
+        }
+      }
+    } catch { /* 预检失败：下面会把全部 pending 退回逐张下载，行为与旧版一致 */ }
+  }
+  const misses: Array<{ key: string; url: string }> = [];
+  for (const it of pending) {
+    if (cachedKeys.has(it.key) || imageSrc[it.key]) {
+      delete imageLoading[it.key]; // 命中，loading 结束
+    } else {
+      misses.push(it); // imageLoading 保持 true，交给下载队列收尾
+    }
+  }
+  if (misses.length) {
+    imageQueue.push(...misses);
+    void drainImages();
+  }
 }
 
 async function drainImages(): Promise<void> {
@@ -333,8 +619,18 @@ async function drainImages(): Promise<void> {
     void (async () => {
       try {
         const r = await api.discovery.netflavImage({ videoId: next.key, url: next.url });
-        if (r?.ok && r.data?.file) imageSrc[next.key] = pathToFileUrlOf(r.data.file);
-      } catch { /* 失败留首字占位 */ }
+        if (r?.ok && r.data?.file) {
+          imageSrc[next.key] = pathToFileUrlOf(r.data.file);
+        } else {
+          // 主进程代理失败（图床抖动/格式问题）不再直接判死刑：
+          // 用户浏览器能加载这些头像 → 回退到原始 URL 让渲染层直连（走系统代理），
+          // 只有 <img> 真正裂图（onImgFail）才进负缓存。避免「一次失败整会话都是首字占位」。
+          imageSrc[next.key] = next.url;
+        }
+      } catch {
+        // 同上：IPC 异常也留一次直连机会，不立刻进负缓存
+        imageSrc[next.key] = next.url;
+      }
       finally {
         delete imageLoading[next.key];
         imageActive -= 1;
@@ -348,10 +644,16 @@ function pathToFileUrlOf(f: string): string {
   return 'file:///' + f.replace(/\\/g, '/');
 }
 
-/** 图片加载失败：删掉该条代理结果，自然回落到首字占位块。
- *  imageLoading 由 drainImages 的 finally 释放，所以下次数据刷新会重新尝试。 */
+/** 图片加载失败：删掉该条代理结果并记入负缓存，自然回落到首字占位块。
+ *  负缓存让这张图在本会话内不再重试（刷新按钮会清空允许重来）。 */
 function onImgFail(key: string): void {
   delete imageSrc[key];
+  moduleImageFailed.add(key);
+}
+
+/** 强制刷新：清空负缓存，让之前失败的图有重试机会 */
+function clearImageFailures(): void {
+  moduleImageFailed.clear();
 }
 
 function initial(name: string): string {
@@ -392,21 +694,20 @@ onBeforeUnmount(() => {
 
 /* ---------- 栏目 / 二级筛选 ---------- */
 function resetPaging(): void {
-  visibleCount.value = PAGE_STEP;
-  actressVisibleCount.value = ACTRESS_STEP;
-}
-
-function loadMore(): void {
-  if (showingActresses.value) actressVisibleCount.value += ACTRESS_STEP;
-  else visibleCount.value += PAGE_STEP;
+  pageNo.value = 1;
+  actressVisibleCount.value = ACTRESS_PAGE_SIZE;
+  yearPlaylistPage.value = 1;
+  yearCensoredPage.value = 1;
+  yearChinesePage.value = 1;
 }
 
 function onTab(key: TabKey): void {
   if (activeTab.value === key) return;
+  cancelPending(); // 旧栏目的在途请求立即作废，loading/错误提示不串到新栏目
   activeTab.value = key;
   resetPaging();
-  error.value = '';
   if (key === 'year' && !yearSel.value && years.value.length) yearSel.value = years.value[0];
+  if (key === 'year' && view.value === 'playlistFilms') view.value = 'actressList'; // 回到年度列表态（非片单影片态）
   if (key === 'actress' && view.value === 'actressFilms') view.value = 'actressList';
   if (key === 'others') ensureCat(false);
   // 面板内切换也同步顶部 Tab 名，行为与 DiscoverView 的 @change 一致
@@ -414,6 +715,7 @@ function onTab(key: TabKey): void {
 }
 
 function backToActress(): void {
+  cancelPending(); // 返回时作废旧请求，清掉上一层的「列表抓取失败」与 loading
   view.value = 'actressList';
   resetPaging();
 }
@@ -426,11 +728,31 @@ function ensureCat(force: boolean): void {
   void fetchList(path, cat.label, force, 'catSel');
 }
 
-/** 年份 / 分类切换由 v-model 驱动，避免模板事件参数类型在 EP 组件间漂移 */
-watch(yearSel, y => { if (y) void fetchYear(y); });
-watch(catSel, () => { if (activeTab.value === 'others') ensureCat(false); });
+/** 年份 / 分类切换由 v-model 驱动，避免模板事件参数类型在 EP 组件间漂移。
+ *  先 cancelPending() 作废上一个请求的 loading/错误，防止旧请求回写串台。 */
+watch(yearSel, y => { if (y) { cancelPending(); void fetchYear(y); } });
+watch(catSel, () => { if (activeTab.value === 'others') { cancelPending(); ensureCat(false); } });
+
+/** 年度片单「前往片单」→ 面板内新视图展示片单影片列表（/share?c={code} 解析） */
+function openPlaylist(p: NfYearPlaylist): void {
+  cancelPending();
+  view.value = 'playlistFilms';
+  listTitle.value = p.code;
+  currentListPath.value = p.href.startsWith('/') ? p.href : `/${p.href}`;
+  yearPlaylistPage.value = 1;
+  pageNo.value = 1;
+  void fetchList(currentListPath.value, `片单 ${p.code}`, false, 'playlistFilms');
+}
+
+function backToYear(): void {
+  cancelPending();
+  // 回到年度列表态（非片单影片态即可，showingYear 据此判定）
+  view.value = 'actressList';
+  resetPaging();
+}
 
 async function openActress(a: { name: string; listPath: string }): Promise<void> {
+  cancelPending(); // 进入新女优列表前先清，失败提示条/loading 不会串到新的一屏
   listTitle.value = a.name;
   currentListPath.value = a.listPath;
   view.value = 'actressFilms';
@@ -440,8 +762,11 @@ async function openActress(a: { name: string; listPath: string }): Promise<void>
 
 /** 刷新按钮：只重取当前正在看的那一层数据，而不是永远只刷主页 */
 function refreshCurrent(): void {
+  clearImageFailures();
   if (showingActressFilms.value && currentListPath.value) {
     void fetchList(currentListPath.value, listTitle.value, true, 'actressFilms');
+  } else if (showingPlaylistFilms.value && currentListPath.value) {
+    void fetchList(currentListPath.value, listTitle.value, true, 'playlistFilms');
   } else if (activeTab.value === 'year' && yearSel.value) {
     void fetchYear(yearSel.value, true);
   } else if (activeTab.value === 'others') {
@@ -453,25 +778,38 @@ function refreshCurrent(): void {
 
 async function fetchList(
   path: string, title: string, force = false,
-  target: 'catSel' | 'actressFilms' = 'catSel',
+  target: 'catSel' | 'actressFilms' | 'playlistFilms' = 'catSel',
 ): Promise<void> {
   if (!hasApi || !api?.discovery?.netflavList) return;
-  // 女优影片页的模块缓存（本次会话抓过就直接用）
-  if (target === 'actressFilms' && !force && moduleActressFilms.has(path)) {
-    actressFilms.value = moduleActressFilms.get(path)!;
+  // 女优影片页 / 片单页的模块缓存（本次会话抓过就直接用）
+  const moduleMap = target === 'actressFilms' ? moduleActressFilms
+    : target === 'playlistFilms' ? modulePlaylistFilms : null;
+  if (target !== 'catSel' && !force && moduleMap!.has(path)) {
+    const cached = moduleMap!.get(path)!;
+    if (target === 'actressFilms') actressFilms.value = cached;
+    else playlistFilms.value = cached;
     return;
   }
+  const seq = ++reqSeq;
+  loadingLabel.value = title || path;
   loading.value = true;
+  error.value = '';
   const r = await runAction(() => api.discovery.netflavList({ path, title, force }), {
     silent: true, label: `获取 ${title || path}`,
-    onError: msg => { error.value = msg; },
+    onError: msg => { if (seq === reqSeq) error.value = `${title || path}：${msg}`; },
   });
+  // 切页/新请求已让本次失效：不写 loading、不写数据、不写错误
+  if (seq !== reqSeq) return;
   loading.value = false;
+  loadingLabel.value = '';
   if (!r.ok || !r.data?.cards) return;
   error.value = '';
   if (target === 'actressFilms') {
     actressFilms.value = r.data.cards as NfCard[];
     moduleActressFilms.set(path, actressFilms.value);
+  } else if (target === 'playlistFilms') {
+    playlistFilms.value = r.data.cards as NfCard[];
+    modulePlaylistFilms.set(path, playlistFilms.value);
   } else if (home.value) {
     const field = path === '/censored' ? 'censored'
       : path === '/uncensored' ? 'uncensored'
@@ -483,20 +821,41 @@ async function fetchList(
 async function fetchYear(year: string, force = false): Promise<void> {
   if (!hasApi || !api?.discovery?.netflavYear) return;
   // 年度页的模块缓存（本次会话抓过就直接用）
-  if (!force && moduleYearCards.has(year)) {
-    yearCards.value = moduleYearCards.get(year)!;
+  if (!force && moduleYearPages.has(year)) {
+    yearData.value = moduleYearPages.get(year)!;
     return;
   }
+  const seq = ++reqSeq;
+  const label = `${year} 年度精选`;
+  loadingLabel.value = label;
   loading.value = true;
-  const r = await runAction(() => api.discovery.netflavYear({ year, force }), {
-    silent: true, label: `获取 ${year} 年度精选`,
-    onError: msg => { error.value = msg; },
-  });
-  loading.value = false;
-  if (!r.ok || !r.data?.cards) return;
   error.value = '';
-  yearCards.value = r.data.cards as NfCard[];
-  moduleYearCards.set(year, yearCards.value);
+  const r = await runAction(() => api.discovery.netflavYear({ year, force }), {
+    silent: true, label: `获取 ${label}`,
+    onError: msg => { if (seq === reqSeq) error.value = `${label}：${msg}`; },
+  });
+  if (seq !== reqSeq) return;
+  loading.value = false;
+  loadingLabel.value = '';
+  if (!r.ok || !r.data) return;
+  error.value = '';
+  yearCensoredPage.value = 1;
+  yearChinesePage.value = 1;
+  const page: NfYearPage = {
+    topActresses: (r.data.topActresses || []) as NfYearPage['topActresses'],
+    playlists: (r.data.playlists || []) as NfYearPage['playlists'],
+    censored: (r.data.censored || []) as NfCard[],
+    chineseSub: (r.data.chineseSub || []) as NfCard[],
+  };
+  // 三个可见区块（片单/有码/中文）全空 = 异常（站点年度页必有内容）：显式报错而不是静默空态。
+  // 演员数据仍会解析但不再展示，故不计入校验，避免「只有演员、其余全空」时误判为正常。
+  const total = page.playlists.length + page.censored.length + page.chineseSub.length;
+  if (!total) {
+    error.value = '年度页数据为空（请重启应用加载最新主进程，或稍后重试）';
+    return;
+  }
+  yearData.value = page;
+  moduleYearPages.set(year, page);
 }
 
 async function reload(force: boolean): Promise<void> {
@@ -512,13 +871,17 @@ async function reload(force: boolean): Promise<void> {
     if (activeTab.value === 'others') ensureCat(false);
     return;
   }
+  const seq = ++reqSeq;
+  loadingLabel.value = 'Netflav 首页内容';
   loading.value = true;
   error.value = '';
   const r = await runAction(() => api.discovery.netflavHome({ force }), {
     silent: true, label: '获取 Netflav 内容',
-    onError: msg => { error.value = msg; },
+    onError: msg => { if (seq === reqSeq) error.value = `Netflav 首页：${msg}`; },
   });
+  if (seq !== reqSeq) return;
   loading.value = false;
+  loadingLabel.value = '';
   if (!r.ok || !r.data) return;
   home.value = r.data as NfHome;
   moduleHome = home.value;
@@ -534,12 +897,45 @@ function localTipOf(ms: number): string {
   return `${t.getMonth() + 1}-${t.getDate()} ${pad(t.getHours())}:${pad(t.getMinutes())}`;
 }
 
-function watchOnNetflav(m: NfCard): void {
-  if (!hasApi || !api?.onlinewatch) return;
-  void (api.onlinewatch as any).open({
-    url: `https://netflav5.com/video?id=${m.videoId}`,
-    name: 'Netflav',
-  });
+/* ---------- 片单封面大图预览（Element Plus 灯箱） ---------- */
+const coverPreview = reactive({
+  visible: false,
+  list: [] as string[],
+  index: 0,
+});
+/** 点击片单里某张封面 → 收集该片单「已缓存」的封面 file:// 组成灯箱列表并打开。
+ *  .stop 已阻止冒泡到 .nf-playlist-row 的 openPlaylist，所以不会误进片单页。
+ *  未缓存的封面（无 file://）不放进列表——原 URL 在渲染层多半裂图，放进去只会看到空白。 */
+function openCoverPreview(p: NfYearPlaylist, ci: number): void {
+  const list = p.covers
+    .map((_, i) => imageSrc[plKey(p, i)])
+    .filter((u): u is string => !!u && u.startsWith('file://'));
+  if (!list.length) return;
+  coverPreview.list = list;
+  // 点击的那张若未缓存，退到第一张；否则定位到它在已缓存列表里的位置
+  const clicked = imageSrc[plKey(p, ci)];
+  coverPreview.index = clicked ? Math.max(0, list.indexOf(clicked)) : 0;
+  coverPreview.visible = true;
+}
+
+/* ---------- 影片详情弹窗（复用发现页 VideoDetailPanel） ---------- */
+const detailVisible = ref(false);
+const detailItem = ref<VideoRankItem | null>(null);
+
+/** 卡片点击 → 弹发现页同款影片详情：信息从 Netflav 影片页
+ *  （https://netflav5.com/video?id={hash}）JSON 解析（主进程 netflav 分支），
+ *  不再直接开观看窗口 —— 观看入口在详情弹窗的在线片源区里。 */
+function openDetail(m: NfCard): void {
+  detailItem.value = {
+    rank: 0,
+    videoId: m.videoId,
+    vid: m.code || '',
+    title: m.title,
+    coverUrl: m.cover,
+    coverFallbackUrl: '',
+    detailUrl: `https://netflav5.com/video?id=${m.videoId}`,
+  };
+  detailVisible.value = true;
 }
 
 async function copyCode(code: string): Promise<void> {
@@ -564,11 +960,20 @@ onMounted(() => { void reload(false); });
 
 /** 数据/栏目变化后：把「当前可见」卡片封面或女优头像排进图片代理队列。
  *  女优走分批可见列表，避免 /actress 合并后上百位一次性打爆头像请求。 */
-watch([visibleCards, visibleActresses, activeTab, home], () => {
+watch([pagedCards, visibleActresses, actressVisibleCount, pagedYearPlaylists, pagedYearCensored, pagedYearChineseSub, yearData, yearView, activeTab, home, plVisible], () => {
   if (showingActresses.value) {
     queueImages(visibleActresses.value.map(a => ({ key: avatarKey(a), url: a.avatar })));
+  } else if (showingYear.value) {
+    // 年度页按当前子 tab 排队：片单封面（只排已渲染槽位，滚动/点 +N 再补）/ 两个影片网格
+    if (yearView.value === 'playlist') {
+      queueImages(pagedYearPlaylists.value.flatMap(p =>
+        p.covers.slice(0, visibleCountOf(p)).map((c, ci) => ({ key: plKey(p, ci), url: c }))));
+    } else {
+      queueImages(pagedYearCensored.value.map(c => ({ key: c.videoId, url: c.cover })));
+      queueImages(pagedYearChineseSub.value.map(c => ({ key: c.videoId, url: c.cover })));
+    }
   } else {
-    queueImages(visibleCards.value.map(c => ({ key: c.videoId, url: c.cover })));
+    queueImages(pagedCards.value.map(c => ({ key: c.videoId, url: c.cover })));
   }
 }, { immediate: true });
 </script>
@@ -621,12 +1026,6 @@ html.dark .nav-indicator { background: var(--sidebar-hover-bg); box-shadow: none
 html:not(.dark) .kind-btn:hover { background: var(--sidebar-hover-bg); }
 html:not(.dark) .kind-btn.active:hover { background: transparent; }
 .kind-btn.active { color: var(--el-color-primary); font-weight: var(--fw-semibold); }
-.head-hint {
-  margin: 0; min-width: 0; flex: 1;
-  font-size: var(--fs-xs); line-height: var(--lh-normal);
-  color: var(--window-muted-fg);
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
 
 /* ===== 面板工具栏（与 BestRatedPanel / ActorRankingPanel 同款） ===== */
 .panel-head {
@@ -672,7 +1071,9 @@ html:not(.dark) .kind-btn.active:hover { background: transparent; }
 .panel-body { flex: 1 1 auto; min-height: 0; }
 .grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  /* 横向卡片：Netflav 封面/阅览图都是横版（DMM pl.jpg 713x480，og:image 713x480），
+     竖版 147:200 会裁掉一半画面 —— 对齐站点的 _16x10 卡片比例 */
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
   gap: var(--sp-3); padding: var(--sp-4);
 }
 .card {
@@ -692,7 +1093,7 @@ html:not(.dark) .kind-btn.active:hover { background: transparent; }
 }
 .cover-box {
   position: relative; width: 100%;
-  aspect-ratio: 147 / 200;
+  aspect-ratio: 16 / 10;
   border-radius: var(--r-sm); overflow: hidden;
   background: var(--sidebar-hover-bg);
   display: flex; align-items: center; justify-content: center;
@@ -771,7 +1172,7 @@ html:not(.dark) .kind-btn.active:hover { background: transparent; }
    圆形头像 + 名称 + 影片数。用 .nf- 前缀避免 scoped 类名跨组件重复；改样式要两处同步。 */
 .actress-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(88px, 1fr));
   gap: var(--sp-3); padding: var(--sp-4);
 }
 .actress-card {
@@ -781,7 +1182,7 @@ html:not(.dark) .kind-btn.active:hover { background: transparent; }
 }
 .nf-avatar {
   position: relative;
-  width: 84px; height: 84px;
+  width: 64px; height: 64px;
   margin: var(--sp-1) auto var(--sp-2);
   border-radius: var(--r-full);
   overflow: hidden;
@@ -827,7 +1228,7 @@ html:not(.dark) .kind-btn.active:hover { background: transparent; }
 
 /* ===== 骨架 / 加载更多 ===== */
 .ph-img {
-  width: 100%; aspect-ratio: 147 / 200;
+  width: 100%; aspect-ratio: 16 / 10;
   border-radius: var(--r-sm); background: var(--sidebar-hover-bg);
 }
 .ph-line {
@@ -836,27 +1237,99 @@ html:not(.dark) .kind-btn.active:hover { background: transparent; }
 }
 .ph-line.short { width: 55%; }
 .ph-img.round {
-  width: 84px; aspect-ratio: 1; border-radius: var(--r-full);
+  width: 64px; aspect-ratio: 1; border-radius: var(--r-full);
   margin: var(--sp-1) auto var(--sp-2);
 }
-.pager {
+.nf-pager {
   display: flex; justify-content: center;
-  padding: var(--sp-2) var(--sp-4) var(--sp-3);
-  border-top: 1px solid var(--divider-color); flex-shrink: 0;
+  padding: var(--sp-3) var(--sp-4);
 }
 
-/* ===== 容器查询：侧栏可拖拽，不能用 @media 按窗口宽判断 ===== */
-@container nf (max-width: 860px) {
-  .head-hint { display: none; }
+/* ===== 年度精選：子 tab（演员/片单/有码/中文）+ 各自视图 ===== */
+.nf-year-subnav {
+  display: flex; justify-content: flex-start;
+  padding: var(--sp-3) var(--sp-4) var(--sp-2);
 }
+/* 单个区块没解析到内容时的内联空态（subnav 常驻，不整体顶掉） */
+.nf-year-blank {
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: var(--sp-3); padding: var(--sp-8, 64px) var(--sp-4);
+  color: var(--window-muted-fg); font-size: var(--fs-sm);
+}
+/* 片单：一行一片单 —— 头部（片单码 + 前往片单）+ 全部封面横滚（站点原样式） */
+.nf-playlist-list {
+  display: flex; flex-direction: column;
+  gap: var(--sp-3); padding: var(--sp-4);
+}
+.nf-playlist-row {
+  background: var(--card-bg);
+  border: 1px solid var(--divider-color);
+  border-radius: var(--r-lg); overflow: hidden;
+  cursor: pointer;
+  transition: transform var(--dur-fast) var(--ease-spring),
+              box-shadow var(--dur-fast) var(--ease-standard),
+              border-color var(--dur-fast) var(--ease-standard);
+}
+.nf-playlist-row:hover {
+  transform: translateY(-2px);
+  border-color: var(--el-color-primary-light-5);
+  box-shadow: var(--elev-2);
+}
+.pl-row-head {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: var(--sp-2); padding: var(--sp-2) var(--sp-3);
+}
+.pl-code { font-size: var(--fs-sm); font-weight: var(--fw-semibold); color: var(--window-fg); }
+.pl-go {
+  padding: 2px 12px; border-radius: var(--r-full);
+  border: 1px solid color-mix(in srgb, var(--el-color-primary) 40%, transparent);
+  background: color-mix(in srgb, var(--el-color-primary) 10%, transparent);
+  color: var(--el-color-primary); font-size: var(--fs-xs); font-weight: var(--fw-semibold);
+  cursor: pointer; transition: background var(--dur-fast) var(--ease-standard);
+}
+.pl-go:hover { background: color-mix(in srgb, var(--el-color-primary) 22%, transparent); }
+/* 片单封面：从原来 104px 的横滚小条改成自适应网格 —— 横条时代一张图才 104×65，
+   根本看不清番号。现在每行 minmax(132px,1fr)，封面 16/10 且明确给出高度，
+   最多两行（超出折叠由外层滚动），图片能看清标题。 */
+.pl-strip {
+  /* 横向滚动的封面条：只渲染前 5 张大图，其余滚动到末尾/点 +N 追加渲染 */
+  display: flex;
+  gap: var(--sp-2);
+  overflow-x: auto;
+  padding: 0 var(--sp-3) var(--sp-3);
+  scrollbar-width: thin;
+}
+.pl-slot {
+  flex: 0 0 auto;
+  width: 200px; aspect-ratio: 16 / 10;
+  position: relative;
+  border-radius: var(--r-sm); overflow: hidden;
+  background: var(--sidebar-hover-bg);
+  transition: box-shadow var(--dur-fast) var(--ease-standard);
+}
+/* 未渲染的占位槽：轻量空壳（无骨架动画 ×120），虚线边提示「此处有图未加载」 */
+.pl-slot.is-pending {
+  background: color-mix(in srgb, var(--sidebar-hover-bg) 55%, transparent);
+  border: 1px dashed var(--divider-color);
+}
+.pl-slot.is-previewable { cursor: zoom-in; }
+.pl-slot img {
+  width: 100%; height: 100%; object-fit: cover; display: block;
+  transition: transform var(--dur-slow) var(--ease-smooth);
+}
+.pl-slot-ph { width: 100%; height: 100%; }
+.nf-playlist-row:hover .pl-slot img { transform: scale(1.05); }
+.nf-playlist-row:hover .pl-slot { box-shadow: var(--elev-1); }
+
+/* ===== 容器查询：侧栏可拖拽，不能用 @media 按窗口宽判断 ===== */
 @container nf (max-width: 720px) {
   .disc-head, .panel-head { padding: var(--sp-2) var(--sp-3); }
   .kind-nav { flex: 1; }
-  .grid { grid-template-columns: repeat(auto-fill, minmax(126px, 1fr)); }
+  .grid { grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); }
   .head-right { flex-wrap: wrap; }
 }
 @container nf (max-width: 560px) {
-  .grid { grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); }
+  .grid { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
   .actress-grid { grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); }
 }
 </style>

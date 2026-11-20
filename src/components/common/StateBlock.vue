@@ -12,6 +12,9 @@
       <p>{{ error }}</p>
       <slot name="error-action" />
     </div>
+    <button v-if="dismissible" type="button" class="ds-dismiss" aria-label="关闭提示" @click="dismiss">
+      <el-icon><Close /></el-icon>
+    </button>
   </div>
 
   <template v-else>
@@ -19,6 +22,9 @@
     <div v-if="note" class="ds-note">
       <el-icon><InfoFilled /></el-icon>
       <span>{{ error }}</span>
+      <button v-if="dismissible" type="button" class="ds-dismiss" aria-label="关闭提示" @click="dismiss">
+        <el-icon><Close /></el-icon>
+      </button>
     </div>
 
     <slot v-if="state === 'loading'" name="skeleton" />
@@ -51,7 +57,7 @@
  * CSS 里；这里只统一「骨架不该有 hover 反馈」这类共性（.ds-skeleton-card）。
  */
 import { computed } from 'vue';
-import { Box, InfoFilled, Loading, WarningFilled } from '@element-plus/icons-vue';
+import { Box, Close, InfoFilled, Loading, WarningFilled } from '@element-plus/icons-vue';
 import { resolveViewState, showStateNote } from '@/utils/view-state';
 
 const props = withDefaults(
@@ -67,9 +73,15 @@ const props = withDefaults(
     fill?: boolean;
     /** 获取中横幅文案（默认「正在获取数据…」） */
     loadingText?: string;
+    /** 错误提示条/错误块是否显示关闭按钮（点击触发 dismiss 事件，由父组件清 error） */
+    dismissible?: boolean;
   }>(),
   { blocking: true, emptyText: '暂无数据' },
 );
+
+/** dismiss 声明即 emit —— 满足 check:vuecontract「声明的 emit 必须真被调用」 */
+const emit = defineEmits<{ dismiss: [] }>();
+function dismiss(): void { emit('dismiss'); }
 
 const state = computed(() => resolveViewState(props));
 const note = computed(() => showStateNote(props));
@@ -77,6 +89,19 @@ const note = computed(() => showStateNote(props));
 
 <style scoped>
 .sb-err-text { min-width: 0; }
+
+/* 错误提示条/错误块的关闭按钮：尺寸跟随图标，hover 用语义色，不改变提示条布局 */
+.ds-dismiss {
+  flex-shrink: 0; margin-left: auto;
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 22px; height: 22px; padding: 0;
+  border: none; border-radius: var(--r-sm, 4px);
+  background: transparent; color: inherit; cursor: pointer;
+  transition: background var(--dur-fast) var(--ease-standard);
+}
+.ds-dismiss:hover {
+  background: color-mix(in srgb, var(--el-color-warning) 22%, transparent);
+}
 
 /* 【获取中横幅】骨架屏不显眼时容易被忽略——显式提示条置顶，主色描边 + 旋转图标 */
 .ds-fetching {

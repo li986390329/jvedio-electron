@@ -761,6 +761,8 @@ export interface ApiContract {
     /** 影片详情（应用内展示：核心信息 + 预览图 + 下载/预览链接）；videoId 优先，force=true 忽略缓存 */
     videoDetail: (p?: {
       videoId?: string; url?: string; force?: boolean; baseUrl?: string;
+      /** 种子信息（列表页已知字段）：JavDB 详情解析失败/缺字段时兜底补齐 vid/title/cover */
+      seed?: { vid?: string; title?: string; cover?: string; score?: number; date?: string };
     }) => Promise<IpcResult<VideoDetailPayload>>;
     /** 演员作品页（应用内查看该演员全部作品）；starId 优先，mode=comments/all，page 从 1 起 */
     actorWorks: (p?: {
@@ -839,7 +841,7 @@ export interface ApiContract {
     }>>;
     /**
      * Netflav 浏览：主页聚合（推薦給你轮播 / 熱門女優 / 三分类影片）。
-     * 入库持久化（discovery_netflav_cache），24h 本地优先（fromLocal=true 零网络）。
+     * 入库持久化（discovery_netflav_cache），7 天本地优先（fromLocal=true 零网络）。
      */
     netflavHome: (p: { force?: boolean }) => Promise<IpcResult<{
       recommended: Array<{ videoId: string; title: string; date: string; cover: string; desc?: string; code?: string }>;
@@ -853,20 +855,46 @@ export interface ApiContract {
     /** Netflav 图片代理（影片封面 / 女优头像）：主进程二进制拉取 → imgcache 本地持久化 → 本地文件路径。
      *  videoId 传 'actress:{listPath}' 时主进程会哈希成安全文件名。 */
     netflavImage: (p: { videoId: string; url: string }) => Promise<IpcResult<{ file: string }>>;
+    /** Netflav 图片批量预检：一次返回所有已缓存且有效的本地路径（key→file），未命中的 key 不在结果里。
+     *  渲染层据此先把命中的设成 file://，只对 miss 的逐张走 netflavImage 下载 —— 应用重启后秒开。 */
+    netflavImageBatch: (p: { items: Array<{ key: string; url: string }> }) => Promise<IpcResult<{ files: Array<{ key: string; file: string }> }>>;
     /** Netflav 列表页（分类 / 女優影片页）解析 */
     netflavList: (p: { path: string; title?: string; force?: boolean }) => Promise<IpcResult<{
       path: string; title: string;
       cards: Array<{ videoId: string; title: string; date: string; cover: string; missav?: boolean; code?: string }>;
       fromLocal: boolean; fetchedAt: number;
     }>>;
-    /** Netflav 年度精選：抓站点 /{year} 页面（force 绕过 24h 缓存）；站点不可达时降级本地聚合 */
+    /** Netflav 年度精選：抓站点 /{year} 页面（force 绕过 7 天缓存）。
+     *  布局同站点年度页：片单横排 + 有碼影片 + 中文字幕影片三个区块（演员 tab 已移除，
+     *  topActresses 仍随数据返回但渲染层不展示） */
     netflavYear: (p: { year: string; force?: boolean }) => Promise<IpcResult<{
       path: string; title: string;
-      cards: Array<{ videoId: string; title: string; date: string; cover: string; missav?: boolean; code?: string; sources?: string[] }>;
+      topActresses: Array<{ name: string; listPath: string; avatar?: string; videoCount?: number }>;
+      playlists: Array<{ code: string; href: string; covers: string[] }>;
+      censored: Array<{ videoId: string; title: string; date: string; cover: string; missav?: boolean; code?: string; sources?: string[] }>;
+      chineseSub: Array<{ videoId: string; title: string; date: string; cover: string; missav?: boolean; code?: string; sources?: string[] }>;
       fromLocal: boolean; fetchedAt: number;
     }>>;
+    // ========== JavDB 列表（发现栏 DB tab / 新片速递，javdb580.com 固定 tab 解析） ==========
+    /** 固定 tab（全部/有码/欧美）+ 筛选档（vft 站点参数）多页合并，24h 本地优先 */
+    javdbTab: (p: { tab: string; filter?: string; force?: boolean }) => Promise<IpcResult<{
+      tab: string; label: string; path: string; filter: string; pages: number;
+      cards: Array<{
+        videoId: string; vid: string; title: string; cover: string;
+        score: number; votes: number; date: string;
+        canPlay?: boolean; cnSub?: boolean; hasMagnet?: boolean; freshTag?: string;
+      }>;
+      fromLocal: boolean; fetchedAt: number;
+    }>>;
+    /** 封面代理（c0.jdbstatic.com 被墙）→ imgcache/javdb/ 落盘 → file:// */
+    javdbImage: (p: { videoId: string; url: string }) => Promise<IpcResult<{ file: string }>>;
+    /** 批量预检：一次返回全部「已缓存且有效」的本地路径，miss 的才进下载队列 */
+    javdbImageBatch: (p: { items: Array<{ key: string; url: string }> }) => Promise<IpcResult<{ files: Array<{ key: string; file: string }> }>>;
     /** 磁力聚合搜索进度推送（每引擎状态变化一条） */
     onMagnetProgress: (callback: (ev: { vid: string; engine: string; status: string; count?: number; error?: string; done?: number; total?: number }) => void) => () => void;
+    // ========== 在线预览（三源预览大图，对齐 other-func2.js v3.0.7） ==========
+    /** 依次尝试 javfree → projectjav → javstore 抽取预览大图；三源都无图返回 null（会话内缓存） */
+    previewImage: (p: { vid: string }) => Promise<IpcResult<{ url: string; source: string } | null>>;
     /**
      * 预告片取源（照搬 other-func.js TrailerResolver.get / fallbackJavxyResult）。
      * 首次调用只传 vid；播放失败后把「已失败来源名」放进 skip 再调一次，
