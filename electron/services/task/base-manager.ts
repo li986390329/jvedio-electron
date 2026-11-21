@@ -84,11 +84,57 @@ export abstract class BaseManager<T extends AbstractTask> {
   private moveToHistory(task: T): void {
     this.currentTasks.delete(task.id)
     try { this.onTaskFinished?.(task) } catch { /* 通知失败不影响任务流转 */ }
+    this.pushHistory(task)
+    notifyTaskChange()
+  }
+
+  /**
+   * 失败任务去重键：同一文件 + 同一子类型。
+   *
+   * 同一部片反复刮削/下载/截图/GIF 失败时，每次都会 push 一条历史，任务面板因此堆满
+   * 冗余记录。用这个键把「同文件同类型」的失败收敛为一条，只保留最后一次失败。
+   *
+   * 文件标识从各任务 payload 里按优先级提取：
+   *   - screenshot/gif/compress/trim → opts.videoPath
+   *   - subtitle → videoPath
+   *   - download → savePath / url
+   *   - scrape → dbId:dataId（同一部片）
+   * 子类型取 payload.kind —— 截图和 GIF 共用 taskType='screenshot'，必须靠 kind 区分，
+   * 否则给同一视频生成 GIF 失败会把它的截图失败记录一起吃掉。
+   * 路径统一大小写与斜杠（Windows 下同文件可能因大小写/斜杠不同被当成两条）。
+   * 返回空串表示无法识别文件标识，此时不合并（安全优先，宁可多留一条也不误删）。
+   */
+  protected failureKey(task: T): string {
+    const p: any = (task as any).payload ?? {}
+    const opts: any = p.opts ?? {}
+    const raw =
+      opts.videoPath || p.videoPath ||
+      p.savePath || p.url ||
+      (p.dataId ? `${p.dbId ?? 0}:${p.dataId}` : '') ||
+      ''
+    if (!raw) return ''
+    const file = String(raw).replace(/\\/g, '/').trim().toLowerCase()
+    const sub = String(p.kind || '').trim().toLowerCase()
+    return `${this.taskType}|${sub}|${file}`
+  }
+
+  /** 入历史：失败任务按 failureKey 合并，移除旧的同键失败记录，只保留最后一次（当前这条） */
+  private pushHistory(task: T): void {
+    if (task.status === TaskStatus.Failed) {
+      const key = this.failureKey(task)
+      if (key) {
+        for (let i = this.historyTasks.length - 1; i >= 0; i--) {
+          const h = this.historyTasks[i]
+          if (h.status === TaskStatus.Failed && this.failureKey(h) === key) {
+            this.historyTasks.splice(i, 1)
+          }
+        }
+      }
+    }
     this.historyTasks.push(task)
     if (this.historyTasks.length > this.historyMax) {
       this.historyTasks.shift()
     }
-    notifyTaskChange()
   }
 
   exists(task: T): boolean {
@@ -174,7 +220,8 @@ export abstract class BaseManager<T extends AbstractTask> {
         task.status = p.status as TaskStatus
         task.running = false
         task.success = p.status === 2
-        this.historyTasks.push(task)
+        // 走同一合并逻辑：重启恢复时顺带清掉历史落盘里已有的重复失败记录
+        this.pushHistory(task)
       }
     }
   }

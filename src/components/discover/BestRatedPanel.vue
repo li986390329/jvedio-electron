@@ -13,16 +13,24 @@
 -->
 <template>
   <div class="best-panel ds-view-root">
-    <!-- 头部 -->
+    <!-- 头部：状态 + 获取时间 + 数量，同一行元数据（标题由上方 tab 表达，不再重复） -->
     <div class="panel-head">
       <div class="head-left">
-        <span class="panel-title">{{ payload?.title || titleFallback }}</span>
-
         <FetchStateTag :loading="loading" :payload="payload" />
 
-        <span v-if="payload?.fetchedAtText" class="fetch-time">
-          本次内容获取时间：{{ payload.fetchedAtText }}
-        </span>
+        <!-- 元信息收进一行：状态标签 · 获取时间 · 数量（本年度省年份、只到分钟） -->
+        <template v-if="payload?.fetchedAtText">
+          <span class="head-meta-sep" aria-hidden="true">·</span>
+          <span class="fetch-time ds-num" :title="`完整时间：${payload.fetchedAtText}`">
+            获取于 {{ formatFetchAt(payload.fetchedAt || payload.fetchedAtText) }}
+          </span>
+          <span class="head-meta-sep" aria-hidden="true">·</span>
+          <span class="head-stat ds-num">共 {{ payload?.pageCount ? payload.pageCount * 20 : items.length }} 部</span>
+          <span v-if="totalPages > 1" class="head-stat ds-num">
+            已加载 {{ loadedPages }}/{{ totalPages }} 页<template v-if="loadingMore"> · 正在加载下一页</template>
+          </span>
+          <span class="head-stat ds-num">本地已收录 {{ inLibraryCount }} 部</span>
+        </template>
       </div>
 
       <div class="head-right">
@@ -58,15 +66,6 @@
         <el-icon :size="36"><Trophy /></el-icon>
       </template>
 
-      <!-- 概览行：与错误提示条互斥（报错时统计数字没有意义） -->
-      <div v-if="!loading && !errorText" class="alert-line">
-        <el-icon><InfoFilled /></el-icon>
-        <span>
-          共 {{ payload?.pageCount ? payload.pageCount * 20 : items.length }} 部 · 本地已收录 {{ inLibraryCount }} 部 ·
-          {{ currentModeLabel }} · 已加载 {{ payload?.page || 1 }}{{ payload?.pageCount ? ` / ${payload.pageCount}` : '' }} 页
-        </span>
-      </div>
-
       <!-- 骨架屏：与全应用一致的 shimmer 语言 -->
       <template #skeleton>
         <div class="grid">
@@ -86,10 +85,9 @@
           :key="item.videoId || item.vid"
           class="card ds-enter"
           :class="{ owned: item.inLibrary }"
-          :style="{ '--i': i }"
           :title="item.title"
           @click="onPick(item)">
-          <div class="cover-box">
+          <div class="cover-box ds-frame">
             <img
               v-if="coverSrc(item)"
               :src="coverSrc(item)"
@@ -97,16 +95,21 @@
               loading="lazy"
               referrerpolicy="no-referrer"
               @error="onCoverError(item)" />
-            <div v-else class="cover-fallback">{{ item.vid || '—' }}</div>
+            <div v-else class="cover-fallback ds-num">{{ item.rank || item.vid || '—' }}</div>
 
-            <span class="rank-badge" :class="rankClass(item.rank)">{{ item.rank }}</span>
-            <!-- 角标竖排挂右上：底部要留给悬停提示条，两枚角标横排在窄卡上又会撞车 -->
+            <!-- 策展编号锚点：超大描边数字压在封面左上 -->
+            <span class="rank-anchor ds-ed-num" :class="rankClass(item.rank)" aria-hidden="true">
+              {{ item.rank ? String(item.rank).padStart(2, '0') : '' }}
+            </span>
+            <!-- 角标竖排挂右上 -->
             <div class="flags">
               <span v-if="item.wished" class="wish-flag" title="已加入意向收藏（发现 → 意向收藏可查看）">已收藏</span>
               <span v-if="item.inLibrary" class="owned-flag" title="本地库已收录该番号">已在库</span>
             </div>
-            <!-- 悬停提示：卡片整体可点，这行只负责把「点进去能看到什么」说清楚 -->
-            <span class="cover-hint">查看详情</span>
+            <!-- 策展展签：悬停滑入，说明点进去能看什么 -->
+            <span class="cover-hint ds-caption">
+              <el-icon><View /></el-icon> 查看详情
+            </span>
           </div>
 
           <div class="vid text-ellipsis">{{ item.vid }}</div>
@@ -135,13 +138,14 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
 import { ElMessage } from 'element-plus';
-import { Refresh, Link, InfoFilled, Trophy } from '@element-plus/icons-vue';
+import { Refresh, Link, Trophy, View } from '@element-plus/icons-vue';
 import VideoDetailPanel from '@/components/discover/VideoDetailPanel.vue';
 import FetchStateTag from '@/components/discover/FetchStateTag.vue';
 import { useApi } from '@/composables/use-api';
 import { useImageFallbackGroup } from '@/composables/use-image-fallback';
 import { openInBrowser } from '@/utils/open-external';
 import { toFileUrl } from '@/utils/image.utils';
+import { formatFetchAt } from '@/utils/format';
 import StateBlock from '@/components/common/StateBlock.vue';
 import type { DiscoveryPayload, VideoRankItem } from '@/types';
 
@@ -190,15 +194,6 @@ const modes = computed(() => {
   ];
 });
 
-/** 标题兜底（榜单未加载时） */
-const titleFallback = computed(() => MODE_LABELS[props.kind || 'bestRated'].title);
-
-/** 信息行里的当前模式短标签 */
-const currentModeLabel = computed(() => {
-  const m = MODE_LABELS[props.kind || 'bestRated'];
-  return (payload.value?.mode === 'all' ? m.all : m.month);
-});
-
 const inLibraryCount = computed(() => items.value.filter(x => x.inLibrary).length);
 /** 还有下一页（解析器从站点分页栏提取的总页数） */
 const hasMore = computed(() => {
@@ -206,6 +201,9 @@ const hasMore = computed(() => {
   if (!p) return false;
   return (p.page || 1) < (p.pageCount || 1);
 });
+/** 头部展示：当前已加载到第几页 / 站点总页数（无限滚动时随翻页递增） */
+const loadedPages = computed(() => payload.value?.page || 1);
+const totalPages = computed(() => payload.value?.pageCount || 1);
 
 /** 封面：本地已入库 → 远程主图 → onerror 镜像 */
 function coverSrc(item: VideoRankItem): string {
@@ -223,6 +221,7 @@ async function load(force = false, page = 1): Promise<void> {
   }
   if (page > 1) loadingMore.value = true; else loading.value = true;
   errorText.value = '';
+  const t0 = Date.now();
   try {
     const r = await api.discovery.videoRanking({
       kind: props.kind || 'bestRated',
@@ -244,7 +243,12 @@ async function load(force = false, page = 1): Promise<void> {
       if (r.data.stale) {
         errorText.value = `重新获取失败，当前展示上次缓存内容：${r.data.error || '网络错误'}`;
       } else if (force) {
-        ElMessage.success(`已重新获取（${r.data.fetchedAtText}）`);
+        // force=true 必定绕过磁盘缓存真实联网（见 discovery-service loadWithCache）；
+        // 显示耗时供验证，命中缓存则不谎报成功。
+        const secs = ((Date.now() - t0) / 1000).toFixed(1);
+        ElMessage.success(r.data.fromCache
+          ? `本次未重新抓取，展示缓存（${formatFetchAt(r.data.fetchedAt || r.data.fetchedAtText)}）`
+          : `已联网重新获取 · 耗时 ${secs}s（${formatFetchAt(r.data.fetchedAt || r.data.fetchedAtText)}）`);
       }
     } else {
       errorText.value = r?.error || '获取榜单失败';
@@ -339,30 +343,21 @@ defineExpose({ load });
   min-width: 0;
   flex-wrap: wrap;
 }
-.panel-title {
-  font-size: var(--fs-lg);
-  font-weight: var(--fw-semibold);
-  letter-spacing: var(--ls-snug);
-  color: var(--window-fg);
-}
 .fetch-time {
   font-size: var(--fs-xs);
   color: var(--window-muted-fg);
+  white-space: nowrap;
+}
+.head-meta-sep { color: var(--divider-color); font-size: var(--fs-xs); }
+.head-stat {
+  font-size: var(--fs-xs);
+  color: var(--window-muted-fg);
+  white-space: nowrap;
 }
 .head-right {
   display: flex;
   align-items: center;
   gap: var(--sp-2);
-  flex-shrink: 0;
-}
-
-.alert-line {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-2);
-  padding: var(--sp-2) var(--sp-4);
-  font-size: var(--fs-xs);
-  color: var(--window-muted-fg);
   flex-shrink: 0;
 }
 
@@ -373,50 +368,53 @@ defineExpose({ load });
 
 .grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
-  gap: var(--sp-3);
-  padding: var(--sp-4);
+  grid-template-columns: repeat(auto-fill, minmax(158px, 1fr));
+  gap: var(--sp-5);
+  padding: var(--sp-5) var(--sp-6) var(--sp-8);
 }
 
 .card {
+  position: relative;
   background: var(--card-bg);
   border: 1px solid var(--divider-color);
   border-radius: var(--r-lg);
-  padding: var(--sp-2);
+  padding: var(--sp-3);
   cursor: pointer;
-  transition: transform var(--dur-fast) var(--ease-spring),
-              box-shadow var(--dur-fast) var(--ease-standard),
-              border-color var(--dur-fast) var(--ease-standard);
+  transition: transform var(--dur-base) var(--ease-spring),
+              box-shadow var(--dur-base) var(--ease-standard),
+              border-color var(--dur-base) var(--ease-standard);
 }
 .card:hover {
-  transform: translateY(-3px);
-  border-color: var(--el-color-primary-light-5);
-  box-shadow: var(--elev-2);
+  transform: translateY(-5px);
+  border-color: var(--cf-frame-hi);
+  box-shadow: var(--elev-3);
 }
 .card.owned {
-  border-color: var(--el-color-success-light-5);
+  border-color: color-mix(in srgb, var(--el-color-success) 45%, var(--divider-color));
 }
 
-.cover-box {
-  position: relative;
-  width: 100%;
+/* 画框：卡片包裹封面的一层卡纸（.ds-frame 提供基础，这里覆写圆角/内距） */
+.cover-box.ds-frame {
+  padding: 4px;
+  border-radius: var(--r-md);
   aspect-ratio: 147 / 200;
-  border-radius: var(--r-sm);
   overflow: hidden;
-  background: var(--sidebar-hover-bg);
-  display: flex;
-  align-items: center;
-  justify-content: center;
+  background: var(--cf-mat);
+}
+.card:hover .cover-box.ds-frame {
+  border-color: var(--cf-frame-hi);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--el-color-primary) 25%, transparent);
 }
 .cover-box img {
   width: 100%;
   height: 100%;
   object-fit: cover;
   display: block;
+  border-radius: var(--r-xs);
   /* 悬停时封面推近，与卡片抬升构成一组编排 */
   transition: transform var(--dur-slow) var(--ease-smooth);
 }
-.card:hover .cover-box img { transform: scale(1.05); }
+.card:hover .cover-box img { transform: scale(1.055); }
 .cover-fallback {
   font-size: var(--fs-sm);
   color: var(--window-muted-fg);
@@ -425,23 +423,20 @@ defineExpose({ load });
   word-break: break-all;
 }
 
-.rank-badge {
+/* 策展编号锚点：超大描边数字压在封面左上（在画框卡纸之上） */
+.rank-anchor {
   position: absolute;
-  top: var(--sp-1);
-  left: var(--sp-1);
-  min-width: 20px;
-  height: 18px;
-  padding: 0 5px;
-  border-radius: var(--r-full);
-  font-size: var(--fs-xs);
-  font-weight: var(--fw-bold);
-  line-height: 18px;
-  color: #fff;
-  background: rgba(0, 0, 0, .6);
+  top: 8px;
+  left: 10px;
+  z-index: 2;
+  font-size: var(--fs-4xl);
+  filter: drop-shadow(0 1px 3px rgba(0, 0, 0, .35));
+  transition: transform var(--dur-slow) var(--ease-smooth);
 }
-.rank-badge.r1 { background: #f7ba2a; }
-.rank-badge.r2 { background: #a8abb2; }
-.rank-badge.r3 { background: #c08a5a; }
+.card:hover .rank-anchor { transform: translateY(-3px); }
+.rank-anchor.r1 { -webkit-text-stroke-color: var(--cf-num-gold);   color: color-mix(in srgb, var(--cf-num-gold) 14%, transparent); }
+.rank-anchor.r2 { -webkit-text-stroke-color: var(--cf-num-silver); color: color-mix(in srgb, var(--cf-num-silver) 14%, transparent); }
+.rank-anchor.r3 { -webkit-text-stroke-color: var(--cf-num-bronze); color: color-mix(in srgb, var(--cf-num-bronze) 14%, transparent); }
 
 /* 两枚角标竖排挂右上：底部让给悬停提示条，同时出现时也不会叠在一起。
    收藏角标用 warning 语义色（与「已加入意向收藏」按钮同色），和「已在库」的绿区分开 */
@@ -465,35 +460,24 @@ defineExpose({ load });
 .owned-flag { background: rgba(103, 194, 58, .9); }
 .wish-flag { background: rgba(230, 162, 60, .92); }
 
-/* 悬停提示：告诉用户「点进去是在应用内看详情，不是跳浏览器」 */
-.cover-hint {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  padding: 3px 0 4px;
-  text-align: center;
-  font-size: var(--fs-2xs);
-  letter-spacing: var(--ls-snug);
-  color: #fff;
-  background: linear-gradient(180deg, rgba(0, 0, 0, 0), rgba(0, 0, 0, .72));
-  opacity: 0;
-  transform: translateY(6px);
-  pointer-events: none;
-  transition: opacity var(--dur-fast) var(--ease-standard),
-              transform var(--dur-fast) var(--ease-decelerate);
+/* 策展展签：悬停滑入，说明「点进去是在应用内看详情，不是跳浏览器」 */
+.cover-hint.ds-caption {
+  z-index: 3;
+  gap: 4px;
+  letter-spacing: var(--ls-wide);
 }
-.card:hover .cover-hint { opacity: 1; transform: translateY(0); }
+.card:hover .cover-hint.ds-caption { opacity: 1; transform: translateY(0); }
 
 .vid {
-  margin-top: var(--sp-2);
+  margin-top: var(--sp-3);
   font-size: var(--fs-sm);
   font-weight: var(--fw-semibold);
-  letter-spacing: var(--ls-snug);
+  letter-spacing: var(--ls-wider);
+  font-variant-numeric: tabular-nums;
   color: var(--window-fg);
 }
 .title {
-  margin-top: 2px;
+  margin-top: 3px;
   font-size: var(--fs-xs);
   line-height: var(--lh-snug);
   color: var(--window-muted-fg);

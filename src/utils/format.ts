@@ -110,6 +110,35 @@ export function formatDateTime(v?: string | null): string {
   return `${pad2(dt.getMonth() + 1)}-${pad2(dt.getDate())} ${pad2(dt.getHours())}:${pad2(dt.getMinutes())}`;
 }
 
+/**
+ * 内容获取时间 → 紧凑可读（发现栏目「获取于 …」统一用它）。
+ * 规则：
+ *  - 秒对「数据几号抓的」没有意义，砍掉，只到分钟；
+ *  - 本年度省略年份（顶部本就处在同一年上下文里），跨年才补 `YYYY-` 避免歧义；
+ *  - 接受 epoch ms（payload.fetchedAt）或主进程的可读串 `YYYY-MM-DD HH:mm:ss`，
+ *    兼容两种数据源，省去各调用点自己判断类型。
+ */
+export function formatFetchAt(v?: number | string | null): string {
+  if (v == null || v === '') return '';
+  let dt: Date;
+  if (typeof v === 'number') {
+    dt = new Date(v);
+  } else {
+    const s = String(v).trim();
+    if (!s) return '';
+    // 主进程可读串 'YYYY-MM-DD HH:mm:ss'：解析成本地时间，避免 new Date('YYYY-MM-DD HH:mm:ss') 的浏览器差异
+    const m = s.match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})/);
+    if (m) {
+      dt = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]));
+    } else {
+      dt = new Date(s);
+    }
+  }
+  if (Number.isNaN(dt.getTime())) return '';
+  const md = `${pad2(dt.getMonth() + 1)}-${pad2(dt.getDate())} ${pad2(dt.getHours())}:${pad2(dt.getMinutes())}`;
+  return dt.getFullYear() === new Date().getFullYear() ? md : `${dt.getFullYear()}-${md}`;
+}
+
 /** 播放记录分组标签：今天 / 昨天 / 最近 7 天 / M 月 / YYYY 年 */
 export function formatDayGroup(d?: string | null): string {
   const day = String(d ?? '').slice(0, 10);

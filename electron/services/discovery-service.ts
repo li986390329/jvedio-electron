@@ -392,13 +392,11 @@ export class DiscoveryService {
   }
 
   /**
-   * 【2026-11-13 新增】预览图本地磁盘缓存：把 detail.thumbs 的远程图下载到
-   * userData/imgcache/{key}/ 并把 payload 里的 URL 替换为本地 file:// 路径 ——
-   * 渲染层不再每次点开都向图床拉图（图床被墙时预览图全裂的老问题一并解决）。
-   * 已存在的文件直接复用；单张失败保留远程 URL 兜底。
+   * 封面本地化：封面属于「基础内容」，必须在详情返回前就绪 ——
+   * 用户点开就要看到确定的那张封面。若丢到后台，已打开的面板收不到详情更新推送，
+   * 只能拿列表封面兜底，用户会看到封面"换了一张"或一直停在列表那张。
+   * 慢图床最多等 5s；超时/失败保留远程 URL，由渲染层的列表封面候选兜底。
    */
-  /** 首次打开时内联缓存封面（单张 1~3s）：被墙图床下封面直连必裂，
-   *  为一张图多等一下值得；缩略图仍然后台化不阻塞。成功后 coverUrl 改写 file://。 */
   private async cacheDetailCover(key: string, detail: VideoDetail): Promise<void> {
     const coverUrl = String(detail?.coverUrl || '')
     if (!/^https?:\/\//i.test(coverUrl)) return
@@ -412,14 +410,20 @@ export class DiscoveryService {
         return
       }
       const okDl = await HttpClient.download(coverUrl, coverFile, {
-        timeout: 8, retries: 0, headers: { Referer: new URL(coverUrl).origin, Accept: 'image/*,*/*' },
+        timeout: 5, retries: 0, headers: { Referer: new URL(coverUrl).origin, Accept: 'image/*,*/*' },
       })
       if (okDl && fs.existsSync(coverFile) && fs.statSync(coverFile).size > 0) {
         detail.coverUrl = pathToFileURL(coverFile).href
       }
-    } catch { /* 封面缓存失败不影响详情返回 */ }
+    } catch { /* 封面缓存失败不影响详情返回（远程地址兜底） */ }
   }
 
+  /**
+   * 【2026-11-13 新增】预览图本地磁盘缓存：把 detail.thumbs 的远程图下载到
+   * userData/imgcache/{key}/ 并把 payload 里的 URL 替换为本地 file:// 路径 ——
+   * 渲染层不再每次点开都向图床拉图（图床被墙时预览图全裂的老问题一并解决）。
+   * 已存在的文件直接复用；单张失败保留远程 URL 兜底。
+   */
   private async cacheDetailThumbs(key: string, detail: VideoDetail): Promise<void> {
     const thumbs = detail?.thumbs || []
     const coverUrl = String(detail?.coverUrl || '')
@@ -581,13 +585,12 @@ export class DiscoveryService {
             : /javdb\d*\.com/i.test(url) ? await fetchJavdbVideoDetail(url, opts.seed)
               : await this.fetchVideoDetail(url, baseUrl),
         )
-        // 【首次打开封面持久化】内联缓存封面（单张），payload 直接带 file:// ——
-        // 被墙图床下首次打开封面就正常，不用等后台/重开
+        // 【2026-11-21 定稿的分工】基础信息 + 封面是"初步可展示"的下限，必须在
+        // 返回前就绪；其余（预览图/在线片源/磁力）全部后台，渲染层拿到 payload
+        // 后再异步铺开。封面单张超时压到 5s，避免慢图床拖垮首屏（见 cacheDetailCover）。
         await this.cacheDetailCover(key, detail)
         const fetchedAt = Date.now()
-        // 【2026-11-14 后台化】预览图缓存不再阻塞详情返回（此前首次打开要等
-        // 十几张图下载完，几十秒白屏）。payload 先按远程 URL 返回立即展示；
-        // 图在后台下载，完成后静默更新库内 payload —— 下次打开即用本地文件。
+        // 预览图后台落盘 + 写回 payload（下次打开即本地 file://），不阻塞本次返回
         void this.cacheDetailThumbs(key, detail)
           .then(() => this.writeDetailCacheDb(key, {
             detail, fetchedAt, fetchedAtText: formatFetchTime(fetchedAt), fromCache: false,

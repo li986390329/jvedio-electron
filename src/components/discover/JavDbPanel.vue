@@ -16,6 +16,8 @@
 <template>
   <div class="javdb-panel">
     <div class="toolbar">
+      <span class="tool-brand ds-micro">JavDB <span class="brand-slash">/</span> Browse</span>
+      <span class="tool-divider" aria-hidden="true"></span>
       <button class="tb-btn" :disabled="!canGoBack" title="后退" @click="act('back')">
         <el-icon><ArrowLeft /></el-icon>
       </button>
@@ -56,8 +58,10 @@
     <!-- 宿主区：原生视图按这个矩形的实际位置绘制在上方，这里只留占位与状态层 -->
     <div ref="hostRef" class="view-host">
       <div v-if="!ready || loading" class="ph">
-        <el-icon class="spin" :size="22"><Loading /></el-icon>
-        <span>{{ ready ? '加载中…' : '正在打开 JavDB…' }}</span>
+        <span class="ph-mark">J<span class="ph-dot">.</span></span>
+        <el-icon class="spin" :size="20"><Loading /></el-icon>
+        <span class="ph-label ds-micro">{{ ready ? 'Loading' : 'Connecting' }}</span>
+        <span class="ph-text">{{ ready ? '加载中…' : '正在打开 JavDB…' }}</span>
       </div>
 
       <div v-if="error" class="err">
@@ -372,10 +376,25 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: var(--sp-2);
-  padding: var(--sp-2) var(--sp-3);
+  padding: var(--sp-2) var(--sp-4);
   border-bottom: 1px solid var(--divider-color);
   flex-shrink: 0;
-  background: linear-gradient(180deg, var(--toolbar-bg), transparent);
+  background: linear-gradient(180deg,
+    color-mix(in srgb, var(--el-color-primary) 3%, var(--window-bg)),
+    var(--window-bg) 88%);
+}
+.tool-brand {
+  flex-shrink: 0;
+  color: var(--window-fg);
+  white-space: nowrap;
+}
+.brand-slash { color: var(--el-color-primary); margin: 0 3px; }
+.tool-divider {
+  flex-shrink: 0;
+  width: 1px;
+  height: 18px;
+  background: var(--divider-color);
+  margin: 0 var(--sp-1);
 }
 .tb-btn {
   display: inline-flex;
@@ -453,8 +472,20 @@ onBeforeUnmount(() => {
   color: var(--window-muted-fg);
   pointer-events: none;
 }
+.ph-mark {
+  font-size: var(--fs-4xl);
+  font-weight: var(--fw-extrabold);
+  line-height: 1;
+  letter-spacing: var(--ls-tight);
+  color: var(--cf-num-fill);
+  -webkit-text-stroke: 1px var(--cf-num-edge);
+  margin-bottom: var(--sp-1);
+}
+.ph-dot { color: var(--el-color-primary); -webkit-text-stroke: 0; }
+.ph-label { letter-spacing: var(--ls-caps); color: var(--el-color-primary); }
+.ph-text { font-size: var(--fs-xs); }
 
-.spin { animation: jdb-rot 1s linear infinite; }
+.spin { animation: jdb-rot 1s linear infinite; color: var(--el-color-primary); }
 @keyframes jdb-rot { to { transform: rotate(360deg); } }
 
 .warnbar {

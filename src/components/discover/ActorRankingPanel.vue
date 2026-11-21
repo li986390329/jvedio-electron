@@ -11,17 +11,23 @@
 -->
 <template>
   <div class="rank-panel ds-view-root">
-    <!-- 头部：标题 + 状态 + 获取时间 + 操作 -->
+    <!-- 头部：状态 + 获取时间 + 数量，同一行元数据（标题由上方 tab 表达，不再重复） -->
     <div class="panel-head">
       <div class="head-left">
-        <span class="panel-title">{{ payload?.title || '演员排行榜' }}</span>
-
         <FetchStateTag :loading="loading" :payload="payload" />
 
-        <span v-if="payload?.fetchedAtText" class="fetch-time">
-          本次内容获取时间：{{ payload.fetchedAtText }}
-        </span>
-        <span v-if="avatarRunning" class="fetch-time">
+        <!-- 元信息收进一行：状态标签 · 获取时间 · 数量。原「本次内容获取时间：YYYY-MM-DD HH:mm:ss」
+             独占一行且文案冗长，压成「获取于 11-21 00:22」并归入同一行（本年度省年份）。 -->
+        <template v-if="payload?.fetchedAtText">
+          <span class="head-meta-sep" aria-hidden="true">·</span>
+          <span class="fetch-time ds-num" :title="`完整时间：${payload.fetchedAtText}`">
+            获取于 {{ formatFetchAt(payload.fetchedAt || payload.fetchedAtText) }}
+          </span>
+          <span class="head-meta-sep" aria-hidden="true">·</span>
+          <span class="head-stat ds-num">共 {{ payload?.list?.length ?? 0 }} 位</span>
+          <span class="head-stat ds-num">本地头像 {{ localCount }}/{{ payload?.list?.length ?? 0 }}</span>
+        </template>
+        <span v-if="avatarRunning" class="fetch-time ds-num">
           · 正在补全头像 {{ avatarDone }}/{{ avatarTotal }}
         </span>
       </div>
@@ -70,16 +76,6 @@
         <el-icon :size="36"><User /></el-icon>
       </template>
 
-      <!-- 概览行：与错误提示条互斥（报错时统计数字没有意义） -->
-      <div v-if="!loading && !errorText" class="alert-line">
-        <el-icon><InfoFilled /></el-icon>
-        <span>
-          共 {{ payload?.list?.length ?? 0 }} 位演员 ·
-          本地头像 {{ localCount }} / {{ payload?.list?.length ?? 0 }} ·
-          点击卡片在本地库中搜索该演员的作品，点「全部作品」查看站点上的全部作品
-        </span>
-      </div>
-
       <!-- 骨架屏：与全应用一致的 shimmer 语言 -->
       <template #skeleton>
         <div class="rank-grid">
@@ -97,10 +93,12 @@
           v-for="(item, i) in payload?.list ?? []"
           :key="item.starId || item.name"
           class="rank-card ds-enter"
-          :style="{ '--i': i }"
           :title="`${item.name}（#${item.rank}）— 点击查看本地作品`"
           @click="onPick(item)">
-          <div class="rank-badge" :class="rankClass(item.rank)">{{ item.rank }}</div>
+          <!-- 策展编号锚点：超大描边数字，前三名着金属色 -->
+          <span class="rank-anchor ds-ed-num" :class="rankClass(item.rank)" aria-hidden="true">
+            {{ String(item.rank).padStart(2, '0') }}
+          </span>
 
           <div class="avatar-box" :class="{ loading: avatarStates[item.name] === 'loading' }">
             <img
@@ -156,13 +154,14 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
 import { ElMessage } from 'element-plus';
 import {
-  Refresh, Link, User, InfoFilled, Picture, Loading, Close, Film,
+  Refresh, Link, User, Picture, Loading, Close, Film,
 } from '@element-plus/icons-vue';
 import { useApi } from '@/composables/use-api';
 import { runActionData } from '@/composables/use-async-action';
 import { useImageFallbackGroup } from '@/composables/use-image-fallback';
 import { openInBrowser } from '@/utils/open-external';
 import { pickImage } from '@/utils/image.utils';
+import { formatFetchAt } from '@/utils/format';
 import StateBlock from '@/components/common/StateBlock.vue';
 import ActorWorksPanel from './ActorWorksPanel.vue';
 import FetchStateTag from './FetchStateTag.vue';
@@ -231,6 +230,7 @@ async function load(force = false): Promise<void> {
   }
   loading.value = true;
   errorText.value = '';
+  const t0 = Date.now();
   try {
     const r = await api.discovery.actorRanking({ force });
     if (r?.ok && r.data) {
@@ -238,7 +238,12 @@ async function load(force = false): Promise<void> {
       if (r.data.stale) {
         errorText.value = `重新获取失败，当前展示上次缓存内容：${r.data.error || '网络错误'}`;
       } else if (force) {
-        ElMessage.success(`已重新获取（${r.data.fetchedAtText}）`);
+        // force=true 必定绕过磁盘缓存真实联网（见 discovery-service loadWithCache）。
+        // 显示耗时让用户可验证「确实重新请求过」；若万一命中 fromCache 则不谎报成功。
+        const secs = ((Date.now() - t0) / 1000).toFixed(1);
+        ElMessage.success(r.data.fromCache
+          ? `本次未重新抓取，展示缓存（${formatFetchAt(r.data.fetchedAt || r.data.fetchedAtText)}）`
+          : `已联网重新获取 · 耗时 ${secs}s（${formatFetchAt(r.data.fetchedAt || r.data.fetchedAtText)}）`);
       }
       // 本地缺失的头像：主动从演员数据源补全（后台进行，不阻塞列表展示）
       void autoFillAvatars();
@@ -399,29 +404,21 @@ defineExpose({ load });
   min-width: 0;
   flex-wrap: wrap;
 }
-.panel-title {
-  font-size: var(--fs-lg);
-  font-weight: var(--fw-semibold);
-  letter-spacing: var(--ls-snug);
-  color: var(--window-fg);
-}
 .fetch-time {
   font-size: var(--fs-xs);
   color: var(--window-muted-fg);
+  white-space: nowrap;
+}
+/* 元信息单行：分隔符比文字再弱一档，视觉上把「时间 · 数量 · 头像」串成一句 */
+.head-meta-sep { color: var(--divider-color); font-size: var(--fs-xs); }
+.head-stat {
+  font-size: var(--fs-xs);
+  color: var(--window-muted-fg);
+  white-space: nowrap;
 }
 .head-right {
   display: flex;
   gap: var(--sp-2);
-  flex-shrink: 0;
-}
-
-.alert-line {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-2);
-  padding: var(--sp-2) var(--sp-4);
-  font-size: var(--fs-xs);
-  color: var(--window-muted-fg);
   flex-shrink: 0;
 }
 
@@ -432,9 +429,9 @@ defineExpose({ load });
 
 .rank-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
-  gap: var(--sp-3);
-  padding: var(--sp-4);
+  grid-template-columns: repeat(auto-fill, minmax(124px, 1fr));
+  gap: var(--sp-4);
+  padding: var(--sp-5);
 }
 
 .rank-card {
@@ -442,48 +439,62 @@ defineExpose({ load });
   background: var(--card-bg);
   border: 1px solid var(--divider-color);
   border-radius: var(--r-lg);
-  padding: var(--sp-3) var(--sp-2) var(--sp-2);
+  padding: var(--sp-4) var(--sp-2) var(--sp-2);
   cursor: pointer;
   text-align: center;
-  transition: transform var(--dur-fast) var(--ease-spring),
-              box-shadow var(--dur-fast) var(--ease-standard),
-              border-color var(--dur-fast) var(--ease-standard);
+  overflow: hidden;
+  transition: transform var(--dur-base) var(--ease-spring),
+              box-shadow var(--dur-base) var(--ease-standard),
+              border-color var(--dur-base) var(--ease-standard);
+}
+.rank-card::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 2px;
+  background: var(--el-color-primary);
+  transform: scaleX(0);
+  transform-origin: left;
+  transition: transform var(--dur-base) var(--ease-smooth);
 }
 .rank-card:hover {
-  transform: translateY(-3px);
-  border-color: var(--el-color-primary-light-5);
-  box-shadow: var(--elev-2);
+  transform: translateY(-4px);
+  border-color: var(--cf-frame-hi);
+  box-shadow: var(--elev-3);
 }
+.rank-card:hover::before { transform: scaleX(1); }
 
-.rank-badge {
+/* 策展编号锚点：超大描边数字压在卡片左上，不参与布局 */
+.rank-anchor {
   position: absolute;
-  top: 6px;
-  left: 6px;
-  min-width: 22px;
-  height: 20px;
-  padding: 0 5px;
-  border-radius: var(--r-full);
-  font-size: var(--fs-sm);
-  font-weight: var(--fw-bold);
-  line-height: 20px;
-  color: #fff;
-  background: var(--el-color-info);
+  top: 2px;
+  left: var(--sp-2);
+  z-index: 0;
+  transition: transform var(--dur-slow) var(--ease-smooth);
 }
-.rank-badge.r1 { background: #f7ba2a; }
-.rank-badge.r2 { background: #a8abb2; }
-.rank-badge.r3 { background: #c08a5a; }
+.rank-card:hover .rank-anchor { transform: translateY(-2px); }
+.rank-anchor.r1 { -webkit-text-stroke-color: var(--cf-num-gold);   color: color-mix(in srgb, var(--cf-num-gold) 12%, transparent); }
+.rank-anchor.r2 { -webkit-text-stroke-color: var(--cf-num-silver); color: color-mix(in srgb, var(--cf-num-silver) 12%, transparent); }
+.rank-anchor.r3 { -webkit-text-stroke-color: var(--cf-num-bronze); color: color-mix(in srgb, var(--cf-num-bronze) 12%, transparent); }
 
 .avatar-box {
   position: relative;
-  width: 84px;
-  height: 84px;
-  margin: var(--sp-1) auto var(--sp-2);
+  z-index: 1;
+  width: 88px;
+  height: 88px;
+  margin: var(--sp-2) auto var(--sp-3);
   border-radius: var(--r-full);
   overflow: hidden;
   background: var(--sidebar-hover-bg);
   display: flex;
   align-items: center;
   justify-content: center;
+  /* 装裱：一圈卡纸 + 细描边，让头像像展品一样被"框"起来 */
+  box-shadow: 0 0 0 4px var(--cf-mat), 0 0 0 5px var(--cf-frame);
+  transition: box-shadow var(--dur-base) var(--ease-standard);
+}
+.rank-card:hover .avatar-box {
+  box-shadow: 0 0 0 4px var(--cf-mat), 0 0 0 5px var(--cf-frame-hi);
 }
 .avatar-box img {
   width: 100%;

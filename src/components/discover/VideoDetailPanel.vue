@@ -98,7 +98,7 @@
               :loading="loading"
               :error="errorText"
               :has-data="!!detail"
-              loading-text="正在获取影片详情（首次含预览图，稍后自动本地化）…"
+              loading-text="基础信息已显示，正在后台补全详情…"
               empty-text="没有解析到影片详情">
               <template #error-action>
                 <el-button size="small" :icon="Link" @click="openSource">改为浏览器打开</el-button>
@@ -743,7 +743,7 @@
               </section>
 
               <p v-if="payload?.fetchedAtText" class="vd-foot">
-                {{ payload.fromCache ? '内容来自本地缓存 · ' : '本次内容获取时间：' }}{{ payload.fetchedAtText }}<template v-if="payload.fromCache">（点「刷新」可联网更新）</template>
+                {{ payload.fromCache ? '内容来自本地缓存 · ' : '获取于 ' }}{{ formatFetchAt(payload.fetchedAt || payload.fetchedAtText) }}<template v-if="payload.fromCache">（点「刷新」可联网更新）</template>
               </p>
               </template>
             </StateBlock>
@@ -961,6 +961,7 @@ import { useApi } from '@/composables/use-api';
 import { runAction, runActionData } from '@/composables/use-async-action';
 import { useImageFallback, useImageFallbackGroup } from '@/composables/use-image-fallback';
 import { toFileUrl } from '@/utils/image.utils';
+import { formatFetchAt } from '@/utils/format';
 import { openInBrowser, openInSiteWindow } from '@/utils/open-external';
 import { preloadImages } from '@/utils/image-preload';
 import StateBlock from '@/components/common/StateBlock.vue';
@@ -985,23 +986,68 @@ const loading = ref(false);
 const payload = ref<VideoDetailPayload | null>(null);
 const errorText = ref('');
 /**
+ * in-flight 去重：点击卡片时父组件先设 detailItem（触发 watch(item)）再设
+ * detailVisible=true（触发 watch(visible)），两个 watch 在同一 tick 都会调 load(false)。
+ * 若不去重，两次请求并发且都在缓存写入前读取 → 双双 miss → 同一 URL 抓两次，
+ * UI 便显示「获取于…」（实时）而非缓存。这里是「正在加载的片标识」，force 刷新不受影响。
+ */
+let inflightKey = '';
+/**
  * 图片降级统一走候选链 —— 以前这里散着 5 个 broken Map
  * （coverLevel / brokenThumbs / brokenCast / lbLevels / stripBroken），
  * 每种的边界都不一样（有的少一级就放弃，有的到底了还在加计数）。
  */
 const showAll = ref(false);
 
-const detail = computed<VideoDetail | null>(() => payload.value?.detail || null);
+/**
+ * 渐进式详情：列表卡片已知的字段（番号/标题/封面/入库状态）先拼成「种子详情」立刻显示，
+ * 完整详情（评分/演员/预览图/评论…）在后台请求，回来后整块替换。
+ * 慢站点不再白屏骨架；换片时也不会闪上一部的旧详情（key 不符立刻回退到新片种子）。
+ */
+function itemKeyOf(it: VideoRankItem | null | undefined): string {
+  return `${it?.videoId || ''}|${it?.detailUrl || ''}|${it?.vid || ''}`;
+}
+/** payload 绑定的片标识：只在 load 成功后写入，换片瞬间与 item 不符 */
+const activeDetailKey = ref('');
+const seedDetail = computed<VideoDetail | null>(() => {
+  const it = props.item;
+  if (!it) return null;
+  return {
+    videoId: it.videoId || '',
+    vid: it.vid || '',
+    title: it.title || '',
+    coverUrl: it.coverUrl || '',
+    coverFallbackUrl: it.coverFallbackUrl || '',
+    releaseDate: '', duration: 0, director: '', maker: '', label: '',
+    rating: 0, genres: [], cast: [], thumbs: [], links: [], comments: [],
+    wanted: 0, watched: 0, owned: 0,
+    sourceUrl: it.detailUrl || '',
+    inLibrary: it.inLibrary, dataId: it.dataId,
+    localCoverPath: it.localCoverPath, wished: it.wished,
+  };
+});
+const detail = computed<VideoDetail | null>(() =>
+  payload.value && activeDetailKey.value === itemKeyOf(props.item)
+    ? payload.value.detail
+    : seedDetail.value,
+);
 
 /* ---------- 封面：本地已入库 → 主图 → 镜像 ---------- */
 const { src: coverSrc, onError: onCoverError } = useImageFallback(() => {
   const d = detail.value;
-  if (!d) return [];
-  return [
-    d.localCoverPath ? toFileUrl(d.localCoverPath) : '',
-    d.coverUrl,
-    d.coverFallbackUrl,
-  ];
+  const out: string[] = [];
+  if (d) {
+    if (d.localCoverPath) out.push(toFileUrl(d.localCoverPath));
+    if (d.coverUrl) out.push(d.coverUrl);
+    if (d.coverFallbackUrl) out.push(d.coverFallbackUrl);
+  }
+  // 详情封面改为后台本地化后，首次返回可能还是远程地址；若图床被墙裂图，
+  // 退回列表卡片那张（用户点进来前就已经看得到），不让首屏开天窗。
+  const it = props.item;
+  if (it?.localCoverPath) out.push(toFileUrl(it.localCoverPath));
+  if (it?.coverUrl) out.push(it.coverUrl);
+  if (it?.coverFallbackUrl) out.push(it.coverFallbackUrl);
+  return out;
 });
 
 /* ---------- 演员头像：本地优先（key 用演员对象，换影片自动重来） ----------
@@ -1064,7 +1110,9 @@ async function toggleCastBlacklist(c: VideoDetailCast): Promise<void> {
   }
 }
 
-watch(detail, () => {
+/* 以下副作用只跟「真详情」走：种子详情只是列表已有字段的即时回显，
+   不该触发清缓存/预加载/探测这类昂贵动作（否则每次点卡片都白跑一遍）。 */
+watch(() => payload.value?.detail, () => {
   // 换片：在线预览结果清空（主进程会话缓存会兜底，重新点按钮即时回显）
   previewSrc.value = '';
   previewSourceName.value = '';
@@ -1163,7 +1211,7 @@ function stripBroken(i: number): boolean {
 }
 
 /** 换了一部影片：按数字下标存的降级记录要清掉，否则上一部的"图挂了"会连累下一部 */
-watch(detail, () => {
+watch(() => payload.value?.detail, () => {
   thumbImgs.reset();
   stripImgs.reset();
   lbImgs.reset();
@@ -1209,7 +1257,7 @@ async function startPreload(): Promise<void> {
   preload.running = false;
 }
 
-watch(detail, () => { void startPreload(); });
+watch(() => payload.value?.detail, () => { void startPreload(); });
 
 /** 大图浏览：把当前 + 相邻两张的大图提前拉下来，左右翻页才不会每张都等。
     只预热相邻 —— 全部大图动辄几十 MB，没必要也没意义。 */
@@ -1752,7 +1800,7 @@ function toggleStreamingSite(name: string, v: any): void {
   }
 }
 
-watch(detail, () => {
+watch(() => payload.value?.detail, () => {
   // 换片：清空上一部片子的结果，再走「缓存回显 → 信誉前 5 自动探测」
   streamingSeq++;
   streaming.results = [];
@@ -2884,7 +2932,7 @@ async function onToggleWish(): Promise<void> {
   }
 }
 
-watch(detail, () => { void refreshWishState(); });
+watch(() => payload.value?.detail, () => { void refreshWishState(); });
 
 function onSearchVid(): void {
   const vid = detail.value?.vid || props.item?.vid;
@@ -2907,6 +2955,11 @@ async function load(force = false): Promise<void> {
     errorText.value = '当前环境不支持在线详情（缺少 discovery IPC）';
     return;
   }
+  // 同一部片正在加载 → 忽略重复触发（watch(visible) + watch(item) 同 tick 双发）。
+  // force=true（刷新按钮）绕过去重；换片时 key 不同自然放行。
+  const key = `${it.videoId || ''}|${it.detailUrl || ''}|${it.vid || ''}`;
+  if (!force && inflightKey === key) return;
+  inflightKey = key;
   loading.value = true;
   errorText.value = '';
   if (!payload.value) payload.value = null; // 仅首次无数据时清空；强制刷新时保留旧内容避免闪烁（DISC-2）
@@ -2920,7 +2973,8 @@ async function load(force = false): Promise<void> {
     });
     if (r?.ok && r.data) {
       payload.value = r.data;
-      // 图片降级记录由 watch(detail) 统一清，不用在这里逐个 reset
+      activeDetailKey.value = key; // 完整详情到手，从种子切换到真数据
+      // 图片降级记录由 watch(() => payload.value?.detail) 统一清，不用在这里逐个 reset
       showAll.value = false;
       if (r.data.stale) {
         errorText.value = `重新获取失败，当前展示上次缓存内容：${r.data.error || '网络错误'}`;
@@ -2932,6 +2986,7 @@ async function load(force = false): Promise<void> {
     errorText.value = e?.message || String(e);
   } finally {
     loading.value = false;
+    inflightKey = '';
   }
 }
 

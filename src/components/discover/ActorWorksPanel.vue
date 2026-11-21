@@ -46,7 +46,7 @@
                 </div>
                 <div class="sub">
                   <span v-if="payload?.title">{{ payload.title }}</span>
-                  <span v-if="payload?.fetchedAtText" class="dot">· 获取于 {{ payload.fetchedAtText }}</span>
+                  <span v-if="payload?.fetchedAtText" class="dot">· 获取于 {{ formatFetchAt(payload.fetchedAt || payload.fetchedAtText) }}</span>
                 </div>
               </div>
             </div>
@@ -136,7 +136,6 @@
                   :key="item.videoId || item.vid"
                   class="card ds-enter"
                   :class="{ owned: item.inLibrary }"
-                  :style="{ '--i': i }"
                   :title="item.title"
                   @click="onPick(item)">
                   <div class="cover-box">
@@ -188,6 +187,7 @@ import { useApi } from '@/composables/use-api';
 import { useImageFallback, useImageFallbackGroup } from '@/composables/use-image-fallback';
 import { openInBrowser } from '@/utils/open-external';
 import { pickImage } from '@/utils/image.utils';
+import { formatFetchAt } from '@/utils/format';
 import StateBlock from '@/components/common/StateBlock.vue';
 import VideoDetailPanel from './VideoDetailPanel.vue';
 import FetchStateTag from './FetchStateTag.vue';

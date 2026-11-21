@@ -2,37 +2,16 @@
   NetflavPanel.vue - Netflav 浏览（发现栏同级）
   ------------------------------------------------------------
   【UI】与发现页同构，不再自绘一套：
-    .ds-view-root 根容器 + 具名容器 / DiscoverView 同款分段控件头 /
-    .panel-head 工具栏 / StateBlock 三态 / .grid + .card 网格（147:200 封面）/ .pager。
-  四个栏目：推荐给你 / 热门女优（列表→影片）/ 年度精选（年份）/ 其他影片（分类）。
+    .ds-view-root 根容器 + 具名容器 / .panel-head 工具栏 /
+    StateBlock 三态 / .grid + .card 网格（147:200 封面）/ .pager。
+  四个栏目（推荐给你 / 热门女优 / 年度精选 / 其他影片）由顶栏 TabBar 切换，
+  本面板按 props.kind 渲染，不再自绘一层栏目导航；年度内的片单/有码/中文保留下钻。
   数据：discovery_netflav_cache 7 天本地优先（仅主动刷新重抓）；封面走主进程代理落盘。
   卡片：点击整卡弹影片详情；番号 chip 点击复制；年度片单封面点开大图灯箱（.stop 不进片单）。
 -->
 <template>
   <div class="nf-panel ds-view-root">
-    <!-- 视图头：分段控件（与 DiscoverView 的 .disc-head 同一套视觉） -->
-    <div class="disc-head">
-      <div ref="navEl" class="kind-nav" role="tablist" aria-label="Netflav 栏目">
-        <span
-          class="nav-indicator"
-          :class="{ ready: ind.ready }"
-          :style="{ transform: `translateX(${ind.x}px)`, width: `${ind.w}px` }"
-          aria-hidden="true" />
-        <button
-          v-for="(t, i) in TABS"
-          :key="t.key"
-          type="button"
-          role="tab"
-          class="kind-btn"
-          :class="{ active: activeTab === t.key }"
-          :aria-selected="activeTab === t.key"
-          :ref="el => setBtn(el, i)"
-          @click="onTab(t.key)">
-          {{ t.label }}
-        </button>
-      </div>
-    </div>
-
+    <!-- 栏目切换由顶栏 TabBar 承担（侧栏每个栏目已开成独立 tab），本面板按 props.kind 渲染 -->
     <!-- 面板工具栏：标题 / 获取时间 / 数量 + 二级筛选 / 刷新 -->
     <div class="panel-head">
       <div class="head-left">
@@ -80,7 +59,6 @@
               v-for="(p, i) in pagedYearPlaylists"
               :key="p.code"
               class="nf-playlist-row ds-enter"
-              :style="{ '--i': i }"
               :title="`前往片单 ${p.code}`"
               @click="openPlaylist(p)">
               <div class="pl-row-head">
@@ -128,7 +106,6 @@
               v-for="(m, i) in (yearView === 'censored' ? pagedYearCensored : pagedYearChineseSub)"
               :key="m.videoId + i"
               class="card ds-enter"
-              :style="{ '--i': i }"
               :title="`点击查看详情：${m.title}`"
               @click="openDetail(m)">
               <div class="cover-box">
@@ -211,7 +188,6 @@
             v-for="(a, i) in visibleActresses"
             :key="a.listPath"
             class="card actress-card ds-enter"
-            :style="{ '--i': i % ACTRESS_STEP }"
             :title="`查看 ${a.name} 的影片`"
             @click="openActress(a)">
             <div class="nf-avatar nf-avatar-sm" :class="{ 'is-loading': imageLoading[avatarKey(a)] && !imageSrc[avatarKey(a)] }">
@@ -246,7 +222,6 @@
             v-for="(m, i) in pagedCards"
             :key="m.videoId + i"
             class="card ds-enter"
-            :style="{ '--i': i }"
             :title="`点击查看详情：${m.title}`"
             @click="openDetail(m)">
             <div class="cover-box">
@@ -362,13 +337,14 @@ function moduleHomeUsable(): boolean {
 </script>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
+import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { ElImageViewer, ElMessage } from 'element-plus';
 import { ArrowLeft, DocumentCopy, Film, InfoFilled, Refresh } from '@element-plus/icons-vue';
 import StateBlock from '@/components/common/StateBlock.vue';
 import VideoDetailPanel from '@/components/discover/VideoDetailPanel.vue';
 import { useApi } from '@/composables/use-api';
 import { runAction } from '@/composables/use-async-action';
+import { formatFetchAt } from '@/utils/format';
 import type { VideoRankItem } from '@/types';
 
 const props = withDefaults(defineProps<{
@@ -378,7 +354,6 @@ const props = withDefaults(defineProps<{
 
 const { api, hasApi } = useApi();
 const emit = defineEmits<{
-  change: [kind: 'recommended' | 'actress' | 'year' | 'others'];
   /** 详情弹窗里点「按番号搜索」→ MainView 切视频列表搜索（与发现页同款） */
   searchVid: [vid: string];
   /** 点已收录演员 → 打开演员列表并选中（与发现页同款） */
@@ -660,38 +635,6 @@ function initial(name: string): string {
   return (name || '?').trim().charAt(0) || '?';
 }
 
-/* ---------- 分段控件滑动指示器（与 DiscoverView 同款实现） ---------- */
-const navEl = ref<HTMLElement | null>(null);
-const ind = reactive({ x: 0, w: 0, ready: false });
-const btnEls: (HTMLElement | null)[] = [];
-function setBtn(el: unknown, i: number): void {
-  btnEls[i] = (el as HTMLElement | null) ?? null;
-}
-function syncIndicator(): void {
-  const i = TABS.findIndex(t => t.key === activeTab.value);
-  const el = btnEls[i];
-  if (!el || !el.offsetWidth) { ind.ready = false; return; }
-  ind.x = el.offsetLeft;
-  ind.w = el.offsetWidth;
-  ind.ready = true;
-}
-function onResize(): void { syncIndicator(); }
-let ro: ResizeObserver | null = null;
-onMounted(() => {
-  nextTick(syncIndicator);
-  window.addEventListener('resize', onResize);
-  if (typeof ResizeObserver !== 'undefined' && navEl.value) {
-    ro = new ResizeObserver(onResize);
-    ro.observe(navEl.value);
-  }
-});
-watch(activeTab, () => nextTick(syncIndicator));
-onBeforeUnmount(() => {
-  window.removeEventListener('resize', onResize);
-  try { ro?.disconnect(); } catch { /* ignore */ }
-  ro = null;
-});
-
 /* ---------- 栏目 / 二级筛选 ---------- */
 function resetPaging(): void {
   pageNo.value = 1;
@@ -699,19 +642,6 @@ function resetPaging(): void {
   yearPlaylistPage.value = 1;
   yearCensoredPage.value = 1;
   yearChinesePage.value = 1;
-}
-
-function onTab(key: TabKey): void {
-  if (activeTab.value === key) return;
-  cancelPending(); // 旧栏目的在途请求立即作废，loading/错误提示不串到新栏目
-  activeTab.value = key;
-  resetPaging();
-  if (key === 'year' && !yearSel.value && years.value.length) yearSel.value = years.value[0];
-  if (key === 'year' && view.value === 'playlistFilms') view.value = 'actressList'; // 回到年度列表态（非片单影片态）
-  if (key === 'actress' && view.value === 'actressFilms') view.value = 'actressList';
-  if (key === 'others') ensureCat(false);
-  // 面板内切换也同步顶部 Tab 名，行为与 DiscoverView 的 @change 一致
-  emit('change', key);
 }
 
 function backToActress(): void {
@@ -892,9 +822,7 @@ async function reload(force: boolean): Promise<void> {
 }
 
 function localTipOf(ms: number): string {
-  const t = new Date(ms);
-  const pad = (n: number): string => String(n).padStart(2, '0');
-  return `${t.getMonth() + 1}-${t.getDate()} ${pad(t.getHours())}:${pad(t.getMinutes())}`;
+  return formatFetchAt(ms);
 }
 
 /* ---------- 片单封面大图预览（Element Plus 灯箱） ---------- */
@@ -947,11 +875,19 @@ async function copyCode(code: string): Promise<void> {
   }
 }
 
+/**
+ * 顶栏 tab 切换栏目 → props.kind 变化。NetflavPanel 无 :key、不重挂载，
+ * 所以这里必须承接原 onTab 的全部副作用，否则切栏目后状态残留：
+ * 作废旧请求、复位分页、回到列表态、初始化年份/分类。
+ */
 watch(() => props.kind, (k?: string) => {
   if (k && k !== activeTab.value) {
+    cancelPending(); // 旧栏目的在途请求立即作废，loading/错误提示不串到新栏目
     activeTab.value = k as TabKey;
     resetPaging();
     if (k === 'year' && !yearSel.value && years.value.length) yearSel.value = years.value[0];
+    if (k === 'year' && view.value === 'playlistFilms') view.value = 'actressList'; // 回到年度列表态
+    if (k === 'actress' && view.value === 'actressFilms') view.value = 'actressList';
     if (k === 'others') ensureCat(false);
   }
 });
@@ -981,51 +917,6 @@ watch([pagedCards, visibleActresses, actressVisibleCount, pagedYearPlaylists, pa
 <style scoped>
 /* 根容器十件套由 .ds-view-root 提供；这里只声明具名容器，断点按内容区实际宽度 */
 .nf-panel { container: nf / inline-size; }
-
-/* ===== 视图头：分段控件（与 DiscoverView.vue 同款，改动请两处同步） ===== */
-.disc-head {
-  flex-shrink: 0;
-  display: flex; align-items: center; gap: var(--sp-4);
-  padding: var(--sp-3) var(--sp-4);
-  border-bottom: 1px solid var(--divider-color);
-  background: linear-gradient(180deg, var(--toolbar-bg), transparent);
-}
-.kind-nav {
-  position: relative; display: flex; align-items: center; gap: 2px;
-  padding: 3px; border-radius: var(--r-full);
-  background: var(--sidebar-bg);
-  border: 1px solid var(--divider-color);
-  flex-shrink: 0; max-width: 100%; overflow-x: auto; scrollbar-width: none;
-}
-.kind-nav::-webkit-scrollbar { display: none; }
-.nav-indicator {
-  position: absolute; top: 3px; bottom: 3px; left: 0;
-  border-radius: var(--r-full);
-  background: var(--window-bg);
-  box-shadow: var(--elev-1);
-  opacity: 0; pointer-events: none;
-  transition:
-    transform var(--dur-base) var(--ease-smooth),
-    width var(--dur-base) var(--ease-smooth),
-    opacity var(--dur-fast) var(--ease-standard);
-}
-.nav-indicator.ready { opacity: 1; }
-html.dark .nav-indicator { background: var(--sidebar-hover-bg); box-shadow: none; }
-.kind-btn {
-  position: relative; z-index: 1;
-  display: inline-flex; align-items: center; gap: 5px;
-  padding: var(--sp-1) var(--sp-3); height: 26px;
-  font-size: var(--fs-sm); font-weight: var(--fw-medium);
-  letter-spacing: var(--ls-snug); white-space: nowrap;
-  border: none; border-radius: var(--r-full);
-  background: transparent; color: var(--window-sub-fg);
-  cursor: pointer;
-  transition: color var(--dur-fast) var(--ease-standard);
-}
-.kind-btn:hover { color: var(--window-fg); }
-html:not(.dark) .kind-btn:hover { background: var(--sidebar-hover-bg); }
-html:not(.dark) .kind-btn.active:hover { background: transparent; }
-.kind-btn.active { color: var(--el-color-primary); font-weight: var(--fw-semibold); }
 
 /* ===== 面板工具栏（与 BestRatedPanel / ActorRankingPanel 同款） ===== */
 .panel-head {
@@ -1323,8 +1214,7 @@ html:not(.dark) .kind-btn.active:hover { background: transparent; }
 
 /* ===== 容器查询：侧栏可拖拽，不能用 @media 按窗口宽判断 ===== */
 @container nf (max-width: 720px) {
-  .disc-head, .panel-head { padding: var(--sp-2) var(--sp-3); }
-  .kind-nav { flex: 1; }
+  .panel-head { padding: var(--sp-2) var(--sp-3); }
   .grid { grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); }
   .head-right { flex-wrap: wrap; }
 }

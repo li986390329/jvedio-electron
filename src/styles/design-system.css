@@ -164,13 +164,15 @@ html.dark {
   50%      { transform: translate3d(-5%, 4%, 0) scale(1); }
 }
 
-/* ---------- 通用入场类（可用 --i 做错峰；上限 12 项，避免长列表尾部等待过久） ----------
-   填充模式必须是 backwards：动画开始前应用起始值（避免先闪一下再动），
-   动画结束后不再锁定终值。若用 both / forwards，animation 会持续覆盖元素的
-   transform，导致卡片 hover 抬升这类交互被静默吃掉。 */
+/* ---------- 通用入场类：整批淡入（影片库的标准语言） ----------
+   过去用 --i 做逐项错峰 + 上浮，几十张卡一个接一个冒出来，像在"表演"而非
+   "浏览"，切栏目时也会跟着一起抖。优秀影片库（Plex/Jellyfin/Apple TV+）的
+   列表入场是克制的：整批一次性淡入、位置稳定、无错峰 —— 注意力落在内容上，
+   而不是动画上。故 .ds-enter / .ds-unveil 统一为纯淡入（不再读 --i）。
+   fill-mode 保持 backwards：动画前先透明（不闪一下），动画后不锁定终值，
+   避免持续覆盖 transform 吃掉卡片 hover 抬升。 */
 .ds-enter {
-  animation: ds-fade-up var(--dur-slower) var(--ease-decelerate) backwards;
-  animation-delay: calc(min(var(--i, 0), 12) * 45ms);
+  animation: ds-fade-in var(--dur-base) var(--ease-decelerate) backwards;
 }
 
 /* ---------- 数字排版：等宽（表格）数字 ----------
@@ -535,3 +537,96 @@ html:not(.dark) .el-radio-button__inner:hover {
   background-color: var(--sidebar-hover-bg);
   color: var(--el-color-primary);
 }
+
+/* ============================================================
+   策展画框层 Curatorial Frame（发现栏目统一视觉语言）
+   ------------------------------------------------------------
+   把每张卡片当作美术馆展品：超大编号锚点 + 全大写微标签 +
+   装裱式画框封面 + 底部展签 + 揭开式入场。
+   所有颜色走主题变量与 color-mix，亮/暗主题自适应；动效遵循
+   reduced-motion（见文件上方的全局收敛规则），无需在此重复声明。
+   ============================================================ */
+:root {
+  /* 编号锚点：极淡填充 + 描边，压在任意底色上都成立 */
+  --cf-num-fill:  color-mix(in srgb, var(--window-fg) 4%, transparent);
+  --cf-num-edge:  color-mix(in srgb, var(--window-fg) 20%, transparent);
+  --cf-num-gold:  #c9973f;
+  --cf-num-silver:#9aa3b0;
+  --cf-num-bronze:#b07a52;
+  /* 装裱画框：一层卡纸 + 双层细描边 */
+  --cf-mat:       color-mix(in srgb, var(--window-fg) 4%, var(--card-bg));
+  --cf-frame:     color-mix(in srgb, var(--window-fg) 13%, var(--divider-color));
+  --cf-frame-hi:  color-mix(in srgb, var(--el-color-primary) 55%, transparent);
+  /* 展签：封面底部的信息条 */
+  --cf-label-bg:  rgba(12, 14, 20, .74);
+  --cf-label-fg:  #f4f5f7;
+}
+html.dark {
+  --cf-num-fill: color-mix(in srgb, var(--window-fg) 8%, transparent);
+  --cf-num-edge: color-mix(in srgb, var(--window-fg) 28%, transparent);
+  --cf-mat:      color-mix(in srgb, var(--window-fg) 6%, var(--card-bg));
+  --cf-frame:    color-mix(in srgb, var(--window-fg) 18%, var(--divider-color));
+}
+
+/* 超大编号锚点：展签上的序号。tabular-nums 防止 9→10 抖动 */
+.ds-ed-num {
+  font-size: var(--fs-5xl);
+  font-weight: var(--fw-extrabold);
+  line-height: .9;
+  letter-spacing: var(--ls-tight);
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: 'tnum' 1;
+  color: var(--cf-num-fill);
+  -webkit-text-stroke: 1px var(--cf-num-edge);
+  pointer-events: none;
+  user-select: none;
+}
+.ds-ed-num.gold   { -webkit-text-stroke-color: var(--cf-num-gold);   color: color-mix(in srgb, var(--cf-num-gold) 12%, transparent); }
+.ds-ed-num.silver { -webkit-text-stroke-color: var(--cf-num-silver); color: color-mix(in srgb, var(--cf-num-silver) 12%, transparent); }
+.ds-ed-num.bronze { -webkit-text-stroke-color: var(--cf-num-bronze); color: color-mix(in srgb, var(--cf-num-bronze) 12%, transparent); }
+
+/* 全大写微标签：展品说明牌 */
+.ds-micro {
+  font-size: var(--fs-2xs);
+  font-weight: var(--fw-semibold);
+  letter-spacing: var(--ls-caps);
+  text-transform: uppercase;
+  color: var(--window-muted-fg);
+}
+
+/* 装裱画框：封面外一圈卡纸 + 细描边（hover 亮起由组件 scoped 编排） */
+.ds-frame {
+  position: relative;
+  padding: 5px;
+  border: 1px solid var(--cf-frame);
+  border-radius: var(--r-md);
+  background: var(--cf-mat);
+  transition: border-color var(--dur-base) var(--ease-standard),
+              box-shadow var(--dur-base) var(--ease-standard);
+}
+
+/* 展签：封面底部滑入的信息条；父级 hover 时用 scoped 选择器点亮 */
+.ds-caption {
+  position: absolute;
+  inset: auto 5px 5px 5px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-1);
+  padding: 5px 8px;
+  border-radius: var(--r-sm);
+  background: var(--cf-label-bg);
+  color: var(--cf-label-fg);
+  font-size: var(--fs-2xs);
+  letter-spacing: var(--ls-snug);
+  white-space: nowrap;
+  opacity: 0;
+  transform: translateY(6px);
+  pointer-events: none;
+  transition: opacity var(--dur-base) var(--ease-standard),
+              transform var(--dur-base) var(--ease-decelerate);
+}
+
+/* 旧的 .ds-unveil（clip-path 卷轴揭幕 + 逐行错峰）已删除：它在几十项列表里
+   像刷屏，且切栏目时与面板过渡叠加成"闪烁"。列表入场统一用上方 .ds-enter 的
+   整批淡入。 */

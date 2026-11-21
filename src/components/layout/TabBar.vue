@@ -77,14 +77,36 @@ import { useAppStore } from '@/stores/app.store';
 import { useVideoStore } from '@/stores/video.store';
 import type { TabItem, TabType } from '@/types';
 
-/* 30px 对「13px 文字 + 图标 + 关闭钮」过于局促，抬到 34px 换取呼吸感 */
-const tabHeight = 34;
+/* 与 --tabbar-height 保持一致（38px） */
+const tabHeight = 38;
 
 const appStore = useAppStore();
 const videoStore = useVideoStore();
 
-/* ---------- TabType -> 图标 ---------- */
+/* ---------- TabType -> 图标 ----------
+   发现组栏目共用一个 TabType（GeoDiscover / GeoNetflav），靠 payload.kind 区分。
+   若都给同一个指南针，一排 tab 就无从分辨——这里按 kind 映射到侧栏同款图标，
+   与 SideBar.vue 的 discoverItems/netflavItems 保持一致。 */
+const DISCOVER_ICONS: Record<string, any> = {
+  actorRanking: ICONS.Trophy,
+  bestRated: ICONS.StarFilled,
+  newRelease: ICONS.Promotion,
+  wishlist: ICONS.Star,
+  javdb: ICONS.ChromeFilled,
+};
+const NETFLAV_ICONS: Record<string, any> = {
+  recommended: ICONS.VideoPlay,
+  actress: ICONS.User,
+  year: ICONS.Calendar,
+  others: ICONS.Film,
+};
 function iconFor(tab: TabItem): any {
+  if (tab.type === 'GeoDiscover') {
+    return DISCOVER_ICONS[String(tab.payload?.kind || '')] || ICONS.Compass;
+  }
+  if (tab.type === 'GeoNetflav') {
+    return NETFLAV_ICONS[String(tab.payload?.kind || 'recommended')] || ICONS.Compass;
+  }
   const m: Record<TabType, any> = {
     GeoVideo: ICONS.VideoCamera,
     GeoStar: ICONS.Star,
@@ -193,65 +215,60 @@ function onDragEnd(): void { dragIdx.value = -1; dragOverIdx.value = -1; dropHin
 
 .tabs-wrap {
   display: flex;
-  /* 居中而非贴底：页签现在是条内的胶囊，上下各留等量呼吸；
-     原来的 align-items:flex-end + 只圆上方两角是在模仿"文件夹页签"，
-     但页签条与内容区之间还隔着工具栏，"页签与内容连成一体"这个隐喻
-     在结构上根本不成立 —— 不如做成诚实的胶囊。 */
   align-items: center;
   height: 100%;
   padding: 0 var(--sp-2);
-  gap: var(--sp-1);
+  gap: 3px;
   white-space: nowrap;
   min-width: 100%;
 }
 
+/* 页签宽度由内容决定（flex:0 0 auto + 不设 min-width），标题完整可读。
+   上一版固定 min-width:148px 有两个副作用：短标题两侧留白显得臃肿，
+   开多了页签又只能横向滚动、标题被挤出视口。这里只对超长标题限幅 220px，
+   超出才省略（title 属性仍有全文）。 */
 .tab {
+  flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
-  height: 27px;
-  padding: 0 var(--sp-2) 0 var(--sp-3);
+  height: 30px;
+  padding: 0 var(--sp-2);
   gap: 6px;
-  min-width: 132px;
-  max-width: 248px;
+  max-width: 220px;
   border-radius: var(--r-md);
   cursor: pointer;
   color: var(--window-sub-fg);
   background: transparent;
-  border: 1px solid transparent;
   position: relative;
   transition:
     background var(--dur-fast) var(--ease-standard),
-    color var(--dur-fast) var(--ease-standard),
-    box-shadow var(--dur-fast) var(--ease-standard);
+    color var(--dur-fast) var(--ease-standard);
   user-select: none;
 }
 .tab:hover { background: var(--sidebar-hover-bg); color: var(--window-fg); }
-/* 页签条的宿主底色（--tabbar-bg #EDF0F3）比侧栏还深一点，
-   通用 hover 色压在它上面只有 1.075 —— 一排页签里划过时界线太软。
-   【用户复测仍反馈不明显】灰托盘方案（#DBE1E9 = 1.14）还是太含蓄，
-   亮色下直接换成主色着色：划过哪一页签立刻读得出来。
-   暗色沿用 --sidebar-hover-bg（#3E3E42 压 #252526 = 1.44，本来就够）。 */
-html:not(.dark) .tab:hover {
-  background: var(--el-color-primary-light-8);
+/* 亮色页签条底 #EDF0F3 压通用 hover 色几乎看不出，用主色淡底让划过可辨。 */
+html:not(.dark) .tab:hover:not(.active) {
+  background: var(--el-color-primary-light-9);
   color: var(--el-color-primary);
 }
+/* 激活语言与侧栏 SideNavItem 同源：主题感知淡底 + 主色文字 + 一条强调线。
+   强调线把侧栏的「左侧竖条」转 90° 成「底部横线」，方向随布局而变、语言不变。
+   刻意不叠加描边 / 图标色块 / 弹簧动效 —— 那套三重信号让页签显得又大又蠢。 */
 .tab.active {
-  background: var(--window-bg);
+  background: var(--tabbar-active-bg);
   color: var(--el-color-primary);
   font-weight: var(--fw-semibold);
-  /* 抬起 + 极细描边：在沉一档的页签条上，"当前"靠体积差而不是靠一条色线 */
-  box-shadow: var(--elev-1), inset 0 0 0 1px var(--el-border-color-lighter);
 }
-/* 亮色下 elev-1 太轻（4%~6% 的冷灰投影几乎全落在纯白内容区里看不见），
-   选中页签就只剩「比邻居白一点」—— 而这层白差距又只有 1.14:1。
-   【用户复测仍反馈不明显】白底方案升级为主色浅底 + 主色描边，
-   「当前页签」由明度差升级为色相差，一眼可辨。
-   暗色不动（那条 rgba(255,255,255,.07) 白纱 + 发丝描边本来就对）。 */
-html:not(.dark) .tab.active {
-  background: var(--el-color-primary-light-9);
-  box-shadow: var(--elev-2), inset 0 0 0 1.5px var(--el-color-primary-light-5);
+.tab.active::after {
+  content: '';
+  position: absolute;
+  left: var(--sp-3);
+  right: var(--sp-3);
+  bottom: 0;
+  height: 2px;
+  border-radius: var(--r-full) var(--r-full) 0 0;
+  background: var(--el-color-primary);
 }
-.tab.pinned { min-width: 118px; }
 
 .tab-icon {
   width: 20px;
@@ -275,30 +292,27 @@ html:not(.dark) .tab.active {
 /* 关闭 / 固定：常态隐藏，悬停或激活时显现，减少常态噪音 */
 .action-btn {
   font-size: 13px;
-  width: 20px;
-  height: 20px;
+  width: 18px;
+  height: 18px;
   display: flex;
   align-items: center;
   justify-content: center;
   border-radius: var(--r-sm);
   opacity: 0;
-  transform: scale(.85);
   color: inherit;
   flex-shrink: 0;
   transition:
     opacity var(--dur-fast) var(--ease-decelerate),
-    transform var(--dur-base) var(--ease-spring),
     background var(--dur-fast) var(--ease-standard),
     color var(--dur-fast) var(--ease-standard);
 }
 .tab:hover .action-btn,
-.tab.active .action-btn { opacity: .72; transform: none; }
+.tab.active .action-btn { opacity: .72; }
 .action-btn:hover { opacity: 1; }
 .action-btn.close:hover { background: var(--el-color-danger); color: #fff; }
 /* 已固定的页签常驻显示锁图标 */
 .action-btn.pin {
   opacity: .85;
-  transform: none;
   color: var(--jvedio-star-color);
 }
 .tab:hover .action-btn.pin,
@@ -316,11 +330,10 @@ html:not(.dark) .tab.active {
 .tab.drop-before { box-shadow: inset 3px 0 0 var(--el-color-primary); }
 .tab.drop-after { box-shadow: inset -3px 0 0 var(--el-color-primary); }
 
-/* 暗色下"抬起"不能用变白来表达（内容区本来就更深），改用一层白纱 + 发丝描边：
-   亮色靠明度差、暗色靠覆盖差，两种主题都让当前页签从条里被托起来。 */
+/* 暗色：激活底沿用主题感知的 --tabbar-active-bg（theme.css 已为每套主题调过），
+   补一层白纱微调即可；底部强调线沿用主色，无需重复描边。 */
 html.dark .tab.active {
-  background: rgba(255, 255, 255, .07);
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .10);
+  background: color-mix(in srgb, var(--tabbar-active-bg) 60%, rgba(255, 255, 255, .06));
 }
 
 .empty-tabs {

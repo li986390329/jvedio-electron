@@ -16,10 +16,9 @@
 -->
 <template>
   <div class="wish-panel">
-    <!-- 头部 -->
+    <!-- 头部：统计 + 筛选操作（标题由上方 tab 表达，不再重复） -->
     <div class="panel-head">
       <div class="head-left">
-        <span class="panel-title">意向收藏</span>
         <span v-if="!loading && items.length" class="head-stat ds-num">
           共 {{ items.length }} 部 · 已入库 {{ inLibraryCount }} 部 · 待找 {{ items.length - inLibraryCount }} 部
         </span>
@@ -102,9 +101,8 @@
             v-for="(it, i) in shown"
             :key="keyOf(it)"
             class="row ds-enter"
-            :class="{ owned: it.inLibrary }"
-            :style="{ '--i': i }">
-            <!-- 封面：本地已入库大图 → 远程主图 → 镜像 -->
+            :class="{ owned: it.inLibrary }">
+            <!-- 封面：本地已入库大图 → 远程主图 → 镜像；策展编号锚点压在左上 -->
             <div class="cover-box" @click="onOpenDetail(it)">
               <img class="ds-img-cover"
                 v-if="coverSrc(it)"
@@ -114,7 +112,10 @@
                 referrerpolicy="no-referrer"
                 @error="onCoverError(it)" />
               <div v-else class="cover-fallback ds-num">{{ it.vid || '—' }}</div>
-              <span class="cover-hint">看详情</span>
+              <span class="row-anchor ds-ed-num" aria-hidden="true">{{ String(i + 1).padStart(2, '0') }}</span>
+              <span class="cover-hint ds-caption">
+                <el-icon><View /></el-icon> 看详情
+              </span>
             </div>
 
             <div class="row-main" @click="onOpenDetail(it)">
@@ -431,11 +432,6 @@ defineExpose({ load });
   gap: var(--sp-3);
   flex-wrap: wrap;
 }
-.panel-title {
-  font-size: var(--fs-lg);
-  font-weight: var(--fw-semibold);
-  letter-spacing: var(--ls-snug);
-}
 .head-stat { font-size: var(--fs-xs); color: var(--window-muted-fg); }
 .head-right {
   display: flex;
@@ -453,24 +449,41 @@ defineExpose({ load });
 .wish-list {
   display: flex;
   flex-direction: column;
-  gap: var(--sp-2);
+  gap: var(--sp-3);
 }
 .row {
+  position: relative;
   display: flex;
   align-items: stretch;
-  gap: var(--sp-3);
-  padding: var(--sp-3);
+  gap: var(--sp-4);
+  padding: var(--sp-3) var(--sp-4);
   border: 1px solid var(--divider-color);
   border-radius: var(--r-md);
   background: var(--card-bg);
-  transition: border-color var(--dur-fast) var(--ease-standard),
-              background var(--dur-fast) var(--ease-standard);
+  transition: border-color var(--dur-base) var(--ease-standard),
+              background var(--dur-base) var(--ease-standard),
+              box-shadow var(--dur-base) var(--ease-standard),
+              transform var(--dur-base) var(--ease-spring);
+}
+/* 策展式左侧渐显线：hover 时从顶部展开，比整块换底更克制 */
+.row::before {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 2px;
+  background: var(--el-color-primary);
+  transform: scaleY(0);
+  transform-origin: top;
+  transition: transform var(--dur-base) var(--ease-smooth);
 }
 .row:hover {
-  border-color: color-mix(in srgb, var(--el-color-primary) 45%, transparent);
-  background: color-mix(in srgb, var(--el-color-primary) 6%, var(--card-bg));
+  border-color: var(--cf-frame-hi);
+  background: color-mix(in srgb, var(--el-color-primary) 4%, var(--card-bg));
+  box-shadow: var(--elev-2);
+  transform: translateX(2px);
 }
-.row.owned { border-left: 3px solid var(--el-color-success); }
+.row:hover::before { transform: scaleY(1); }
+.row.owned { border-left: 2px solid var(--el-color-success); }
 
 .cover-box {
   position: relative;
@@ -484,6 +497,20 @@ defineExpose({ load });
   display: flex;
   align-items: center;
   justify-content: center;
+  box-shadow: 0 0 0 3px var(--cf-mat), 0 0 0 4px var(--cf-frame);
+  transition: box-shadow var(--dur-base) var(--ease-standard);
+}
+.row:hover .cover-box {
+  box-shadow: 0 0 0 3px var(--cf-mat), 0 0 0 4px var(--cf-frame-hi);
+}
+/* 编号锚点压在封面左上 */
+.row-anchor {
+  position: absolute;
+  top: -3px;
+  left: 3px;
+  z-index: 2;
+  font-size: var(--fs-3xl);
+  filter: drop-shadow(0 1px 3px rgba(0, 0, 0, .4));
 }
 /* 铺满父框的图片：下沉到 .ds-img-cover（design-system.css） */
 .cover-fallback {
@@ -493,18 +520,12 @@ defineExpose({ load });
   text-align: center;
   word-break: break-all;
 }
-.cover-hint {
-  position: absolute;
-  inset: auto 0 0 0;
-  padding: 2px 0;
-  font-size: var(--fs-2xs);
-  text-align: center;
-  color: #fff;
-  background: rgba(0, 0, 0, .55);
-  opacity: 0;
-  transition: opacity var(--dur-fast) var(--ease-standard);
+.cover-hint.ds-caption {
+  inset: auto 3px 3px 3px;
+  z-index: 3;
+  gap: 4px;
 }
-.cover-box:hover .cover-hint { opacity: 1; }
+.cover-box:hover .cover-hint.ds-caption { opacity: 1; transform: translateY(0); }
 
 .row-main {
   flex: 1 1 auto;
@@ -523,7 +544,7 @@ defineExpose({ load });
 .vid {
   font-size: var(--fs-md);
   font-weight: var(--fw-semibold);
-  letter-spacing: var(--ls-snug);
+  letter-spacing: var(--ls-wider);
   color: var(--el-color-primary);
 }
 .score {

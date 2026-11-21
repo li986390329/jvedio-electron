@@ -349,8 +349,24 @@ export class ScanManager {
 
   private pushHistory(task: ScanTask): void {
     if (this.historyTasks.some(t => t.id === task.id)) return
+    // 同一库 + 同一组扫描路径的失败只保留最后一次（反复扫描同一目录失败时不堆冗余）
+    if (task.status === TaskStatus.Failed) {
+      const key = this.failureKey(task)
+      if (key) {
+        this.historyTasks = this.historyTasks.filter(h =>
+          !(h.status === TaskStatus.Failed && this.failureKey(h) === key))
+      }
+    }
     this.historyTasks.unshift(task)
     if (this.historyTasks.length > this.historyMax) this.historyTasks.length = this.historyMax
+  }
+
+  /** 扫描失败去重键：库 ID + 归一化的扫描路径集合 */
+  private failureKey(task: ScanTask): string {
+    const p = task.params
+    if (!p || !Array.isArray(p.scanPaths) || !p.scanPaths.length) return ''
+    const paths = p.scanPaths.slice().map(s => String(s).replace(/\\/g, '/').trim().toLowerCase()).sort().join('|')
+    return `scan:${p.dbId || 0}|${paths}`
   }
 
   cancel(): void {

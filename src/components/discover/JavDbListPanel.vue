@@ -1,64 +1,42 @@
 <!--
   JavDbListPanel.vue - 发现栏 DB tab（javdb580.com 列表解析浏览）
   ------------------------------------------------------------
-  只解析站点固定 tab 的列表内容：全部 / 有码 / 欧美（站点原样分页 ?page=N）。
-  卡片：竖版封面（147:200）+ 番号 + 标题 + 评分 + 日期 + 标签（可播放/中字/含磁链/今日新种）。
+  只解析站点固定 tab 的列表内容：全部 / 有码 / 欧美（主进程合并多页，渲染层一次性拿到全量）。
+  工具栏：与其他发现栏目同款单行 panel-head —— 左侧状态/时间/数量，右侧栏目 radio
+          + 筛选下拉 + 排序下拉 + 刷新（无编号导航、无独立筛选行）。
+  卡片：本栏目独有的横版尺寸封面（16:10，220px 网格，object-position: top 保住海报上部人脸区）
+        + 番号 + 标题 + 评分 + 日期 + 标签（可播放/中字/含磁链/今日新种）。
+  加载：无限滚动（客户端按 30 条一批放开可见数，滚动到底追加，无网络请求）。
   封面走主进程代理（c0.jdbstatic.com 被墙）落盘持久化，批量预检 + 失败负缓存同 NetflavPanel。
   点击卡片 → 按番号跳本地库搜索（emit searchVid，MainView 接发现页同款 onDiscoverSearchVid）。
   注意：不能叫 JavdbPanel.vue —— 那个名字已被「内嵌站点浏览」面板占用。
 -->
 <template>
   <div class="jdb-panel ds-view-root">
-    <div class="disc-head">
-      <div ref="navEl" class="kind-nav" role="tablist" aria-label="DB 栏目">
-        <span
-          class="nav-indicator"
-          :class="{ ready: ind.ready }"
-          :style="{ transform: `translateX(${ind.x}px)`, width: `${ind.w}px` }"
-          aria-hidden="true" />
-        <button
-          v-for="(t, i) in TABS"
-          :key="t.key"
-          type="button"
-          role="tab"
-          class="kind-btn"
-          :class="{ active: activeTab === t.key }"
-          :aria-selected="activeTab === t.key"
-          :ref="el => setBtn(el, i)"
-          @click="onTab(t.key)">
-          {{ t.label }}
-        </button>
-      </div>
-    </div>
-
-    <!-- 面板工具栏：标题 / 获取时间 / 数量 + 刷新 -->
+    <!-- 工具栏：与其他发现栏目同款单行（左元信息 / 右切换 + 操作）。
+         栏目切换（全部/有码/欧美）是真下钻，收进右侧 radio-group；筛选与排序
+         压成两个紧凑下拉，不再各占一行。 -->
     <div class="panel-head">
       <div class="head-left">
-        <span class="panel-title">{{ panelTitle }}</span>
-        <span v-if="localTip" class="fetch-time">获取于 {{ localTip }}</span>
+        <FetchStateTag :loading="loading" :payload="fetchState" />
+        <template v-if="localTip">
+          <span class="head-meta-sep" aria-hidden="true">·</span>
+          <span class="fetch-time ds-num">获取于 {{ localTip }}</span>
+        </template>
+        <span v-if="!loading && cards.length" class="head-meta-sep" aria-hidden="true">·</span>
         <span v-if="!loading && cards.length" class="head-stat ds-num">共 {{ cards.length }} 部</span>
       </div>
       <div class="head-right">
-        <el-button size="small" :icon="Refresh" :loading="loading" @click="refresh">刷新</el-button>
-      </div>
-    </div>
-
-    <!-- 筛选（站点 vft 参数）+ 排序（评分/评价 × 正倒序，客户端） -->
-    <div class="filter-bar">
-      <el-radio-group v-model="filterKey" size="small">
-        <el-radio-button v-for="f in FILTERS" :key="f.key" :value="f.key">{{ f.label }}</el-radio-button>
-      </el-radio-group>
-      <div class="sort-group">
-        <span class="sort-label">排序</span>
-        <el-select v-model="sortKey" size="small" class="sort-sel" :disabled="loading">
-          <el-option v-for="s in SORTS" :key="s.key" :value="s.key" :label="s.label" />
+        <el-radio-group :model-value="activeTab" size="small" @change="onTab">
+          <el-radio-button v-for="t in TABS" :key="t.key" :value="t.key">{{ t.label }}</el-radio-button>
+        </el-radio-group>
+        <el-select v-model="filterKey" size="small" class="head-sel" :disabled="loading">
+          <el-option v-for="f in FILTERS" :key="f.key" :value="f.key" :label="f.label" />
         </el-select>
-        <el-button
-          size="small" class="sort-dir-btn"
-          :title="sortDir === 'desc' ? '倒序（高→低）' : '正序（低→高）'"
-          @click="sortDir = sortDir === 'desc' ? 'asc' : 'desc'">
-          {{ sortDir === 'desc' ? '↓ 倒序' : '↑ 正序' }}
-        </el-button>
+        <el-select v-model="sortValue" size="small" class="head-sel" :disabled="loading">
+          <el-option v-for="s in SORT_OPTIONS" :key="s.value" :value="s.value" :label="s.label" />
+        </el-select>
+        <el-button size="small" :icon="Refresh" :loading="loading" @click="refresh">刷新</el-button>
       </div>
     </div>
 
@@ -76,31 +54,32 @@
       <template #skeleton>
         <div class="grid">
           <div v-for="n in 10" :key="n" class="card ds-skeleton-card">
-            <div class="ph-img ds-skeleton"></div>
+            <div class="ph-img ds-frame"></div>
             <div class="ph-line ds-skeleton"></div>
             <div class="ph-line short ds-skeleton"></div>
           </div>
         </div>
       </template>
 
-      <el-scrollbar class="panel-body">
+      <el-scrollbar ref="listScrollRef" class="panel-body" @scroll="onListScroll">
         <div class="grid">
           <div
-            v-for="(m, i) in pagedCards"
+            v-for="(m, i) in visibleCards"
             :key="m.videoId + i"
             class="card ds-enter"
-            :style="{ '--i': i }"
             :title="`点击查看详情：${m.title}`"
             @click="openDetail(m)">
-            <div class="cover-box">
+            <div class="cover-box ds-frame">
               <img
                 v-if="imageSrc[m.videoId]"
                 :src="imageSrc[m.videoId]"
                 class="ds-img-cover" loading="lazy" referrerpolicy="no-referrer"
                 @error="onImgFail(m.videoId)" />
-              <div v-else class="cover-fallback">{{ m.vid || '暂无封面' }}</div>
+              <div v-else class="cover-fallback ds-num">{{ m.vid || '—' }}</div>
               <span v-if="m.canPlay" class="play-flag" :class="{ cn: m.cnSub }">{{ m.cnSub ? '中字可播放' : '可播放' }}</span>
-              <span class="cover-hint">查看详情</span>
+              <span class="cover-hint ds-caption">
+                <el-icon><View /></el-icon>查看详情
+              </span>
             </div>
             <div class="card-main">
               <div class="vid-row">
@@ -134,12 +113,15 @@
       @close="detailVisible = false"
       @search-vid="vid => emit('searchVid', vid)" />
 
-    <!-- 客户端分页：排序结果 30/页 -->
-    <el-pagination
-      v-if="totalCount > PAGE_SIZE"
-      v-model:current-page="pageNo"
-      class="pager" layout="prev, pager, next" :page-size="PAGE_SIZE"
-      :total="totalCount" hide-on-single-page />
+    <!-- 无限滚动提示：客户端切片是瞬时完成的，没有「加载中」状态，
+         因此用静态下箭头提示可继续滚动，不挂转圈图标（转圈会误导为「正在请求却卡住」） -->
+    <div v-if="hasMore" class="load-more-hint">
+      <el-icon class="load-more-arrow"><ArrowDown /></el-icon>
+      向下滚动加载更多 · 已显示 {{ visibleCards.length }} / {{ totalCount }}
+    </div>
+    <div v-else-if="!loading && cards.length" class="load-end-hint ds-num">
+      — 已全部加载 {{ totalCount }} 部 —
+    </div>
   </div>
 </template>
 
@@ -160,13 +142,15 @@ const moduleImageFailed = new Set<string>();
 </script>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
+import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { ElMessage } from 'element-plus';
-import { DocumentCopy, Film, Refresh } from '@element-plus/icons-vue';
+import { ArrowDown, DocumentCopy, Film, Refresh, View } from '@element-plus/icons-vue';
 import StateBlock from '@/components/common/StateBlock.vue';
+import FetchStateTag from '@/components/discover/FetchStateTag.vue';
 import VideoDetailPanel from '@/components/discover/VideoDetailPanel.vue';
 import { useApi } from '@/composables/use-api';
 import { runAction } from '@/composables/use-async-action';
+import { formatFetchAt } from '@/utils/format';
 import type { VideoRankItem } from '@/types';
 
 const props = withDefaults(defineProps<{
@@ -187,12 +171,30 @@ const TABS = [
 ] as const;
 type TabKey = typeof TABS[number]['key'];
 
+/** 无限滚动每批放开的条数（数据由主进程一次性合并多页返回，渲染层只切片） */
+const PAGE_SIZE = 30;
+
 const loading = ref(false);
 const error = ref('');
 const activeTab = ref<TabKey>((props.tab as TabKey) || 'all');
-const pageNo = ref(1);
 const cards = ref<JdbCard[]>([]);
 const localTip = ref('');
+/** 缓存元信息：供头部 FetchStateTag 显示「缓存 / 本地」状态（与其他发现栏目同款） */
+const fetchMeta = ref<{ fromLocal: boolean; fetchedAt: number } | null>(null);
+const fetchState = computed(() => {
+  if (!fetchMeta.value) return null;
+  // 传完整时间戳串给 FetchStateTag：它内部会再 formatFetchAt 一次用于 tooltip，
+  // 若这里先格式化成 '11-21 00:22'，二次解析会因缺年份落到 Invalid Date。
+  const d = new Date(fetchMeta.value.fetchedAt);
+  const p = (n: number) => String(n).padStart(2, '0');
+  return {
+    fromCache: fetchMeta.value.fromLocal,
+    fetchedAtText: `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`,
+  };
+});
+/** 无限滚动：当前可见条数（客户端切片，数据已全量在内存，滚动到底逐批放开） */
+const visibleCount = ref(PAGE_SIZE);
+const listScrollRef = ref<any>(null);
 
 /* ---------- 筛选 / 排序（筛选走站点 vft 参数，排序客户端执行） ---------- */
 const FILTERS = [
@@ -204,22 +206,29 @@ const FILTERS = [
 ] as const;
 type FilterKey = typeof FILTERS[number]['key'];
 const filterKey = ref<FilterKey>('all');
-const SORTS = [
-  { key: 'score', label: '评分' },
-  { key: 'votes', label: '评价' },
+/** 排序：字段与方向合成一个下拉，省掉独立的正反序按钮（与其他栏目同款紧凑度） */
+const SORT_OPTIONS = [
+  { value: 'score:desc',  label: '评分↓' },
+  { value: 'score:asc',   label: '评分↑' },
+  { value: 'votes:desc',  label: '评价↓' },
+  { value: 'votes:asc',   label: '评价↑' },
 ] as const;
-type SortKey = typeof SORTS[number]['key'];
+type SortKey = 'score' | 'votes';
 const sortKey = ref<SortKey>('score');
 const sortDir = ref<'desc' | 'asc'>('desc');
+const sortValue = computed<string>({
+  get: () => `${sortKey.value}:${sortDir.value}`,
+  set: v => {
+    const [k, d] = String(v).split(':');
+    if (k === 'score' || k === 'votes') sortKey.value = k;
+    if (d === 'asc' || d === 'desc') sortDir.value = d;
+  },
+});
 
 const imageSrc = moduleImageSrc;
 const imageLoading = moduleImageLoading;
 
 /* ---------- 派生 ---------- */
-const panelTitle = computed(() => {
-  const base = TABS.find(t => t.key === activeTab.value)?.label || '新片速递';
-  return `新片速递 · ${base}`;
-});
 /** 排序后的列表（筛选已由站点 vft 参数完成） */
 const sortedCards = computed<JdbCard[]>(() => {
   const list = [...cards.value];
@@ -230,42 +239,26 @@ const sortedCards = computed<JdbCard[]>(() => {
   });
   return list;
 });
-/** 客户端分页（30/页）作用于排序结果 */
-const pagedCards = computed(() =>
-  sortedCards.value.slice((pageNo.value - 1) * PAGE_SIZE, pageNo.value * PAGE_SIZE));
+/** 无限滚动：排序结果里放开前 visibleCount 条 */
+const visibleCards = computed(() => sortedCards.value.slice(0, visibleCount.value));
 const totalCount = computed(() => sortedCards.value.length);
+const hasMore = computed(() => visibleCount.value < totalCount.value);
 
-/* ---------- 分段控件滑动指示器（与 NetflavPanel 同款，改动两处同步） ---------- */
-const navEl = ref<HTMLElement | null>(null);
-const ind = reactive({ x: 0, w: 0, ready: false });
-const btnEls: (HTMLElement | null)[] = [];
-function setBtn(el: unknown, i: number): void {
-  btnEls[i] = (el as HTMLElement | null) ?? null;
-}
-function syncIndicator(): void {
-  const i = TABS.findIndex(t => t.key === activeTab.value);
-  const el = btnEls[i];
-  if (!el || !el.offsetWidth) { ind.ready = false; return; }
-  ind.x = el.offsetLeft;
-  ind.w = el.offsetWidth;
-  ind.ready = true;
-}
-function onResize(): void { syncIndicator(); }
-let ro: ResizeObserver | null = null;
-onMounted(() => {
-  nextTick(syncIndicator);
-  window.addEventListener('resize', onResize);
-  if (typeof ResizeObserver !== 'undefined' && navEl.value) {
-    ro = new ResizeObserver(onResize);
-    ro.observe(navEl.value);
+/** 滚动到底（余量 200px）→ 追加一批；数据已在内存，无网络请求 */
+function onListScroll(): void {
+  if (!hasMore.value) return;
+  const wrap = (listScrollRef.value as any)?.wrapRef as HTMLElement | undefined;
+  if (!wrap) return;
+  if (wrap.scrollTop + wrap.clientHeight >= wrap.scrollHeight - 200) {
+    visibleCount.value = Math.min(visibleCount.value + PAGE_SIZE, totalCount.value);
   }
-});
-watch(activeTab, () => nextTick(syncIndicator));
-onBeforeUnmount(() => {
-  window.removeEventListener('resize', onResize);
-  try { ro?.disconnect(); } catch { /* ignore */ }
-  ro = null;
-});
+}
+/** 数据/栏目变化后重置可见条数与滚动位置（否则停在上次底部，看不到新数据） */
+function resetVisible(): void {
+  visibleCount.value = PAGE_SIZE;
+  const wrap = (listScrollRef.value as any)?.wrapRef as HTMLElement | undefined;
+  if (wrap) wrap.scrollTop = 0;
+}
 
 /* ---------- 图片代理：并发队列 + 批量预检 + 失败负缓存（同 NetflavPanel） ---------- */
 let imageQueue: Array<{ key: string; url: string }> = [];
@@ -328,7 +321,6 @@ function clearImageFailures(): void {
 }
 
 /* ---------- 数据加载 ---------- */
-const PAGE_SIZE = 30;
 function cacheKey(tab: TabKey, filter: FilterKey): string {
   return `${tab}:${filter}`;
 }
@@ -344,6 +336,8 @@ async function load(tab: TabKey, filter: FilterKey, force = false): Promise<void
     const cached = modulePages.get(key)!;
     cards.value = cached.cards;
     localTip.value = localTipOf(cached.fetchedAt);
+    fetchMeta.value = { fromLocal: true, fetchedAt: cached.fetchedAt };
+    resetVisible();
     return;
   }
   loading.value = true;
@@ -357,8 +351,11 @@ async function load(tab: TabKey, filter: FilterKey, force = false): Promise<void
   error.value = '';
   const list = (r.data.cards || []) as JdbCard[];
   cards.value = list;
-  modulePages.set(key, { cards: list, fetchedAt: r.data.fetchedAt || Date.now() });
+  const fetchedAt = r.data.fetchedAt || Date.now();
+  modulePages.set(key, { cards: list, fetchedAt });
   localTip.value = r.data.fetchedAt ? localTipOf(r.data.fetchedAt) : '';
+  fetchMeta.value = { fromLocal: !!r.data.fromLocal, fetchedAt };
+  resetVisible();
   // 已缓存封面批量预检（重启后秒铺），miss 的进下载队列
   const items = list.map(c => ({ key: c.videoId, url: c.cover }));
   await precheckImages(items);
@@ -368,7 +365,7 @@ async function load(tab: TabKey, filter: FilterKey, force = false): Promise<void
 function onTab(key: TabKey): void {
   if (activeTab.value === key) return;
   activeTab.value = key;
-  pageNo.value = 1;
+  resetVisible();
   cards.value = [];
   error.value = '';
   void load(key, filterKey.value);
@@ -380,9 +377,7 @@ function refresh(): void {
 }
 
 function localTipOf(ms: number): string {
-  const t = new Date(ms);
-  const pad = (n: number): string => String(n).padStart(2, '0');
-  return `${t.getMonth() + 1}-${t.getDate()} ${pad(t.getHours())}:${pad(t.getMinutes())}`;
+  return formatFetchAt(ms);
 }
 
 /* ---------- 影片详情弹窗（复用发现页 VideoDetailPanel） ---------- */
@@ -416,7 +411,7 @@ async function copyVid(vid: string): Promise<void> {
 
 /** 筛选切换 → 按站点 vft 参数重新拉取（对齐 javdb toolbar：URL 上加参数重新获取数据） */
 watch(filterKey, () => {
-  pageNo.value = 1;
+  resetVisible();
   cards.value = [];
   error.value = '';
   void load(activeTab.value, filterKey.value);
@@ -424,7 +419,7 @@ watch(filterKey, () => {
 watch(() => props.tab, (t?: string) => {
   if (t && t !== activeTab.value) {
     activeTab.value = t as TabKey;
-    pageNo.value = 1;
+    resetVisible();
     cards.value = [];
     void load(activeTab.value, filterKey.value);
   }
@@ -442,52 +437,7 @@ watch([cards, activeTab], () => {
 /* 根容器十件套由 .ds-view-root 提供；与 NetflavPanel 同构 */
 .jdb-panel { container: jdb / inline-size; }
 
-/* ===== 视图头：分段控件（与 NetflavPanel.vue 同款，改动请两处同步） ===== */
-.disc-head {
-  flex-shrink: 0;
-  display: flex; align-items: center; gap: var(--sp-4);
-  padding: var(--sp-3) var(--sp-4);
-  border-bottom: 1px solid var(--divider-color);
-  background: linear-gradient(180deg, var(--toolbar-bg), transparent);
-}
-.kind-nav {
-  position: relative; display: flex; align-items: center; gap: 2px;
-  padding: 3px; border-radius: var(--r-full);
-  background: var(--sidebar-bg);
-  border: 1px solid var(--divider-color);
-  flex-shrink: 0; max-width: 100%; overflow-x: auto; scrollbar-width: none;
-}
-.kind-nav::-webkit-scrollbar { display: none; }
-.nav-indicator {
-  position: absolute; top: 3px; bottom: 3px; left: 0;
-  border-radius: var(--r-full);
-  background: var(--window-bg);
-  box-shadow: var(--elev-1);
-  opacity: 0; pointer-events: none;
-  transition:
-    transform var(--dur-base) var(--ease-smooth),
-    width var(--dur-base) var(--ease-smooth),
-    opacity var(--dur-fast) var(--ease-standard);
-}
-.nav-indicator.ready { opacity: 1; }
-html.dark .nav-indicator { background: var(--sidebar-hover-bg); box-shadow: none; }
-.kind-btn {
-  position: relative; z-index: 1;
-  display: inline-flex; align-items: center; gap: 5px;
-  padding: var(--sp-1) var(--sp-3); height: 26px;
-  font-size: var(--fs-sm); font-weight: var(--fw-medium);
-  letter-spacing: var(--ls-snug); white-space: nowrap;
-  border: none; border-radius: var(--r-full);
-  background: transparent; color: var(--window-sub-fg);
-  cursor: pointer;
-  transition: color var(--dur-fast) var(--ease-standard);
-}
-.kind-btn:hover { color: var(--window-fg); }
-html:not(.dark) .kind-btn:hover { background: var(--sidebar-hover-bg); }
-html:not(.dark) .kind-btn.active:hover { background: transparent; }
-.kind-btn.active { color: var(--el-color-primary); font-weight: var(--fw-semibold); }
-
-/* ===== 面板工具栏（与 BestRatedPanel 同款） ===== */
+/* ===== 面板工具栏（与 BestRatedPanel 同款单行） ===== */
 .panel-head {
   display: flex; align-items: center; justify-content: space-between;
   gap: var(--sp-3);
@@ -497,44 +447,55 @@ html:not(.dark) .kind-btn.active:hover { background: transparent; }
   background: linear-gradient(180deg, var(--toolbar-bg), transparent);
 }
 .head-left { display: flex; align-items: center; gap: var(--sp-2); min-width: 0; flex-wrap: wrap; }
-.panel-title {
-  font-size: var(--fs-lg); font-weight: var(--fw-semibold);
-  letter-spacing: var(--ls-snug); color: var(--window-fg);
-}
+.head-meta-sep { color: var(--divider-color); font-size: var(--fs-xs); }
 .fetch-time, .head-stat { font-size: var(--fs-xs); color: var(--window-muted-fg); }
-.head-right { display: flex; align-items: center; gap: var(--sp-2); flex-shrink: 0; }
+.head-right { display: flex; align-items: center; gap: var(--sp-2); flex-shrink: 0; flex-wrap: wrap; }
+/* 筛选/排序两个紧凑下拉：与右侧切换、刷新同一行，不再各占一行 */
+.head-sel { width: 92px; }
 
-/* ===== 网格与卡片：横版（对齐 Netflav 16:10；javdb 海报是竖图，
-        object-position: top 保住海报上部人脸区，裁掉的是下部身位） ===== */
+/* ===== 网格与卡片：本栏目独有的横版尺寸（220px 网格 + 16:10 封面） ===== */
 .panel-body { flex: 1 1 auto; min-height: 0; }
 .grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-  gap: var(--sp-3); padding: var(--sp-4);
+  gap: var(--sp-4) var(--sp-3); padding: var(--sp-4);
 }
 .card {
   background: var(--card-bg);
   border: 1px solid var(--divider-color);
   border-radius: var(--r-lg);
-  padding: var(--sp-2);
+  padding: var(--sp-3);
   cursor: pointer;
-  transition: transform var(--dur-fast) var(--ease-spring),
-              box-shadow var(--dur-fast) var(--ease-standard),
-              border-color var(--dur-fast) var(--ease-standard);
+  transition: transform var(--dur-base) var(--ease-spring),
+              box-shadow var(--dur-base) var(--ease-standard),
+              border-color var(--dur-base) var(--ease-standard);
 }
 .card:hover {
-  transform: translateY(-3px);
-  border-color: var(--el-color-primary-light-5);
-  box-shadow: var(--elev-2);
+  transform: translateY(-5px);
+  border-color: var(--cf-frame-hi);
+  box-shadow: var(--elev-3);
 }
-.cover-box {
-  position: relative; width: 100%;
+/* 装裱画框：横版 16:10（javdb 海报是竖图，object-position: top 保住上部人脸区，
+   裁掉的是下部身位——这是本栏目刻意的横版卡片尺寸，不与其他竖版榜单统一） */
+.cover-box.ds-frame {
+  padding: 4px;
   aspect-ratio: 16 / 10;
-  border-radius: var(--r-sm); overflow: hidden;
-  background: var(--sidebar-hover-bg);
-  display: flex; align-items: center; justify-content: center;
+  border-radius: var(--r-md);
+  overflow: hidden;
+  background: var(--cf-mat);
 }
-.cover-box img { object-position: top center; }
+.card:hover .cover-box.ds-frame {
+  border-color: var(--cf-frame-hi);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--el-color-primary) 25%, transparent);
+}
+.cover-box img {
+  width: 100%; height: 100%; display: block;
+  object-fit: cover;
+  object-position: top center;
+  border-radius: var(--r-xs);
+  transition: transform var(--dur-slow) var(--ease-smooth);
+}
+.card:hover .cover-box img { transform: scale(1.055); }
 .cover-fallback {
   padding: 0 var(--sp-2);
   font-size: var(--fs-sm); font-weight: var(--fw-semibold);
@@ -549,23 +510,23 @@ html:not(.dark) .kind-btn.active:hover { background: transparent; }
   background: color-mix(in srgb, var(--el-color-success) 75%, transparent);
 }
 .play-flag.cn { background: color-mix(in srgb, var(--el-color-primary) 75%, transparent); }
-.cover-hint {
-  position: absolute; left: 0; right: 0; bottom: 0;
-  padding: 3px 0 4px; text-align: center;
-  font-size: var(--fs-2xs); letter-spacing: var(--ls-snug);
-  color: #fff;
-  background: linear-gradient(180deg, transparent, var(--overlay-bg));
-  opacity: 0; transform: translateY(6px); pointer-events: none;
-  transition: opacity var(--dur-fast) var(--ease-standard),
-              transform var(--dur-fast) var(--ease-decelerate);
+/* 策展展签：悬停滑入，与 DiscoverView 卡片同款 */
+.cover-hint.ds-caption {
+  z-index: 3;
+  gap: 4px;
+  letter-spacing: var(--ls-wide);
 }
-.card:hover .cover-hint { opacity: 1; transform: translateY(0); }
-.card-main { margin-top: var(--sp-2); }
+.card:hover .cover-hint.ds-caption { opacity: 1; transform: translateY(0); }
+.card-main { margin-top: var(--sp-3); }
 .vid-row {
   display: flex; align-items: center; justify-content: space-between;
   gap: var(--sp-2);
 }
-.vid { font-size: var(--fs-sm); font-weight: var(--fw-semibold); letter-spacing: var(--ls-snug); color: var(--window-fg); }
+.vid {
+  font-size: var(--fs-sm); font-weight: var(--fw-semibold);
+  letter-spacing: var(--ls-wider); font-variant-numeric: tabular-nums;
+  color: var(--window-fg);
+}
 .score { font-size: var(--fs-xs); color: var(--el-color-warning); font-weight: var(--fw-semibold); }
 .title {
   margin-top: 2px; font-size: var(--fs-xs);
@@ -606,39 +567,45 @@ html:not(.dark) .kind-btn.active:hover { background: transparent; }
   background: color-mix(in srgb, var(--el-color-primary) 10%, transparent);
 }
 
-/* ===== 筛选 / 排序条 ===== */
-.filter-bar {
-  display: flex; align-items: center; justify-content: space-between;
-  gap: var(--sp-3); flex-wrap: wrap;
-  padding: var(--sp-2) var(--sp-4);
-  border-bottom: 1px solid var(--divider-color);
-  flex-shrink: 0;
-  background: linear-gradient(180deg, var(--toolbar-bg), transparent);
-}
-.sort-group { display: inline-flex; align-items: center; gap: var(--sp-2); }
-.sort-label { font-size: var(--fs-xs); color: var(--window-muted-fg); }
-.sort-sel { width: 88px; }
-
-/* ===== 骨架 / 分页 ===== */
+/* ===== 骨架 / 无限滚动提示 ===== */
 .ph-img {
   width: 100%; aspect-ratio: 16 / 10;
-  border-radius: var(--r-sm); background: var(--sidebar-hover-bg);
+  border-radius: var(--r-md); background: var(--cf-mat);
 }
 .ph-line {
   height: 11px; width: 80%; margin-top: var(--sp-2);
   border-radius: var(--r-sm); background: var(--sidebar-hover-bg);
 }
 .ph-line.short { width: 55%; }
-.pager {
+.load-more-hint {
   display: flex; align-items: center; justify-content: center;
+  gap: var(--sp-2); flex-shrink: 0;
+  padding: var(--sp-2) var(--sp-4) var(--sp-3);
+  border-top: 1px solid var(--divider-color);
+  font-size: var(--fs-xs); color: var(--window-muted-fg);
+}
+/* 静态下箭头：客户端切片瞬时完成，没有真实的「加载中」过程，
+   常驻转圈只会误导用户以为卡住；用静态提示表达「还能往下滚」 */
+.load-more-arrow {
+  font-size: var(--fs-sm);
+  color: var(--el-color-primary);
+  animation: jdb-nudge 1.8s var(--ease-standard) infinite;
+}
+@keyframes jdb-nudge {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(2px); }
+}
+.load-end-hint {
   padding: var(--sp-2) var(--sp-4) var(--sp-3);
   border-top: 1px solid var(--divider-color); flex-shrink: 0;
+  text-align: center; font-size: var(--fs-xs); color: var(--window-muted-fg);
 }
 
-@container jdb (max-width: 720px) {
+@container jdb (max-width: 760px) {
   .grid { grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); }
 }
 @container jdb (max-width: 560px) {
+  .head-sel { width: 78px; }
   .grid { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
 }
 </style>

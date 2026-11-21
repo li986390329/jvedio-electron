@@ -158,13 +158,11 @@
               :kind="discoverKind"
               @search-actor="onDiscoverSearchActor"
               @search-vid="onDiscoverSearchVid"
-              @goto-actor="onDiscoverGotoActor"
-              @change="onDiscoverKindChange" />
+              @goto-actor="onDiscoverGotoActor" />
 
             <!-- Netflav 浏览（发现栏同级：热门女优/推荐/年度精选/分类影片） -->
             <NetflavPanel v-else-if="currentTab?.type === 'GeoNetflav'"
               :kind="(currentTab?.payload?.kind as any) || 'recommended'"
-              @change="onNetflavKindChange"
               @search-vid="onDiscoverSearchVid"
               @goto-actor="onDiscoverGotoActor" />
 
@@ -382,33 +380,6 @@ const discoverKind = computed<DiscoverKind>(
 /** 视频工具栏只服务视频列表型 Tab（演员/任务/发现/Netflav 都有自己的头部） */
 const showVideoToolbar = computed(() =>
   !!currentTab.value && !['GeoActor', 'GeoDiscover', 'GeoTask', 'GeoNetflav', 'GeoJavDbList'].includes(currentTab.value.type));
-
-const DISCOVER_TITLES: Record<DiscoverKind, string> = {
-  actorRanking: '演员排行榜',
-  bestRated: '高评价',
-  newRelease: '新发行',
-  wishlist: '意向收藏',
-  javdb: 'JavDB',
-};
-
-/** 发现栏目内切换子栏目：同步回当前 Tab 的 payload 与标题，保持 Tab 名与内容一致 */
-function onDiscoverKindChange(kind: DiscoverKind): void {
-  const t = appStore.tabItems.find(x => x.selected);
-  if (!t) return;
-  t.payload = { ...(t.payload || {}), kind };
-  t.name = DISCOVER_TITLES[kind] || t.name;
-}
-
-/** Netflav 面板内切换栏目：同样同步回 Tab 的 payload 与标题 */
-const NETFLAV_TITLES: Record<string, string> = {
-  recommended: '推荐给你', actress: '热门女优', year: '年度精选', others: '其他影片',
-};
-function onNetflavKindChange(kind: string): void {
-  const t = appStore.tabItems.find(x => x.selected);
-  if (!t) return;
-  t.payload = { ...(t.payload || {}), kind };
-  t.name = NETFLAV_TITLES[kind] || t.name;
-}
 
 /** 点击排行榜演员卡片 → 切到视频列表并按演员名搜索其本地作品 */
 function onDiscoverSearchActor(name: string): void {

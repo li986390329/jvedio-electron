@@ -50,7 +50,11 @@ export interface ImagePathResolveOptions {
  */
 export function resolveImagePath(opts: ImagePathResolveOptions): string {
   const { pathType, imageType, vid, hash, videoPath, ext, absoluteBase } = opts
-  const extension = ext || '.jpg'
+  // 空串是有意义的：调用方（video:images 的 pick / resolveLocalImage / openImageFolder）
+  // 传 ext:'' 是为了拿到「不带扩展名的 base」再交给 findImageWithExt 按候选扩展名探测。
+  // 用 || 会把空串补成 '.jpg'，拼出 `VID.jpg.gif` 这类永不存在的路径 —— GIF / 非 jpg
+  // 封面因此永远读不到（生成其实成功，磁盘有 Gif/VID.gif）。只有未传才补默认 .jpg。
+  const extension = ext ?? '.jpg'
   const baseName = (vid && vid.trim()) ? vid : (hash || '')
   if (!baseName && pathType !== PathType.AbsoluteUrl) return ''
   const fileName = `${baseName}${extension}`

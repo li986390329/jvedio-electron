@@ -31,9 +31,10 @@
         class="kw-input"
         size="small"
         :fetch-suggestions="fetchSug"
-        :placeholder="`搜索${currentFieldLabel}…（Enter 确认）`"
+        :placeholder="`搜索${currentFieldLabel}…（输入即搜）`"
         clearable
         :debounce="180"
+        @input="onKeywordInput"
         @select="onSelectSug"
         @keyup.enter="doSearch"
         @clear="doSearch">
@@ -271,7 +272,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import {
   Grid, Menu, Tickets, Clock, EditPen, Top, Bottom, Filter,
   RefreshRight, Upload, Search, Promotion,
@@ -480,7 +481,22 @@ function clearFilters(): void {
 const currentFieldLabel = computed(
   () => props.fields?.find(f => f.key === localField.value)?.label ?? '关键词'
 );
+/**
+ * 输入即搜：键盘停止 320ms 后自动检索，避免每敲一个字都查库（大库会卡）。
+ * 回车 / 选建议 / 清空 / 换字段仍走 doSearch 立即触发，并取消待执行的防抖。
+ * 与 ActorView.onSearch 同一套防抖模式，保持交互一致。
+ */
+let searchTimer: ReturnType<typeof setTimeout> | null = null;
+function cancelSearchTimer(): void {
+  if (searchTimer) { clearTimeout(searchTimer); searchTimer = null; }
+}
+function onKeywordInput(): void {
+  cancelSearchTimer();
+  searchTimer = setTimeout(() => { searchTimer = null; doSearch(); }, 320);
+}
+onBeforeUnmount(cancelSearchTimer);
 function doSearch(): void {
+  cancelSearchTimer();
   emit('update:keyword', localKeyword.value);
   emit('update:searchField', localField.value);
   emit('search', localField.value, (localKeyword.value || '').trim());
