@@ -814,6 +814,8 @@ export interface ApiContract {
     probeStreaming: (p: { vid: string; disabled?: string[]; hideFailed?: boolean; multipleNavi?: boolean; force?: boolean; retrySites?: string[]; onlyNew?: boolean }) => Promise<IpcResult<Array<{ name: string; url: string; found: boolean; status?: 'ok' | 'miss' | 'error' | 'skipped'; resultLink?: string; tags?: string; error?: string; multipleRes?: boolean }>>>;
     /** 探测进度实时推送（start 带站点名单，之后每站开始/完成一条），UI 卡片逐个点亮 */
     onStreamingProgress: (callback: (ev: { vid: string; name?: string; status: 'start' | 'probing' | 'ok' | 'miss' | 'error' | 'skipped'; sites?: string[]; error?: string; done: number; total: number }) => void) => () => void;
+    /** Netflav 年度页封面后台补全完成推送（{year}）——渲染层静默重拉拿完整封面数据 */
+    onNetflavYearCovers: (callback: (p: { year: string }) => void) => () => void;
     /** 在线片源站点清单（含默认隐藏标记与信誉统计，按启用/未勾选分组排序） */
     streamingSites: () => Promise<IpcResult<Array<{ name: string; disabledByDefault: boolean; ok: number; fail: number; timeout: number }>>>;
     /**
@@ -876,9 +878,10 @@ export interface ApiContract {
       fromLocal: boolean; fetchedAt: number;
     }>>;
     // ========== JavDB 列表（发现栏 DB tab / 新片速递，javdb580.com 固定 tab 解析） ==========
-    /** 固定 tab（全部/有码/欧美）+ 筛选档（vft 站点参数）多页合并，24h 本地优先 */
-    javdbTab: (p: { tab: string; filter?: string; force?: boolean }) => Promise<IpcResult<{
-      tab: string; label: string; path: string; filter: string; pages: number;
+    /** 固定 tab（全部/有码/欧美）+ 筛选档（vft）+ 站点排序档（vst）多页合并，24h 本地优先。
+     *  vst 仅含磁链(1/2)/可播放(3/1)/中字可播放(3/1)生效，其余档忽略。 */
+    javdbTab: (p: { tab: string; filter?: string; vst?: number; force?: boolean }) => Promise<IpcResult<{
+      tab: string; label: string; path: string; filter: string; vst?: number; pages: number;
       cards: Array<{
         videoId: string; vid: string; title: string; cover: string;
         score: number; votes: number; date: string;

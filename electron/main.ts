@@ -968,6 +968,19 @@ function createWindow(): void {
 }
 
 app.whenReady().then(async () => {
+  // 1.1 Happy Eyeballs：多地址（IPv4/IPv6/QUIC）并行竞速建连
+  // 【背景】netflav5.com 等站被 GFW 间歇性 SNI 重置（分钟级闪断，实测明文 SNI / 真实
+  // ECH 握手 / QUIC 三条路都会被 RST）。默认串行逐地址建连，单栈被封就整请求失败；
+  // 并行竞速让任何一条可达路径立即胜出。曾试过 secure DoH（强制走阿里/腾讯 DoH），
+  // 实测反而更差：HTTPS RR 的 alpn=h3 让 Chromium 优先 QUIC，而本网络 QUIC 被干扰
+  // （ERR_QUIC_PROTOCOL_ERROR/超时 1/3 成功率），故弃用，保持默认 DNS 解析。
+  try {
+    app.configureHostResolver({ enableHappyEyeballs: true });
+    logService.info('Main', 'HappyEyeballs 已启用（多路径并行竞速建连）');
+  } catch (e: any) {
+    logService.warn('Main', `HappyEyeballs 配置失败：${e?.message || e}`);
+  }
+
   try {
     // 1. 初始化数据库 schema（建表/索引/初始数据，确保首次启动有表）
     initializeAll(DBConnection.getDatasDB(), DBConnection.getConfigDB());

@@ -139,7 +139,7 @@ export function normCode(s: string): string {
   return m ? m[1] + String(Number(m[2])) : t
 }
 
-async function fetchPage(url: string, signal?: AbortSignal, timeoutSec = FETCH_TIMEOUT_SEC, retries = 1): Promise<string | null> {
+async function fetchPage(url: string, signal?: AbortSignal, timeoutSec = FETCH_TIMEOUT_SEC, retries = 1, diagnose = false): Promise<string | null> {
   try {
     // retries 0→1：用户实测 GFW 环境下主页抓取偶发失败（日志有「主页抓取失败，降级返回过期缓存」），
     // 女优列表页同样会因一次抖动就抛「列表抓取失败」且错误条无法自愈。给 1 次重试（共 2 次尝试）
@@ -150,9 +150,17 @@ async function fetchPage(url: string, signal?: AbortSignal, timeoutSec = FETCH_T
       timeout: timeoutSec, retries, signal, quiet: true,
       headers: { Accept: 'text/html,application/xhtml+xml' },
     })
-    if (!r || r.status < 200 || r.status >= 400) return null
+    if (!r || r.status < 200 || r.status >= 400) {
+      // diagnose=true 仅用于用户可见的详情抓取路径：失败原因（HTTP 状态码）必须留痕，
+      // 否则「站点不可达」排查时只有一行笼统报错（2026-11-21 SNI 重置事故教训）
+      if (diagnose) logService.warn('NetflavBrowse', `抓取失败：${url} → HTTP ${r?.status ?? '无响应'}`)
+      return null
+    }
     return String(r.data || '')
-  } catch { return null }
+  } catch (e: any) {
+    if (diagnose) logService.warn('NetflavBrowse', `抓取异常：${url} → ${e?.code || ''} ${e?.message || e}`)
+    return null
+  }
 }
 
 export interface CoverIndex {
@@ -321,13 +329,20 @@ export function parseNetflavVideoDetail(html: string, url: string): VideoDetail 
 
 /** 抓取 Netflav 影片详情页并解析（discovery-service 的 netflav 分支用） */
 export async function fetchNetflavVideoDetail(url: string): Promise<VideoDetail> {
-  const html = await fetchPage(url)
-  if (html == null) throw new Error('Netflav 影片页抓取失败（站点不可达）')
-  const detail = parseNetflavVideoDetail(html, url)
-  if (!detail || (!detail.vid && !detail.title && !detail.coverUrl)) {
-    throw new Error('未解析到影片信息（页面结构可能已变化，或需要验证）')
+  // GFW 对 netflav5.com 是分钟级闪断（明文 SNI / ECH / QUIC 间歇性 RST，2026-11-21 实测）。
+  // 单轮 2 连试经常整轮撞墙；两轮 × 3 次尝试 + 1.5s 轮间隔，把成功窗口跨出来的概率最大化。
+  for (let round = 0; round < 2; round++) {
+    const html = await fetchPage(url, undefined, FETCH_TIMEOUT_SEC, 2, true)
+    if (html != null) {
+      const detail = parseNetflavVideoDetail(html, url)
+      if (!detail || (!detail.vid && !detail.title && !detail.coverUrl)) {
+        throw new Error('未解析到影片信息（页面结构可能已变化，或需要验证）')
+      }
+      return detail
+    }
+    if (round === 0) await new Promise(r => setTimeout(r, 1500))
   }
-  return detail
+  throw new Error('Netflav 影片页抓取失败（站点不可达，站点可能正被网络封锁，请稍后重试）')
 }
 
 /** 对缺封面的卡片补漏；每张单独超时预算、失败静默。
@@ -960,7 +975,7 @@ function findActressArray(node: any, depth: number): NetflavActress[] {
   return []
 }
 
-export async function fetchNetflavYear(year: string, opts: { force?: boolean } = {}): Promise<NetflavYearResult> {
+export async function fetchNetflavYear(year: string, opts: { force?: boolean; onCoversEnriched?: (y: string) => void } = {}): Promise<NetflavYearResult> {
   const y = String(year || '').trim()
   if (!/^20\d{2}$/.test(y)) throw new Error('非法年份')
   const kind = `year:${y}`
@@ -985,15 +1000,34 @@ export async function fetchNetflavYear(year: string, opts: { force?: boolean } =
         `年度页校验失败：${y} title="${pageTitle.slice(0, 60)}" html=${html.length}B 演員=${parsed.topActresses.length} 片單=${parsed.playlists.length} 有碼=${parsed.censored.length} 中文=${parsed.chineseSub.length}`)
       throw new Error('年度页返回内容异常（可能被重定向到主页或需要验证），请稍后重试')
     }
-    // 演員区块是前端异步水合的 —— SSR 空壳时走回退链（数据端点 → 全局热门女优）
-    let topActresses = parsed.topActresses
-    if (!topActresses.length) topActresses = await fallbackYearActresses(y, html)
-    // 年度页影片卡在 SSR 里全是懒加载空壳（无封面 URL，__NEXT_DATA__ 封面索引也不重合），
-    // 只能逐详情页补。全量补（不设 8 张上限），结果 7 天缓存，首次慢后续秒开。
-    await enrichCovers([parsed.censored, parsed.chineseSub], Infinity)
-    writeCache(kind, { topActresses, playlists: parsed.playlists, censored: parsed.censored, chineseSub: parsed.chineseSub })
-    logService.info('NetflavBrowse', `年度精選解析完成：${y} → 演員 ${topActresses.length} / 片單 ${parsed.playlists.length} / 有碼 ${parsed.censored.length} / 中文 ${parsed.chineseSub.length}`)
-    return { path: `/${y}`, title, topActresses, playlists: parsed.playlists, censored: parsed.censored, chineseSub: parsed.chineseSub, fromLocal: false, fetchedAt: Date.now() }
+    // 【2026-11-21 后台化】年度页 120+ 部影片要逐详情页补封面、演員要走回退链，
+    // 串行 await 曾让切换年度阻塞数分钟（用户实测）。改两段式：
+    // ① 立即以 SSR 解析结果入库并返回 → 切换秒级完成；
+    // ② 后台做 演員回退 + 封面全量补，完成后覆写缓存并回调通知渲染层静默拉取。
+    // 强刷时先从旧缓存行继承已补过的封面（videoId 相同直拷），后台只补真正缺的。
+    if (local) {
+      const oldCovers = new Map<string, string>()
+      for (const c of [...(local.payload.censored || []), ...(local.payload.chineseSub || [])]) {
+        if (c?.videoId && c?.cover) oldCovers.set(c.videoId, c.cover)
+      }
+      for (const c of [...parsed.censored, ...parsed.chineseSub]) {
+        if (!c.cover && oldCovers.has(c.videoId)) c.cover = oldCovers.get(c.videoId)!
+      }
+    }
+    writeCache(kind, { topActresses: parsed.topActresses, playlists: parsed.playlists, censored: parsed.censored, chineseSub: parsed.chineseSub })
+    logService.info('NetflavBrowse', `年度精選解析完成：${y} → 演員後台補全 / 片單 ${parsed.playlists.length} / 有碼 ${parsed.censored.length} / 中文 ${parsed.chineseSub.length}`)
+    void (async () => {
+      try {
+        const topActresses = parsed.topActresses.length ? parsed.topActresses : await fallbackYearActresses(y, html)
+        await enrichCovers([parsed.censored, parsed.chineseSub], Infinity)
+        writeCache(kind, { topActresses, playlists: parsed.playlists, censored: parsed.censored, chineseSub: parsed.chineseSub })
+        logService.info('NetflavBrowse', `年度封面后台补全完成：${y} → 演員 ${topActresses.length} / 有碼封面 ${parsed.censored.filter(c => c.cover).length}/${parsed.censored.length} / 中文封面 ${parsed.chineseSub.filter(c => c.cover).length}/${parsed.chineseSub.length}`)
+        opts.onCoversEnriched?.(y)
+      } catch (e: any) {
+        logService.warn('NetflavBrowse', `年度封面后台补全失败(${y})：${e?.message || e}`)
+      }
+    })()
+    return { path: `/${y}`, title, topActresses: parsed.topActresses, playlists: parsed.playlists, censored: parsed.censored, chineseSub: parsed.chineseSub, fromLocal: false, fetchedAt: Date.now() }
   }
   // 站点不可达：先吃过期缓存（同样要过身份校验），再降级为本地聚合兜底
   if (local && !isBlankPayload(local.payload) && hasYearOnlySections(local.payload)) {

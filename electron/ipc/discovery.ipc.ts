@@ -147,6 +147,27 @@ function javdbImageFile(key: string, url: string): string {
   return pathMod.join(dir, `${safeKey}.${ext}`.replace(/[<>:"|?*\\/]/g, '_'))
 }
 
+/** 兼容迁移（2026-11-21 plKey 加 URL 指纹）：旧文件名 pl_{code}_{i} 的已本地化片单封面
+ *  在新键（pl:{code}:{i}:{tag}）下会永远 miss 而整批重复下载。新文件无效且 key 形如
+ *  pl:{code}:{i}:{tag} 时检查旧名文件——有效则重命名为新键文件（自愈迁移，
+ *  仅 pl- 键生效，actress:/videoId 等其他键不受影响）。 */
+function netflavImageFileWithMigration(key: string, url: string): string {
+  const file = netflavImageFile(key, url)
+  if (isValidImageCached(file, url)) return file
+  const m = key.match(/^pl:([^:]+):(\d+):/)
+  if (!m) return file
+  const legacy = netflavImageFile(`pl:${m[1]}:${m[2]}`, url)
+  if (legacy !== file && isValidImageCached(legacy, url)) {
+    try {
+      fsMod.mkdirSync(pathMod.dirname(file), { recursive: true })
+      fsMod.renameSync(legacy, file)
+      invalidateImageMemo(legacy)
+      return file
+    } catch { return legacy /* 迁移失败就地用旧文件（预检仍能命中） */ }
+  }
+  return file
+}
+
 /** 头像批量补全的取消控制器 */
 let avatarController: AbortController | null = null
 
@@ -462,7 +483,8 @@ export function registerDiscoveryIpc(
     const key = String(params?.videoId || '').trim()
     if (!/^https?:\/\//i.test(url)) return { ok: false, error: '非法图片地址' }
     try {
-      const file = netflavImageFile(key, url)
+      // 带 pl- 旧文件名迁移：已本地化的封面换键后直接命中，不重复下载
+      const file = netflavImageFileWithMigration(key, url)
       // 【memo 命中】签名未变 = 有效且非占位：零读取直放行（mkdirSync 也省掉）。
       // 魔数校验仅在 memo 失配（首次/文件被删重写）时执行，坏图仍自动重下。
       if (isValidImageCached(file, url)) return { ok: true, data: { file } }
@@ -510,7 +532,8 @@ export function registerDiscoveryIpc(
         const url = String(it?.url || '').trim()
         const key = String(it?.key || '').trim()
         if (!/^https?:\/\//i.test(url) || !key) continue
-        const file = netflavImageFile(key, url)
+        // 带 pl- 旧文件名迁移：预检 miss 时先把旧键文件改名接过来，已本地化的图秒回
+        const file = netflavImageFileWithMigration(key, url)
         // 只判「文件有效且非占位」（memo 命中零读取）；大图跳过 md5
         if (!isValidImageCached(file, url)) continue
         files.push({ key, file })
@@ -521,13 +544,13 @@ export function registerDiscoveryIpc(
     }
   })
 
-  // JavDB 列表（发现栏 DB tab / 新片速递）：固定 tab + 筛选档（vft）+ 多页合并，24h 本地优先
+  // JavDB 列表（发现栏 DB tab / 新片速递）：固定 tab + 筛选档（vft）+ 站点排序档（vst）+ 多页合并，24h 本地优先
   ipcHandle(ipcMain, 'discovery:javdbTab', async (
-    _e, params?: { tab?: string; filter?: string; force?: boolean },
+    _e, params?: { tab?: string; filter?: string; vst?: number; force?: boolean },
   ) => {
     try {
       const r = await fetchJavdbTab(String(params?.tab || 'all'), {
-        force: !!params?.force, filter: String(params?.filter || 'all'),
+        force: !!params?.force, filter: String(params?.filter || 'magnet'), vst: params?.vst,
       })
       return { ok: true, data: r }
     } catch (e: any) {
@@ -612,7 +635,11 @@ export function registerDiscoveryIpc(
   })
   ipcHandle(ipcMain, 'discovery:netflavYear', async (_e, params?: { year?: string; force?: boolean }) => {
     try {
-      const r = await fetchNetflavYear(String(params?.year || ''), { force: !!params?.force })
+      // 封面后台补全完成后推送：渲染层静默重拉（缓存直出，拿到带封面的完整数据）
+      const r = await fetchNetflavYear(String(params?.year || ''), {
+        force: !!params?.force,
+        onCoversEnriched: (y) => emit('discovery:netflavYearCovers', { year: y }),
+      })
       return { ok: true, data: r }
     } catch (e: any) {
       return { ok: false, error: e?.message || String(e) }

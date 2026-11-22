@@ -38,10 +38,13 @@ import { app } from 'electron'
 import { HttpClient } from '../utils/http-client'
 import { logService } from './log-service'
 
-/** other-func2.js（3.0.1.1）token() 的解码值：脚本以 XOR37 字节数组存储，
- *  旧 token（73G-hqpd…）已失效 —— 401/403 会让主站节点全部报废只剩 worker，
- *  这是「预告片播放经常失败」的根因（2026-11-12 对齐新版脚本） */
-const JAVXY_TOKEN = '2xSBaTwrvZiNlUwLan7zWLuIG8F_shdUuqpEmR-7Wcc'
+/** other-func2.js（3.0.8）token() 的解码值：脚本以 XOR37 字节数组存储——
+ *  [107,77,29,99,68,73,100,102,111,103,102,72,104,95,105,111,103,65,127,73,64,64,76,97,108,16,115,18,73,20,21,95,66,28,19,81,68,112,104,74,74,83,66]
+ *  逐字节 ^37 → "Nh8FalACJBCmMzLJBdZleeiDI5V7l10zg96taUMoovg"。
+ *  【2026-11-21 修正】此前存的 2xSBaT… 是一次错误的解码结果（同一数组不可能解出两个值），
+ *  错 token 导致主站节点 401 鉴权全灭只剩 worker（用户实测「Javxy：鉴权被拒 HTTP 401」）。
+ *  另：v3.0.8 起服务端还要求 X-Javxy-Principal 匿名设备头（本服务已随请求携带）。 */
+const JAVXY_TOKEN = 'Nh8FalACJBCmMzLJBdZleeiDI5V7l10zg96taUMoovg'
 /** 脚本 Ge.principalID() 是持久化匿名 ID；这里进程内固定，避免每次请求都变 */
 const JAVXY_PRINCIPAL = `anon_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 12)}`
 /** 脚本 Ge.endpoints()：主站优先，worker 兜底（顺序不能反） */

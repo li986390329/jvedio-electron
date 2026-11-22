@@ -18,8 +18,9 @@ import type { VideoDetail } from './discovery-detail-parser'
 const BASE = 'https://javdb580.com'
 const FETCH_TIMEOUT_SEC = 15
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000
-/** 缓存版本：解析逻辑变更时递增，旧版本数据自动失效 */
-const JDB_CACHE_VERSION = 1
+/** 缓存版本：解析逻辑/筛选档语义变更时递增，旧版本数据自动失效
+ *  v2：筛选(vft)与站点排序(vst)拆成独立维度，新增「含短评」档，缓存键纳入 vst */
+const JDB_CACHE_VERSION = 2
 
 interface JavdbTabDef {
   key: 'all' | 'censored' | 'western'
@@ -60,27 +61,50 @@ interface JavdbCard {
   freshTag?: string
 }
 
-/** 筛选键 → URL 查询串。对齐 javdb580 首页 toolbar 的真实链接（样本 580.html）：
- *   全部       → vft=0                （「全部影片, 按影片发布时间排序」）
- *   含磁链     → vft=1&vst=2          （站点默认态；vst=2=磁链更新排序）
- *   含字幕     → vft=2                （「含中文字幕的影片」）
- *   可播放     → vft=4&vst=3
- *   中字可播放 → vft=5&vst=3
- *  完整 URL：{BASE}{path}?locale=zh-CN&{query}&page={n}（/censored、/western 同构）。 */
-export type JavdbFilterKey = 'all' | 'playable' | 'cnplayable' | 'magnet' | 'subtitle'
-const FILTER_QUERY: Record<JavdbFilterKey, string> = {
-  all: 'vft=0',
-  magnet: 'vft=1&vst=2',
-  subtitle: 'vft=2',
-  playable: 'vft=4&vst=3',
-  cnplayable: 'vft=5&vst=3',
+/** 筛选键 → 站点 vft 值。对齐 javdb580 首页 toolbar 的真实链接（样本 580.html）：
+ *   含磁链     → vft=1  （站点默认选中档）
+ *   含字幕     → vft=2
+ *   含短评     → vft=3  （按首次短评时间排序，站点无独立排序按钮）
+ *   可播放     → vft=4
+ *   中字可播放 → vft=5
+ *   全部       → vft=0  （按影片发布时间排序，站点无独立排序按钮）
+ *  完整 URL：{BASE}{path}?locale=zh-CN&vft={vft}[&vst={vst}][&page={n}]。 */
+export type JavdbFilterKey = 'magnet' | 'subtitle' | 'review' | 'playable' | 'cnplayable' | 'all'
+const FILTER_VFT: Record<JavdbFilterKey, number> = {
+  magnet: 1, subtitle: 2, review: 3, playable: 4, cnplayable: 5, all: 0,
 }
+
+/** 站点原生排序档（vst）——仅这几个筛选档有排序按钮，且选项随筛选档变化（样本 580.html）：
+ *   含磁链(vft=1)          → 磁链更新排序 vst=2（默认）/ 发布日期排序 vst=1
+ *   可播放(vft=4)          → 更新时间排序 vst=3（默认）/ 发布日期排序 vst=1
+ *   中字可播放(vft=5)      → 更新时间排序 vst=3（默认）/ 发布日期排序 vst=1
+ *   全部/含字幕/含短评     → 无排序按钮（固定排序），站点 URL 不带 vst。 */
+export interface JavdbSiteSort { vst: number; label: string }
+const SITE_SORTS: Partial<Record<JavdbFilterKey, JavdbSiteSort[]>> = {
+  magnet: [{ vst: 2, label: '磁链更新排序' }, { vst: 1, label: '发布日期排序' }],
+  subtitle: [{ vst: 2, label: '磁链更新排序' }, { vst: 1, label: '发布日期排序' }],
+  playable: [{ vst: 3, label: '更新时间排序' }, { vst: 1, label: '发布日期排序' }],
+  cnplayable: [{ vst: 3, label: '更新时间排序' }, { vst: 1, label: '发布日期排序' }],
+}
+/** 某筛选档可用的站点排序档；无则返回空数组 */
+export function siteSortsOf(filter: JavdbFilterKey): JavdbSiteSort[] {
+  return SITE_SORTS[filter] || []
+}
+/** 某筛选档的站点排序默认值（含磁链=2、可播放/中字可播放=3，其余无） */
+export function defaultVstOf(filter: JavdbFilterKey): number | undefined {
+  return SITE_SORTS[filter]?.[0]?.vst
+}
+
+/** 站点默认筛选档（对齐 580.html：默认选中「含磁链」+「磁链更新排序」） */
+export const DEFAULT_JAVDB_FILTER: JavdbFilterKey = 'magnet'
 
 interface JavdbTabResult {
   tab: string
   label: string
   path: string
   filter: JavdbFilterKey
+  /** 生效的站点排序档（无排序按钮的档为 undefined） */
+  vst?: number
   /** 合并抓取的站点页数 */
   pages: number
   cards: JavdbCard[]
@@ -207,36 +231,54 @@ function writeCache(kind: string, payload: any): void {
 }
 
 /** 固定 tab 列表（24h 本地优先，分页 ?page=N 逐页抓取） */
-/** 筛选档（对齐 javdb 首页 toolbar：可播放/中字可播放/含磁链/含字幕/全部） */
+/** 筛选档（对齐 javdb 首页 toolbar：含磁链/含字幕/含短评/可播放/中字可播放/全部） */
 const FILTER_LABELS: Record<JavdbFilterKey, string> = {
-  all: '全部', playable: '可播放', cnplayable: '中字可播放', magnet: '含磁链', subtitle: '含字幕',
+  magnet: '含磁链', subtitle: '含字幕', review: '含短评',
+  playable: '可播放', cnplayable: '中字可播放', all: '全部',
 }
 
 /** 每个筛选档合并抓取的站点页数（每页约 40 部，3 页 ≈ 120 部，客户端再分页/排序） */
 const JAVDB_MAX_PAGES = 3
 
-/** 抓取固定 tab + 筛选档的列表：站点 vft 参数原生筛选（准确），
+/** 抓取固定 tab + 筛选档 + 站点排序档的列表：vft/vst 参数原生筛选+排序（准确），
  *  多页合并（page=1..3，每页独立缓存 24h + 单页重试，模式同 netflav 分页合并），
- *  排序（评分/评价 × 正倒序）由渲染层对合并结果客户端执行（站点首页无评分排序接口）。 */
+ *  评分/评价排序由渲染层对合并结果客户端执行（站点首页无评分排序接口）。 */
 export async function fetchJavdbTab(
-  tab: string, opts: { force?: boolean; filter?: string } = {},
+  tab: string, opts: { force?: boolean; filter?: string; vst?: number } = {},
 ): Promise<JavdbTabResult> {
   const def = JAVDB_TABS.find(t => t.key === tab) || JAVDB_TABS[0]
-  const filter = (String(opts.filter || 'all') as JavdbFilterKey) in FILTER_QUERY
-    ? (String(opts.filter || 'all') as JavdbFilterKey)
-    : 'all'
-  const kind = `tab:${def.key}:${filter}`
+  const rawFilter = String(opts.filter || DEFAULT_JAVDB_FILTER) as JavdbFilterKey
+  const filter = rawFilter in FILTER_VFT ? rawFilter : DEFAULT_JAVDB_FILTER
+  // 站点排序：仅该筛选档允许的 vst 生效；未指定时取该档默认值；无排序按钮的档忽略 vst
+  const allowed = siteSortsOf(filter)
+  const requested = Number(opts.vst)
+  const vst = allowed.length
+    ? (allowed.some(s => s.vst === requested) ? requested : (defaultVstOf(filter) as number))
+    : undefined
+  const vstTag = vst ? `v${vst}` : 'v0'
+  const kind = `tab:${def.key}:${filter}:${vstTag}`
   const local = readCache(kind)
   if (local && !opts.force && Array.isArray(local.payload?.cards)) {
     return {
-      tab: def.key, label: def.label, path: def.path, filter,
+      tab: def.key, label: def.label, path: def.path, filter, vst,
       pages: Number(local.payload.pages) || 1, cards: local.payload.cards,
       fromLocal: true, fetchedAt: local.updatedAt,
     }
   }
   const sep = def.path.includes('?') ? '&' : '?'
-  const pageUrl = (n: number): string =>
-    `${BASE}${def.path}${sep}locale=zh-CN&${FILTER_QUERY[filter]}${n > 1 ? `&page=${n}` : ''}`
+  // 【URL 拼接规则】对齐 javdb 真实行为（用户实测 URL）：
+  //   纯全局默认态（含磁链 + 磁链更新排序）→ 全部省略，URL = ?locale=zh-CN；
+  //   含磁链 + 发布日期 → ?vft=1&vst=1（vst≠默认时 vft 必须保留）；
+  //   全部 = ?vft=0；含字幕 = ?vft=2（+发布日期 = &vst=1）；
+  //   含短评 = ?vft=3；可播放 = ?vft=4&vst=3（+发布日期 = &vst=1）；中字可播放 = ?vft=5&vst=3。
+  const isPureDefault = filter === 'magnet' && (vst === undefined || vst === 2)
+  const parts = ['locale=zh-CN']
+  if (!isPureDefault) parts.push(`vft=${FILTER_VFT[filter]}`)
+  if (vst && vst !== 2) parts.push(`vst=${vst}`)
+  const pageUrl = (n: number): string => {
+    const q = [...parts, ...(n > 1 ? [`page=${n}`] : [])].join('&')
+    return `${BASE}${def.path}${def.path.includes('?') ? '&' : '?'}${q}`
+  }
 
   const fetchWithRetry = async (n: number): Promise<string | null> => {
     const html = await fetchPage(pageUrl(n))
@@ -257,7 +299,7 @@ export async function fetchJavdbTab(
         const old = parseCachePayload(row.Payload)
         if (old && Array.isArray(old.cards) && old.cards.length) {
           logService.warn('JavdbBrowse', `列表抓取失败，降级过期缓存：${def.label}/${FILTER_LABELS[filter]}`)
-          return { tab: def.key, label: def.label, path: def.path, filter, pages: 1, cards: old.cards, fromLocal: true, fetchedAt: row.UpdateDate }
+          return { tab: def.key, label: def.label, path: def.path, filter, vst, pages: 1, cards: old.cards, fromLocal: true, fetchedAt: row.UpdateDate }
         }
       }
     } catch { /* ignore */ }
@@ -268,13 +310,14 @@ export async function fetchJavdbTab(
     logService.warn('JavdbBrowse', `列表解析为空但页面含影片卡（结构可能已变化）：${def.label}/${FILTER_LABELS[filter]}，html=${html.length}B`)
     throw new Error('列表未解析到影片（站点可能已改版），请稍后重试')
   }
-  writeCache(`tab:${def.key}:${filter}:p1`, { cards })
+  const pageKind = (n: number): string => `tab:${def.key}:${filter}:${vstTag}:p${n}`
+  writeCache(pageKind(1), { cards })
 
   // 多页合并（page=2..N）：零新影片即停；每页独立缓存
   const seen = new Set(cards.map(c => c.videoId))
   let pages = 1
   for (let page = 2; page <= JAVDB_MAX_PAGES; page++) {
-    const pageCached = !opts.force ? readCache(`tab:${def.key}:${filter}:p${page}`) : null
+    const pageCached = !opts.force ? readCache(pageKind(page)) : null
     if (pageCached && Array.isArray(pageCached.payload?.cards)) {
       for (const c of pageCached.payload.cards as JavdbCard[]) {
         if (seen.has(c.videoId)) continue
@@ -289,7 +332,7 @@ export async function fetchJavdbTab(
       break
     }
     const pageCards = parseJavdbList(nextHtml, pageUrl(page))
-    writeCache(`tab:${def.key}:${filter}:p${page}`, { cards: pageCards })
+    writeCache(pageKind(page), { cards: pageCards })
     const fresh = pageCards.filter(c => !seen.has(c.videoId))
     if (!fresh.length) break
     for (const c of fresh) { seen.add(c.videoId); cards.push(c) }
@@ -297,8 +340,8 @@ export async function fetchJavdbTab(
   }
 
   writeCache(kind, { cards, pages })
-  logService.info('JavdbBrowse', `${def.label}/${FILTER_LABELS[filter]} 解析完成：${cards.length} 部（${pages} 页）`)
-  return { tab: def.key, label: def.label, path: def.path, filter, pages, cards, fromLocal: false, fetchedAt: Date.now() }
+  logService.info('JavdbBrowse', `${def.label}/${FILTER_LABELS[filter]}${vst ? `/vst=${vst}` : ''} 解析完成：${cards.length} 部（${pages} 页）`)
+  return { tab: def.key, label: def.label, path: def.path, filter, vst, pages, cards, fromLocal: false, fetchedAt: Date.now() }
 }
 
 // 筛选标签暴露（渲染层 tab 计数/下拉用）

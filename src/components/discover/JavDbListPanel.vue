@@ -3,7 +3,8 @@
   ------------------------------------------------------------
   只解析站点固定 tab 的列表内容：全部 / 有码 / 欧美（主进程合并多页，渲染层一次性拿到全量）。
   工具栏：与其他发现栏目同款单行 panel-head —— 左侧状态/时间/数量，右侧栏目 radio
-          + 筛选下拉 + 排序下拉 + 刷新（无编号导航、无独立筛选行）。
+          + 筛选下拉(vft) + 站点排序下拉(vst，随档变化) + 本地排序下拉(评分/评价，纯客户端)
+          + 刷新。筛选/站点排序切换 URL 重新拉取；本地排序只作用于已加载数据。
   卡片：本栏目独有的横版尺寸封面（16:10，220px 网格，object-position: top 保住海报上部人脸区）
         + 番号 + 标题 + 评分 + 日期 + 标签（可播放/中字/含磁链/今日新种）。
   加载：无限滚动（客户端按 30 条一批放开可见数，滚动到底追加，无网络请求）。
@@ -14,8 +15,8 @@
 <template>
   <div class="jdb-panel ds-view-root">
     <!-- 工具栏：与其他发现栏目同款单行（左元信息 / 右切换 + 操作）。
-         栏目切换（全部/有码/欧美）是真下钻，收进右侧 radio-group；筛选与排序
-         压成两个紧凑下拉，不再各占一行。 -->
+         栏目切换（全部/有码/欧美）是真下钻，收进右侧 radio-group；筛选(vft)、
+         站点排序(vst)、本地排序(评分/评价) 压成三个紧凑下拉，不再各占一行。 -->
     <div class="panel-head">
       <div class="head-left">
         <FetchStateTag :loading="loading" :payload="fetchState" />
@@ -30,14 +31,57 @@
         <el-radio-group :model-value="activeTab" size="small" @change="onTab">
           <el-radio-button v-for="t in TABS" :key="t.key" :value="t.key">{{ t.label }}</el-radio-button>
         </el-radio-group>
-        <el-select v-model="filterKey" size="small" class="head-sel" :disabled="loading">
-          <el-option v-for="f in FILTERS" :key="f.key" :value="f.key" :label="f.label" />
-        </el-select>
-        <el-select v-model="sortValue" size="small" class="head-sel" :disabled="loading">
-          <el-option v-for="s in SORT_OPTIONS" :key="s.value" :value="s.value" :label="s.label" />
-        </el-select>
         <el-button size="small" :icon="Refresh" :loading="loading" @click="refresh">刷新</el-button>
       </div>
+    </div>
+
+    <!-- 筛选 / 排序工具条：三组语义独立——
+         ① 筛选（站点 vft）② 站点排序（vst，随筛选档变化）
+         ③ 数据排序（评分/评价，纯客户端，默认不选中，只对已加载数据生效） -->
+    <div class="filter-bar">
+      <div class="fb-group">
+        <span class="fb-label">筛选</span>
+        <div class="fb-pills">
+          <button
+            v-for="f in FILTERS" :key="f.key"
+            type="button" class="fb-pill"
+            :class="{ active: filterKey === f.key, disabled: loading }"
+            :disabled="loading"
+            @click="onFilterChange(f.key)">
+            {{ f.label }}
+          </button>
+        </div>
+      </div>
+
+      <div v-if="siteSorts.length" class="fb-group">
+        <span class="fb-label">排序</span>
+        <div class="fb-pills">
+          <button
+            v-for="s in siteSorts" :key="s.vst"
+            type="button" class="fb-pill"
+            :class="{ active: siteSortKey === s.vst, disabled: loading }"
+            :disabled="loading"
+            @click="onSiteSortChange(s.vst)">
+            {{ s.label }}
+          </button>
+        </div>
+      </div>
+      <span v-else class="fb-sort-fixed ds-num">按发布日期排序</span>
+
+      <div class="fb-group fb-client">
+        <span class="fb-label">数据排序</span>
+        <div class="fb-pills">
+          <button
+            v-for="c in CLIENT_SORTS" :key="c.key"
+            type="button" class="fb-pill client"
+            :class="{ active: clientSort === c.key }"
+            :title="`${c.label}（仅对已加载数据生效）`"
+            @click="toggleClientSort(c.key)">
+            {{ c.label }}
+          </button>
+        </div>
+      </div>
+      <span class="fb-hint">数据排序仅对已加载内容生效</span>
     </div>
 
     <!-- 三态：骨架 / 空态 / 正文，判据统一走 view-state.ts -->
@@ -196,46 +240,62 @@ const fetchState = computed(() => {
 const visibleCount = ref(PAGE_SIZE);
 const listScrollRef = ref<any>(null);
 
-/* ---------- 筛选 / 排序（筛选走站点 vft 参数，排序客户端执行） ---------- */
+/* ---------- 筛选 / 排序 ----------
+   筛选档：站点 vft 参数，切换即重新拉取（对齐 javdb580 toolbar，默认「含磁链」）。
+   站点排序档：站点 vst 参数，同样重新拉取；选项随筛选档变化（见 SITE_SORTS）。
+   本地排序：评分/评价非站点功能，纯客户端对已加载数据排序，默认「默认」=不选中。 */
 const FILTERS = [
-  { key: 'all',        label: '全部' },
-  { key: 'playable',   label: '可播放' },
-  { key: 'cnplayable', label: '中字可播放' },
   { key: 'magnet',     label: '含磁链' },
   { key: 'subtitle',   label: '含字幕' },
+  { key: 'review',     label: '含短评' },
+  { key: 'playable',   label: '可播放' },
+  { key: 'cnplayable', label: '中字可播放' },
+  { key: 'all',        label: '全部' },
 ] as const;
 type FilterKey = typeof FILTERS[number]['key'];
-const filterKey = ref<FilterKey>('all');
-/** 排序：字段与方向合成一个下拉，省掉独立的正反序按钮（与其他栏目同款紧凑度） */
-const SORT_OPTIONS = [
-  { value: 'score:desc',  label: '评分↓' },
-  { value: 'score:asc',   label: '评分↑' },
-  { value: 'votes:desc',  label: '评价↓' },
-  { value: 'votes:asc',   label: '评价↑' },
-] as const;
-type SortKey = 'score' | 'votes';
-const sortKey = ref<SortKey>('score');
-const sortDir = ref<'desc' | 'asc'>('desc');
-const sortValue = computed<string>({
-  get: () => `${sortKey.value}:${sortDir.value}`,
-  set: v => {
-    const [k, d] = String(v).split(':');
-    if (k === 'score' || k === 'votes') sortKey.value = k;
-    if (d === 'asc' || d === 'desc') sortDir.value = d;
-  },
-});
+const filterKey = ref<FilterKey>('magnet');
+
+interface SiteSortOption { vst: number; label: string }
+/** 站点排序档（与后端 javdb-browse.service.ts 的 SITE_SORTS 保持一致）：
+ *   含磁链 → 磁链更新(2,默认)/发布日期(1)；可播放/中字可播放 → 更新时间(3,默认)/发布日期(1)；
+ *   全部/含字幕/含短评 → 无排序按钮。 */
+const SITE_SORTS: Partial<Record<FilterKey, SiteSortOption[]>> = {
+  magnet: [{ vst: 2, label: '磁链更新排序' }, { vst: 1, label: '发布日期排序' }],
+  subtitle: [{ vst: 2, label: '磁链更新排序' }, { vst: 1, label: '发布日期排序' }],
+  playable: [{ vst: 3, label: '更新时间排序' }, { vst: 1, label: '发布日期排序' }],
+  cnplayable: [{ vst: 3, label: '更新时间排序' }, { vst: 1, label: '发布日期排序' }],
+};
+const siteSorts = computed<SiteSortOption[]>(() => SITE_SORTS[filterKey.value] || []);
+/** 当前生效的站点排序值；无排序按钮的档为 undefined */
+const siteSortKey = ref<number | undefined>(defaultVstOf("magnet"));
+function defaultVstOf(key: FilterKey): number | undefined {
+  return SITE_SORTS[key]?.[0]?.vst;
+}
+/** 数据排序（客户端）：评分/评价，默认不选中（'' = 保持站点返回顺序） */
+type ClientSortKey = 'score' | 'votes';
+const CLIENT_SORTS: Array<{ key: ClientSortKey; label: string }> = [
+  { key: 'score', label: '评分排序' },
+  { key: 'votes', label: '评价排序' },
+];
+const clientSort = ref<ClientSortKey | ''>('');
+function toggleClientSort(k: ClientSortKey): void {
+  clientSort.value = clientSort.value === k ? '' : k;
+  resetVisible();
+}
 
 const imageSrc = moduleImageSrc;
 const imageLoading = moduleImageLoading;
 
 /* ---------- 派生 ---------- */
-/** 排序后的列表（筛选已由站点 vft 参数完成） */
+/** 本地排序后的列表：默认档不排序（保留站点 vft/vst 返回顺序），其余按评分/评价对已加载数据排序 */
 const sortedCards = computed<JdbCard[]>(() => {
   const list = [...cards.value];
-  const dir = sortDir.value === 'desc' ? -1 : 1;
+  if (!clientSort.value) return list;
+  const key = clientSort.value;
+  const sign = -1;
   list.sort((a, b) => {
-    if (sortKey.value === 'votes') return ((a.votes || 0) - (b.votes || 0)) * dir;
-    return ((a.score || 0) - (b.score || 0)) * dir;
+    if (key === 'votes') return ((a.votes || 0) - (b.votes || 0)) * sign;
+    return ((a.score || 0) - (b.score || 0)) * sign;
   });
   return list;
 });
@@ -321,16 +381,16 @@ function clearImageFailures(): void {
 }
 
 /* ---------- 数据加载 ---------- */
-function cacheKey(tab: TabKey, filter: FilterKey): string {
-  return `${tab}:${filter}`;
+function cacheKey(tab: TabKey, filter: FilterKey, vst?: number): string {
+  return `${tab}:${filter}:${vst ?? 0}`;
 }
 
-async function load(tab: TabKey, filter: FilterKey, force = false): Promise<void> {
+async function load(tab: TabKey, filter: FilterKey, vst?: number, force = false): Promise<void> {
   if (!hasApi || !api?.discovery?.javdbTab) {
     error.value = '当前环境不支持新片速递列表';
     return;
   }
-  const key = cacheKey(tab, filter);
+  const key = cacheKey(tab, filter, vst);
   // 模块缓存命中：秒开（零 IPC）
   if (!force && modulePages.has(key)) {
     const cached = modulePages.get(key)!;
@@ -342,7 +402,7 @@ async function load(tab: TabKey, filter: FilterKey, force = false): Promise<void
   }
   loading.value = true;
   error.value = '';
-  const r = await runAction(() => api.discovery.javdbTab({ tab, filter, force }), {
+  const r = await runAction(() => api.discovery.javdbTab({ tab, filter, vst, force }), {
     silent: true, label: '获取新片速递列表',
     onError: msg => { error.value = msg; },
   });
@@ -362,18 +422,39 @@ async function load(tab: TabKey, filter: FilterKey, force = false): Promise<void
   queueImages(items);
 }
 
-function onTab(key: TabKey): void {
-  if (activeTab.value === key) return;
-  activeTab.value = key;
+/** 统一「切换后重新拉取」入口：清空旧数据 + 复位滚动 + 拉新档 */
+function reload(): void {
   resetVisible();
   cards.value = [];
   error.value = '';
-  void load(key, filterKey.value);
+  void load(activeTab.value, filterKey.value, siteSortKey.value);
+}
+
+function onTab(key: TabKey): void {
+  if (activeTab.value === key) return;
+  activeTab.value = key;
+  reload();
+}
+
+/** 筛选切换：先把站点排序档重置到新筛选的默认值（含磁链=2/可播放·中字=3/其余无），
+ *  再拉取一次。用显式 @change 而非 watch(filterKey)，避免与 vst 变更各触发一次重复加载。 */
+function onFilterChange(key: FilterKey): void {
+  if (filterKey.value === key) return;
+  filterKey.value = key;
+  siteSortKey.value = defaultVstOf(key) as number;
+  reload();
+}
+
+/** 站点排序切换：vst 参与 URL，重新拉取 */
+function onSiteSortChange(vst: number): void {
+  if (siteSortKey.value === vst) return;
+  siteSortKey.value = vst;
+  reload();
 }
 
 function refresh(): void {
   clearImageFailures();
-  void load(activeTab.value, filterKey.value, true);
+  void load(activeTab.value, filterKey.value, siteSortKey.value, true);
 }
 
 function localTipOf(ms: number): string {
@@ -409,23 +490,15 @@ async function copyVid(vid: string): Promise<void> {
   }
 }
 
-/** 筛选切换 → 按站点 vft 参数重新拉取（对齐 javdb toolbar：URL 上加参数重新获取数据） */
-watch(filterKey, () => {
-  resetVisible();
-  cards.value = [];
-  error.value = '';
-  void load(activeTab.value, filterKey.value);
-});
+/** 侧栏切换 tab → 沿用当前筛选/站点排序档重新拉取 */
 watch(() => props.tab, (t?: string) => {
   if (t && t !== activeTab.value) {
     activeTab.value = t as TabKey;
-    resetVisible();
-    cards.value = [];
-    void load(activeTab.value, filterKey.value);
+    reload();
   }
 });
 
-onMounted(() => { void load(activeTab.value, filterKey.value); });
+onMounted(() => { void load(activeTab.value, filterKey.value, siteSortKey.value); });
 
 /** 数据/栏目变化后：把当前可见卡片封面排进图片代理队列 */
 watch([cards, activeTab], () => {
@@ -438,6 +511,52 @@ watch([cards, activeTab], () => {
 .jdb-panel { container: jdb / inline-size; }
 
 /* ===== 面板工具栏（与 BestRatedPanel 同款单行） ===== */
+/* ===== 筛选/排序工具条：三组语义（筛选=站点vft / 排序=站点vst / 数据排序=客户端） ===== */
+.filter-bar {
+  display: flex; align-items: center; flex-wrap: wrap;
+  gap: var(--sp-3) var(--sp-5);
+  padding: var(--sp-2) var(--sp-4);
+  border-bottom: 1px solid var(--divider-color);
+  flex-shrink: 0;
+  background: linear-gradient(180deg, var(--toolbar-bg), transparent);
+}
+.fb-group { display: inline-flex; align-items: center; gap: var(--sp-2); min-width: 0; }
+.fb-label {
+  font-size: var(--fs-2xs); font-weight: var(--fw-semibold);
+  letter-spacing: var(--ls-wide, .08em); color: var(--window-muted-fg);
+  user-select: none; flex-shrink: 0;
+}
+.fb-pills { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.fb-pill {
+  height: 26px; padding: 0 12px;
+  font-size: var(--fs-xs); font-weight: var(--fw-medium);
+  letter-spacing: var(--ls-snug); white-space: nowrap;
+  border-radius: var(--r-full);
+  border: 1px solid transparent;
+  background: transparent; color: var(--window-sub-fg);
+  cursor: pointer; user-select: none;
+  transition: color var(--dur-fast) var(--ease-standard),
+              background var(--dur-fast) var(--ease-standard),
+              border-color var(--dur-fast) var(--ease-standard);
+}
+.fb-pill:hover { color: var(--window-fg); background: var(--sidebar-hover-bg); }
+.fb-pill.active {
+  color: var(--el-color-primary);
+  background: color-mix(in srgb, var(--el-color-primary) 12%, transparent);
+  border-color: color-mix(in srgb, var(--el-color-primary) 38%, transparent);
+  font-weight: var(--fw-semibold);
+}
+.fb-pill:disabled { opacity: .5; cursor: default; }
+.fb-pill.client { border-color: var(--divider-color); }
+.fb-pill.client.active {
+  color: #fff;
+  background: var(--el-color-primary);
+  border-color: var(--el-color-primary);
+}
+.fb-sort-fixed { font-size: var(--fs-xs); color: var(--window-muted-fg); }
+.fb-hint { font-size: var(--fs-2xs); color: var(--window-muted-fg); opacity: .8; }
+.fb-group.fb-client { border-left: 1px solid var(--divider-color); padding-left: var(--sp-4); }
+
 .panel-head {
   display: flex; align-items: center; justify-content: space-between;
   gap: var(--sp-3);
@@ -450,9 +569,7 @@ watch([cards, activeTab], () => {
 .head-meta-sep { color: var(--divider-color); font-size: var(--fs-xs); }
 .fetch-time, .head-stat { font-size: var(--fs-xs); color: var(--window-muted-fg); }
 .head-right { display: flex; align-items: center; gap: var(--sp-2); flex-shrink: 0; flex-wrap: wrap; }
-/* 筛选/排序两个紧凑下拉：与右侧切换、刷新同一行，不再各占一行 */
-.head-sel { width: 92px; }
-
+/* 筛选/站点排序/本地排序三个紧凑下拉：与右侧切换、刷新同一行；站点排序文案较长（磁链更新排序）略加宽 */
 /* ===== 网格与卡片：本栏目独有的横版尺寸（220px 网格 + 16:10 封面） ===== */
 .panel-body { flex: 1 1 auto; min-height: 0; }
 .grid {
@@ -605,7 +722,6 @@ watch([cards, activeTab], () => {
   .grid { grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); }
 }
 @container jdb (max-width: 560px) {
-  .head-sel { width: 78px; }
   .grid { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
 }
 </style>
