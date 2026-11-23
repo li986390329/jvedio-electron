@@ -16,7 +16,7 @@ import {
   isSameOrDescendant,
   type ResourceKind,
   type ResourcePathsSnapshot,
-} from '../services/resource-paths'
+} from '../utils/resource-paths'
 import { ipcHandle } from '../utils/ipc-utils'
 
 /**

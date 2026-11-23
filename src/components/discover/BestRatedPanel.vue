@@ -78,7 +78,7 @@
       </template>
 
       <!-- 列表 -->
-      <el-scrollbar ref="listScrollRef" class="panel-body" @scroll="onListScroll">
+      <el-scrollbar ref="listScrollRef" class="panel-body" @scroll="onListScroll(listScrollRef)">
       <div class="grid">
         <div
           v-for="(item, i) in items"
@@ -137,11 +137,11 @@
 
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
-import { ElMessage } from 'element-plus';
 import { Refresh, Link, Trophy, View } from '@element-plus/icons-vue';
 import VideoDetailPanel from '@/components/discover/VideoDetailPanel.vue';
 import FetchStateTag from '@/components/discover/FetchStateTag.vue';
 import { useApi } from '@/composables/use-api';
+import { useDiscoveryList } from '@/components/discover/composables/use-discovery-list';
 import { useImageFallbackGroup } from '@/composables/use-image-fallback';
 import { openInBrowser } from '@/utils/open-external';
 import { toFileUrl } from '@/utils/image.utils';
@@ -157,14 +157,9 @@ const emit = defineEmits<{
 
 const { api, hasApi } = useApi();
 
-const loading = ref(false);
-const payload = ref<DiscoveryPayload<VideoRankItem> | null>(null);
-const items = ref<VideoRankItem[]>([]);
+const mode = ref<'month' | 'all'>('month');
 /** 列表滚动容器（ElScrollbar 实例，wrapRef 提供真实滚动尺寸） */
 const listScrollRef = ref<any>(null);
-const loadingMore = ref(false);
-const errorText = ref('');
-const mode = ref<'month' | 'all'>('month');
 /**
  * 封面降级：本地已入库 → 远程主图 → onerror 镜像。
  * 以前本地图挂了会一直返回同一个 file:// 地址（broken 计数涨到天上去、图始终裂着），
@@ -175,6 +170,27 @@ const covers = useImageFallbackGroup<VideoRankItem>((item) => [
   item.coverUrl,
   item.coverFallbackUrl,
 ]);
+
+/* ---------- 列表加载机（P1-2 已收口到 useDiscoveryList，BestRated/ActorWorks 共用） ---------- */
+const {
+  loading, loadingMore, errorText, items, payload,
+  hasMore, loadedPages, totalPages,
+  load, reloadFromFirstPage, onListScroll,
+} = useDiscoveryList<VideoRankItem, DiscoveryPayload<VideoRankItem>>({
+  fetcher: (page, force) => api.discovery.videoRanking({
+    kind: props.kind || 'bestRated',
+    mode: mode.value,
+    page,
+    force,
+  }),
+  supported: () => !!hasApi && !!api?.discovery?.videoRanking,
+  unsupportedText: '当前环境不支持在线榜单（缺少 discovery IPC）',
+  failText: '获取榜单失败',
+  // 无限滚动追加：按 videoId 去重（站点偶发重复条目）—— dedupKey 默认即 videoId
+  onFirstPage: () => covers.reset(),
+  reportForceFetch: true,
+});
+
 /** 详情面板：点击卡片后在应用内打开（此前是跳外部浏览器） */
 const detailVisible = ref(false);
 const detailItem = ref<VideoRankItem | null>(null);
@@ -195,15 +211,6 @@ const modes = computed(() => {
 });
 
 const inLibraryCount = computed(() => items.value.filter(x => x.inLibrary).length);
-/** 还有下一页（解析器从站点分页栏提取的总页数） */
-const hasMore = computed(() => {
-  const p = payload.value;
-  if (!p) return false;
-  return (p.page || 1) < (p.pageCount || 1);
-});
-/** 头部展示：当前已加载到第几页 / 站点总页数（无限滚动时随翻页递增） */
-const loadedPages = computed(() => payload.value?.page || 1);
-const totalPages = computed(() => payload.value?.pageCount || 1);
 
 /** 封面：本地已入库 → 远程主图 → onerror 镜像 */
 function coverSrc(item: VideoRankItem): string {
@@ -214,68 +221,9 @@ function onCoverError(item: VideoRankItem): void {
   covers.onError(item);
 }
 
-async function load(force = false, page = 1): Promise<void> {
-  if (!hasApi || !api?.discovery?.videoRanking) {
-    errorText.value = '当前环境不支持在线榜单（缺少 discovery IPC）';
-    return;
-  }
-  if (page > 1) loadingMore.value = true; else loading.value = true;
-  errorText.value = '';
-  const t0 = Date.now();
-  try {
-    const r = await api.discovery.videoRanking({
-      kind: props.kind || 'bestRated',
-      mode: mode.value,
-      page,
-      force,
-    });
-    if (r?.ok && r.data) {
-      payload.value = r.data;
-      const list = (r.data.list || []) as VideoRankItem[];
-      if (page > 1) {
-        // 无限滚动追加：按 videoId 去重（站点偶发重复条目）
-        const seen = new Set(items.value.map(x => x.videoId));
-        for (const it of list) if (!seen.has(it.videoId)) items.value.push(it);
-      } else {
-        items.value = list;
-        covers.reset();
-      }
-      if (r.data.stale) {
-        errorText.value = `重新获取失败，当前展示上次缓存内容：${r.data.error || '网络错误'}`;
-      } else if (force) {
-        // force=true 必定绕过磁盘缓存真实联网（见 discovery-service loadWithCache）；
-        // 显示耗时供验证，命中缓存则不谎报成功。
-        const secs = ((Date.now() - t0) / 1000).toFixed(1);
-        ElMessage.success(r.data.fromCache
-          ? `本次未重新抓取，展示缓存（${formatFetchAt(r.data.fetchedAt || r.data.fetchedAtText)}）`
-          : `已联网重新获取 · 耗时 ${secs}s（${formatFetchAt(r.data.fetchedAt || r.data.fetchedAtText)}）`);
-      }
-    } else {
-      errorText.value = r?.error || '获取榜单失败';
-    }
-  } catch (e: any) {
-    errorText.value = e?.message || String(e);
-  } finally {
-    loading.value = false;
-    loadingMore.value = false;
-  }
-}
-
 function onModeChange(v: any): void {
   mode.value = v === 'all' ? 'all' : 'month';
-  items.value = [];
-  void load(false, 1);
-}
-
-/** 列表滚动到底（余量 400px）→ 追加下一页（无限滚动，不再需要点页码） */
-function onListScroll(): void {
-  // ElScrollbar 的 @scroll 只带 scrollTop/scrollLeft —— 真实尺寸要从 wrapRef 读
-  const wrap = (listScrollRef.value as any)?.wrapRef as HTMLElement | undefined;
-  if (!wrap) return;
-  if (loading.value || loadingMore.value || !hasMore.value) return;
-  if (wrap.scrollTop + wrap.clientHeight >= wrap.scrollHeight - 400) {
-    void load(false, (payload.value?.page || 1) + 1);
-  }
+  reloadFromFirstPage();
 }
 
 /**

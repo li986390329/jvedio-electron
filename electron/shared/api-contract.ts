@@ -816,6 +816,8 @@ export interface ApiContract {
     onStreamingProgress: (callback: (ev: { vid: string; name?: string; status: 'start' | 'probing' | 'ok' | 'miss' | 'error' | 'skipped'; sites?: string[]; error?: string; done: number; total: number }) => void) => () => void;
     /** Netflav 年度页封面后台补全完成推送（{year}）——渲染层静默重拉拿完整封面数据 */
     onNetflavYearCovers: (callback: (p: { year: string }) => void) => () => void;
+    /** Netflav 列表（女优/片单/分类）后台分页合并+封面补全完成推送（{path}）——静默重拉拿全量 */
+    onNetflavListUpdated: (callback: (p: { path: string }) => void) => () => void;
     /** 在线片源站点清单（含默认隐藏标记与信誉统计，按启用/未勾选分组排序） */
     streamingSites: () => Promise<IpcResult<Array<{ name: string; disabledByDefault: boolean; ok: number; fail: number; timeout: number }>>>;
     /**
@@ -976,6 +978,43 @@ export interface ApiContract {
     blacklistActors: () => Promise<IpcResult<{ names: string[] }>>;
     /** 切换某演员屏蔽态，返回 { blacklisted, list } */
     toggleActorBlacklist: (p: { name: string; starId?: string }) => Promise<IpcResult<{ blacklisted: boolean; list: string[] }>>;
+    // ---- 站点访问加速（方案 A 镜像池 / B DoH / C IP 兜底）----
+    /** 读加速配置：dohMode 默认 off；mirrors 为空则用内置默认；ipMapEnabled 默认 false */
+    siteAccelConfig: () => Promise<IpcResult<{
+      dohMode: 'off' | 'automatic' | 'secure';
+      dohServers: string[];
+      mirrors: Record<string, string[]>;
+      ipMapEnabled: boolean;
+      autoIpCollect: boolean;
+    }>>;
+    /** 写加速配置（浅合并）。DoH/镜像即时生效；IP 映射需重启 */
+    setSiteAccelConfig: (p: {
+      dohMode?: 'off' | 'automatic' | 'secure';
+      dohServers?: string[];
+      mirrors?: Record<string, string[]>;
+      ipMapEnabled?: boolean;
+      autoIpCollect?: boolean;
+    }) => Promise<IpcResult<{
+      dohMode: 'off' | 'automatic' | 'secure';
+      dohServers: string[];
+      mirrors: Record<string, string[]>;
+      ipMapEnabled: boolean;
+      autoIpCollect: boolean;
+    }>>;
+    /** 读 IP 映射（域名→IP，多 IP 逗号分隔） */
+    siteIpMap: () => Promise<IpcResult<Record<string, string>>>;
+    /** 写 IP 映射（含启用开关）：命令行开关需重启，返回 needsRestart */
+    setSiteIpMap: (p: { map: Record<string, string>; enabled?: boolean }) => Promise<IpcResult<{ count: number; needsRestart: boolean }>>;
+    /** 域名健康快照（供 UI 展示镜像冷却状态） */
+    siteHealth: () => Promise<IpcResult<Array<{
+      family: string; host: string; failures: number; coolingMs: number; latencyMs: number;
+    }>>>;
+    /** 直连下自动收集的 IP 池：{ host: { ip: { hits, at } } } */
+    autoIpPool: () => Promise<IpcResult<Record<string, Record<string, { hits: number; at: number }>>>>;
+    /** 清空自动 IP 池（不影响手动映射） */
+    clearAutoIp: () => Promise<IpcResult<boolean>>;
+    /** 把自动池达阈值 IP 合并进手动映射并启用 → 重启生效 */
+    applyAutoIp: () => Promise<IpcResult<{ count: number; needsRestart: boolean; applied: number }>>;
   };
   // ========== 发现 → JavDB 内嵌网页 ==========
   javdb: {

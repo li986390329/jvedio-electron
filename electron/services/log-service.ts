@@ -4,7 +4,7 @@ import path from 'path'
 import fs from 'fs'
 import log from 'electron-log'
 import { app } from 'electron'
-import { resourcePaths } from './resource-paths'
+import { resourcePaths } from '../utils/resource-paths'
 
 export interface LogEntry {
   time: string

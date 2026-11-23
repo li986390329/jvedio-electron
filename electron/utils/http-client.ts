@@ -53,9 +53,44 @@ export interface HttpClientOptions {
    * 否则一个番号几十个境外站点超时会把日志刷屏，还会拖慢主进程（见 2026-11-04 卡死排查）。
    */
   quiet?: boolean
+  /**
+   * 内部：是否跳过站点网关 hook。仅用于启动预热探测——探测失败属常态，
+   * 绝不能计入冷却（否则启动即把域名打成冷却）。业务请求默认走 hook。
+   */
+  skipGateway?: boolean
 }
 
 const DEFAULT_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+
+// ============ 站点网关 hook（顶层拦截，可选注册）============
+// 目的：让镜像选路 / 健康上报 / IP 收集对「所有」请求自动生效，业务代码零配置。
+// 依赖方向：HttpClient 不 import 网关（会循环依赖）；由网关在启动时注册一个 hook。
+// 【零影响红线】未注册 hook 时所有方法行为与改动前逐字节一致；hook 内部对
+// 非目标域名 / 健康域名必须原样返回 URL，只有目标域名进入冷却才替换 host。
+export interface HttpClientGatewayHook {
+  /** 发请求前选路：非目标域名或健康时原样返回 url；仅目标域名冷却时返回替换 host 后的 URL */
+  pickUrl(url: string): string
+  /** 请求结算：成功后清冷却、记录 IP；失败累计冷却。原样传入「选路后」的 URL */
+  onSuccess(url: string, status: number, latencyMs: number): void
+  onFailure(url: string): void
+}
+let gatewayHook: HttpClientGatewayHook | null = null
+/** 由 site-gateway 在启动时注册；传 null 可卸载（测试用） */
+export function setGatewayHook(hook: HttpClientGatewayHook | null): void {
+  gatewayHook = hook
+}
+function gwPick(url: string): string {
+  if (!gatewayHook) return url
+  try { return gatewayHook.pickUrl(url) || url } catch { return url }
+}
+function gwSuccess(url: string, status: number, latencyMs: number): void {
+  if (!gatewayHook) return
+  try { gatewayHook.onSuccess(url, status, latencyMs) } catch { /* ignore */ }
+}
+function gwFailure(url: string): void {
+  if (!gatewayHook) return
+  try { gatewayHook.onFailure(url) } catch { /* ignore */ }
+}
 
 function sleep(ms: number): Promise<void> {
   return new Promise(r => setTimeout(r, ms))
@@ -333,9 +368,18 @@ function hasHeader(headers: Record<string, string>, name: string): boolean {
 /** net 请求 + 跟随重定向（301/302/303 转 GET，307/308 保留方法） */
 async function netFetch(
   url: string, method: string, headers: Record<string, string>, body: string | undefined, timeoutMs: number, redirectsLeft = 5,
-  signal?: AbortSignal,
+  signal?: AbortSignal, skipGateway = false,
 ): Promise<NetResp> {
-  const res = await oneNetRequest(url, method, headers, body, timeoutMs, signal)
+  // 【网关顶层拦截】发请求前按 URL 选路：非目标域名/健康时原样，仅目标域名冷却时换镜像 host。
+  const picked = skipGateway ? url : gwPick(url)
+  const t0 = Date.now()
+  let res: NetResp
+  try {
+    res = await oneNetRequest(picked, method, headers, body, timeoutMs, signal)
+  } catch (e) {
+    if (!skipGateway) gwFailure(picked)   // 网络层失败（超时/Reset/DNS）：累计冷却
+    throw e
+  }
   const code = res.status
   if (redirectsLeft > 0 && [301, 302, 303, 307, 308].includes(code)) {
     const locHdr = res.headers['location']
@@ -343,9 +387,12 @@ async function netFetch(
     if (loc) {
       const nextMethod = (code === 303 || code === 301 || code === 302) ? 'GET' : method
       const nextBody = nextMethod === 'GET' ? undefined : body
-      return netFetch(absUrl(loc, url), nextMethod, headers, nextBody, timeoutMs, redirectsLeft - 1, signal)
+      return netFetch(absUrl(loc, picked), nextMethod, headers, nextBody, timeoutMs, redirectsLeft - 1, signal, skipGateway)
     }
   }
+  // 拿到最终响应（非重定向）：上报成功。4xx/5xx 也上报——由业务侧判定成败，
+  // 网关只关心「域名能否连通」，能拿到状态码即证明 TCP/TLS 通，应清掉失败计数。
+  if (!skipGateway) gwSuccess(picked, code, Date.now() - t0)
   return res
 }
 
@@ -376,7 +423,7 @@ export class HttpClient {
       const t0 = Date.now()
       let lastStatus = -1
       return withRetry(async () => {
-        const r = await netFetch(url, 'GET', netHeaders(opts), undefined, timeoutMs, 5, opts.signal)
+        const r = await netFetch(url, 'GET', netHeaders(opts), undefined, timeoutMs, 5, opts.signal, opts.skipGateway === true)
         lastStatus = r.status
         logService.debug('HttpClient', `GET ${url} → HTTP ${r.status} (${Date.now() - t0}ms, ${r.data.length}B)`)
         return { data: r.data.toString('utf-8'), status: r.status, headers: r.headers }
@@ -433,7 +480,7 @@ export class HttpClient {
     const timeoutMs = (opts.timeout ?? 15) * 1000
     if (useNet(opts)) {
       if (opts.ignoreCert) ensureCertVerifyDisabled()
-      const r = await netFetch(url, 'GET', netHeaders(opts), undefined, timeoutMs, 5, opts.signal)
+      const r = await netFetch(url, 'GET', netHeaders(opts), undefined, timeoutMs, 5, opts.signal, opts.skipGateway === true)
       return { data: r.data, status: r.status, headers: r.headers }
     }
     const cfg: any = buildAxiosConfig(opts)
@@ -460,7 +507,7 @@ export class HttpClient {
       const t0 = Date.now()
       let lastStatus = -1
       return withRetry(async () => {
-        const r = await netFetch(url, 'POST', netHeaders(opts), body, timeoutMs, 5, opts.signal)
+        const r = await netFetch(url, 'POST', netHeaders(opts), body, timeoutMs, 5, opts.signal, opts.skipGateway === true)
         lastStatus = r.status
         logService.debug('HttpClient', `POST ${url} → HTTP ${r.status} (${Date.now() - t0}ms, ${r.data.length}B)`)
         return { data: r.data.toString('utf-8'), status: r.status, headers: r.headers }
@@ -513,7 +560,7 @@ export class HttpClient {
       const t0 = Date.now()
       return withRetry(async () => {
         const headers = { ...netHeaders(opts), 'Content-Type': 'application/json' }
-        const r = await netFetch(url, 'POST', headers, JSON.stringify(body), timeoutMs, 5, opts.signal)
+        const r = await netFetch(url, 'POST', headers, JSON.stringify(body), timeoutMs, 5, opts.signal, opts.skipGateway === true)
         if (r.status < 200 || r.status >= 300) throw new Error(`HTTP ${r.status}`)
         const txt = r.data.toString('utf-8')
         logService.debug('HttpClient', `POST(JSON) ${url} → HTTP ${r.status} (${Date.now() - t0}ms)`)
@@ -574,7 +621,7 @@ export class HttpClient {
       const t0 = Date.now()
       let lastStatus = -1
       return withRetry(async () => {
-        const r = await netFetch(url, 'GET', netHeaders(opts), undefined, timeoutMs, 5, opts.signal)
+        const r = await netFetch(url, 'GET', netHeaders(opts), undefined, timeoutMs, 5, opts.signal, opts.skipGateway === true)
         lastStatus = r.status
         const txt = r.data.toString('utf-8')
         logService.debug('HttpClient', `GET(JSON) ${url} → HTTP ${r.status} (${Date.now() - t0}ms)`)
@@ -641,7 +688,7 @@ export class HttpClient {
       }
       logService.info('HttpClient', `DOWNLOAD ${url} | 超时=${timeoutMs}ms 传输=net 代理=net(浏览器栈)`)
       return withRetry(async () => {
-        const r = await netFetch(url, 'GET', headers, undefined, timeoutMs, 5, opts.signal)
+        const r = await netFetch(url, 'GET', headers, undefined, timeoutMs, 5, opts.signal, opts.skipGateway === true)
         if (r.status < 200 || r.status >= 300) throw new Error(`HTTP ${r.status}`)
         fs.writeFileSync(savePath, r.data)
         return r.data.length > 0

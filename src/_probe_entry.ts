@@ -10,7 +10,7 @@ import ElementPlus, {
   ElDialog, ElButton, ElSelect, ElOption, ElTooltip, ElDropdown,
   ElDropdownMenu, ElDropdownItem, ElMessage, ElMessageBox,
 } from 'element-plus'
-import { createRouter, createWebHashHistory, RouterView } from 'vue-router'
+import { createRouter, createWebHashHistory } from 'vue-router'
 import '@/styles/main.css'
 /* 【必须与 main.ts 保持一致】真实应用还引入了 EP 的暗色变量表，
    探针此前漏了它 —— 结果是「切到 html.dark 后 EP 组件（按钮/下拉/分页…）
@@ -18,11 +18,13 @@ import '@/styles/main.css'
    例如任务面板筛选胶囊 hover 出 #F0F2F5（亮色 fill 值）。
    亮色测量不受影响（EP 默认就是亮色），但暗色数据与真实观感不一致。 */
 import 'element-plus/theme-chalk/dark/css-vars.css'
+import * as ElementPlusIconsVue from '@element-plus/icons-vue'
 import ActorView from '@/views/ActorView.vue'
 import VideoGrid from '@/components/video/VideoGrid.vue'
 import DetailsView from '@/views/DetailsView.vue'
 import MainView from '@/views/MainView.vue'
 import SettingsView from '@/views/SettingsView.vue'
+import VideoDetailPanel from '@/components/discover/VideoDetailPanel.vue'
 import { useAppStore } from '@/stores/app.store'
 import { useDatabaseStore } from '@/stores/database.store'
 import { useVideoStore } from '@/stores/video.store'
@@ -46,15 +48,56 @@ if (mode === 'grid') {
     },
   }
 } else if (mode === 'details') {
-  Root = {
-    setup() {
-      const id = ref(Number(new URLSearchParams(location.search).get('id') || 1))
-      ;(window as any).__setTheme = (dark: boolean) => {
-        document.documentElement.classList.toggle('dark', !!dark)
-      }
-      return () => h(DetailsView, { id: id.value })
-    },
-  }
+  /* 【P1-1 回测】ffmpeg 生成块 stub：check 通过 → screenshotTask 发任务 ID →
+     task.list 按 1s 步进回 40% → 完成；点击「重新生成」验证 composable 全链。 */
+  ;(() => {
+    const CALLS: any[] = []
+    ;(window as any).__CALLS = CALLS
+    const okd = (data?: any) => Promise.resolve({ ok: true, data })
+    const FIX_VIDEO = {
+      Id: 1, DataID: 1, Code: 'TEST-009', Title: '夹具影片：ffmpeg 回测',
+      Path: 'D:/video/test.mp4', Size: 12345, Grade: 4, IsFavorite: 0,
+      Plot: '夹具剧情', Studio: '', Director: '', ReleaseDate: '2026-01-02',
+      BigPicUrl: '', SmallPicUrl: '', ActorNames: '演员A',
+    }
+    const SHOT = 'data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%22320%22%20height%3D%22180%22%3E%3Crect%20width%3D%22320%22%20height%3D%22180%22%20fill%3D%22%233a6ea5%22%2F%3E%3C%2Fsvg%3E'
+    let pollStep = 0
+    ;(window as any).api = {
+      video: {
+        get: (id: any) => { CALLS.push(['video.get', id]); return okd(FIX_VIDEO) },
+        images: () => okd({ extra: [], screenshot: [SHOT], gif: '' }),
+        neighbors: () => okd({ prev: null, next: null }),
+        atIndex: () => okd(null),
+        update: () => okd(true),
+        toggleFavorite: () => okd(true),
+        setLabels: () => okd(true),
+      },
+      ffmpeg: {
+        check: () => { CALLS.push(['ffmpeg.check']); return okd({ ok: true }) },
+        info: () => okd({ duration: 96, size: 12345, resolution: '1920x1080', codec: 'h264' }),
+        screenshotTask: (req: any) => { pollStep = 0; CALLS.push(['screenshotTask', req]); return okd({ taskId: 'task-1' }) },
+        gifTask: (req: any) => { CALLS.push(['gifTask', req]); return okd({ taskId: 'task-2' }) },
+      },
+      task: {
+        list: () => {
+          pollStep += 1
+          const done = pollStep >= 2
+          return okd([{ id: 'task-1', status: done ? 2 : 1, progress: done ? 100 : 40, message: done ? '完成' : '截图中…' }])
+        },
+      },
+      config: { get: () => okd(null) },
+      window: { onDetailsNavigate: () => () => {}, showFilterFromDetail: () => okd(true), showActorFromDetail: () => okd(true) },
+    }
+    Root = {
+      setup() {
+        const id = ref(Number(new URLSearchParams(location.search).get('id') || 1))
+        ;(window as any).__setTheme = (dark: boolean) => {
+          document.documentElement.classList.toggle('dark', !!dark)
+        }
+        return () => h(DetailsView, { id: id.value })
+      },
+    }
+  })()
 } else if (mode === 'settings') {
   /* 设置页：控件最密集（EP 表单 + 自绘开关/滑块/分区），
      token 层的修复在这里最容易漏，专门开一个入口验。 */
@@ -80,6 +123,15 @@ if (mode === 'grid') {
       const dbStore = useDatabaseStore()
       const videoStore = useVideoStore()
       const list: any[] = (window as any).__FIXV__?.list || []
+      /* 【P1-1 回测】把 store 与 loadList 暴露给 CDP 驱动：
+         工具栏直连 store 后，断言「DOM 操作 → store 字段更新 + loadList 触发」。 */
+      ;(window as any).__store = videoStore
+      ;(window as any).__loadCount = 0
+      const __origLoad = videoStore.loadList
+      ;(videoStore as any).loadList = async (...a: any[]) => {
+        ;(window as any).__loadCount++
+        return (__origLoad as any).apply(videoStore, a)
+      }
       /* tab 由 URL 指定：video(默认) / label / classify / discover / actor / star / recent / task。
          这几个 Tab 共用 MainView 外壳（侧栏 + TabBar + 工作区），
          亮色排查必须逐个开，否则只能测到「全部影片」一页。 */
@@ -168,6 +220,112 @@ if (mode === 'grid') {
       ])
     },
   }
+} else if (mode === 'vdpanel') {
+  /* VideoDetailPanel 三岛回测（P0-2）：stub window.api + 夹具数据，挂真实组件。
+     断言面：window.__CALLS 记录每个 stub 调用（改前/改后对照）；
+     window.__vd 暴露开关（openTrailer / openSettings / 重探）供 CDP 驱动。 */
+    ;(() => {
+    const CALLS: any[] = []
+    ;(window as any).__CALLS = CALLS
+    const ok = (data?: any) => Promise.resolve({ ok: true, data })
+    const FIX_ITEM = {
+      rank: 0,
+      videoId: 'v1', vid: 'TEST-001', title: '夹具影片：三岛回测', coverUrl: '',
+      coverFallbackUrl: '', detailUrl: 'https://example.com/x', inLibrary: false,
+      dataId: undefined, localCoverPath: '', wished: false,
+    }
+    const FIX_DETAIL = {
+      videoId: 'v1', vid: 'TEST-001', title: '夹具影片：三岛回测',
+      coverUrl: '', coverFallbackUrl: '', releaseDate: '2026-01-02', duration: 96,
+      director: '夹具导演', maker: '夹具厂牌', label: '夹具发行', rating: 7.8,
+      genres: ['类别A', '类别B', '类别C'],
+      cast: [
+        { name: '夹具演员一', actorId: 11 },
+        { name: '夹具演员二', hasLocalImage: true },
+        { name: '夹具演员三' },
+      ],
+      thumbs: [
+        { thumb: 'data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%22320%22%20height%3D%22180%22%3E%3Crect%20width%3D%22320%22%20height%3D%22180%22%20fill%3D%22%233a6ea5%22%2F%3E%3C%2Fsvg%3E', full: 'data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%22320%22%20height%3D%22180%22%3E%3Crect%20width%3D%22320%22%20height%3D%22180%22%20fill%3D%22%233a6ea5%22%2F%3E%3C%2Fsvg%3E' },
+        { thumb: 'data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%22320%22%20height%3D%22180%22%3E%3Crect%20width%3D%22320%22%20height%3D%22180%22%20fill%3D%22%23a53a6e%22%2F%3E%3C%2Fsvg%3E', full: 'data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%22320%22%20height%3D%22180%22%3E%3Crect%20width%3D%22320%22%20height%3D%22180%22%20fill%3D%22%23a53a6e%22%2F%3E%3C%2Fsvg%3E' },
+      ],
+      links: [
+        { url: 'https://example.com/file1.zip', title: '夹具下载一', host: 'example.com', kind: 'download', from: '夹具评论者', date: '2026-01-03' },
+        { url: 'https://example.com/play', title: '夹具在线播放', host: 'example.com', kind: 'preview', from: '夹具评论者' },
+        { url: 'magnet:?xt=urn:btih:AAAA111', rawUrl: 'magnet:?xt=urn:btih:AAAA111', title: '夹具磁力 4K字幕 1.2GB', host: 'example.com', kind: 'magnet', from: '夹具评论者', date: '2026-01-04' },
+      ],
+      comments: [
+        { id: 'c1', user: '夹具用户', rating: '8', date: '2026-01-05', text: '好片', segments: [{ type: 'text', text: '好评，链接：' }, { type: 'link', text: '点击下载', url: 'https://example.com/file1.zip' }] },
+      ],
+      wanted: 120, watched: 340, owned: 0,
+      sourceUrl: 'https://example.com/x', inLibrary: false, dataId: undefined,
+      localCoverPath: '', wished: false,
+    }
+    const FIX_STREAMING = [
+      { name: 'SiteA', url: 'https://a.example.com/s?q=TEST-001', found: true, status: 'ok', resultLink: 'https://a.example.com/v/1', tags: '字幕' },
+      { name: 'SiteB', url: 'https://b.example.com/s?q=TEST-001', found: true, status: 'ok', resultLink: 'https://b.example.com/v/2', tags: '无码' },
+      { name: 'SiteC', url: 'https://c.example.com/s?q=TEST-001', found: false, status: 'miss', error: '未匹配' },
+      { name: 'SiteD', url: 'https://d.example.com/s?q=TEST-001', found: false, status: 'error', error: '连接失败' },
+    ]
+    const FIX_SITES = [
+      { name: 'SiteA', disabledByDefault: false, ok: 2, fail: 0, timeout: 0 },
+      { name: 'SiteB', disabledByDefault: false, ok: 1, fail: 1, timeout: 0 },
+      { name: 'SiteC', disabledByDefault: false, ok: 0, fail: 2, timeout: 1 },
+      { name: 'SiteD', disabledByDefault: true, ok: 0, fail: 3, timeout: 2 },
+    ]
+    const FIX_MAGNET = {
+      engines: [
+        { name: 'BTSearch', status: 'ok', count: 3 },
+        { name: 'U3C3', status: 'ok', count: 2 },
+        { name: 'ØMagnet', status: 'loading', count: 0 },
+      ],
+      rows: [
+        { title: '夹具磁力 A 4K 2.1GB', maglink: 'magnet:?xt=urn:btih:HASH1', size: '2.1GB', date: '2026-01-01', src: 'https://s.example.com/1', engine: 'BTSearch', hash: 'HASH1', updatedAt: 1 },
+        { title: 'magnet:?xt=urn:btih:HASH1', maglink: 'magnet:?xt=urn:btih:HASH1', size: '', date: '', src: '', engine: 'U3C3', hash: 'HASH1', updatedAt: 2 },
+        { title: '夹具磁力 B 字幕 800MB', maglink: 'magnet:?xt=urn:btih:HASH2', size: '800MB', date: '2025-12-20', src: 'https://s.example.com/2', engine: 'U3C3', hash: 'HASH2', updatedAt: 3 },
+      ],
+      fromLocal: true, searchedAt: Date.now() - 3600_000,
+    }
+    ;(window as any).api = {
+      discovery: {
+        videoDetail: (req: any) => { CALLS.push(['videoDetail', req]); return ok({ detail: FIX_DETAIL, fetchedAtText: '12:00', fromCache: false }) },
+        blacklistActors: () => { CALLS.push(['blacklistActors']); return ok({ names: ['黑名单演员'] }) },
+        toggleActorBlacklist: (req: any) => { CALLS.push(['toggleActorBlacklist', req]); return ok({ list: ['黑名单演员'], blacklisted: true }) },
+        wishlistHas: () => { CALLS.push(['wishlistHas']); return ok({ has: false }) },
+        wishlistAdd: () => ok({ added: true }),
+        wishlistRemove: () => ok({ removed: true }),
+        probeStreaming: (req: any) => { CALLS.push(['probeStreaming', req]); return ok(FIX_STREAMING) },
+        streamingSites: () => { CALLS.push(['streamingSites']); return ok(FIX_SITES) },
+        onStreamingProgress: () => { CALLS.push(['onStreamingProgress']); return () => {} },
+        magnetSearch: (req: any) => { CALLS.push(['magnetSearch', req]); return ok(FIX_MAGNET) },
+        onMagnetProgress: () => { CALLS.push(['onMagnetProgress']); return () => {} },
+        trailerSources: (req: any) => { CALLS.push(['trailerSources', req]); return ok({ diagnostics: ['diag-1：夹具诊断'], result: { url: 'https://cdn.example.com/t.mp4', source: 'JavTrailers', javxySource: 'JavTrailers', type: 'video', qualities: { '720p': 'https://cdn.example.com/t-720.mp4' }, quality: '720p', urls: ['https://cdn.example.com/t.mp4'], directUrl: '', proxied: false, requiresJP: false, fallbackSources: [], requestID: 'r1', endpoint: 'JP-1' }, fromSuccess: false, trustedSource: 'JavTrailers' }) },
+        trailerFetch: () => ok({ ok: false, error: 'probe' }),
+        trailerSuccess: (req: any) => { CALLS.push(['trailerSuccess', req]); return ok({}) },
+        prepareTrailer: () => ok({ ok: false, reason: 'probe 不下载' }),
+        previewImage: () => ok({ url: 'data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%22320%22%20height%3D%22180%22%3E%3Crect%20width%3D%22320%22%20height%3D%22180%22%20fill%3D%22%236ea53a%22%2F%3E%3C%2Fsvg%3E', source: 'cache' }),
+        fullVideoResolve: (req: any) => { CALLS.push(['fullVideoResolve', req]); return ok({ url: 'https://cdn.example.com/full.mp4', headers: { Referer: 'https://missav.ws/' }, error: '' }) },
+      },
+      onlinewatch: { open: (req: any) => { CALLS.push(['onlinewatch.open', req]); return ok({ ok: true }) } },
+      videoOps: { openWeb: (u: any) => { CALLS.push(['openWeb', u]); return ok(true) } },
+      download: { image: () => ok(true), file: () => ok('/tmp/probe-file') },
+      mpv: { load: (req: any) => { CALLS.push(['mpv.load', req]); return ok(true) } },
+    }
+    Root = {
+      setup() {
+        const visible = ref(false)
+        ;(window as any).__vd = {
+          open: () => { visible.value = true },
+          close: () => { visible.value = false },
+        }
+        return () => h(VideoDetailPanel, {
+          visible: visible.value,
+          item: FIX_ITEM,
+          onClose: () => { visible.value = false },
+          onGotoActor: () => {},
+        })
+      },
+    }
+  })()
 } else {
   Root = { render: () => h(ActorView) }
 }
@@ -179,6 +337,10 @@ const router = createRouter({
 
 const app = createApp(Root)
 app.use(createPinia())
+/* 与 main.ts 对齐：全局注册全部图标（VideoDetailPanel 等组件靠全局注册用 <Minus/> 等） */
+for (const [key, component] of Object.entries(ElementPlusIconsVue)) {
+  app.component(key, component as any)
+}
 app.use(ElementPlus)
 app.use(router)
 /**

@@ -16,7 +16,6 @@
 //   现在按 DOM 真图 → __NEXT_DATA__ preview_hp → HTML 全文图片番号索引 →
 //   影片详情页补漏 四级取源，取不到就留空（渲染层显示番号占位块）。
 import * as cheerio from 'cheerio'
-import { app } from 'electron'
 import { DBConnection } from '../db/connection'
 import { HttpClient } from '../utils/http-client'
 import { logService } from './log-service'
@@ -736,17 +735,41 @@ const LIST_MAX_PAGES = 12
  *  【分页合并】站点列表页每页只有十几条（女优作品外部标 200+ 部、进来只有十几条
  *  就是只抓了第一页）——分页用 page=N 查询参数（/actress 专页已验证同一约定），
  *  连续抓后续页按 videoId 去重合并：一页没有新影片 / 抓取失败 / 到上限即停。 */
+/** 同一列表的在途抓取：快速连点 / 事件重拉共享同一 Promise，绝不并发打多份网络 */
+const inflightLists = new Map<string, Promise<NetflavListResult>>()
+
 export async function fetchNetflavList(
   listPath: string, title: string,
-  opts: { force?: boolean } = {},
+  opts: { force?: boolean; onListUpdated?: (p: string) => void } = {},
 ): Promise<NetflavListResult> {
   const p = String(listPath || '').trim()
   if (!p.startsWith('/')) throw new Error('非法列表路径')
   const kind = `list:${p}`
+  // ① 合并缓存命中（后台合并完成后的行也走这里）→ 秒回
   const local = readCache(kind)
   if (local && !opts.force && !isBlankPayload(local.payload)) {
     return { path: p, title, cards: local.payload.cards || [], fromLocal: true, fetchedAt: local.updatedAt }
   }
+  // ② 在途去重：快速连点同一女优不打多份网络
+  const running = inflightLists.get(p)
+  if (running) return running
+  const task = doFetchNetflavList(p, kind, title, opts)
+  inflightLists.set(p, task)
+  try {
+    return await task
+  } finally {
+    inflightLists.delete(p)
+  }
+}
+
+/** 列表抓取实体：首页解析完成后**立即入库返回**（秒开），
+ *  分页合并 + 封面补全转后台，完成后覆写缓存并回调 onListUpdated。
+ *  【2026-11-22 假死治理】用户实测未缓存女优进入作品要等 12 页合并（GFW 下 40~90s）
+ *  + 封面补全，全程只有骨架屏——与年度页同一套两段式方案。 */
+async function doFetchNetflavList(
+  p: string, kind: string, title: string,
+  opts: { force?: boolean; onListUpdated?: (p: string) => void },
+): Promise<NetflavListResult> {
   const url = BASE + p
   // 片单分享页（/share?c=xxx）用户反馈偶发「列表抓取失败」，日志证明同链路其它片单能成功
   // → 就是网络抖动。首抓给 3 次尝试（retries=2），别一次抖动就整屏报错。
@@ -778,27 +801,45 @@ export async function fetchNetflavList(
     logService.warn('NetflavBrowse', `列表解析为空但页面含影片卡（结构可能已变化）：${p}`)
     throw new Error('Netflav 列表未解析到影片（站点可能已改版），请稍后重试')
   }
-  // 分页合并（page=2..N）：任何一页零新影片就停。
-  // 【每页独立缓存 + 失败重试】用户实测：抓到第 2 页网络抖动一下就被 break，
-  //  女优 200+ 部只显示第 1 页的 20 部。加固：
-  //  ① 每页独立缓存（list:{path}:p{n}，24h）——重开女优时旧页秒回，只补新页；
-  //  ② 单页失败重试 1 次（间隔 600ms），仍失败才停；
-  //  ③ 页间加 400ms 间隔，降低站点限流概率。
+  // 【首页秒回】page1 先入库返回；分页合并/封面补全转后台（后台覆写合并行）
+  writeCache(kind, { cards, years: yearsFromCards(cards) })
+  logService.info('NetflavBrowse', `列表首页返回：${p} → ${cards.length} 条（分页合并后台进行）`)
+  void (async () => {
+    try {
+      const full = await mergeNetflavListPages(p, kind, title, cards, !!opts.force)
+      await enrichCovers([full])
+      writeCache(kind, { cards: full, years: yearsFromCards(full) })
+      logService.info('NetflavBrowse', `列表解析完成：${p} → ${full.length} 条（后台合并+封面完成）`)
+      opts.onListUpdated?.(p)
+    } catch (e: any) {
+      logService.warn('NetflavBrowse', `列表后台合并失败：${p} → ${e?.message || e}`)
+    }
+  })()
+  return { path: p, title, cards, fromLocal: false, fetchedAt: Date.now() }
+}
+
+/** 分页合并（page=2..N）：任何一页零新影片就停。
+ *  【每页独立缓存 + 失败重试】用户实测：抓到第 2 页网络抖动一下就被 break，
+ *  女优 200+ 部只显示第 1 页的 20 部。加固：
+ *  ① 每页独立缓存（list:{path}:p{n}，24h）——重开女优时旧页秒回，只补新页；
+ *  ② 单页失败重试 1 次（间隔 600ms），仍失败才停；
+ *  ③ 页间加 400ms 间隔，降低站点限流概率。 */
+async function mergeNetflavListPages(
+  p: string, kind: string, title: string,
+  cards: NetflavCard[], force: boolean,
+): Promise<NetflavCard[]> {
   const seen = new Set(cards.map(c => c.videoId))
   const sep = p.includes('?') ? '&' : '?'
   const pageUrl = (n: number): string => `${BASE}${p}${sep}page=${n}`
-  let pages = 1
   for (let page = 2; page <= LIST_MAX_PAGES; page++) {
     // 每页缓存命中（非 force）：直接合并该页已抓过的卡片，不发请求。
     // 缓存页不参与「零新即停」判定（可能是已知空页/与首页重叠的页），继续尝试下一页。
-    const pageCached = !opts.force ? readCache(`list:${p}:p${page}`) : null
+    const pageCached = !force ? readCache(`list:${p}:p${page}`) : null
     if (pageCached && Array.isArray(pageCached.payload?.cards)) {
-      let cachedFresh = 0
       for (const c of pageCached.payload.cards as NetflavCard[]) {
         if (seen.has(c.videoId)) continue
-        seen.add(c.videoId); cards.push(c); cachedFresh++
+        seen.add(c.videoId); cards.push(c)
       }
-      if (cachedFresh) pages = page
       continue
     }
     let nextHtml = await fetchPage(pageUrl(page))
@@ -807,7 +848,7 @@ export async function fetchNetflavList(
       nextHtml = await fetchPage(pageUrl(page)) // 单页重试 1 次（网络抖动/限流）
     }
     if (!nextHtml) {
-      logService.warn('NetflavBrowse', `分页抓取失败（重试后仍失败），停在 ${pages} 页：${p} page=${page}`)
+      logService.warn('NetflavBrowse', `分页抓取失败（重试后仍失败）：${p} page=${page}`)
       break
     }
     await new Promise(r => setTimeout(r, 400)) // 页间间隔，降低限流概率
@@ -816,12 +857,8 @@ export async function fetchNetflavList(
     writeCache(`list:${p}:p${page}`, { cards: pageCards })
     if (!fresh.length) break
     for (const c of fresh) { seen.add(c.videoId); cards.push(c) }
-    pages = page
   }
-  await enrichCovers([cards])
-  writeCache(kind, { cards, years: yearsFromCards(cards) })
-  logService.info('NetflavBrowse', `列表解析完成：${p} → ${cards.length} 条（${pages} 页）`)
-  return { path: p, title, cards, fromLocal: false, fetchedAt: Date.now() }
+  return cards
 }
 
 /** 年度精選页解析（https://netflav5.com/{year}）：

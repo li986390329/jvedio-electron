@@ -77,7 +77,7 @@
         <div class="filter-panel" @click.stop>
           <div class="fp-row">
             <span class="fp-lbl">观看</span>
-            <el-radio-group v-model="watchedVal" size="small" @change="emitFilter('watched', $event)">
+            <el-radio-group v-model="watchedVal" size="small">
               <el-radio-button value="all">全部</el-radio-button>
               <el-radio-button value="watched">已看</el-radio-button>
               <el-radio-button value="unwatched">未看</el-radio-button>
@@ -86,7 +86,7 @@
 
           <div class="fp-row">
             <span class="fp-lbl">收藏</span>
-            <el-radio-group v-model="favVal" size="small" @change="emitFilter('fav', $event)">
+            <el-radio-group v-model="favVal" size="small">
               <el-radio-button value="all">全部</el-radio-button>
               <el-radio-button value="only">仅收藏</el-radio-button>
               <el-radio-button value="not">未收藏</el-radio-button>
@@ -95,7 +95,7 @@
 
           <div class="fp-row">
             <span class="fp-lbl">评分</span>
-            <el-select v-model="ratingVal" size="small" class="fp-sel" @change="emitFilter('rating', $event)">
+            <el-select v-model="ratingVal" size="small" class="fp-sel">
               <el-option label="全部评分" value="all" />
               <el-option label="未评分" value="0" />
               <el-option label="0 ~ 1 星" value="0-1" />
@@ -108,7 +108,7 @@
 
           <div class="fp-row">
             <span class="fp-lbl">类型</span>
-            <el-select v-model="videoTypeVal" size="small" class="fp-sel" placeholder="全部类型" @change="emitFilter('videoType', $event)">
+            <el-select v-model="videoTypeVal" size="small" class="fp-sel" placeholder="全部类型">
               <el-option label="全部类型" :value="''" />
               <el-option label="无码" :value="1" />
               <el-option label="有码" :value="2" />
@@ -118,7 +118,7 @@
 
           <div class="fp-row">
             <span class="fp-lbl">刮削</span>
-            <el-radio-group v-model="scrapedVal" size="small" @change="emitFilter('scraped', $event)">
+            <el-radio-group v-model="scrapedVal" size="small">
               <el-radio-button value="all">全部</el-radio-button>
               <el-radio-button value="scraped">有刮削</el-radio-button>
               <el-radio-button value="unscraped">无刮削</el-radio-button>
@@ -131,23 +131,19 @@
           <div class="fp-row">
             <span class="fp-lbl">发行时间</span>
             <div class="fp-range">
-              <el-select v-model="yearFromVal" size="small" class="fp-year" clearable placeholder="起始年"
-                @change="emitFilter('yearFrom', $event ?? null)">
+              <el-select v-model="yearFromVal" size="small" class="fp-year" clearable placeholder="起始年">
                 <el-option v-for="y in YEAR_OPTIONS" :key="y" :label="`${y}`" :value="y" />
               </el-select>
               <el-select v-model="monthFromVal" size="small" class="fp-month" clearable placeholder="全年"
-                :disabled="yearFromVal == null"
-                @change="emitFilter('monthFrom', $event ?? null)">
+                :disabled="yearFromVal == null">
                 <el-option v-for="m in 12" :key="m" :label="`${m} 月`" :value="m" />
               </el-select>
               <span class="fp-sep">—</span>
-              <el-select v-model="yearToVal" size="small" class="fp-year" clearable placeholder="截止年"
-                @change="emitFilter('yearTo', $event ?? null)">
+              <el-select v-model="yearToVal" size="small" class="fp-year" clearable placeholder="截止年">
                 <el-option v-for="y in YEAR_OPTIONS" :key="y" :label="`${y}`" :value="y" />
               </el-select>
               <el-select v-model="monthToVal" size="small" class="fp-month" clearable placeholder="全年"
-                :disabled="yearToVal == null"
-                @change="emitFilter('monthTo', $event ?? null)">
+                :disabled="yearToVal == null">
                 <el-option v-for="m in 12" :key="m" :label="`${m} 月`" :value="m" />
               </el-select>
             </div>
@@ -158,13 +154,11 @@
             <div class="fp-range">
               <el-input-number
                 v-model="durFromVal" size="small" class="fp-num"
-                :min="0" :max="9999" :controls="false" placeholder="最短"
-                @change="emitFilter('durationFrom', $event ?? null)" />
+                :min="0" :max="9999" :controls="false" placeholder="最短" />
               <span class="fp-sep">—</span>
               <el-input-number
                 v-model="durToVal" size="small" class="fp-num"
-                :min="0" :max="9999" :controls="false" placeholder="最长"
-                @change="emitFilter('durationTo', $event ?? null)" />
+                :min="0" :max="9999" :controls="false" placeholder="最长" />
               <span class="fp-unit">分钟</span>
             </div>
           </div>
@@ -174,13 +168,11 @@
             <div class="fp-range">
               <el-input-number
                 v-model="sizeFromVal" size="small" class="fp-num"
-                :min="0" :max="999999" :controls="false" placeholder="最小"
-                @change="emitFilter('sizeFrom', $event ?? null)" />
+                :min="0" :max="999999" :controls="false" placeholder="最小" />
               <span class="fp-sep">—</span>
               <el-input-number
                 v-model="sizeToVal" size="small" class="fp-num"
-                :min="0" :max="999999" :controls="false" placeholder="最大"
-                @change="emitFilter('sizeTo', $event ?? null)" />
+                :min="0" :max="999999" :controls="false" placeholder="最大" />
               <span class="fp-unit">MB</span>
             </div>
           </div>
@@ -280,65 +272,25 @@ import {
 } from '@element-plus/icons-vue';
 import type { SortField, VideoViewMode, SearchField } from '@/types';
 import { SEARCH_FIELDS, SORT_FIELDS } from '@/types';
+import { useVideoStore } from '@/stores/video.store';
 
 const props = withDefaults(defineProps<{
   viewMode?: VideoViewMode;
-  sort?: string;
-  asc?: boolean;
   isEdit?: boolean;
-  watchedFilter?: 'all' | 'watched' | 'unwatched' | null;
-  favFilter?: 'all' | 'only' | 'not' | null;
-  ratingFilter?: string | null;
-  sortFields?: SortField[];
-  /** 刮削信息筛选：'all' 全部 / 'scraped' 有刮削信息 / 'unscraped' 无刮削信息 */
-  scrapedFilter?: 'all' | 'scraped' | 'unscraped';
-  /** 视频类型：1=无码 2=有码 3=欧美；null/0=全部 */
-  videoType?: number | null;
-  /** 发行年份区间 */
-  yearFrom?: number | null;
-  yearTo?: number | null;
-  /** 发行月份（配合年份；null = 不限月） */
-  monthFrom?: number | null;
-  monthTo?: number | null;
-  /** 时长区间（分钟） */
-  durationFrom?: number | null;
-  durationTo?: number | null;
-  /** 文件大小区间（MB） */
-  sizeFrom?: number | null;
-  sizeTo?: number | null;
   /* ---- 批量选择（SelectionStore 透传，供按钮禁用/徽标）---- */
   selectedCount?: number;
   /** 当前页「信息未同步」条数 */
   unsyncedCount?: number;
-  /* ---- 搜索（由原独立 SearchBar 合并而来）---- */
-  keyword?: string;
-  searchField?: string;
+  /* ---- 搜索（由原独立 SearchBar 合并而来；历史/建议属主窗口状态，经事件回传）---- */
   history?: string[];
   suggestions?: Array<{ value: string; field?: string; type?: 'hist' | 'suggest' }>;
   fields?: SearchField[];
+  sortFields?: SortField[];
 }>(), {
   viewMode: 'grid',
-  sort: 'random',
-  asc: false,
   isEdit: false,
-  watchedFilter: null,
-  favFilter: null,
-  ratingFilter: null,
-  // 与 video.store 的 filters.scraped 初始值、DEFAULT_FILTERS 保持同一默认态
-  scrapedFilter: 'scraped',
-  videoType: null,
-  yearFrom: null,
-  yearTo: null,
-  monthFrom: null,
-  monthTo: null,
-  durationFrom: null,
-  durationTo: null,
-  sizeFrom: null,
-  sizeTo: null,
   selectedCount: 0,
   unsyncedCount: 0,
-  keyword: '',
-  searchField: 'code',
   // 选项表不再内联：与 video.store 的搜索字段白名单同一份（@/types）。
   // 内联过一版，结果 store 放行 path、下拉里却没有这一项 —— 用户根本选不到。
   sortFields: () => SORT_FIELDS as SortField[],
@@ -347,18 +299,12 @@ const props = withDefaults(defineProps<{
 
 const emit = defineEmits<{
   'update:viewMode': [v: VideoViewMode];
-  'update:sort': [v: string];
-  'update:asc':  [v: boolean];
-  'update:keyword': [v: string];
-  'update:searchField': [v: string];
   'toggle-edit': [];
-  'sort-change': [key: string, asc: boolean];
-  'filter-change': [key: string, value: string | null];
-  'filter-cmd': [cmd: string];
   'refresh': [];
   'scan-new': [];
   'edit-action': [action: string];
   'selection-cmd': [cmd: 'select-all' | 'invert' | 'select-unsynced' | 'clear'];
+  /** 关键词搜索（store 写入已在本组件直连完成，主窗口只负责维护搜索历史） */
   'search': [field: string, kw: string];
 }>();
 
@@ -370,60 +316,87 @@ const YEAR_OPTIONS: number[] = (() => {
   return out;
 })();
 
-/* ---------- 本地状态（回写 props） ---------- */
+/* ---------- 状态：排序/筛选直连 videoStore（P1-1 拆透传链） ----------
+   以前 17 个 props 经 MainView 的 13-case switch 折回 store；现在工具栏直接
+   读写 store 并自行触发 loadList —— 新增筛选项只改本文件一处。
+   仍留在 props/emit 的只有真正属于主窗口的状态：
+   viewMode（与 VideoGrid 共享）、isEdit、选择计数、搜索历史/建议。 */
+const videoStore = useVideoStore();
+
+/** 筛选变更统一出口：与原 MainView.onFilterChange 尾部一致（回第 1 页 + 重查） */
+function applyFilter(): void {
+  videoStore.filters.page = 1;
+  void videoStore.loadList();
+}
+
 const localViewMode = ref<VideoViewMode>(props.viewMode);
-const localSort     = ref(props.sort);
-const localAsc      = ref(props.asc);
-const localKeyword  = ref(props.keyword);
-const localField    = ref(props.searchField);
+watch(() => props.viewMode, v => localViewMode.value = v);
+
 /** RANDOM() 每次查询重新洗牌，升/降序没有意义 —— 按钮置灰，避免给出无效的交互暗示 */
-const isRandomSort  = computed(() => localSort.value === 'random');
+const isRandomSort = computed(() => videoStore.filters.sort === 'random');
 
-const watchedVal = ref(props.watchedFilter ?? 'all');
-const favVal     = ref(props.favFilter ?? 'all');
-const ratingVal  = ref(props.ratingFilter ?? 'all');
-const scrapedVal = ref(props.scrapedFilter ?? 'scraped');
-/* ---- 新增筛选项：类型 / 年份 / 时长 / 文件大小 ---- */
-const videoTypeVal = ref<number | ''>(props.videoType ?? '');
-const yearFromVal  = ref<number | null>(props.yearFrom ?? null);
-const yearToVal    = ref<number | null>(props.yearTo ?? null);
-const monthFromVal = ref<number | null>(props.monthFrom ?? null);
-const monthToVal   = ref<number | null>(props.monthTo ?? null);
-const durFromVal   = ref<number | null>(props.durationFrom ?? null);
-const durToVal     = ref<number | null>(props.durationTo ?? null);
-const sizeFromVal  = ref<number | null>(props.sizeFrom ?? null);
-const sizeToVal    = ref<number | null>(props.sizeTo ?? null);
+/* 排序：直接读写 store（原先 update:sort/update:asc + sort-change 三条事件合一） */
+const localSort = computed<string>({
+  get: () => videoStore.filters.sort as string,
+  set: (v) => { videoStore.filters.sort = v as any; },
+});
+const localAsc = computed<boolean>({
+  get: () => !!videoStore.filters.asc,
+  set: (v) => { videoStore.filters.asc = v; },
+});
 
-watch(() => props.viewMode,   v => localViewMode.value = v);
-watch(() => props.sort,       v => localSort.value = v);
-watch(() => props.asc,        v => localAsc.value = v);
-watch(() => props.keyword,    v => localKeyword.value = v);
-watch(() => props.searchField,v => localField.value = v);
-watch(() => props.watchedFilter, v => watchedVal.value = v ?? 'all');
-watch(() => props.favFilter,     v => favVal.value = v ?? 'all');
-watch(() => props.ratingFilter,  v => ratingVal.value = v ?? 'all');
-watch(() => props.scrapedFilter, v => scrapedVal.value = v ?? 'scraped');
-watch(() => props.videoType,    v => videoTypeVal.value = v ?? '');
-watch(() => props.yearFrom,     v => yearFromVal.value = v ?? null);
-watch(() => props.yearTo,       v => yearToVal.value = v ?? null);
-watch(() => props.monthFrom,    v => monthFromVal.value = v ?? null);
-watch(() => props.monthTo,      v => monthToVal.value = v ?? null);
+/* ---------- 搜索框本地缓冲（输入即搜的防抖载体） ----------
+   store 是真源：外部清空（清空搜索按钮/重置筛选）时输入框跟随回显。 */
+const localKeyword = ref(videoStore.filters.keyword || '');
+const localField = ref(videoStore.filters.searchField as string);
+watch(() => videoStore.filters.keyword, v => { localKeyword.value = v || ''; });
+watch(() => videoStore.filters.searchField, v => { localField.value = v || 'code'; });
+
+/** 「全部」在 UI 用 'all'，在 store 用 null —— 读写各做一次口径转换 */
+function optFilter(key: 'watched' | 'fav' | 'rating') {
+  return computed<string>({
+    get: () => (videoStore.filters[key] as string) ?? 'all',
+    set: (v) => { (videoStore.filters as any)[key] = v === 'all' ? null : v; applyFilter(); },
+  });
+}
+const watchedVal = optFilter('watched');
+const favVal = optFilter('fav');
+const ratingVal = optFilter('rating');
+const scrapedVal = computed<string>({
+  // store 的默认态就是 'scraped'，'all'/'scraped'/'unscraped' 三态直存
+  get: () => videoStore.filters.scraped ?? 'scraped',
+  set: (v) => { videoStore.filters.scraped = (v as any) || 'scraped'; applyFilter(); },
+});
+const videoTypeVal = computed<number | ''>({
+  get: () => videoStore.filters.videoType ?? '',
+  set: (v) => { videoStore.filters.videoType = (v === '' || v == null) ? null : Number(v); applyFilter(); },
+});
+/** 数值区间类筛选：store 默认 null，控件空值也是 null，直接读写 */
+function rangeFilter(key: 'yearFrom' | 'yearTo' | 'monthFrom' | 'monthTo' | 'durationFrom' | 'durationTo' | 'sizeFrom' | 'sizeTo') {
+  return computed<number | null>({
+    get: () => (videoStore.filters as any)[key] ?? null,
+    set: (v) => { (videoStore.filters as any)[key] = v ?? null; applyFilter(); },
+  });
+}
+const yearFromVal = rangeFilter('yearFrom');
+const yearToVal = rangeFilter('yearTo');
+const monthFromVal = rangeFilter('monthFrom');
+const monthToVal = rangeFilter('monthTo');
+const durFromVal = rangeFilter('durationFrom');
+const durToVal = rangeFilter('durationTo');
+const sizeFromVal = rangeFilter('sizeFrom');
+const sizeToVal = rangeFilter('sizeTo');
+
 /* 【坑】年份被清空时月份必须跟着清空：只留月份而年份为空，
    上层拼不出 'YYYY-MM'，界面上却还显示着一个「3 月」——看着像生效了实际没生效。 */
 watch(yearFromVal, v => {
   if (v != null || monthFromVal.value == null) return;
   monthFromVal.value = null;
-  emitFilter('monthFrom', null);
 });
 watch(yearToVal, v => {
   if (v != null || monthToVal.value == null) return;
   monthToVal.value = null;
-  emitFilter('monthTo', null);
 });
-watch(() => props.durationFrom, v => durFromVal.value = v ?? null);
-watch(() => props.durationTo,   v => durToVal.value = v ?? null);
-watch(() => props.sizeFrom,     v => sizeFromVal.value = v ?? null);
-watch(() => props.sizeTo,       v => sizeToVal.value = v ?? null);
 
 /* ---------- 视图 / 排序 ---------- */
 function onViewModeChange(v: any): void {
@@ -432,49 +405,34 @@ function onViewModeChange(v: any): void {
 }
 function toggleAsc(): void {
   localAsc.value = !localAsc.value;
-  emit('update:asc', localAsc.value);
-  emit('sort-change', localSort.value, localAsc.value);
+  applyFilter();
 }
 function onSortChange(v: string): void {
-  emit('update:sort', v);
-  emit('sort-change', v, localAsc.value);
+  localSort.value = v;
+  applyFilter();
 }
 
 /* ---------- 筛选 ---------- */
 const activeFilterCount = computed(() => {
+  const f = videoStore.filters;
   let n = 0;
-  if (watchedVal.value && watchedVal.value !== 'all') n++;
-  if (favVal.value && favVal.value !== 'all') n++;
-  if (ratingVal.value && ratingVal.value !== 'all') n++;
-  if (scrapedVal.value && scrapedVal.value !== 'all') n++;
-  if (videoTypeVal.value !== '' && videoTypeVal.value != null) n++;
-  if (yearFromVal.value != null || yearToVal.value != null) n++;
-  if (durFromVal.value != null || durToVal.value != null) n++;
-  if (sizeFromVal.value != null || sizeToVal.value != null) n++;
+  if (f.watched) n++;
+  if (f.fav) n++;
+  if (f.rating) n++;
+  if (f.scraped && f.scraped !== 'all') n++;
+  if (f.videoType != null) n++;
+  if (f.yearFrom != null || f.yearTo != null) n++;
+  if (f.durationFrom != null || f.durationTo != null) n++;
+  if (f.sizeFrom != null || f.sizeTo != null) n++;
   return n;
 });
 
-function emitFilter(key: string, val: any): void {
-  // 下拉的「全部」用 'all' 表示，统一转成 null 交给上层
-  emit('filter-change', key, (val === 'all' || val === '' || val == null) ? null : val);
-}
-
 function clearFilters(): void {
-  watchedVal.value = 'all';
-  favVal.value = 'all';
-  ratingVal.value = 'all';
-  // 「有刮削」是默认态，重置后仍保留；要看全部由用户在这一行手动切「全部」
-  scrapedVal.value = 'scraped';
-  videoTypeVal.value = '';
-  yearFromVal.value = null;
-  yearToVal.value = null;
-  monthFromVal.value = null;
-  monthToVal.value = null;
-  durFromVal.value = null;
-  durToVal.value = null;
-  sizeFromVal.value = null;
-  sizeToVal.value = null;
-  emit('filter-cmd', 'clear');
+  // 重置为默认筛选（保留默认「有刮削」；排序/每页条数作为浏览偏好保留）。
+  // 原先经 MainView.onFilterCmd('clear') → videoStore.resetFilters()，行为等价；
+  // 注意 resetFilters 也会清空关键词（DEFAULT_FILTERS.keyword=''），与旧行为一致。
+  videoStore.resetFilters();
+  applyFilter();
 }
 
 /* ---------- 搜索 ---------- */
@@ -497,9 +455,13 @@ function onKeywordInput(): void {
 onBeforeUnmount(cancelSearchTimer);
 function doSearch(): void {
   cancelSearchTimer();
-  emit('update:keyword', localKeyword.value);
-  emit('update:searchField', localField.value);
+  // store 直连写入（原先经 update:keyword/update:searchField 两条 v-model 事件绕回）；
+  // 搜索历史属主窗口状态，仍经 'search' 事件回传维护。loadList 在这里统一触发，
+  // 主窗口的 onSearch 不再重复调用，避免双查。
+  videoStore.filters.keyword = localKeyword.value || '';
+  videoStore.filters.searchField = localField.value as any;
   emit('search', localField.value, (localKeyword.value || '').trim());
+  applyFilter();
 }
 function onSelectSug(item: any): void {
   localKeyword.value = item.value;

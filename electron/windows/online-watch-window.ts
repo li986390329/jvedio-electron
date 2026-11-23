@@ -1,4 +1,4 @@
-// online-view.service.ts：「在线片源 → 程序内观看」独立窗口（T2 闭环）
+// online-watch-window.ts：「在线片源 → 程序内观看」独立窗口（T2 闭环）——P1-2 自 services/ 归位 windows/
 // ---------------------------------------------------------------
 // 【2026-11-10 第二版：独立 BrowserWindow，取代 WebContentsView 浮层】
 // 第一版把站点嵌进主窗口的 WebContentsView：原生合成层永远盖在 DOM 之上，
@@ -13,9 +13,9 @@
 // 站点内的「切换线路/备份播放」按钮多为 target=_blank：setWindowOpenHandler
 // 拦下来在**同一窗口**里导航，闭环不弹系统浏览器。
 import { BrowserWindow } from 'electron'
-import { DESKTOP_UA, friendlyNetError } from './javdb-view.service'
-import { ONLINE_WATCH_PARTITION } from './online-watch.const'
-import { logService } from './log-service'
+import { DESKTOP_UA, friendlyNetError } from '../services/javdb-view.service'
+import { ONLINE_WATCH_PARTITION } from '../services/online-watch.const'
+import { logService } from '../services/log-service'
 
 const WATCH_ACTIONS = new Set(['back', 'forward', 'reload', 'stop'])
 

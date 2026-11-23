@@ -431,6 +431,12 @@ const api = {
       ipcRenderer.on('discovery:netflavYearCovers', handler);
       return () => ipcRenderer.removeListener('discovery:netflavYearCovers', handler);
     },
+    /** Netflav 列表后台分页合并/封面补全完成推送（payload: {path}）——渲染层静默重拉拿全量 */
+    onNetflavListUpdated: (callback: (p: { path: string }) => void) => {
+      const handler = (_e: any, data: any) => callback(data);
+      ipcRenderer.on('discovery:netflavListUpdated', handler);
+      return () => ipcRenderer.removeListener('discovery:netflavListUpdated', handler);
+    },
     streamingSites: () => invokeSafe('discovery:streamingSites'),
     // ---- 磁力聚合搜索（other-func2 六引擎移植）----
     netflavHome: (params: any) => invokeSafe('discovery:netflavHome', params),
@@ -456,6 +462,15 @@ const api = {
     // ---- T3 演员黑名单 ----
     blacklistActors: () => invokeSafe('discovery:blacklistActors'),
     toggleActorBlacklist: (params: any) => invokeSafe('discovery:toggleActorBlacklist', params),
+    // ---- 站点访问加速（方案 A 镜像池 / B DoH / C IP 兜底）----
+    siteAccelConfig: () => invokeSafe('discovery:siteAccelConfig'),
+    setSiteAccelConfig: (params: any) => invokeSafe('discovery:setSiteAccelConfig', params),
+    siteIpMap: () => invokeSafe('discovery:siteIpMap'),
+    setSiteIpMap: (params: any) => invokeSafe('discovery:setSiteIpMap', params),
+    siteHealth: () => invokeSafe('discovery:siteHealth'),
+    autoIpPool: () => invokeSafe('discovery:autoIpPool'),
+    clearAutoIp: () => invokeSafe('discovery:clearAutoIp'),
+    applyAutoIp: () => invokeSafe('discovery:applyAutoIp'),
   },
 
   // ========== 发现 → JavDB 内嵌网页（主进程 WebContentsView 渲染）==========

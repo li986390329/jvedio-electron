@@ -60,6 +60,17 @@ function build() {
     "export { useDatabaseStore } from '" + path.join(ROOT, 'src/stores/database.store').replace(/\\/g, '/') + "'",
     "export * from '" + path.join(ROOT, 'src/composables/use-context-menu').replace(/\\/g, '/') + "'",
     "export * from '" + path.join(ROOT, 'src/utils/view-state').replace(/\\/g, '/') + "'",
+    /* 【2026-11-22 扩覆盖】P0-2/P1-5 抽出的三个 composables 目录此前不在本检查的
+       打包范围内，`|| ??` 混用这类 esbuild 才报、vue-tsc 静默的语法错只能靠
+       vite build 兜底 —— 现在全部纳入打包闸（能被 esbuild 打包 = 语法/导入成立）。 */
+    "export * from '" + path.join(ROOT, 'src/components/discover/composables/use-discovery-list').replace(/\\/g, '/') + "'",
+    "export * from '" + path.join(ROOT, 'src/components/discover/composables/use-streaming-probe').replace(/\\/g, '/') + "'",
+    "export * from '" + path.join(ROOT, 'src/components/discover/composables/use-magnet-aggregate').replace(/\\/g, '/') + "'",
+    "export * from '" + path.join(ROOT, 'src/components/discover/composables/use-trailer-player').replace(/\\/g, '/') + "'",
+    "export * from '" + path.join(ROOT, 'src/views/composables/use-batch-ops').replace(/\\/g, '/') + "'",
+    "export * from '" + path.join(ROOT, 'src/views/composables/use-drive-watch').replace(/\\/g, '/') + "'",
+    "export * from '" + path.join(ROOT, 'src/views/composables/use-ffmpeg-tasks').replace(/\\/g, '/') + "'",
+    "export * from '" + path.join(ROOT, 'src/composables/use-scan-launch').replace(/\\/g, '/') + "'",
     '',
   ].join('\n'));
 

@@ -1,12 +1,12 @@
 // database.ipc.ts：数据库管理 IPC（库列表/打开/创建/删除 + 导入旧库）
 import type { IpcMain } from 'electron'
 import { DBConnection } from '../db/connection'
+import { VideoQueryStore } from '../services/video-query.store'
 import type { AppDatabasesRepo } from '../db/repositories/app-databases.repo'
 import { AppDatabasesRepo as _AppDatabasesRepoCls } from '../db/repositories/app-databases.repo'
 import { LegacyImporter as _LegacyImporterCls } from '../db/migration/legacy-importer'
 import { LegacyCleanMigrator as _LegacyCleanMigratorCls } from '../db/migration/legacy-clean-migrator'
 import log from 'electron-log'
-import * as path from 'path'
 import * as fs from 'fs'
 import {ipcOk, ipcErr, safeSerialize, ipcHandle} from '../utils/ipc-utils'
 
@@ -134,20 +134,7 @@ export function registerDatabaseIpc(ipcMain: IpcMain): void {
       if (isNaN(id)) return ipcErr('invalid dbId')
       const db = DBConnection.getDatasDB()
       db.transaction(() => {
-        const dataIds = db.prepare('SELECT DataID FROM metadata WHERE DBId=?').pluck().all(id) as number[]
-        if (dataIds.length) {
-          const ph = dataIds.map(() => '?').join(',')
-          db.prepare(`DELETE FROM metadata_to_actor WHERE DataID IN (${ph})`).run(...dataIds)
-          db.prepare(`DELETE FROM metadata_to_label WHERE DataID IN (${ph})`).run(...dataIds)
-          db.prepare(`DELETE FROM metadata_to_tagstamp WHERE DataID IN (${ph})`).run(...dataIds)
-          db.prepare(`DELETE FROM metadata_to_translation WHERE DataID IN (${ph})`).run(...dataIds)
-          db.prepare(`DELETE FROM metadata_video WHERE DataID IN (${ph})`).run(...dataIds)
-          db.prepare(`DELETE FROM metadata_picture WHERE DataID IN (${ph})`).run(...dataIds)
-          db.prepare(`DELETE FROM metadata_comic WHERE DataID IN (${ph})`).run(...dataIds)
-          db.prepare(`DELETE FROM metadata_game WHERE DataID IN (${ph})`).run(...dataIds)
-          db.prepare(`DELETE FROM common_magnets WHERE DataID IN (${ph})`).run(...dataIds)
-          db.prepare(`DELETE FROM metadata WHERE DataID IN (${ph})`).run(...dataIds)
-        }
+        new VideoQueryStore(db).deleteDbVideosCascade(id)
         const repo = getDbRepo()
         repo.delete(id)
       })()

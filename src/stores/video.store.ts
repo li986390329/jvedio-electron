@@ -5,19 +5,13 @@
 import { defineStore } from 'pinia';
 import { reactive, ref, computed } from 'vue';
 import type { Video, VideoListQuery } from '@/types/video';
-import type { SearchFieldKey, SortFieldKey, ShowImageMode, VideoItemDetail, VideoFilterState } from '@/types';
+import type { ShowImageMode, VideoItemDetail, VideoFilterState } from '@/types';
 import { SEARCH_FIELDS } from '@/types';
 import { useApi } from '@/composables/use-api';
 import { runAction, runActionData } from '@/composables/use-async-action';
 import { ElMessage } from 'element-plus';
 import { useDatabaseStore } from './database.store';
 import { VideoUtils } from '@/utils/video.utils';
-
-export interface SearchHistoryItem {
-  text: string;
-  field: SearchFieldKey;
-  time: number;
-}
 
 export const useVideoStore = defineStore('video', () => {
   const { api, hasApi } = useApi();
@@ -39,28 +33,10 @@ export const useVideoStore = defineStore('video', () => {
   const currentId = ref<number>(0);
 
   // 分页
-  const currentPage = ref(1);
-  const pageSize = ref(48); // 默认 48（对齐 Element Plus pageSizes: [24,48,...]）
 
   // UI 显示
   const globalImageWidth = ref(300); // VideoConfig.GlobalImageWidth (150-800)
   const showImageMode = ref<ShowImageMode>(1); // 1海报 2缩略 3表格 4GIF
-  const editMode = ref(false);
-
-  // 排序（旧 API，与 filters.sort/asc 互相映射；初始值必须与 filters.sort 一致，
-  // 否则 buildQuery() 同步前的第一帧会按旧值取数）
-  const sortField = ref<SortFieldKey>('random');
-  const sortDescending = ref(true);
-
-  // 筛选/UI
-  const showFilter = ref(true);
-  const showActorGrid = ref(false);
-  const favoriteOnly = ref(false);
-
-  // 搜索（旧 API，与 filters 映射）
-  const searchText = ref('');
-  const searchField = ref<SearchFieldKey>('code');
-  const searchHistory = ref<SearchHistoryItem[]>([]);
 
   // 加载
   const loading = ref(false);
@@ -148,8 +124,6 @@ export const useVideoStore = defineStore('video', () => {
    */
   function resetFilters(): void {
     Object.assign(filters, structuredClone(DEFAULT_FILTERS));
-    favoriteOnly.value = false;
-    searchText.value = '';
     filters.page = 1;
   }
 
@@ -185,21 +159,7 @@ export const useVideoStore = defineStore('video', () => {
     filters.page = 1;
   }
 
-  /* ---------- 双向同步：filters <-> 旧字段（兼容老代码） ---------- */
-  // filters -> 旧字段（单向写，保持旧 API 不被破坏但优先用 filters）
-  const syncFromFilters = (): void => {
-    currentPage.value = filters.page;
-    pageSize.value = filters.pageSize;
-    sortField.value = filters.sort;
-    sortDescending.value = !filters.asc;
-    searchText.value = filters.keyword;
-    searchField.value = filters.searchField;
-    favoriteOnly.value = filters.favoriteOnly;
-  };
-
   /* ---------- computed ---------- */
-  const totalPages = computed(() => Math.max(1, Math.ceil(totalCount.value / pageSize.value)));
-  const currentCount = computed(() => videoList.value.length);
 
   /** 面向 UI 的 ViewModel 列表（VideoCard/VideoGrid 绑定） */
   const list = computed<VideoItemDetail[]>(() => VideoUtils.toViewModelList(videoList.value as any));
@@ -244,8 +204,6 @@ export const useVideoStore = defineStore('video', () => {
 
   /** 构建 VideoListQuery（对齐 IPC 参数） */
   function buildQuery(): VideoListQuery {
-    // 优先从 filters 同步到旧字段
-    syncFromFilters();
 
     const [field, order] = (() => {
       // SortDict 映射（SortFieldKey → metadata(m)/metadata_video(v) 表字段，必须带表别名）
@@ -262,7 +220,7 @@ export const useVideoStore = defineStore('video', () => {
         Title: 'm.Title', ViewCount: 'm.ViewCount', ReleaseDate: 'm.ReleaseDate',
         Duration: 'm.Duration',
       };
-      return [m[sortField.value] || 'v.VID', sortDescending.value ? ('DESC' as const) : ('ASC' as const)];
+      return [m[filters.sort as string] || 'v.VID', filters.asc ? ('ASC' as const) : ('DESC' as const)];
     })();
 
     // 【修复】直接把「逻辑字段名」（code/title/...）传给后端，
@@ -532,31 +490,6 @@ export const useVideoStore = defineStore('video', () => {
     }
   }
 
-  function setPage(p: number): void {
-    if (p < 1 || p > totalPages.value || p === currentPage.value) return;
-    currentPage.value = p;
-    void loadList();
-  }
-
-  function setPageSize(n: number): void {
-    if (pageSize.value === n) return;
-    pageSize.value = n;
-    currentPage.value = 1;
-    void loadList();
-  }
-
-  function setSort(field: SortFieldKey | string, desc?: boolean): void {
-    if (sortField.value === field && typeof desc === 'undefined') {
-      sortDescending.value = !sortDescending.value;
-    } else {
-      sortField.value = field as SortFieldKey;
-      if (typeof desc === 'boolean') sortDescending.value = desc;
-    }
-    filters.sort = field as any;
-    filters.asc  = !(sortDescending.value);
-    void loadList();
-  }
-
   function setViewMode(mode: ShowImageMode): void {
     showImageMode.value = mode;
   }
@@ -565,49 +498,17 @@ export const useVideoStore = defineStore('video', () => {
     globalImageWidth.value = Math.min(800, Math.max(150, w));
   }
 
-  /** 执行搜索 + 保存历史 */
-  function doSearch(): void {
-    const kw = searchText.value.trim() || filters.keyword.trim();
-    const fd = (searchField.value || filters.searchField) as SearchFieldKey;
-    if (kw) {
-      const h = searchHistory.value.filter(x => !(x.text === kw && x.field === fd));
-      h.unshift({ text: kw, field: fd, time: Date.now() });
-      searchHistory.value = h.slice(0, 20);
-    }
-    filters.keyword = kw;
-    filters.searchField = fd;
-    currentPage.value = 1;
-    filters.page = 1;
-    void loadList();
-  }
-
-  function clearSearch(): void {
-    if (!searchText.value) return;
-    searchText.value = '';
-    currentPage.value = 1;
-    void loadList();
-  }
-
-  function toggleFavoriteOnly(): void {
-    favoriteOnly.value = !favoriteOnly.value;
-    currentPage.value = 1;
-    void loadList();
-  }
-
   return {
     // state
-    videoList, totalCount, currentPage, pageSize, totalPages, currentCount,
-    globalImageWidth, showImageMode, editMode,
-    sortField, sortDescending,
-    showFilter, showActorGrid, favoriteOnly,
-    searchText, searchField, searchHistory,
+    videoList, totalCount,
+    globalImageWidth, showImageMode,
     loading, error, currentId,
     filters, playbackProgress, statsVersion,
     // computed
     list,
     // actions
-    loadList, setPage, setPageSize, setSort,
-    setViewMode, setImageWidth, doSearch, clearSearch, toggleFavoriteOnly,
+    loadList,
+    setViewMode, setImageWidth,
     resetFilters, applyTabFilters, loadPlaybackProgress, applyProgressUpdate, watchedOf,
     applyWatchedUpdate, buildQuery, syncDetailScope, bumpStats,
   };

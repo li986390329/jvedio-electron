@@ -438,6 +438,18 @@ export interface AllConfigKeys {
    * 的 publish 配置。也可用环境变量 JVEDIO_UPDATE_URL 覆盖。
    */
   UpdateFeedUrl: string
+  /** 站点访问加速配置（方案A镜像池 / B DoH / C IP映射开关）；默认全关 */
+  SiteAccel: SiteAccelConfigDefaults
+}
+
+/** 站点加速配置（与 site-accel-config.service.ts 的类型保持一致，此处仅定义避免循环依赖） */
+export interface SiteAccelConfigDefaults {
+  dohMode: 'off' | 'automatic' | 'secure'
+  dohServers: string[]
+  mirrors: Record<string, string[]>
+  ipMapEnabled: boolean
+  /** 直连下成功后自动收集域名解析 IP（默认关，避免非预期固化） */
+  autoIpCollect: boolean
 }
 
 // ========== 默认值表
@@ -571,7 +583,8 @@ export const CONFIG_DEFAULTS: AllConfigKeys = {
   'WindowConfig.Edit': { MoreExpanded: false },
   'WindowConfig.Detail': { ShowScreenShot: false, InfoSelectedIndex: 0 },
   'WindowConfig.Filter': { X: 0, Y: 0, Width: 400, Height: 600 },
-  UpdateFeedUrl: ''
+  UpdateFeedUrl: '',
+  SiteAccel: { dohMode: 'off', dohServers: [], mirrors: {}, ipMapEnabled: false, autoIpCollect: false }
 }
 
 export type ConfigKeyName = keyof AllConfigKeys

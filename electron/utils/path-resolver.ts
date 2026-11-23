@@ -4,9 +4,8 @@
 
 import path from 'path'
 import fs from 'fs'
-import { app } from 'electron'
 import { ImageType, PathType } from '../types/enums'
-import { resourcePaths } from '../services/resource-paths'
+import { resourcePaths } from './resource-paths'
 import { PICTURE_EXT_PROBE_ORDER } from './media-extensions'
 
 /** 图片根目录（可在设置页迁移；默认 <userData>/data/pic） */

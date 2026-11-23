@@ -4,7 +4,7 @@
 // 渲染层只有两个动作：open（开/聚焦窗口并导航）与 openExternal（兜底浏览器）。
 import { shell } from 'electron'
 import type { IpcMain } from 'electron'
-import { onlineWatchService } from '../services/online-view.service'
+import { onlineWatchService } from '../windows/online-watch-window'
 import { logService } from '../services/log-service'
 import { ipcHandle } from '../utils/ipc-utils'
 

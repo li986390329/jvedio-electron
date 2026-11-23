@@ -66,33 +66,13 @@
           -->
           <VideoToolbar
             v-model:viewMode="viewMode"
-            v-model:sort="videoStore.filters.sort"
-            v-model:asc="videoStore.filters.asc"
-            v-model:keyword="videoStore.filters.keyword"
-            v-model:searchField="videoStore.filters.searchField"
             v-show="showVideoToolbar"
             :is-edit="isEdit"
-            :watched-filter="videoStore.filters.watched"
-            :fav-filter="videoStore.filters.fav"
-            :rating-filter="videoStore.filters.rating"
-            :scraped-filter="videoStore.filters.scraped || 'scraped'"
-            :video-type="videoStore.filters.videoType"
-            :year-from="videoStore.filters.yearFrom"
-            :year-to="videoStore.filters.yearTo"
-            :month-from="videoStore.filters.monthFrom"
-            :month-to="videoStore.filters.monthTo"
-            :duration-from="videoStore.filters.durationFrom"
-            :duration-to="videoStore.filters.durationTo"
-            :size-from="videoStore.filters.sizeFrom"
-            :size-to="videoStore.filters.sizeTo"
             :selected-count="selection.count"
             :unsynced-count="unsyncedCount"
             :history="searchHistory"
             :suggestions="searchSug"
             @toggle-edit="isEdit = !isEdit"
-            @sort-change="onSortChange"
-            @filter-change="onFilterChange"
-            @filter-cmd="onFilterCmd"
             @refresh="refresh"
             @scan-new="onScanNew"
             @edit-action="onEditAction"
@@ -172,7 +152,7 @@
               @search-vid="onDiscoverSearchVid" />
 
             <!-- 任务 -->
-            <TaskPanelPlaceholder
+            <TaskPanel
               v-else-if="currentTab?.type === 'GeoTask'"
               :key="currentTab?.id"
               :filter-kind="(currentTab?.payload?.filterKind as string) || ''" />
@@ -227,7 +207,8 @@ import { useAppStore } from '@/stores/app.store';
 import { useDatabaseStore } from '@/stores/database.store';
 import { useVideoStore } from '@/stores/video.store';
 import { useApi } from '@/composables/use-api';
-import { runAction, runActionData } from '@/composables/use-async-action';
+import { runAction } from '@/composables/use-async-action';
+import { useScanLaunch } from '@/composables/use-scan-launch';
 import { Switch, Setting } from '@element-plus/icons-vue';
 
 import TitleBar from '@/components/layout/TitleBar.vue';
@@ -245,7 +226,7 @@ import DiscoverView from '@/views/DiscoverView.vue';
 import NetflavPanel from '@/components/discover/NetflavPanel.vue';
 import JavDbListPanel from '@/components/discover/JavDbListPanel.vue';
 import LabelBrowser from '@/components/hints/LabelBrowser.vue';
-import TaskPanelPlaceholder from '@/components/hints/TaskPanelPlaceholder.vue';
+import TaskPanel from '@/components/hints/TaskPanel.vue';
 // 扫描新增 / 扫描进度 / 批量同步 三个对话框
 import ScanDialog from '@/components/dialog/ScanDialog.vue';
 import ScanProgressDialog from '@/components/dialog/ScanProgressDialog.vue';
@@ -253,11 +234,13 @@ import BatchSyncDialog from '@/components/dialog/BatchSyncDialog.vue';
 // 高级搜索窗口
 
 import { useTaskStore } from '@/stores/task.store';
+import { useBatchOps } from './composables/use-batch-ops';
+import { useDriveWatch } from './composables/use-drive-watch';
 import { useSelectionStore } from '@/stores/selection.store';
 // 统一播放入口（内置/外部自动选择 + 降级）
 import { usePlayer } from '@/composables/use-player';
 import type { VideoViewMode, VideoItemDetail, ShowImageMode, DiscoverKind, TabType } from '@/types';
-import type { BatchSyncScope } from '@/components/dialog/BatchSyncDialog.vue';
+// BatchSyncScope 类型随批量操作块迁往 composables/use-batch-ops.ts
 const router = useRouter();
 const appStore = useAppStore();
 const dbStore = useDatabaseStore();
@@ -288,6 +271,7 @@ const isEdit = ref(false);
 const videoGridRef = ref<InstanceType<typeof VideoGrid> | null>(null);
 const scanDialogRef = ref<InstanceType<typeof ScanDialog> | null>(null);
 const scanProgressRef = ref<InstanceType<typeof ScanProgressDialog> | null>(null);
+const { guardScan, invokeScanNew } = useScanLaunch();
 const batchSyncRef = ref<InstanceType<typeof BatchSyncDialog> | null>(null);
 // 全局任务中心（状态栏计数 + 任务面板数据源，事件驱动实时刷新）
 const taskStore = useTaskStore();
@@ -296,10 +280,6 @@ const selection = useSelectionStore();
 // 当前页「未同步」条数（供工具栏批量同步下拉显示）
 const unsyncedCount = ref(0);
 // 外接磁盘在线状态（供状态栏「离线磁盘」提示）
-const driveStatuses = ref<{ root: string; online: boolean; count: number }[]>([]);
-const driveAutoHide = ref(true);
-/** 离线（不可达）的磁盘清单 */
-const offlineDisks = computed(() => driveStatuses.value.filter(d => !d.online));
 // 扫描进度订阅的卸载函数（避免内存泄漏）
 const scanUnsubs = ref<{ p?: () => void; c?: () => void }>({});
 // 任务中心订阅的停止函数（onMounted 时启动，onBeforeUnmount 时停止）
@@ -311,6 +291,10 @@ const prevTabIds = ref('');
 const prevSelected = ref('');
 
 // 退出编辑模式时清空选中集，避免下次进入残留旧勾选
+/* ---------- 外接磁盘监控（P1-5 已迁出至 composables/use-drive-watch.ts） ---------- */
+const { driveStatuses, driveAutoHide, offlineDisks, onRefreshDrive } = useDriveWatch();
+/* ---------- 批量操作（P1-5 已迁出至 composables/use-batch-ops.ts） ---------- */
+const { onBatchSyncConfirm, onEditAction, onSelectionCmd } = useBatchOps({ videoGridRef, batchSyncRef });
 watch(isEdit, v => { selection.setActive(v); });
 const searchHistory = ref<string[]>([]);
 const searchSug = ref<{ value: string; field?: string; type?: 'hist' | 'suggest' }[]>([]);
@@ -522,56 +506,19 @@ watch(() => appStore.currentDbId, id => {
   }
 }, { immediate: true });
 
-/* ---------- Search 与筛选 ---------- */
-function onSearch(field: string, kw: string): void {
-  videoStore.filters.keyword = kw;
-  videoStore.filters.searchField = field as any;
-  videoStore.filters.page = 1;
+/* ---------- Search 与筛选 ----------
+   【P1-1】筛选/排序/关键词的 store 写入已由 VideoToolbar 直连完成（透传链拆除），
+   这里只保留真正属于主窗口的部分：搜索历史维护 + 空状态清除搜索。 */
+function onSearch(_field: string, kw: string): void {
   if (kw && !searchHistory.value.includes(kw)) {
     searchHistory.value = [kw, ...searchHistory.value].slice(0, 12);
   }
-  void videoStore.loadList();
 }
 /** 空状态「清除搜索条件」：清掉关键词回到全集并重取第一页 */
 function onClearSearch(): void {
   videoStore.filters.keyword = '';
   videoStore.filters.page = 1;
   void videoStore.loadList();
-}
-function onSortChange(key: string, asc: boolean): void {
-  videoStore.filters.sort = key as any;
-  videoStore.filters.asc = asc;
-  videoStore.filters.page = 1;
-  void videoStore.loadList();
-}
-function onFilterChange(key: string, value: any): void {
-  const f = videoStore.filters as any;
-  switch (key) {
-    case 'watched':      f.watched = value; break;
-    case 'fav':          f.fav = value;     break;
-    case 'rating':       f.rating = value;  break;
-    case 'scraped':      f.scraped = value || 'all'; break;
-    case 'videoType':    f.videoType = (value === '' || value == null) ? null : Number(value); break;
-    case 'yearFrom':     f.yearFrom = value;     break;
-    case 'yearTo':       f.yearTo = value;       break;
-    case 'monthFrom':    f.monthFrom = value;    break;
-    case 'monthTo':      f.monthTo = value;      break;
-    case 'durationFrom': f.durationFrom = value; break;
-    case 'durationTo':   f.durationTo = value;   break;
-    case 'sizeFrom':     f.sizeFrom = value;     break;
-    case 'sizeTo':       f.sizeTo = value;       break;
-  }
-  videoStore.filters.page = 1;
-  void videoStore.loadList();
-}
-function onFilterCmd(cmd: string): void {
-  // 目前工具栏只发 'clear'；其余命令不再弹「开发中」——未实现的命令静默忽略，
-  // 避免给用户无意义的提示（新增命令时在此显式处理）。
-  if (cmd === 'clear') {
-    // 重置为默认筛选（保留默认「有刮削」；排序/每页条数作为浏览偏好保留）
-    videoStore.resetFilters();
-    void videoStore.loadList();
-  }
 }
 
 /* ---------- 卡片交互 ---------- */
@@ -721,9 +668,7 @@ function onScanNew(): void {
 async function onScanNewStart(cfg: {
   site: string; overrideInfo: boolean; downloadPreview: boolean; retryAbandoned: boolean; limit: number;
 }): Promise<void> {
-  const dbId = dbStore.currentDbId;
-  if (!dbId) { ElMessage.warning('请先选择一个数据库'); return; }
-  if (!hasApi || !api?.scan?.new) { ElMessage.warning('当前环境不支持扫描'); return; }
+  if (!guardScan('new')) return;
   cleanupScanSubs();
   // ① 先开进度框并订阅（事件可能在 invoke 返回前发出）
   scanProgressRef.value?.open();
@@ -747,17 +692,11 @@ async function onScanNewStart(cfg: {
       cleanupScanSubs();
     });
   }
-  // ② 再发起扫描新增（无需目录，只同步库内未同步影片）
-  const r = await runAction(() => api.scan.new({
-    dbId,
-    site: cfg.site,
-    overrideInfo: cfg.overrideInfo,
-    downloadPreview: cfg.downloadPreview,
-    retryAbandoned: cfg.retryAbandoned,
-    limit: cfg.limit,
-  }), { label: '扫描新增启动' });
-  // 入队失败就没有后续进度事件了，订阅必须撤掉；成功时由 scan:complete 那边清理
-  if (!r.ok) cleanupScanSubs();
+  // ② 再发起扫描新增（无需目录，只同步库内未同步影片）。
+  //    invokeScanNew 失败返回 null：入队失败就没有后续进度事件了，订阅必须撤掉；
+  //    成功时由 scan:complete 那边清理。
+  const d = await invokeScanNew(cfg);
+  if (!d) cleanupScanSubs();
 }
 
 /** 清理扫描进度事件订阅，避免内存泄漏 */
@@ -765,191 +704,6 @@ function cleanupScanSubs(): void {
   try { scanUnsubs.value.p?.(); } catch {}
   try { scanUnsubs.value.c?.(); } catch {}
   scanUnsubs.value = {};
-}
-/* ---------- 批量操作（编辑模式下，基于全局选择中心 selection） ---------- */
-function getSelectedIds(): number[] {
-  return selection.ids();
-}
-
-/**
- * 批量同步入口：打开批量同步对话框（可选范围：选中 / 本页未同步 / 全库未同步），
- * 由用户确认选项后通过 onBatchSyncConfirm 真正入队（问题 1）。
- */
-function onBatchSync(scope: BatchSyncScope = 'selected'): void {
-  if (!hasApi || !api?.scrape?.batch) { ElMessage.info('当前环境不支持刮削（缺少 scrape IPC）'); return; }
-  let count = 0;
-  if (scope === 'selected') count = selection.count;
-  else if (scope === 'pageUnsynced') count = (videoGridRef.value?.getUnsyncedIds?.() || []).length;
-  batchSyncRef.value?.open({ scope, count });
-}
-
-/** 批量同步对话框确认：把所选影片交给刮削调度器（抓取 → 入库 → 下载图片），进度见任务面板 */
-async function onBatchSyncConfirm(payload: {
-  scope: BatchSyncScope; site: string; overrideInfo: boolean; downloadPreview: boolean; limit: number;
-}): Promise<void> {
-  const dbId = dbStore.currentDbId;
-  const params: any = {
-    dbId,
-    site: payload.site,
-    overrideInfo: payload.overrideInfo,
-    downloadPreview: payload.downloadPreview,
-    limit: payload.limit,
-  };
-  if (payload.scope === 'selected') {
-    const ids = selection.ids();
-    if (!ids.length) { ElMessage.warning('请先勾选要同步的影片'); return; }
-    params.dataIds = ids;
-  } else if (payload.scope === 'pageUnsynced') {
-    const ids = videoGridRef.value?.getUnsyncedIds?.() || [];
-    if (!ids.length) { ElMessage.warning('本页没有未同步的影片'); return; }
-    params.dataIds = ids;
-  } else {
-    params.onlyMissing = true;
-  }
-  const d = await runActionData(() => api.scrape.batch(params), { label: '批量同步启动' });
-  if (!d) return;
-  const cnt = d.count ?? (params.dataIds?.length || 0);
-  ElMessage.success(cnt > 0
-    ? `已加入 ${cnt} 条同步任务，信息写库后列表会自动刷新`
-    : '没有需要刮削的影片');
-  selection.clear();
-}
-
-/** 批量收藏：逐条写 FavoriteCount/Grade（对齐单条收藏 onFavChange 的落库口径） */
-async function onBatchFav(): Promise<void> {
-  const ids = getSelectedIds();
-  if (!ids.length) { ElMessage.warning('请先勾选要收藏的影片'); return; }
-  if (!hasApi || !api?.video?.update) { ElMessage.info('当前环境不支持该操作'); return; }
-  let ok = 0;
-  for (const id of ids) {
-    try {
-      // 仅当当前无评分时才补默认 Grade=4，避免覆盖影片已有评分（H3）
-      const cur = videoStore.videoList.find((v: any) => Number(v.DataID ?? v.Id) === Number(id));
-      const payload: any = { IsFavorite: 1, FavoriteCount: 1 };
-      if (!cur?.Grade) payload.Grade = 4;
-      const r: any = await api.video.update(String(id), payload);
-      if (r?.ok) ok++;
-    } catch { /* 单条失败继续 */ }
-  }
-  ElMessage[ok === ids.length ? 'success' : 'warning'](`已收藏 ${ok}/${ids.length}`);
-  await videoStore.loadList();
-}
-
-/** 批量打标：输入标签后追加合并到每条影片的现有标签（不覆盖） */
-async function onBatchTag(): Promise<void> {
-  const ids = getSelectedIds();
-  if (!ids.length) { ElMessage.warning('请先勾选要打标的影片'); return; }
-  let value = '';
-  try {
-    ({ value } = await ElMessageBox.prompt('输入标签，多个用逗号 / 、分隔（将追加到所选影片）', '批量打标', {
-      confirmButtonText: '保存', cancelButtonText: '取消',
-      inputPattern: /\S+/, inputErrorMessage: '标签不能为空',
-    }));
-  } catch { return; }
-  const tags = (value || '').split(/[，,、]/).map(s => s.trim()).filter(Boolean);
-  if (!tags.length) return;
-  if (!hasApi || !api?.video?.setLabels) { ElMessage.info('当前环境不支持该操作'); return; }
-  let ok = 0;
-  for (const id of ids) {
-    const item = videoStore.list.find((v: any) => Number(v.DataID ?? v.Id) === Number(id));
-    const merged = Array.from(new Set([...((item as any)?.LabelList || []) as string[], ...tags]));
-    try {
-      const r: any = await api.video.setLabels(String(id), merged);
-      if (r?.ok) ok++;
-    } catch { /* 单条失败继续 */ }
-  }
-  ElMessage[ok === ids.length ? 'success' : 'warning'](`已为 ${ok}/${ids.length} 条影片打标`);
-  await videoStore.loadList();
-}
-
-async function onBatchDelete(): Promise<void> {
-  const ids = getSelectedIds();
-  if (!ids.length) { ElMessage.warning('请先勾选要删除的影片'); return; }
-  try {
-    await ElMessageBox.confirm(
-      `确认删除所选 ${ids.length} 条？（仅从库中移除，不删除源文件）`,
-      '批量删除', { type: 'warning' });
-  } catch { return; }
-  if (hasApi && api?.video?.delete) {
-    const r = await runAction(() => api.video.delete(ids.map(String)), { label: '批量删除' });
-    if (!r.ok) return;
-  }
-  ElMessage.success(`已删除 ${ids.length} 条`);
-  videoGridRef.value?.clearSelection?.();
-  await dbStore.loadDatabases();
-  await videoStore.loadList();
-}
-
-/**
- * 批量移动：把所选影片的**文件**移动到目标目录，并同步更新库内 Path。
- * 同盘走 rename（瞬间完成），跨盘由主进程复制后删除源文件；单条失败不影响其余。
- */
-async function onBatchMove(): Promise<void> {
-  const ids = getSelectedIds();
-  if (!ids.length) { ElMessage.warning('请先勾选要移动的影片'); return; }
-  if (!hasApi || !api?.dialog?.openDirectory || !api?.videoOps?.moveFiles) {
-    ElMessage.info('当前环境不支持该操作');
-    return;
-  }
-  // 只处理有本地文件路径的条目
-  const items: { dataId: number; from: string }[] = [];
-  let noPath = 0;
-  for (const id of ids) {
-    const item: any = videoStore.list.find((v: any) => Number(v.DataID ?? v.Id) === Number(id));
-    const p = String(item?.Path || '');
-    if (!p) { noPath++; continue; }
-    items.push({ dataId: id, from: p });
-  }
-  if (!items.length) { ElMessage.warning('所选影片都没有本地文件路径，无法移动'); return; }
-
-  const d: any = await api.dialog.openDirectory({ title: `选择目标目录（将移动 ${items.length} 个文件）` });
-  if (!d?.ok || !d.data) return;
-
-  try {
-    await ElMessageBox.confirm(
-      `确认将 ${items.length} 个影片文件移动到：\n${String(d.data)}\n\n移动后库内路径会自动更新。`,
-      '批量移动', { type: 'warning' });
-  } catch { return; }
-
-  const r: any = await api.videoOps.moveFiles(items, String(d.data));
-  // 契约：moveFiles 返回 {ok, data}；整体失败时 r.data 为空，需先判 ok，
-  // 否则会误报「已移动 0 个文件」成功（M4）
-  if (!r?.ok) {
-    ElMessage.error('批量移动失败：' + (r?.error || '未知错误'));
-    return;
-  }
-  const data = r.data || {};
-  const moved = (data.moved || []).length;
-  const failed = data.failed || [];
-  if (failed.length) {
-    ElMessage.warning(`已移动 ${moved} 个，失败 ${failed.length} 个${failed[0]?.error ? `：${failed[0].error}` : ''}`);
-  } else {
-    ElMessage.success(`已移动 ${moved} 个文件${noPath ? `（${noPath} 条无本地路径已跳过）` : ''}`);
-  }
-  videoGridRef.value?.clearSelection?.();
-  await videoStore.loadList();
-}
-
-/** 选中汇总条（工具栏选择操作条）的按钮分发 */
-function onEditAction(action: string): void {
-  switch (action) {
-    case 'sync':   void onBatchSync('selected'); break;
-    case 'tag':    void onBatchTag(); break;
-    case 'delete': void onBatchDelete(); break;
-    case 'fav':    void onBatchFav(); break;
-    case 'screenshot': videoGridRef.value?.batchScreenshot?.(); break;
-    case 'move':   void onBatchMove(); break;
-  }
-}
-
-/** 选择操作条的选择范围指令（全选/反选/选未同步/清空） */
-function onSelectionCmd(cmd: string): void {
-  const g = videoGridRef.value;
-  if (!g) return;
-  if (cmd === 'select-all') g.selectAll();
-  else if (cmd === 'invert') g.invert();
-  else if (cmd === 'select-unsynced') g.selectUnsynced();
-  else if (cmd === 'clear') g.clearSelection();
 }
 function onChooseActor(actorId: number): void {
   // 【修复】此前往只设 actorId，但 keyword/fav/watched 等筛选仍可能残留，
@@ -1010,7 +764,6 @@ let progressUnsub: (() => void) | null = null;
 /** 已观看状态广播（video:watched）订阅的卸载函数 */
 let watchedUnsub: (() => void) | null = null;
 /** 外接磁盘上下线订阅的卸载函数 */
-let driveUnsub: (() => void) | null = null;
 function onSelectClassify(classify: string, value: string): void {
   // 清空会与之冲突的其它筛选，只保留 classify 精确筛选
   // （同步设置，保证下方立即 loadList 时筛选已生效，不再依赖 tab watch 的时序）
@@ -1163,80 +916,10 @@ onMounted(async () => {
           try { videoStore.applyWatchedUpdate(p); } catch { /* ignore */ }
         });
       }
-      // 【外接磁盘】U 盘/移动硬盘拔出 → 自动隐藏其影片；插回 → 自动恢复
-      if (api.drive?.onDriveChanged && typeof api.drive.onDriveChanged === 'function') {
-        driveUnsub = api.drive.onDriveChanged((e: { root: string; online: boolean; count: number; allRestored?: boolean }) => {
-          void onDriveChanged(e);
-        });
-      }
-      // 初始拉取一次磁盘在线状态 + 自动隐藏开关，喂给状态栏指示器
-      try {
-        const st = await api.drive.status();
-        if (st?.ok && Array.isArray(st.data)) driveStatuses.value = st.data as any;
-      } catch { /* ignore */ }
-      try {
-        // config:get 返回 { ok, data } 信封，需取 .data
-        const ahResp: any = await api.config.get('DriveConfig.AutoHide');
-        const ah = ahResp?.ok ? ahResp.data : ahResp;
-        if (typeof ah === 'boolean') driveAutoHide.value = ah;
-      } catch { /* ignore */ }
     } catch (_) { /* 绑定失败静默忽略 */ }
   }
 });
 
-/** 盘符上下线：刷新列表（后端已改 DriveOffline，VALID_VIDEO_SQL 会自动过滤）+ 提示 */
-async function onDriveChanged(e: { root: string; online: boolean; count: number; allRestored?: boolean }): Promise<void> {
-  // 关闭自动隐藏时一次性下发：此前被隐藏的影片已全部恢复可见
-  if (e.allRestored) {
-    driveAutoHide.value = false;
-    ElMessage.info(`已关闭「外接磁盘自动隐藏」，恢复 ${e.count} 部此前被隐藏的影片`);
-    videoStore.filters.page = 1;
-    await videoStore.loadList();
-    await refreshDriveStatus();
-    return;
-  }
-  const label = driveLabel(e.root);
-  if (e.online) {
-    ElMessage.success(`检测到磁盘 ${label} 已连接，恢复 ${e.count} 部影片`);
-  } else {
-    ElMessage.warning(`磁盘 ${label} 已断开，已暂时隐藏其 ${e.count} 部影片（插回后自动恢复）`);
-  }
-  videoStore.filters.page = 1;
-  await videoStore.loadList();
-  // 侧栏计数（全部/收藏/最近）也要跟着变
-  try { await videoStore.loadPlaybackProgress(); } catch { /* ignore */ }
-  await refreshDriveStatus();
-}
-
-/** 重新拉取磁盘在线状态，更新状态栏指示器（不弹提示） */
-async function refreshDriveStatus(): Promise<void> {
-  if (!hasApi || !api?.drive?.status) return;
-  try {
-    const st = await api.drive.status();
-    if (st?.ok && Array.isArray(st.data)) driveStatuses.value = st.data as any;
-  } catch { /* ignore */ }
-}
-
-/** 状态栏点击离线磁盘提示：立即重测一次（刚插回盘时不想等轮询间隔） */
-async function onRefreshDrive(): Promise<void> {
-  if (!hasApi || !api?.drive?.refresh) return;
-  try {
-    const st = await api.drive.refresh();
-    if (st?.ok && Array.isArray(st.data)) driveStatuses.value = st.data as any;
-  } catch { /* ignore */ }
-}
-
-/** 盘符显示名：E:\ → E:；\\NAS\share → \\share；/Volumes/USB → USB */
-function driveLabel(root: string): string {
-  const r = String(root || '');
-  if (/^[a-zA-Z]:\\$/.test(r)) return r.slice(0, 2);
-  if (r.startsWith('\\\\')) {
-    const parts = r.split('\\').filter(Boolean);
-    return `\\\\${parts[parts.length - 1] || ''}`;
-  }
-  const seg = r.split('/').filter(Boolean);
-  return seg[seg.length - 1] || r;
-}
 onBeforeUnmount(() => {
   // 停止任务中心轮询 + 事件订阅
   if (typeof stopTaskStore === 'function') { try { stopTaskStore(); } catch {} stopTaskStore = null; }
@@ -1251,11 +934,6 @@ onBeforeUnmount(() => {
   if (typeof watchedUnsub === 'function') {
     try { watchedUnsub(); } catch {}
     watchedUnsub = null;
-  }
-  // 清理外接磁盘订阅
-  if (typeof driveUnsub === 'function') {
-    try { driveUnsub(); } catch {}
-    driveUnsub = null;
   }
   // 清理 nav:actor / nav:filter 订阅（详情窗口跳转）
   if (typeof navActorUnsub === 'function') {

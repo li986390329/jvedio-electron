@@ -144,12 +144,13 @@ import { computed, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { ArrowLeft, FolderOpened, Plus, Setting } from '@element-plus/icons-vue';
-import type { SideNavItem as SNItem, TabType } from '@/types';
+import type { SideNavItem as SNItem } from '@/types';
 import { useAppStore } from '@/stores/app.store';
 import { useDatabaseStore } from '@/stores/database.store';
 import { useVideoStore } from '@/stores/video.store';
 import { useApi } from '@/composables/use-api';
 import { runAction, runActionData } from '@/composables/use-async-action';
+import { useScanLaunch } from '@/composables/use-scan-launch';
 import SideNavItem from './SideNavItem.vue';
 import MultiScanDialog from '@/components/dialog/MultiScanDialog.vue';
 import ScanDialog from '@/components/dialog/ScanDialog.vue';
@@ -199,6 +200,7 @@ watch(() => {
 const multiScanRef = ref<InstanceType<typeof MultiScanDialog> | null>(null);
 /** 扫描新增（同步）对话框 */
 const scanDialogRef = ref<InstanceType<typeof ScanDialog> | null>(null);
+const { guardScan, invokeScanNew, startScanTask } = useScanLaunch();
 /** 「关于 / 检查更新」对话框 */
 const aboutVisible = ref(false);
 const aboutRef = ref<InstanceType<typeof AboutDialog> | null>(null);
@@ -473,17 +475,8 @@ async function onMultiScanStart(cfg: {
 async function onScanNewStart(cfg: {
   site: string; overrideInfo: boolean; downloadPreview: boolean; retryAbandoned: boolean; limit: number;
 }): Promise<void> {
-  const dbId = dbStore.currentDbId;
-  if (!dbId) { ElMessage.warning('请先选择一个数据库'); return; }
-  if (!hasApi || !api?.scan?.new) { ElMessage.warning('当前环境不支持扫描'); return; }
-  const d = await runActionData(() => api.scan.new({
-    dbId,
-    site: cfg.site,
-    overrideInfo: cfg.overrideInfo,
-    downloadPreview: cfg.downloadPreview,
-    retryAbandoned: cfg.retryAbandoned,
-    limit: cfg.limit,
-  }), { label: '扫描新增启动' });
+  if (!guardScan('new')) return;
+  const d = await invokeScanNew(cfg);
   if (!d) return;
 
   const q = Number(d.syncedQueued ?? 0);
@@ -503,18 +496,8 @@ async function startScan(
   autoSync = false,
   autoSyncOptions?: any,
 ): Promise<void> {
-  const dbId = dbStore.currentDbId;
-  if (!dbId) { ElMessage.warning('请先选择一个数据库'); return; }
-  const title = scanType === 'byId' ? '扫描新增（ID）' : '多目录扫描';
-  // 原实现两种失败来源都报「…启动失败」，这里同样固定措辞，不让用户区分「被拒」与「异常」
-  await runAction(() => api.scan.start({
-    dbId, scanType, paths, reScan: false,
-    autoSync,
-    autoSyncOptions: autoSync ? (autoSyncOptions || {}) : undefined,
-  }), {
-    error: (m) => `${title} 启动失败：${m}`,
-    success: `${title} 任务已启动，请在任务面板查看进度`,
-  });
+  if (!guardScan('start')) return;
+  await startScanTask(scanType, paths, autoSync, autoSyncOptions);
 }
 
 async function onSettingsMenu(cmd: string): Promise<void> {
@@ -529,8 +512,7 @@ async function onSettingsMenu(cmd: string): Promise<void> {
 
     // 问题 1：扫描新增（ID）/ 多目录扫描 真实打通 scan IPC
     case 'scan-id': {
-      if (!dbId) { ElMessage.warning('请先选择一个数据库'); return; }
-      if (!hasApi || !api?.scan) { ElMessage.warning('当前环境不支持扫描'); return; }
+      if (!guardScan('start')) return;
       // 【修复】此前直接 startScan('byId', []) 发起任务并弹 toast，导致「扫描新增(ID)」
       // 永远只提示「任务已启动」而不弹窗。现改为打开扫描新增对话框（与工具栏「扫描新增」一致），
       // 由用户选数据源/选项后确认再发起，默认数据源也会按设置预选。
@@ -538,8 +520,7 @@ async function onSettingsMenu(cmd: string): Promise<void> {
       break;
     }
     case 'scan-multi': {
-      if (!dbId) { ElMessage.warning('请先选择一个数据库'); return; }
-      if (!hasApi || !api?.scan) { ElMessage.warning('当前环境不支持扫描'); return; }
+      if (!guardScan('start')) return;
       openMultiScan();
       break;
     }

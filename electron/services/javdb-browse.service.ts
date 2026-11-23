@@ -9,7 +9,6 @@
 // 分页：站点 ?page=N（每页约 40 部，总页数未知 → 逐页抓取）。
 // 入库 discovery_javdb_cache（24h 本地优先 + 空数据防线，模式同 netflav-browse）。
 import * as cheerio from 'cheerio'
-import { app } from 'electron'
 import { DBConnection } from '../db/connection'
 import { HttpClient } from '../utils/http-client'
 import { logService } from './log-service'

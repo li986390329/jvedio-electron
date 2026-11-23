@@ -19,7 +19,7 @@ import { imagePathService } from './image-path-service'
 import { crawlerService } from './crawler-service'
 import { downloadService } from './download-service'
 import { resolveActorImage } from '../utils/path-resolver'
-import { resourcePaths } from './resource-paths'
+import { resourcePaths } from '../utils/resource-paths'
 import { isActorBlacklisted } from './actor-blacklist'
 import { parseActorRankingHtml, parseVideoRankingHtml, parseActorWorksHtml } from './discovery-parser'
 import type { ActorRankItem, ActorWorksResult, VideoRankItem } from './discovery-parser'
@@ -27,9 +27,10 @@ import { parseVideoDetailHtml } from './discovery-detail-parser'
 import type { VideoDetail } from './discovery-detail-parser'
 import { fetchNetflavVideoDetail } from './netflav-browse.service'
 import { fetchJavdbVideoDetail } from './javdb-browse.service'
+import { siteGateway } from './site-gateway.service'
 import type { JavdbSeed } from './javdb-browse.service'
 import {
-  findLibraryHit, localCoverFrom, lookupActorByName, lookupLibraryByVids, type LibraryHit,
+  findLibraryHit, lookupActorByName, lookupLibraryByVids, type LibraryHit,
 } from './discovery-library'
 import { discoveryWishlist } from './discovery-wishlist'
 
@@ -223,23 +224,28 @@ export class DiscoveryService {
    */
   private async fetchPage(url: string, baseUrl: string, tag: string): Promise<string> {
     logService.info('Discovery', `抓取${tag}：${url}`)
-    const res = await HttpClient.get(url, {
-      timeout: 20,
-      retries: 1,
-      retryDelay: 800,
-      ignoreCert: true,
-      headers: {
-        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-        Referer: this.pageBase(baseUrl),
-        Cookie: 'over18=18',
-      },
-    })
-    if (!res || res.status < 200 || res.status >= 300) {
-      throw new Error(`HTTP ${res?.status ?? '无响应'}`)
+    try {
+      const res = await HttpClient.get(url, {
+        timeout: 20,
+        retries: 1,
+        retryDelay: 800,
+        ignoreCert: true,
+        headers: {
+          Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+          Referer: this.pageBase(baseUrl),
+          Cookie: 'over18=18',
+        },
+      })
+      if (!res || res.status < 200 || res.status >= 300) {
+        throw new Error(`HTTP ${res?.status ?? '无响应'}`)
+      }
+      const html = res.data || ''
+      if (!html) throw new Error('响应内容为空')
+      // 成功/失败上报已上移到 HttpClient 顶层 hook（三族通用，业务零配置）——此处不再手动上报
+      return html
+    } catch (e) {
+      throw e
     }
-    const html = res.data || ''
-    if (!html) throw new Error('响应内容为空')
-    return html
   }
 
   /** 子缓存目录：传空串表示缓存根目录（榜单用） */
@@ -803,10 +809,16 @@ export class DiscoveryService {
         const hit = servers.find(s =>
           s && s.enabled !== false && (s.pluginID === 'library' || /javlibrary|c99i/i.test(String(s.url || ''))))
         const url = (hit?.url || '').trim()
-        if (url && /^https?:\/\//i.test(url)) return url.replace(/\/+$/, '')
+        if (url && /^https?:\/\//i.test(url)) {
+          // 用户配置作为首选交给网关：健康时原样返回（零影响），
+          // 但该域名连续失败冷却后仍可回退到内置镜像（避免"用户配的镜像挂了就彻底不可用"）。
+          try { return siteGateway.pick('javlib', url.replace(/\/+$/, '')); } catch { return url.replace(/\/+$/, '') }
+        }
       }
     } catch { /* 配置不可用时用默认值 */ }
-    return DEFAULT_BASE_URL
+    // 无用户配置：经网关选路。主域名健康时 pick 恒返回 DEFAULT_BASE_URL（零影响），
+    // 仅当 c99i 连续失败进入冷却后，才回退到 h103n / javsee 备用镜像。
+    try { return siteGateway.pick('javlib', DEFAULT_BASE_URL); } catch { return DEFAULT_BASE_URL }
   }
 
   /** 页面基地址：https://www.c99i.com/cn/ */

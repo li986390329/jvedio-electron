@@ -17,7 +17,6 @@ export const useAppStore = defineStore('app', () => {
   const isLoading = ref(false);
   const appVersion = ref('0.1.0');
   const appReady = ref(false);
-  const hasLegacyData = ref(false);
 
   // 窗口配置
   const sideGridWidth = ref(200);   // Window_Main SideGridWidth，默认200
@@ -29,10 +28,7 @@ export const useAppStore = defineStore('app', () => {
 
   // 主界面 UI 状态
   const showSoft = ref(true);       // 空状态/欢迎页（无数据库时）
-  const dragInFile = ref(false);    // 拖入遮罩
   const waiting = ref(false);       // 等待遮罩
-  const waitingMsg = ref('');
-  const showFirstRun = ref(false);  // 首次扫描提示
   // 【问题 1】从主页面 EmptyDbHint 跳启动页时，告诉 StartUpView 自动打开新建数据库对话框
   const startupAutoOpenCreate = ref(false);
 
@@ -290,9 +286,9 @@ export const useAppStore = defineStore('app', () => {
 
   return {
     // state
-    isLoading, appVersion, appReady, hasLegacyData,
+    isLoading, appVersion, appReady,
     sideGridWidth, showFilter, showStatusBar, themeDark, themeAccent, currentLanguage,
-    showSoft, dragInFile, waiting, waitingMsg, showFirstRun, startupAutoOpenCreate,
+    showSoft, waiting, startupAutoOpenCreate,
     tabItems, currentTabIndex, currentDbId, databases,
     setting,
     // computed

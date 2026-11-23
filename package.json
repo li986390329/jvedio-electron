@@ -12,13 +12,16 @@
     "check:media": "node scripts/check-media-extensions.cjs",
     "check:labels": "node scripts/check-shared-labels.cjs",
     "check:sqlscope": "node scripts/check-sql-scope.cjs",
+    "check:rawsql": "node scripts/check-raw-sql.cjs",
+    "check:videoquery": "node scripts/check-video-query.cjs",
     "check:dirwalk": "node scripts/check-dir-walk.cjs",
     "check:scanimport": "node scripts/check-scan-import.cjs",
     "check:dead": "node scripts/check-dead-exports.cjs",
     "check:composables": "node scripts/check-composables.cjs",
+    "test": "vitest run",
     "check:asyncstyle": "node scripts/check-async-style.cjs",
     "check:envelope": "node scripts/check-envelope.cjs",
-    "check:all": "npm run typecheck:main && npm run check:channels && npm run check:media && npm run check:labels && npm run check:sqlscope && npm run check:dirwalk && npm run check:scanimport && npm run check:dead && npm run check:composables && npm run check:asyncstyle && npm run check:envelope && npm run check:wishlist && npm run check:actorcolumns && npm run check:cssdup && npm run check:vuecontract",
+    "check:all": "npm run typecheck:main && npm run check:channels && npm run check:media && npm run check:labels && npm run check:sqlscope && npm run check:rawsql && npm run check:videoquery && npm run check:dirwalk && npm run check:scanimport && npm run check:dead && npm run check:composables && npm test && npm run check:asyncstyle && npm run check:envelope && npm run check:wishlist && npm run check:actorcolumns && npm run check:cssdup && npm run check:vuecontract",
     "build": "vue-tsc --noEmit && vite build",
     "preview": "vite preview",
     "electron:dev": "vite",
@@ -43,7 +46,6 @@
     "pg": "^8.23.0",
     "pinia": "^2.2.4",
     "vue": "^3.5.11",
-    "vue-i18n": "^9.14.1",
     "vue-router": "^4.4.5"
   },
   "devDependencies": {
@@ -61,6 +63,7 @@
     "vite": "^5.4.8",
     "vite-plugin-electron": "^0.28.8",
     "vite-plugin-electron-renderer": "^0.14.6",
+    "vitest": "^2.1.9",
     "vue-tsc": "^2.1.6"
   }
 }

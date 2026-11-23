@@ -4,9 +4,8 @@
 import Database from 'better-sqlite3'
 import path from 'path'
 import fs from 'fs'
-import { app } from 'electron'
 import log from 'electron-log'
-import { resourcePaths } from '../services/resource-paths'
+import { resourcePaths } from '../utils/resource-paths'
 
 export class DBConnection {
   private static instances = new Map<string, Database.Database>()

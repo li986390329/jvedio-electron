@@ -107,7 +107,7 @@
           </div>
 
           <!-- ===== 主体 ===== -->
-          <el-scrollbar ref="awScrollRef" class="aw-body" @scroll="onListScroll">
+          <el-scrollbar ref="awScrollRef" class="aw-body" @scroll="onListScroll(awScrollRef)">
             <!-- 三态块：错误块 / 提示条 / 骨架 / 空态 / 主体，判据统一走 view-state.ts -->
             <StateBlock
               :loading="loading"
@@ -185,6 +185,7 @@ import {
 } from '@element-plus/icons-vue';
 import { useApi } from '@/composables/use-api';
 import { useImageFallback, useImageFallbackGroup } from '@/composables/use-image-fallback';
+import { useDiscoveryList } from '@/components/discover/composables/use-discovery-list';
 import { openInBrowser } from '@/utils/open-external';
 import { pickImage } from '@/utils/image.utils';
 import { formatFetchAt } from '@/utils/format';
@@ -205,20 +206,9 @@ const emit = defineEmits<{
 
 const { api, hasApi } = useApi();
 
-const loading = ref(false);
-const payload = ref<ActorWorksPayload | null>(null);
-const errorText = ref('');
 const mode = ref<ActorWorksMode>('comments');
-const page = ref(1);
-const actorName = computed(() => payload.value?.actorName || props.actor?.name || '');
-const modes = computed(() => payload.value?.modes || []);
-const libraryCount = computed(() => items.value.filter(x => x.inLibrary).length);
-/** 无限滚动：已累积的作品（跨页追加，按 videoId 去重） */
-const items = ref<VideoRankItem[]>([]);
 /** 列表滚动容器（ElScrollbar 实例，wrapRef 提供真实滚动尺寸） */
 const awScrollRef = ref<any>(null);
-const loadingMore = ref(false);
-const hasMore = computed(() => (payload.value?.page || 1) < (payload.value?.pageCount || 1));
 
 /* ---------- 演员头像：本地优先（与排行榜卡片一致） ---------- */
 /**
@@ -261,67 +251,35 @@ function onPick(item: VideoRankItem): void {
   detailVisible.value = true;
 }
 
-/* ---------- 加载 ---------- */
-async function load(force = false, page = 1): Promise<void> {
-  const a = props.actor;
-  if (!a) return;
-  if (!hasApi || !api?.discovery?.actorWorks) {
-    errorText.value = '当前环境不支持在线作品页（缺少 discovery IPC）';
-    return;
-  }
-  loading.value = true;
-  errorText.value = '';
-  if (!payload.value) payload.value = null; // 仅首次无数据时清空；强制刷新时保留旧内容避免闪烁（DISC-3）
-  try {
-    const r = await api.discovery.actorWorks({
-      starId: a.starId || '',
-      url: a.starUrl || '',
-      name: a.name || '',
-      mode: mode.value,
-      page,
-      force,
-    });
-    if (r?.ok && r.data) {
-      payload.value = r.data;
-      const list = (r.data.list || []) as VideoRankItem[];
-      if (page > 1) {
-        // 无限滚动追加：按 videoId 去重
-        const seen = new Set(items.value.map(x => x.videoId));
-        for (const it of list) if (!seen.has(it.videoId)) items.value.push(it);
-      } else {
-        items.value = list;
-        covers.reset();
-      }
-      if (r.data.stale) {
-        errorText.value = `重新获取失败，当前展示上次缓存内容：${r.data.error || '网络错误'}`;
-      }
-    } else {
-      errorText.value = r?.error || '获取演员作品失败';
-    }
-  } catch (e: any) {
-    errorText.value = e?.message || String(e);
-  } finally {
-    loading.value = false;
-    loadingMore.value = false;
-  }
-}
+/* ---------- 加载机（P1-2 已收口到 useDiscoveryList，与 BestRatedPanel 共用） ---------- */
+const {
+  loading, errorText, items, payload,
+  load, reloadFromFirstPage, onListScroll,
+} = useDiscoveryList<VideoRankItem, ActorWorksPayload>({
+  fetcher: (page, force) => api.discovery.actorWorks({
+    starId: props.actor?.starId || '',
+    url: props.actor?.starUrl || '',
+    name: props.actor?.name || '',
+    mode: mode.value,
+    page,
+    force,
+  }),
+  supported: () => !!hasApi && !!api?.discovery?.actorWorks,
+  // 无演员入参时原实现是静默 no-op（不置错误文案）
+  skipSilently: () => !props.actor,
+  unsupportedText: '当前环境不支持在线作品页（缺少 discovery IPC）',
+  failText: '获取演员作品失败',
+  // 无限滚动追加：按 videoId 去重 —— dedupKey 默认即 videoId
+  onFirstPage: () => covers.reset(),
+  // 原实现 force 时不弹「已联网重新获取」提示，保持一致
+});
+
+const actorName = computed(() => payload.value?.actorName || props.actor?.name || '');
+const modes = computed(() => payload.value?.modes || []);
+const libraryCount = computed(() => items.value.filter(x => x.inLibrary).length);
 
 function onModeChange(): void {
-  page.value = 1;
-  items.value = [];
-  void load(false, 1);
-}
-/** 列表滚动到底（余量 400px）→ 追加下一页（无限滚动，不再需要点上一页/下一页） */
-function onListScroll(): void {
-  if (loading.value || loadingMore.value || !hasMore.value) return;
-  // ElScrollbar 的 @scroll 只带 scrollTop/scrollLeft —— 真实尺寸要从 wrapRef 读
-  const wrap = (awScrollRef.value as any)?.wrapRef as HTMLElement | undefined;
-  if (!wrap) return;
-  if (wrap.scrollTop + wrap.clientHeight >= wrap.scrollHeight - 400) {
-    const next = (payload.value?.page || 1) + 1;
-    page.value = next;
-    void load(false, next); // 显式传页码（不传=默认抓第 1 页，等于永远刷第一页）
-  }
+  reloadFromFirstPage();
 }
 
 function onSearchActor(): void {
@@ -367,7 +325,6 @@ watch(() => props.visible, v => {
 // 换演员（榜单里点另一位）→ 重置状态后重新加载
 watch(() => props.actor?.starId || props.actor?.name, () => {
   if (!props.visible) return;
-  page.value = 1;
   mode.value = 'comments';
   void load(false);
 });

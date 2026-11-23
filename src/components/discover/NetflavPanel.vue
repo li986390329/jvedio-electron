@@ -810,6 +810,7 @@ function refreshCurrent(): void {
 async function fetchList(
   path: string, title: string, force = false,
   target: 'catSel' | 'actressFilms' | 'playlistFilms' = 'catSel',
+  quiet = false,
 ): Promise<void> {
   if (!hasApi || !api?.discovery?.netflavList) return;
   // 女优影片页 / 片单页的模块缓存（本次会话抓过就直接用）
@@ -822,17 +823,21 @@ async function fetchList(
     return;
   }
   const seq = ++reqSeq;
-  loadingLabel.value = title || path;
-  loading.value = true;
-  error.value = '';
+  if (!quiet) {
+    loadingLabel.value = title || path;
+    loading.value = true;
+    error.value = '';
+  }
   const r = await runAction(() => api.discovery.netflavList({ path, title, force }), {
     silent: true, label: `获取 ${title || path}`,
-    onError: msg => { if (seq === reqSeq) error.value = `${title || path}：${msg}`; },
+    onError: msg => { if (seq === reqSeq && !quiet) error.value = `${title || path}：${msg}`; },
   });
   // 切页/新请求已让本次失效：不写 loading、不写数据、不写错误
   if (seq !== reqSeq) return;
-  loading.value = false;
-  loadingLabel.value = '';
+  if (!quiet) {
+    loading.value = false;
+    loadingLabel.value = '';
+  }
   if (!r.ok || !r.data?.cards) return;
   error.value = '';
   if (target === 'actressFilms') {
@@ -1002,8 +1007,9 @@ watch(() => props.kind, (k?: string) => {
   }
 });
 
-/** 年度封面后台补全推送的取消订阅（组件卸载时清理） */
+/** 后台补全推送的取消订阅（组件卸载时清理） */
 let unsubYearCovers: (() => void) | null = null;
+let unsubListUpdated: (() => void) | null = null;
 
 onMounted(() => {
   void reload(false);
@@ -1017,11 +1023,28 @@ onMounted(() => {
       if (activeTab.value === 'year' && yearSel.value === y) void fetchYear(y, false, true);
     });
   }
+  // 列表后台分页合并/封面补全完成 → 静默重拉该列表（用户还停在这一层时才拉）。
+  // fetchList 内部 seq 守卫天然防竞态：重拉途中用户又点了别的女优，赋值会被丢弃。
+  if (hasApi && api?.discovery?.onNetflavListUpdated) {
+    unsubListUpdated = api.discovery.onNetflavListUpdated((p: { path: string }) => {
+      const path0 = String(p?.path || '');
+      if (!path0 || path0 !== currentListPath.value) return;
+      const target0 = showingActressFilms.value ? 'actressFilms'
+        : showingPlaylistFilms.value ? 'playlistFilms'
+          : activeTab.value === 'others' ? 'catSel' : null;
+      if (!target0) return;
+      if (target0 === 'actressFilms') moduleActressFilms.delete(path0);
+      else if (target0 === 'playlistFilms') modulePlaylistFilms.delete(path0);
+      void fetchList(path0, listTitle.value, false, target0, true);
+    });
+  }
 });
 
 onUnmounted(() => {
   try { unsubYearCovers?.(); } catch { /* ignore */ }
   unsubYearCovers = null;
+  try { unsubListUpdated?.(); } catch { /* ignore */ }
+  unsubListUpdated = null;
   try { rowObserver?.disconnect(); } catch { /* ignore */ }
   rowObserver = null;
 });

@@ -3,7 +3,7 @@ import type { BrowserWindow, IpcMain } from 'electron'
 import * as fs from 'fs'
 import * as path from 'path'
 import { DBConnection } from '../db/connection'
-import { VALID_VIDEO_SQL, splitMultiValue } from '../db/video-scope'
+import { VideoQueryStore } from '../services/video-query.store'
 import { hasPictureExt } from '../utils/media-extensions'
 import { findDuplicates } from '../services/duplicate-service'
 import { MetadataRepo as _MetadataRepoCls } from '../db/repositories/metadata.repo'
@@ -34,30 +34,16 @@ export function registerVideoIpc(
     }
   }
 
+  /** video 域成组 SQL 单源（P2-4 自本文件迁出，SQL 逐字保真） */
+  const videoStore = new VideoQueryStore(DBConnection.getDatasDB());
+
   /**
    * 给影片行补上自定义标签 LabelList。
    * 背景：详情页的标签写入 metadata_to_label 关联表，而 metadata 表自身的 Label 字段是另一处数据；
    * 列表/详情查询不会自动带出关联表，若不显式补，详情页新增的标签在卡片上永远为空、两边不一致。
    */
   function attachLabelLists(rows: any[]): void {
-    const valid = (rows || []).filter(r => Number(r?.DataID) > 0)
-    if (!valid.length) return
-    const ids = valid.map(r => Number(r.DataID))
-    try {
-      const db = DBConnection.getDatasDB()
-      const ph = ids.map(() => '?').join(',')
-      const tagRows = db.prepare(
-        `SELECT DataID, LabelName FROM metadata_to_label WHERE DataID IN (${ph}) ORDER BY DataID ASC, id ASC`
-      ).all(...ids) as { DataID: number; LabelName: string }[]
-      const map = new Map<number, string[]>()
-      for (const r of tagRows) {
-        const key = Number(r.DataID)
-        const arr = map.get(key)
-        if (arr) arr.push(String(r.LabelName))
-        else map.set(key, [String(r.LabelName)])
-      }
-      for (const r of valid) r.LabelList = map.get(Number(r.DataID)) || []
-    } catch { /* 补标签失败不影响列表本身 */ }
+    videoStore.attachLabelLists(rows);
   }
 
   ipcHandle(ipcMain, 'video:list', async (_e, params: Partial<VideoListQuery> & {
@@ -162,12 +148,7 @@ export function registerVideoIpc(
     const dataId = typeof id === 'string' ? parseInt(id, 10) : id
     if (isNaN(dataId)) return { ok: false, error: 'invalid id' }
     try {
-      const db = DBConnection.getDatasDB()
-      const row = db.prepare(`
-        SELECT m.Path, m.Hash, v.VID, v.ImageUrls
-        FROM metadata m LEFT JOIN metadata_video v ON v.DataID=m.DataID
-        WHERE m.DataID=?
-      `).get(dataId) as { Path: string; Hash: string; VID: string; ImageUrls: string } | undefined
+      const row = videoStore.getImageRow(dataId)
       if (!row) return { ok: false, error: 'Not found' }
 
       const vid = (row.VID || '').trim()
@@ -263,40 +244,13 @@ export function registerVideoIpc(
 
     // ② 兜底：同库按 DataID 顺序
     try {
-      const db = DBConnection.getDatasDB()
-      const row = db.prepare(`SELECT DBId FROM metadata WHERE DataID=?`).get(dataId) as { DBId: number } | undefined
-      if (!row) return { ok: true, data: { prev: null, next: null } }
-      // 翻页作用域必须与主列表一致：只遍历「有效视频」（有本地路径 + 所在磁盘在线）。
-      // 否则会把不可播放的脏数据（无 Path / 移动硬盘已拔除）也算进总数与相邻的「上一部/下一部」，
-      // 表现为「共 2621 部」而实际能播放只有 1192 部。
-      //
-      // 【兜底】若当前影片自己就不在有效集合里（例如它所在磁盘已离线），
-      // 仍用有效集合算邻居就会自相矛盾：prev/next 来自一个「不含当前影片」的集合，
-      // 极端情况下会同时为空（显示成「已是第一部」+「已是最后一部」）。
-      // 这时退化为同库全部影片，保证翻页集合一定包含当前这条。
-      const currentValid = db.prepare(
-        `SELECT 1 AS x FROM metadata m WHERE m.DataID=? AND ${VALID_VIDEO_SQL('m')}`
-      ).get(dataId)
-      const scope = currentValid ? VALID_VIDEO_SQL('m') : `m.DataType=0`
-      const prev = db.prepare(`
-        SELECT m.DataID, v.VID, m.Title FROM metadata m
-        LEFT JOIN metadata_video v ON v.DataID=m.DataID
-        WHERE m.DBId=? AND ${scope} AND m.DataID<? ORDER BY m.DataID DESC LIMIT 1
-      `).get(row.DBId, dataId) as any
-      const next = db.prepare(`
-        SELECT m.DataID, v.VID, m.Title FROM metadata m
-        LEFT JOIN metadata_video v ON v.DataID=m.DataID
-        WHERE m.DBId=? AND ${scope} AND m.DataID>? ORDER BY m.DataID ASC LIMIT 1
-      `).get(row.DBId, dataId) as any
-      // 当前是第几部 / 共多少部（用于详情页顶部翻页器显示进度），口径与主列表统一
-      const totalRow = db.prepare(
-        `SELECT COUNT(*) AS c FROM metadata m WHERE m.DBId=? AND ${scope}`
-      ).get(row.DBId) as { c: number } | undefined
-      const beforeRow = db.prepare(
-        `SELECT COUNT(*) AS c FROM metadata m WHERE m.DBId=? AND ${scope} AND m.DataID<=?`
-      ).get(row.DBId, dataId) as { c: number } | undefined
-      const total = Number(totalRow?.c || 0)
-      const index = Math.min(total, Math.max(1, Number(beforeRow?.c || 1)))
+      // 翻页兜底序列一次算齐（口径与原实现一致，见 store 注释）
+      const fb = videoStore.getNeighborsFallback(dataId)
+      if (!fb) return { ok: true, data: { prev: null, next: null } }
+      const total = fb.total
+      const index = fb.index
+      const prev = fb.prev
+      const next = fb.next
       return { ok: true, data: { prev: prev ?? null, next: next ?? null, index, total, scoped: false } }
     } catch (e: any) {
       return { ok: false, error: e?.message || String(e) }
@@ -321,21 +275,10 @@ export function registerVideoIpc(
 
     // ② 兜底：同库按 DataID 顺序
     try {
-      const db = DBConnection.getDatasDB()
-      const row2 = db.prepare(`SELECT DBId FROM metadata WHERE DataID=?`).get(dataId) as { DBId: number } | undefined
-      if (!row2) return { ok: false, error: 'video not found' }
-      // 与 video:neighbors 保持同一口径（含「当前影片不在有效集合内」时的退避）
-      const currentValid = db.prepare(
-        `SELECT 1 AS x FROM metadata m WHERE m.DataID=? AND ${VALID_VIDEO_SQL('m')}`
-      ).get(dataId)
-      const scope = currentValid ? VALID_VIDEO_SQL('m') : `m.DataType=0`
-      const hit = db.prepare(`
-        SELECT m.DataID FROM metadata m
-         WHERE m.DBId=? AND ${scope}
-         ORDER BY m.DataID LIMIT 1 OFFSET ?
-      `).get(row2.DBId, target - 1) as { DataID: number } | undefined
-      if (!hit) return { ok: false, error: 'index out of range' }
-      return { ok: true, data: { DataID: hit.DataID, index: target } }
+      const res = videoStore.getDataIdAtIndex(dataId, target)
+      if (!res) return { ok: false, error: 'video not found' }
+      if (!res.found) return { ok: false, error: 'index out of range' }
+      return { ok: true, data: { DataID: res.DataID, index: res.index } }
     } catch (e: any) {
       return { ok: false, error: e?.message || String(e) }
     }
@@ -372,15 +315,7 @@ export function registerVideoIpc(
     try {
       const dataId = typeof id === 'string' ? parseInt(id, 10) : id
       if (isNaN(dataId)) return { ok: false, error: 'invalid id' }
-      const db = DBConnection.getDatasDB()
-      const tx = db.transaction(() => {
-        db.prepare('DELETE FROM metadata_to_label WHERE DataID=?').run(dataId)
-        for (const l of (labels || [])) {
-          const name = (l || '').trim()
-          if (name) db.prepare('INSERT OR IGNORE INTO metadata_to_label (DataID, LabelName) VALUES (?,?)').run(dataId, name)
-        }
-      })
-      tx()
+      videoStore.setLabels(dataId, labels)
       return { ok: true }
     } catch (e: any) {
       return { ok: false, error: e?.message || String(e) }
@@ -393,21 +328,8 @@ export function registerVideoIpc(
    */
   ipcHandle(ipcMain, 'label:list', async (_e, params?: { dbId?: number }) => {
     try {
-      const db = DBConnection.getDatasDB()
       const dbId = Number((params as any)?.dbId) || 0
-      const rows = dbId
-        ? db.prepare(`
-            SELECT l2m.LabelName AS name, COUNT(*) AS count FROM metadata_to_label l2m
-            INNER JOIN metadata m ON m.DataID=l2m.DataID
-            WHERE ${VALID_VIDEO_SQL('m')} AND m.DBId=?
-            GROUP BY l2m.LabelName ORDER BY count DESC, name ASC
-          `).all(dbId) as { name: string; count: number }[]
-        : db.prepare(`
-            SELECT l2m.LabelName AS name, COUNT(*) AS count FROM metadata_to_label l2m
-            INNER JOIN metadata m ON m.DataID=l2m.DataID
-            WHERE ${VALID_VIDEO_SQL('m')}
-            GROUP BY l2m.LabelName ORDER BY count DESC, name ASC
-          `).all() as { name: string; count: number }[]
+      const rows = videoStore.listLabels(dbId)
       return { ok: true, data: rows }
     } catch (e: any) {
       logService.error('VideoIPC', `[label:list] 异常：${e?.message || e}`)
@@ -423,17 +345,6 @@ export function registerVideoIpc(
    *       所以建完必须再按 PRAGMA table_info 幂等补列（schema 的 EXTRA_COLUMNS
    *       只覆盖启动时那一次，这里是 IPC 路径上的即时兜底）。
    */
-  function ensureCustomList(db: any): void {
-    db.prepare(`CREATE TABLE IF NOT EXISTS custom_list (
-      DataID INTEGER NOT NULL, ListName TEXT NOT NULL, AddDate TEXT,
-      PRIMARY KEY (DataID, ListName)
-    )`).run()
-    try {
-      const cols = (db.prepare('PRAGMA table_info(custom_list)').all() as { name: string }[])
-        .map(r => r.name)
-      if (!cols.includes('AddDate')) db.exec('ALTER TABLE custom_list ADD COLUMN AddDate TEXT')
-    } catch { /* 补列失败不阻塞：没有 AddDate 也能存，只是少一个排序依据 */ }
-  }
 
   /** 加入自定义「清单」（基于 datas 库自定义表 custom_list 持久化） */
   ipcHandle(ipcMain, 'video:addToList', async (_e, id: string | number, listName: string) => {
@@ -442,10 +353,7 @@ export function registerVideoIpc(
       const name = (listName || '').trim()
       if (isNaN(dataId)) return { ok: false, error: 'invalid id' }
       if (!name) return { ok: false, error: 'listName required' }
-      const db = DBConnection.getDatasDB()
-      ensureCustomList(db)
-      db.prepare('INSERT OR IGNORE INTO custom_list (DataID, ListName, AddDate) VALUES (?,?,?)')
-        .run(dataId, name, new Date().toISOString().slice(0, 19).replace('T', ' '))
+      videoStore.addToList(dataId, name)
       return { ok: true }
     } catch (e: any) {
       return { ok: false, error: e?.message || String(e) }
@@ -459,9 +367,7 @@ export function registerVideoIpc(
       const name = (listName || '').trim()
       if (isNaN(dataId)) return { ok: false, error: 'invalid id' }
       if (!name) return { ok: false, error: 'listName required' }
-      const db = DBConnection.getDatasDB()
-      ensureCustomList(db)
-      db.prepare('DELETE FROM custom_list WHERE DataID=? AND ListName=?').run(dataId, name)
+      videoStore.removeFromList(dataId, name)
       return { ok: true }
     } catch (e: any) {
       return { ok: false, error: e?.message || String(e) }
@@ -477,19 +383,7 @@ export function registerVideoIpc(
   ipcHandle(ipcMain, 'video:listLists', async (_e, params?: { dbId?: number }) => {
     try {
       const dbId = Number(params?.dbId) || 0
-      const db = DBConnection.getDatasDB()
-      ensureCustomList(db)
-      // LEFT JOIN：允许「空清单」（建了还没装片，占一条 DataID=0 的哨兵行）也出现在侧栏。
-      // 用 INNER JOIN 会让空清单直接消失，用户刚建完就找不到。
-      // 计数只算有效影片（有本地路径 / 磁盘在线），与列表口径一致。
-      const rows = db.prepare(`
-        SELECT cl.ListName AS name, COUNT(m.DataID) AS count
-        FROM custom_list cl
-        LEFT JOIN metadata m ON m.DataID=cl.DataID
-          AND ${VALID_VIDEO_SQL('m')} AND (?=0 OR m.DBId=?)
-        GROUP BY cl.ListName
-        ORDER BY count DESC, name ASC
-      `).all(dbId, dbId) as { name: string; count: number }[]
+      const rows = videoStore.listLists(dbId)
       return { ok: true, data: rows.map(r => ({ name: String(r.name), count: Number(r.count) })) }
     } catch (e: any) {
       return { ok: false, data: [], error: e?.message || String(e) }
@@ -506,10 +400,7 @@ export function registerVideoIpc(
     try {
       const n = (name || '').trim()
       if (!n) return { ok: false, error: 'name required' }
-      const db = DBConnection.getDatasDB()
-      ensureCustomList(db)
-      db.prepare('INSERT OR IGNORE INTO custom_list (DataID, ListName, AddDate) VALUES (0,?,?)')
-        .run(n, new Date().toISOString().slice(0, 19).replace('T', ' '))
+      videoStore.createList(n)
       return { ok: true }
     } catch (e: any) {
       return { ok: false, error: e?.message || String(e) }
@@ -521,11 +412,8 @@ export function registerVideoIpc(
     try {
       const dataId = typeof id === 'string' ? parseInt(id, 10) : id
       if (isNaN(dataId)) return { ok: false, data: [], error: 'invalid id' }
-      const db = DBConnection.getDatasDB()
-      ensureCustomList(db)
-      const rows = db.prepare('SELECT ListName FROM custom_list WHERE DataID=? ORDER BY ListName')
-        .all(dataId) as { ListName: string }[]
-      return { ok: true, data: rows.map(r => String(r.ListName)) }
+      const names = videoStore.listsOf(dataId)
+      return { ok: true, data: names }
     } catch (e: any) {
       return { ok: false, data: [], error: e?.message || String(e) }
     }
@@ -537,10 +425,8 @@ export function registerVideoIpc(
       const from = (oldName || '').trim()
       const to = (newName || '').trim()
       if (!from || !to) return { ok: false, error: 'name required' }
-      const db = DBConnection.getDatasDB()
-      ensureCustomList(db)
-      const r = db.prepare('UPDATE OR IGNORE custom_list SET ListName=? WHERE ListName=?').run(to, from)
-      return { ok: true, data: { changed: Number(r?.changes || 0) } }
+      const changed = videoStore.renameList(from, to)
+      return { ok: true, data: { changed } }
     } catch (e: any) {
       return { ok: false, error: e?.message || String(e) }
     }
@@ -551,10 +437,8 @@ export function registerVideoIpc(
     try {
       const n = (name || '').trim()
       if (!n) return { ok: false, error: 'name required' }
-      const db = DBConnection.getDatasDB()
-      ensureCustomList(db)
-      const r = db.prepare('DELETE FROM custom_list WHERE ListName=?').run(n)
-      return { ok: true, data: { removed: Number(r?.changes || 0) } }
+      const removed = videoStore.deleteList(n)
+      return { ok: true, data: { removed } }
     } catch (e: any) {
       return { ok: false, error: e?.message || String(e) }
     }
@@ -642,39 +526,7 @@ export function registerVideoIpc(
       const dbId = Number(params?.dbId) || 0
       const classify = params?.classify
       if (!dbId || !classify) return { ok: false, error: 'dbId & classify required' }
-      const db = DBConnection.getDatasDB()
-      const out: { name: string; count: number }[] = []
-      if (classify === 'Genre') {
-        // 类型以空格分隔存储，按空格切分后聚合（只统计有本地路径的有效影片）
-        const rows = db.prepare(`SELECT Genre FROM metadata WHERE DBId=? AND ${VALID_VIDEO_SQL('')} AND Genre<>''`).all(dbId) as { Genre: string }[]
-        const map = new Map<string, number>()
-        for (const r of rows) {
-          // 必须与侧栏计数（stats:side 的 AllGenreCount）用同一份拆分规则，
-          // 否则「侧栏写 193 个、点进来只有 189 项」这种对不上账的问题还会再犯
-          for (const g of splitMultiValue(r.Genre)) map.set(g, (map.get(g) || 0) + 1)
-        }
-        for (const [name, count] of map) out.push({ name, count })
-      } else if (classify === 'Label') {
-        const rows = db.prepare(`
-          SELECT l.LabelName AS name, COUNT(*) AS count
-          FROM metadata_to_label l JOIN metadata m ON m.DataID=l.DataID
-          WHERE ${VALID_VIDEO_SQL('m')} AND m.DBId=? GROUP BY l.LabelName ORDER BY count DESC
-        `).all(dbId) as { name: string; count: number }[]
-        for (const r of rows) out.push({ name: r.name, count: Number(r.count) })
-      } else {
-        const col =
-          classify === 'Series' ? 'Series' :
-          classify === 'Studio' ? 'Studio' :
-          classify === 'Director' ? 'Director' :
-          classify === 'Publisher' ? 'Publisher' : ''
-        if (!col) return { ok: false, error: 'unknown classify: ' + classify }
-        const rows = db.prepare(`
-          SELECT v.${col} AS name, COUNT(*) AS count
-          FROM metadata m JOIN metadata_video v ON v.DataID=m.DataID
-          WHERE ${VALID_VIDEO_SQL('m')} AND m.DBId=? AND v.${col}<>'' GROUP BY v.${col} ORDER BY count DESC
-        `).all(dbId) as { name: string; count: number }[]
-        for (const r of rows) out.push({ name: r.name, count: Number(r.count) })
-      }
+      const out = videoStore.classifyVideos(dbId, classify)
       return { ok: true, data: out }
     } catch (e: any) {
       return { ok: false, error: e?.message || String(e) }

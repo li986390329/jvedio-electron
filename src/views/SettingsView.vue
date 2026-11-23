@@ -127,6 +127,7 @@
               <GeneralPanel v-else-if="activeNav === 'general'" :general="uiState.general" :win="windowSettings" :drive="driveCfg" />
               <DownloadPanel v-else-if="activeNav === 'download'" :dl="dlCfg" :ff="ffCfg" />
               <NetworkPanel v-else-if="activeNav === 'network'" :px="pxCfg" :win="windowSettings" />
+              <SiteAccelPanel v-else-if="activeNav === 'site-accel'" />
               <RenamePanel v-else-if="activeNav === 'rename'" :rn="rnCfg" />
               <VideoCompressPanel v-else-if="activeNav === 'video-compress'" :compress="cpCfg" />
               <SyncPanel v-else-if="activeNav === 'sync'" :scrape="scrapeCfg" />
@@ -161,6 +162,7 @@ import VideoCompressPanel from '@/components/settings/VideoCompressPanel.vue';
 import SyncPanel from '@/components/settings/SyncPanel.vue';
 import FilenameFixPanel from '@/components/settings/FilenameFixPanel.vue';
 import SubtitlePanel from '@/components/settings/SubtitlePanel.vue';
+import SiteAccelPanel from '@/components/settings/SiteAccelPanel.vue';
 import { useApi } from '@/composables/use-api';
 import { useVideoStore } from '@/stores/video.store';
 import { runAction, runActionData } from '@/composables/use-async-action';
@@ -199,6 +201,7 @@ const navGroups: { title: string; items: NavItem[] }[] = [
       { key: 'general',  label: '通用',   desc: '语言、主题、卡片宽度与播放器路径', icon: Setting },
       { key: 'download', label: '下载',   desc: '刮削下载项与 FFmpeg 截图参数',      icon: Picture },
       { key: 'network',  label: '网络',   desc: '代理与 HTTP 超时设置',              icon: Connection },
+      { key: 'site-accel', label: '站点加速', desc: '镜像轮换、DoH 与静态 IP 兜底',    icon: Connection },
       { key: 'rename',   label: '重命名', desc: '批量重命名的默认规则',              icon: EditPen },
       { key: 'video-compress', label: '视频压缩', desc: 'FFmpeg 无损压缩：档位、输出方式与批量任务', icon: Coin },
       { key: 'sync', label: '同步设置', desc: '补全任务的并发数（运行中可实时调整）', icon: Refresh },

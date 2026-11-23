@@ -17,7 +17,6 @@ import * as path from 'path'
 import { Readable } from 'stream'
 import { protocol } from 'electron'
 import { pathToFileURL } from 'url'
-import { DBConnection } from '../db/connection'
 import { logService } from './log-service'
 
 /** 自定义协议名：jvedio://media/<编码后的本地路径> */
@@ -176,162 +175,33 @@ export function handleMediaProtocol(): void {
 }
 
 // ==================== 播放进度 / 播放记录 ====================
+// 【P2-4】SQL 已迁至 playback-store.ts；接口类型 re-export 保持旧导入路径可用。
 
-export interface PlaybackProgress {
-  Path: string
-  DataID: number
-  DBId: number
-  PositionSec: number
-  DurationSec: number
-  Finished: number
-  UpdateDate: string
-}
+export type { PlaybackProgress, PlaybackHistoryItem } from './playback-store';
+import { PlaybackStore } from './playback-store';
 
-export interface PlaybackHistoryItem {
-  Id: number
-  Path: string
-  DataID: number
-  DBId: number
-  Title: string
-  VID: string
-  DurationSec: number
-  PlayDate: string
-}
-
-function configDB() {
-  return DBConnection.getConfigDB()
-}
+const playbackStore = new PlaybackStore();
 
 /** 读取某文件的上次播放进度（没有返回 null） */
-export function getProgress(filePath: string): PlaybackProgress | null {
-  if (!filePath) return null
-  try {
-    const row = configDB()
-      .prepare(`SELECT Path,DataID,DBId,PositionSec,DurationSec,Finished,UpdateDate
-                  FROM common_playback_progress WHERE Path=?`)
-      .get(filePath) as PlaybackProgress | undefined
-    return row || null
-  } catch (e: any) {
-    logService.warn('PlayerService', `getProgress failed: ${e?.message || e}`)
-    return null
-  }
+export function getProgress(filePath: string) { return playbackStore.getProgress(filePath); }
+/** 写入/更新播放进度。 */
+export function saveProgress(filePath: string, positionSec: number, durationSec: number,
+  dataId: number = 0, dbId: number = 0, finished: boolean = false) {
+  return playbackStore.saveProgress(filePath, positionSec, durationSec, dataId, dbId, finished);
 }
-
-/**
- * 写入/更新播放进度。
- * @param finished 是否看到片尾（看完则下次从头开始，不再续播）
- */
-export function saveProgress(
-  filePath: string,
-  positionSec: number,
-  durationSec: number,
-  dataId: number = 0,
-  dbId: number = 0,
-  finished: boolean = false
-): void {
-  if (!filePath) return
-  try {
-    configDB()
-      .prepare(
-        `INSERT INTO common_playback_progress (Path,DataID,DBId,PositionSec,DurationSec,Finished,UpdateDate)
-         VALUES (?,?,?,?,?,?,STRFTIME('%Y-%m-%d %H:%M:%S','NOW','localtime'))
-         ON CONFLICT(Path) DO UPDATE SET
-           DataID=excluded.DataID, DBId=excluded.DBId,
-           PositionSec=excluded.PositionSec, DurationSec=excluded.DurationSec,
-           Finished=excluded.Finished,
-           UpdateDate=STRFTIME('%Y-%m-%d %H:%M:%S','NOW','localtime')`
-      )
-      .run(filePath, dataId, dbId, positionSec, durationSec, finished ? 1 : 0)
-  } catch (e: any) {
-    logService.warn('PlayerService', `saveProgress failed: ${e?.message || e}`)
-  }
-}
-
 /** 追加一条播放记录 */
-export function addHistory(
-  filePath: string,
-  dataId: number = 0,
-  dbId: number = 0,
-  title: string = '',
-  vid: string = '',
-  durationSec: number = 0
-): void {
-  if (!filePath) return
-  // 标题/番号缺失时按 DataID 从库里补 —— 播放记录列表靠它显示片名而不是光秃秃的文件名。
-  // 库未打开 / 查不到都不影响记录本身，静默降级为文件名。
-  if ((!title || !vid) && dataId > 0) {
-    try {
-      const row = DBConnection.getDatasDB()
-        .prepare(
-          `SELECT m.Title AS Title, v.VID AS VID FROM metadata m
-             LEFT JOIN metadata_video v ON v.DataID = m.DataID
-            WHERE m.DataID = ?`
-        )
-        .get(dataId) as { Title?: string; VID?: string } | undefined
-      if (row) {
-        if (!title) title = row.Title || ''
-        if (!vid) vid = row.VID || ''
-      }
-    } catch { /* 未打开库等场景忽略 */ }
-  }
-  try {
-    configDB()
-      .prepare(
-        `INSERT INTO common_playback_history (Path,DataID,DBId,Title,VID,DurationSec,PlayDate)
-         VALUES (?,?,?,?,?,?,STRFTIME('%Y-%m-%d %H:%M:%S','NOW','localtime'))`
-      )
-      .run(filePath, dataId, dbId, title, vid, durationSec)
-  } catch (e: any) {
-    logService.warn('PlayerService', `addHistory failed: ${e?.message || e}`)
-  }
+export function addHistory(filePath: string, dataId: number = 0, dbId: number = 0,
+  title: string = '', vid: string = '', durationSec: number = 0) {
+  return playbackStore.addHistory(filePath, dataId, dbId, title, vid, durationSec);
 }
-
 /** 最近播放记录（按时间倒序；同一文件去重只留最近一条） */
-export function listHistory(limit: number = 100): PlaybackHistoryItem[] {
-  try {
-    return configDB()
-      .prepare(
-        `SELECT h.Id,h.Path,h.DataID,h.DBId,h.Title,h.VID,h.DurationSec,h.PlayDate
-           FROM common_playback_history h
-           JOIN (SELECT Path, MAX(Id) AS MaxId FROM common_playback_history GROUP BY Path) m
-             ON h.Id = m.MaxId
-          ORDER BY h.PlayDate DESC
-          LIMIT ?`
-      )
-      .all(Math.max(1, Math.min(500, limit))) as PlaybackHistoryItem[]
-  } catch (e: any) {
-    logService.warn('PlayerService', `listHistory failed: ${e?.message || e}`)
-    return []
-  }
-}
-
+export function listHistory(limit: number = 100) { return playbackStore.listHistory(limit); }
 /** 清空全部播放记录 */
-export function clearHistory(): void {
-  try {
-    configDB().prepare('DELETE FROM common_playback_history').run()
-  } catch (e: any) {
-    logService.warn('PlayerService', `clearHistory failed: ${e?.message || e}`)
-  }
-}
-
+export function clearHistory() { return playbackStore.clearHistory(); }
 /** 删除单条播放记录 */
-export function removeHistory(id: number): void {
-  try {
-    configDB().prepare('DELETE FROM common_playback_history WHERE Id=?').run(id)
-  } catch (e: any) {
-    logService.warn('PlayerService', `removeHistory failed: ${e?.message || e}`)
-  }
-}
-
+export function removeHistory(id: number) { return playbackStore.removeHistory(id); }
 /** 清除某文件的续播进度 */
-export function clearProgress(filePath: string): void {
-  if (!filePath) return
-  try {
-    configDB().prepare('DELETE FROM common_playback_progress WHERE Path=?').run(filePath)
-  } catch (e: any) {
-    logService.warn('PlayerService', `clearProgress failed: ${e?.message || e}`)
-  }
-}
+export function clearProgress(filePath: string) { return playbackStore.clearProgress(filePath); }
 
 export interface ProgressEntry {
   PositionSec: number
@@ -348,44 +218,6 @@ export interface ProgressEntry {
  * （含「已看完」Finished=1、只看了 3 秒 PositionSec<5）都必须返回，
  * 否则看完的片会被显示成未看。续播进度条是否可见由渲染层 resumeRatio 自己判断。
  */
-export function getProgressMap(paths: string[]): Record<string, ProgressEntry> {
-  const out: Record<string, ProgressEntry> = {}
-  const list = (paths || []).filter(Boolean)
-  if (!list.length) return out
-  try {
-    const db = configDB()
-    // SQLite 变量上限默认 999，按 400 一组分批，留足余量
-    const CHUNK = 400
-    const stmt = db.prepare(
-      `SELECT Path,PositionSec,DurationSec,Finished FROM common_playback_progress
-        WHERE Path IN (${list.slice(0, CHUNK).map(() => '?').join(',')})`
-    )
-    for (let i = 0; i < list.length; i += CHUNK) {
-      const chunk = list.slice(i, i + CHUNK)
-      const ph = chunk.map(() => '?').join(',')
-      const rows = db
-        .prepare(
-          `SELECT Path,PositionSec,DurationSec,Finished FROM common_playback_progress
-            WHERE Path IN (${ph})`
-        )
-        .all(...chunk) as { Path: string; PositionSec: number; DurationSec: number; Finished: number }[]
-      for (const r of rows) {
-        // 全量返回：Finished 保留真实值，PositionSec 保留真实值（可能是 0）。
-        // 「这条进度能不能画续播条」由渲染层决定，这里只负责如实反映库里有什么。
-        out[r.Path] = {
-          PositionSec: Number(r.PositionSec) || 0,
-          DurationSec: Number(r.DurationSec) || 0,
-          Finished: !!r.Finished,
-        }
-      }
-    }
-    void stmt // 预编译占位，实际按 chunk 用
-  } catch (e: any) {
-    logService.warn('PlayerService', `getProgressMap failed: ${e?.message || e}`)
-    // 关键：读库失败要向上抛，让 player:progressMap 回 ok:false。
-    // 若在这里吞成空对象（ok:true + data:{}），渲染层会把「查询失败」误当成
-    // 「这些片都没有进度」，整页角标瞬间全变未看，下次刷新又跳回来。
-    throw e
-  }
-  return out
+export function getProgressMap(paths: string[]): Record<string, import('./playback-store').ProgressEntry> {
+  return playbackStore.getProgressMap(paths);
 }
