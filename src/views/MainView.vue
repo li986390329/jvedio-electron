@@ -220,6 +220,7 @@ import { ElMessage, ElMessageBox } from 'element-plus';
 import { useAppStore } from '@/stores/app.store';
 import { useDatabaseStore } from '@/stores/database.store';
 import { useVideoStore } from '@/stores/video.store';
+import { useRecommendStore } from '@/stores/recommend.store';
 import { useApi } from '@/composables/use-api';
 import { runAction } from '@/composables/use-async-action';
 import { useScanLaunch } from '@/composables/use-scan-launch';
@@ -261,6 +262,7 @@ const router = useRouter();
 const appStore = useAppStore();
 const dbStore = useDatabaseStore();
 const videoStore = useVideoStore();
+const recommendStore = useRecommendStore();
 const { api, hasApi } = useApi();
 const player = usePlayer();
 
@@ -558,6 +560,8 @@ function onCardSelect(v: VideoItemDetail): void {
   videoStore.currentId = v.Id;
 }
 async function onOpenDetail(v: VideoItemDetail): Promise<void> {
+  // 详情浏览上报（v1.8 猜你喜欢）：打开详情=弱兴趣信号，尽力而为、失败静默
+  if (v?.Id) void recommendStore.recordBrowse(Number(v.Id));
   await openDetailWindow(v, false);
 }
 /**

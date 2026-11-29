@@ -28,7 +28,8 @@ import type { VideoDetail } from './discovery-detail-parser'
 import { fetchNetflavVideoDetail } from './netflav-browse.service'
 import { fetchJavdbVideoDetail } from './javdb-browse.service'
 import { fetchJavbusVideoDetail, isJavbusUrl, rebaseJavbusDetail } from './javbus-browse.service'
-import { javbusHosts, javbusPreferredBase, siteGateway } from './site-gateway.service'
+import { siteGateway } from './site-gateway.service'
+import { javbusMirrorImageUrl, withImageSlot } from './image-fetch-core'
 import type { JavdbSeed } from './javdb-browse.service'
 import {
   findLibraryHit, lookupActorByName, lookupLibraryByVids, type LibraryHit,
@@ -447,9 +448,11 @@ export class DiscoveryService {
         logService.info('DetailCache', `封面(${key}) 命中本地 (${Date.now() - t0}ms)`)
         return
       }
-      const okDl = await HttpClient.download(coverUrl, coverFile, {
+      // 封面属「基础内容、详情返回前必须就绪」的关键路径：priority=true 插队取下一个空槽，
+      // 不与批量缩略图 FIFO 排队（2026-11-29 复查修复）
+      const okDl = await withImageSlot(() => HttpClient.download(coverUrl, coverFile, {
         timeout: 5, retries: 0, headers: { Referer: new URL(coverUrl).origin, Accept: 'image/*,*/*' },
-      })
+      }), true)
       if (okDl && fs.existsSync(coverFile) && fs.statSync(coverFile).size > 0) {
         detail.coverUrl = pathToFileURL(coverFile).href
         logService.info('DetailCache', `封面(${key}) 下载成功 (${Date.now() - t0}ms)`)
@@ -494,31 +497,20 @@ export class DiscoveryService {
         }
         let okDl = false
         let lastErr: unknown = null
-        try { okDl = await HttpClient.download(url, file, opts) } catch (e) { lastErr = e }
-        // 【2026-11-28】JavBus 图片（/pics/*）被网关当静态资源、不走自动 failover。
-        // 首选域名刚被冷却时，即使 detail 已 rebase 也可能在下载途中失效；
-        // 这里只对 JavBus 族域名换一次健康镜像重试，DMM 等外部图床绝不改写。
+        // 【2026-11-29】下载进全局图片并发池（与列表页单张代理共享预算，保住解析请求连接池）
+        try { okDl = await withImageSlot(() => HttpClient.download(url, file, opts)) } catch (e) { lastErr = e }
+        // 【2026-11-28→11-29】JavBus 图片（/pics/*）被网关当静态资源、不走自动 failover；
+        // 镜像重试核心已下沉 image-fetch-core（javbusMirrorImageUrl：非 4xx 才上报网关 +
+        // 取健康镜像），列表页封面经同一函数获得相同能力。DMM 等外部图床绝不改写。
         if (!okDl && !signal?.aborted) {
-          try {
-            const parsed = new URL(url)
-            if (javbusHosts().has(parsed.hostname.toLowerCase())) {
-              // 网络层失败（超时/证书）计入网关健康：连续 2 次即冷却，后面整批图自动换镜像。
-              // HTTP 4xx 说明这张图不存在，不能连累整个域名。
-              const errMsg = lastErr instanceof Error ? lastErr.message : String(lastErr || '')
-              if (lastErr && !/^HTTP 4\d\d$/.test(errMsg)) {
-                siteGateway.reportFailure('javbus', parsed.hostname.toLowerCase(), lastErr)
-              }
-              const alt = new URL(siteGateway.pick('javbus', javbusPreferredBase(), true))
-              if (alt.host && alt.host !== parsed.host) {
-                const altUrl = new URL(url)
-                altUrl.host = alt.host
-                logService.info('DetailCache', `图片镜像重试：${parsed.host} → ${alt.host}（${path.basename(file)}）`)
-                okDl = await HttpClient.download(altUrl.href, file, {
-                  ...opts, headers: { ...opts.headers, Referer: `${alt.origin}/` },
-                })
-              }
-            }
-          } catch { /* 镜像 URL 构造失败：保留首次失败结果 */ }
+          const altUrl = javbusMirrorImageUrl(url, lastErr)
+          if (altUrl) {
+            try {
+              okDl = await withImageSlot(() => HttpClient.download(altUrl, file, {
+                ...opts, headers: { ...opts.headers, Referer: `${new URL(altUrl).origin}/` },
+              }))
+            } catch { /* 镜像也失败：保留首次失败结果 */ }
+          }
         }
         const ok = !!okDl && fs.existsSync(file) && fs.statSync(file).size > 0
         if (ok) statOk++; else statFail++

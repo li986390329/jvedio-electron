@@ -78,10 +78,14 @@ function ok(cond, label) {
   ok(/siteGateway\.pick\('javbus', preferred, true\)/.test(javbus), '构造/rebase 时跳过冷却域名');
   ok(/pick\(family: SiteFamily, preferred\?: string, quiet = false\)/.test(gateway), 'pick 支持静默批量调用');
   ok(/if \(!quiet\) logService\.warn/.test(gateway), '静默调用不刷日志');
-  ok(/javbusHosts\(\)\.has\(parsed\.hostname\.toLowerCase\(\)\)/.test(svc), '只对 JavBus 族图床做镜像重试');
-  ok(/siteGateway\.reportFailure\('javbus', parsed\.hostname\.toLowerCase\(\), lastErr\)/.test(svc), '网络失败计入网关健康');
-  ok(/\^HTTP 4\\d\\d\$/.test(svc), 'HTTP 4xx 不连累域名冷却');
-  ok(/alt\.host !== parsed\.host/.test(svc), '镜像与失败域名不同才重试');
+  // 【2026-11-29】镜像重试核心下沉 image-fetch-core（discovery-service 与 image-proxy-service 共用），
+  // 详情下载改为调用 javbusMirrorImageUrl；本断言随之指向新家。
+  const ifc = fs.readFileSync(path.join(root, 'electron/services/image-fetch-core.ts'), 'utf8');
+  ok(/javbusHosts\(\)\.has\(host\)/.test(ifc), '只对 JavBus 族图床做镜像重试');
+  ok(/siteGateway\.reportFailure\('javbus', host, lastErr\)/.test(ifc), '网络失败计入网关健康');
+  ok(/\^HTTP 4\\d\\d\$/.test(ifc), 'HTTP 4xx 不连累域名冷却');
+  ok(/alt\.host === u\.host/.test(ifc), '镜像与失败域名不同才重试');
+  ok(/javbusMirrorImageUrl\(url, lastErr\)/.test(svc), '详情下载走下沉后的镜像重试核心');
   const watch = fs.readFileSync(path.join(root, 'electron/windows/online-watch-window.ts'), 'utf8');
   ok(/session\.fromPartition\(ONLINE_WATCH_PARTITION\)\.setCertificateVerifyProc/.test(watch), '在线观看独立会话忽略证书错误');
 

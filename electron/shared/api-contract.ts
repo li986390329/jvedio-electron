@@ -660,6 +660,8 @@ export interface ApiContract {
      */
     file: (p: { url: string; name?: string; vid?: string; subDir?: string; timeout?: number; skipExist?: boolean }) => Promise<IpcResult<string>>;
     onProgress: (cb: (list: any[]) => void) => () => void;
+    /** 【⑯】网页另存（download:file）的真进度推送：{ url, name, loaded, total } */
+    onFileProgress: (cb: (p: { url: string; name: string; loaded: number; total: number }) => void) => () => void;
   };
   /** 任务状态桶：各状态计数 */
   task: {
@@ -1130,12 +1132,14 @@ export interface ApiContract {
     load: (p: RecommendLoadParams) => Promise<IpcResult<RecommendSnapshotDTO>>;
     /** 画像与可选特征（偏好设置用） */
     profile: (p: { dbId: number }) => Promise<IpcResult<RecommendProfileDTO>>;
-    /** 设置/移除显式特征偏好；value=0 表示移除 */
-    setPref: (p: RecommendPrefParams) => Promise<IpcResult<{ ok: true; revision: number }>>;
+    /** 设置/移除显式特征偏好；value=0 表示移除；prevValue=写入前的现值（撤销恢复用） */
+    setPref: (p: RecommendPrefParams) => Promise<IpcResult<{ ok: true; revision: number; prevValue: 0 | 1 | -1 }>>;
     /** 标记不感兴趣 / 撤销 */
     setDislike: (p: RecommendDislikeParams) => Promise<IpcResult<{ ok: true; revision: number }>>;
     /** 曝光记录（同快照同影片幂等，时间由主进程生成） */
     recordExposure: (p: RecommendExposureParams) => Promise<IpcResult<{ recorded: boolean }>>;
+    /** 详情浏览上报（v1.8）：打开详情时尽力而为记录，弱兴趣信号 */
+    recordBrowse: (p: { dataId: number }) => Promise<IpcResult<{ recorded: boolean }>>;
     /** 二次确认后清除本功能数据 */
     clear: (p?: { opId?: string }) => Promise<IpcResult<{ prefs: number; dislikes: number; exposures: number }>>;
   };

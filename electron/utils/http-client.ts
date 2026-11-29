@@ -48,6 +48,12 @@ export interface HttpClientOptions {
   /** 取消信号：传入后，在途请求可被立即中止（用于批量刮削取消） */
   signal?: AbortSignal
   /**
+   * 【2026-11-29 ⑭】单次调用总预算（ms）：覆盖请求内镜像 failover + 重试的全部网络等待。
+   * 0/未传 = 不限（行为与改动前一致）。预算耗尽的错误挂 budgetExceeded=true，withRetry 不再重试。
+   * 背景：镜像池可扩到 5-8 个，timeout 15s × failover 3 × retries 1 最坏 ~99s，调用方需要确定性上限。
+   */
+  budgetMs?: number
+  /**
    * 静默模式：不写 info/warn/error 日志。
    * 用于「在线片源探测 / 预告片多节点取源」这类批量、失败属常态的请求 ——
    * 否则一个番号几十个境外站点超时会把日志刷屏，还会拖慢主进程（见 2026-11-04 卡死排查）。
@@ -69,12 +75,24 @@ export interface HttpClientOptions {
   useSessionCookies?: boolean
 }
 
-/** net 请求的会话身份：由 HttpClientOptions 收敛后一路透传到 redirect / failover 递归 */
+/** net 请求的会话身份：由 HttpClientOptions 收敛后一路透传到 redirect / failover 递归。
+ *  【2026-11-29 ⑬ 流式】onHeaders/onData 供 download 边收边写盘；get/getBuffer 不传，行为不变。
+ *  【2026-11-29 ⑰】stallTimeout：主计时器变「无进展计时器」——每收到一块数据就重置，
+ *  语义从「总时长上限」变「N 秒无任何字节即失败」（大文件慢连接的正确语义）。 */
 interface NetRequestOptions {
   partition?: string
   useSessionCookies?: boolean
   quiet?: boolean
+  /** 收到响应头回调（解析 content-length 作进度 total） */
+  onHeaders?: (headers: Record<string, string[]>) => void
+  /** 响应体数据块回调（流式写盘）；chunk 收集逻辑不变 */
+  onData?: (chunk: Buffer) => void
+  /** 停滞超时模式：timeoutMs 含义变为「无进展上限」，另设绝对总时长上限防无限流 */
+  stallTimeout?: boolean
 }
+
+/** 【⑰】停滞超时模式的绝对总时长上限：只要数据在流，总时长可超过 timeoutMs，但不能无限 */
+const STALL_TOTAL_CAP_MS = 30 * 60 * 1000
 
 const DEFAULT_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
 
@@ -97,6 +115,12 @@ export interface HttpClientGatewayHook {
   onSuccess(url: string, status: number, latencyMs: number): void
   /** error 是底层 net/axios 异常，用于健康面板展示失败原因（可选，老 hook 无需改） */
   onFailure(url: string, error?: unknown): void
+  /**
+   * 【2026-11-29 分段超时】响应头阶段超时（ms）。仅对「有 ≥2 个可用镜像」的族域名
+   * 返回 >0：黑洞型故障（丢包挂起、SYN 无响应）在头阶段即被打断并立即 failover，
+   * 不再白撞满总超时（15s）。返回 0 / 未实现 = 不启用，行为与改动前一致。
+   */
+  headersTimeoutMs?(url: string): number
 }
 let gatewayHook: HttpClientGatewayHook | null = null
 /** 由 site-gateway 在启动时注册；传 null 可卸载（测试用） */
@@ -119,6 +143,11 @@ function gwFailure(url: string, error?: unknown): void {
 function gwFailover(url: string, triedHosts: string[]): string | null {
   if (!gatewayHook || !gatewayHook.failoverUrl) return null
   try { return gatewayHook.failoverUrl(url, triedHosts) || null } catch { return null }
+}
+/** 询问网关该 URL 的响应头阶段超时（ms）；0 = 不启用分段超时（默认，零影响） */
+function gwHeadersTimeout(url: string): number {
+  if (!gatewayHook || !gatewayHook.headersTimeoutMs) return 0
+  try { return gatewayHook.headersTimeoutMs(url) || 0 } catch { return 0 }
 }
 /** 取 URL 的 hostname，用于 failover 去重与日志 */
 function hostOf(url: string): string {
@@ -306,9 +335,19 @@ function isRequestConstructionError(e: unknown): boolean {
   return /ERR_BLOCKED_BY_CLIENT|ERR_BLOCKED_RESPONSE|ERR_INVALID_URL|ERR_UNSAFE_PORT|ERR_INVALID_REDIRECT/i.test(msg)
 }
 
-/** 重试判定统一入口：取消 / 请求构造错误一律不重试（重试必然同错，只会刷屏 + 拖慢） */
+/** 【⑭】预算耗尽错误判定：withRetry 立即停止重试（总预算是调用方的确定性上限） */
+function isBudgetExceeded(e: unknown): boolean {
+  return !!(e && typeof e === 'object' && (e as any).budgetExceeded)
+}
+
+/** 【⑭】由 opts 计算绝对预算截止时间（0 = 不限） */
+function deadlineOf(opts: HttpClientOptions): number {
+  return opts.budgetMs && opts.budgetMs > 0 ? Date.now() + opts.budgetMs : 0
+}
+
+/** 重试判定统一入口：取消 / 请求构造错误 / 预算耗尽一律不重试（重试必然同错，只会刷屏 + 拖慢） */
 function shouldRetryNetError(e: unknown): boolean {
-  return !isAbortError(e) && !isRequestConstructionError(e)
+  return !isAbortError(e) && !isRequestConstructionError(e) && !isBudgetExceeded(e)
 }
 
 // ============ 主进程 net 代理配置 ============
@@ -368,19 +407,24 @@ function netHeaders(opts: HttpClientOptions): Record<string, string> {
 
 interface NetResp { status: number; headers: Record<string, string[]>; data: Buffer }
 
-/** 单次 net 请求（带超时与取消信号，超时/取消则 abort 并 reject） */
+/** 单次 net 请求（带超时与取消信号，超时/取消则 abort 并 reject）。
+ *  headersTimeoutMs > 0 时额外启用响应头阶段计时器（见下方注释）。 */
 function oneNetRequest(
   url: string, method: string, headers: Record<string, string>, body: string | undefined, timeoutMs: number,
-  signal?: AbortSignal, netOpts: NetRequestOptions = {},
+  signal?: AbortSignal, netOpts: NetRequestOptions = {}, headersTimeoutMs = 0,
 ): Promise<NetResp> {
   return new Promise((resolve, reject) => {
     let settled = false
     let gotResponse = false
     let gotFirstByte = false
     let timer: ReturnType<typeof setTimeout> | undefined
+    let headersTimer: ReturnType<typeof setTimeout> | undefined
+    let stallCapTimer: ReturnType<typeof setTimeout> | undefined
     let request: any
     const finish = (fn: () => void): void => {
       if (timer) clearTimeout(timer)
+      if (headersTimer) clearTimeout(headersTimer)
+      if (stallCapTimer) clearTimeout(stallCapTimer)
       if (signal) { try { signal.removeEventListener('abort', onAbort) } catch { /* ignore */ } }
       if (settled) return
       settled = true
@@ -415,21 +459,57 @@ function oneNetRequest(
     if (body && !hasHeader(headers, 'Content-Length')) {
       try { request.setHeader('Content-Length', String(Buffer.byteLength(body, 'utf8'))) } catch { /* ignore */ }
     }
-    timer = setTimeout(() => {
+    const timeoutHit = (): void => {
       // 【2026-11-27 可观测性】旧代码只抛「net 超时 15000ms」，底层 Chromium 错误码
       // （ERR_PROXY_CONNECTION_FAILED / ERR_CONNECTION_TIMED_OUT / ERR_SSL_*）全被吞掉，
       // 用户只看到「请求失败」无法判断是代理、DNS 还是站点挂起。记录卡在哪一阶段。
       if (!netOpts.quiet) {
         const stage = gotFirstByte ? '等待响应体结束' : gotResponse ? '等待响应体首字节' : '等待响应头'
-        logService.warn('HttpClient', `net 超时诊断：${method} ${url} | 阶段=${stage} | 超时=${timeoutMs}ms | 会话=${netOpts.partition || 'default'} | Cookie=${netOpts.useSessionCookies ? 'on' : 'off'}`)
+        const kind = netOpts.stallTimeout ? `停滞 ${timeoutMs}ms 无字节` : `超时=${timeoutMs}ms`
+        logService.warn('HttpClient', `net ${netOpts.stallTimeout ? '停滞超时' : '超时诊断'}：${method} ${url} | 阶段=${stage} | ${kind} | 会话=${netOpts.partition || 'default'} | Cookie=${netOpts.useSessionCookies ? 'on' : 'off'}`)
       }
       try { request.abort() } catch { /* ignore */ }
-      finish(() => reject(new Error(`net 超时 ${timeoutMs}ms`)))
-    }, timeoutMs)
+      finish(() => reject(new Error(`net ${netOpts.stallTimeout ? '停滞超时' : '超时'} ${timeoutMs}ms`)))
+    }
+    timer = setTimeout(timeoutHit, timeoutMs)
+    // 【⑰】停滞超时模式的绝对上限：数据持续流动时总时长可超 timeoutMs，但不能无限
+    if (netOpts.stallTimeout) {
+      stallCapTimer = setTimeout(() => {
+        if (settled) return
+        if (!netOpts.quiet) logService.warn('HttpClient', `net 下载总时长超上限：${method} ${url} | ${Math.round(STALL_TOTAL_CAP_MS / 60000)}min，中止`)
+        try { request.abort() } catch { /* ignore */ }
+        finish(() => reject(new Error(`net 下载总时长超过 ${Math.round(STALL_TOTAL_CAP_MS / 60000)}min 上限`)))
+      }, STALL_TOTAL_CAP_MS)
+    }
+    // 【2026-11-29 分段超时】响应头阶段计时器：到点还没收到响应头（黑洞型故障：
+    // 丢包挂起、SYN 无响应、SNI 阻断不回包）就 abort，外层 failover 立即换镜像，
+    // 不再白撞满总超时。收到响应头即解除；错误消息不含「取消/abort」字样，
+    // shouldRetryNetError 会放行 → 自然走重试/failover 链路。0 = 不启用。
+    if (headersTimeoutMs > 0) {
+      headersTimer = setTimeout(() => {
+        if (gotResponse || settled) return
+        if (!netOpts.quiet) {
+          logService.warn('HttpClient', `net 响应头超时：${method} ${url} | ${headersTimeoutMs}ms 内未收到响应头，提前打断走镜像 failover | 总超时=${timeoutMs}ms | 会话=${netOpts.partition || 'default'}`)
+        }
+        try { request.abort() } catch { /* ignore */ }
+        finish(() => reject(new Error(`net 响应头超时 ${headersTimeoutMs}ms`)))
+      }, headersTimeoutMs)
+    }
     request.on('response', (response: any) => {
       gotResponse = true
+      if (headersTimer) { clearTimeout(headersTimer); headersTimer = undefined }
+      try { netOpts.onHeaders?.(response.headers || {}) } catch { /* 流式回调失败不影响请求本体 */ }
       const chunks: Buffer[] = []
-      response.on('data', (c: Buffer) => { gotFirstByte = true; chunks.push(c) })
+      response.on('data', (c: Buffer) => {
+        gotFirstByte = true
+        chunks.push(c)
+        try { netOpts.onData?.(c) } catch { /* 流式回调失败不影响请求本体 */ }
+        // 【⑰ 停滞超时】流式下载：每收到一块数据就重置主计时器——只有「无进展」才超时
+        if (netOpts.stallTimeout && timer) {
+          clearTimeout(timer)
+          timer = setTimeout(timeoutHit, timeoutMs)
+        }
+      })
       response.on('error', (e: any) => {
         if (!netOpts.quiet) logService.warn('HttpClient', `net 响应体错误：${method} ${url} | ${e?.code || ''} ${e?.message || e}`)
         finish(() => reject(e))
@@ -478,12 +558,21 @@ function rebaseHeadersForHost(headers: Record<string, string>, fromUrl: string, 
   return out
 }
 
-/** net 请求 + 跟随重定向（301/302/303 转 GET，307/308 保留方法） */
+/** net 请求 + 跟随重定向（301/302/303 转 GET，307/308 保留方法）。
+ *  deadline>0 时启用总预算（⑭）：每跳超时取 min(timeoutMs, 剩余)，耗尽抛 budgetExceeded。 */
 async function netFetch(
   url: string, method: string, headers: Record<string, string>, body: string | undefined, timeoutMs: number, redirectsLeft = 5,
   signal?: AbortSignal, skipGateway = false, failoverLeft = 3, triedHosts: string[] = [],
-  netOpts: NetRequestOptions = {},
+  netOpts: NetRequestOptions = {}, deadline = 0,
 ): Promise<NetResp> {
+  // 【⑭ 总预算】检查放在发请求前：耗尽不再出网，错误不重试、不算域名失败（根本没发出去）
+  const remaining = deadline > 0 ? deadline - Date.now() : 0
+  if (deadline > 0 && remaining <= 0) {
+    const err = new Error(`请求预算耗尽（${method} ${url}）`)
+    ;(err as any).budgetExceeded = true
+    throw err
+  }
+  const hopTimeoutMs = deadline > 0 ? Math.min(timeoutMs, remaining) : timeoutMs
   // 【网关顶层拦截】发请求前按 URL 选路：非目标域名/健康时原样，仅目标域名冷却时换镜像 host。
   const picked = skipGateway ? url : gwPick(url)
   // 【2026-11-27 可观测性修复】实际发往网络的是 picked（如 h103n），而业务原始 url 是 c99i。
@@ -498,10 +587,13 @@ async function netFetch(
   // Chromium 判 invalid referrer → ERR_BLOCKED_BY_CLIENT，请求根本没出网（日志实测）。
   // failover 路径下面另算；健康域名 picked===url 时原样返回，对其它 tab 零影响。
   const pickedHeaders = picked === url ? headers : rebaseHeadersForHost(headers, url, picked)
+  // 【2026-11-29 分段超时】按当前（可能已改路的）URL 询问网关：多镜像族的族域名启用
+  // 响应头阶段超时；skipGateway / 单域名族 / 静态资源 / 外部域均为 0（行为不变）。
+  const headersTimeoutMs = skipGateway ? 0 : gwHeadersTimeout(picked)
   const t0 = Date.now()
   let res: NetResp
   try {
-    res = await oneNetRequest(picked, method, pickedHeaders, body, timeoutMs, signal, netOpts)
+    res = await oneNetRequest(picked, method, pickedHeaders, body, hopTimeoutMs, signal, netOpts, headersTimeoutMs)
   } catch (e) {
     // 【2026-11-27】把本次真正请求的 URL 挂到错误上：外层 get() 日志/业务层据此显示
     // 实际失败域名（h103n），不再只报业务原始域名（c99i）造成「切了却没用」的错觉。
@@ -521,7 +613,7 @@ async function netFetch(
         // invalid referrer → 换 N 个域名白撞 N 次（2026-11-25 javsee 问题的一半）。
         const nextHeaders = rebaseHeadersForHost(pickedHeaders, picked, next)
         logService.warn('HttpClient', `镜像切换重试：${failedHost} → ${nextHost}（${method} ${next}${next !== url ? `，业务目标 ${url}` : ''}）`)
-        return netFetch(next, method, nextHeaders, body, timeoutMs, redirectsLeft, signal, skipGateway, failoverLeft - 1, tried, netOpts)
+        return netFetch(next, method, nextHeaders, body, timeoutMs, redirectsLeft, signal, skipGateway, failoverLeft - 1, tried, netOpts, deadline)
       }
     }
     throw e
@@ -535,7 +627,7 @@ async function netFetch(
       const nextBody = nextMethod === 'GET' ? undefined : body
       const nextUrl = absUrl(loc, picked)
       // 重定向同样要把同源头对齐到新 URL，否则跨站 referer 又会被浏览器拦掉。
-      return netFetch(nextUrl, nextMethod, rebaseHeadersForHost(pickedHeaders, picked, nextUrl), nextBody, timeoutMs, redirectsLeft - 1, signal, skipGateway, failoverLeft, triedHosts, netOpts)
+      return netFetch(nextUrl, nextMethod, rebaseHeadersForHost(pickedHeaders, picked, nextUrl), nextBody, timeoutMs, redirectsLeft - 1, signal, skipGateway, failoverLeft, triedHosts, netOpts, deadline)
     }
   }
   // 拿到最终响应（非重定向）：上报成功。4xx/5xx 也上报——由业务侧判定成败，
@@ -572,8 +664,9 @@ export class HttpClient {
       if (!opts.quiet) logService.info('HttpClient', `GET ${url} | 超时=${timeoutMs}ms 重试=${retries} 传输=net 代理=net(浏览器栈)${identity}`)
       const t0 = Date.now()
       let lastStatus = -1
+      const deadline = deadlineOf(opts)
       return withRetry(async () => {
-        const r = await netFetch(url, 'GET', netHeaders(opts), undefined, timeoutMs, 5, opts.signal, opts.skipGateway === true, 3, [], netOpts)
+        const r = await netFetch(url, 'GET', netHeaders(opts), undefined, timeoutMs, 5, opts.signal, opts.skipGateway === true, 3, [], netOpts, deadline)
         lastStatus = r.status
         logService.debug('HttpClient', `GET ${url} → HTTP ${r.status} (${Date.now() - t0}ms, ${r.data.length}B)`)
         return { data: r.data.toString('utf-8'), status: r.status, headers: r.headers }
@@ -631,7 +724,7 @@ export class HttpClient {
     const timeoutMs = (opts.timeout ?? 15) * 1000
     if (useNet(opts)) {
       if (opts.ignoreCert) ensureCertVerifyDisabled()
-      const r = await netFetch(url, 'GET', netHeaders(opts), undefined, timeoutMs, 5, opts.signal, opts.skipGateway === true)
+      const r = await netFetch(url, 'GET', netHeaders(opts), undefined, timeoutMs, 5, opts.signal, opts.skipGateway === true, 3, [], {}, deadlineOf(opts))
       return { data: r.data, status: r.status, headers: r.headers }
     }
     const cfg: any = buildAxiosConfig(opts)
@@ -657,8 +750,9 @@ export class HttpClient {
       logService.info('HttpClient', `POST ${url} | 超时=${timeoutMs}ms 重试=${retries} 传输=net 代理=net(浏览器栈)`)
       const t0 = Date.now()
       let lastStatus = -1
+      const deadline = deadlineOf(opts)
       return withRetry(async () => {
-        const r = await netFetch(url, 'POST', netHeaders(opts), body, timeoutMs, 5, opts.signal, opts.skipGateway === true)
+        const r = await netFetch(url, 'POST', netHeaders(opts), body, timeoutMs, 5, opts.signal, opts.skipGateway === true, 3, [], {}, deadline)
         lastStatus = r.status
         logService.debug('HttpClient', `POST ${url} → HTTP ${r.status} (${Date.now() - t0}ms, ${r.data.length}B)`)
         return { data: r.data.toString('utf-8'), status: r.status, headers: r.headers }
@@ -709,9 +803,10 @@ export class HttpClient {
       if (opts.ignoreCert) ensureCertVerifyDisabled()
       logService.info('HttpClient', `POST(JSON) ${url} | 超时=${timeoutMs}ms 重试=${retries} 传输=net 代理=net(浏览器栈)`)
       const t0 = Date.now()
+      const deadline = deadlineOf(opts)
       return withRetry(async () => {
         const headers = { ...netHeaders(opts), 'Content-Type': 'application/json' }
-        const r = await netFetch(url, 'POST', headers, JSON.stringify(body), timeoutMs, 5, opts.signal, opts.skipGateway === true)
+        const r = await netFetch(url, 'POST', headers, JSON.stringify(body), timeoutMs, 5, opts.signal, opts.skipGateway === true, 3, [], {}, deadline)
         if (r.status < 200 || r.status >= 300) throw new Error(`HTTP ${r.status}`)
         const txt = r.data.toString('utf-8')
         logService.debug('HttpClient', `POST(JSON) ${url} → HTTP ${r.status} (${Date.now() - t0}ms)`)
@@ -771,8 +866,9 @@ export class HttpClient {
       logService.info('HttpClient', `GET(JSON) ${url} | 超时=${timeoutMs}ms 重试=${retries} 传输=net 代理=net(浏览器栈)`)
       const t0 = Date.now()
       let lastStatus = -1
+      const deadline = deadlineOf(opts)
       return withRetry(async () => {
-        const r = await netFetch(url, 'GET', netHeaders(opts), undefined, timeoutMs, 5, opts.signal, opts.skipGateway === true)
+        const r = await netFetch(url, 'GET', netHeaders(opts), undefined, timeoutMs, 5, opts.signal, opts.skipGateway === true, 3, [], {}, deadline)
         lastStatus = r.status
         const txt = r.data.toString('utf-8')
         logService.debug('HttpClient', `GET(JSON) ${url} → HTTP ${r.status} (${Date.now() - t0}ms)`)
@@ -823,7 +919,9 @@ export class HttpClient {
     const dir = path.dirname(savePath)
     if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true })
 
-    // 走 net（浏览器栈）：自动系统代理 + 浏览器 TLS，避免直连被重置
+    // 走 net（浏览器栈）：自动系统代理 + 浏览器 TLS，避免直连被重置。
+    // 【2026-11-29 ⑬ 流式落盘】响应体经 onData 边收边写（网页另存/预告片整文件 Buffer
+    // 的内存峰值问题），失败/中断 destroy + unlink 半截文件。onProgress 未传时零行为差异。
     if (useNet(opts)) {
       const timeoutMs = (opts.timeout ?? 30) * 1000
       if (opts.ignoreCert) ensureCertVerifyDisabled()
@@ -837,12 +935,43 @@ export class HttpClient {
         Accept: opts.headers?.Accept || '*/*',
         Referer: opts.headers?.Referer || origin,
       }
-      logService.info('HttpClient', `DOWNLOAD ${url} | 超时=${timeoutMs}ms 传输=net 代理=net(浏览器栈)`)
+      logService.info('HttpClient', `DOWNLOAD ${url} | 停滞超时=${timeoutMs}ms 传输=net(流式+停滞超时) 代理=net(浏览器栈)`)
+      const netOpts: NetRequestOptions = { partition: opts.partition, useSessionCookies: opts.useSessionCookies, quiet: opts.quiet, stallTimeout: true }
+      const deadline = deadlineOf(opts)
       return withRetry(async () => {
-        const r = await netFetch(url, 'GET', headers, undefined, timeoutMs, 5, opts.signal, opts.skipGateway === true)
-        if (r.status < 200 || r.status >= 300) throw new Error(`HTTP ${r.status}`)
-        fs.writeFileSync(savePath, r.data)
-        return r.data.length > 0
+        const writer = fs.createWriteStream(savePath)
+        let loaded = 0
+        let total = 0
+        const attemptOpts: NetRequestOptions = {
+          ...netOpts,
+          onHeaders: (h) => {
+            const raw = h?.['content-length']
+            const cl = Number(Array.isArray(raw) ? raw[0] : raw)
+            if (Number.isFinite(cl) && cl > 0) total = cl
+            opts.onProgress?.(0, total)
+          },
+          onData: (c) => {
+            loaded += c.length
+            writer.write(c)
+            if (total > 0) opts.onProgress?.(loaded, total)
+          },
+        }
+        try {
+          // 【流式与请求内镜像 failover 不兼容】同一条写流不能混两个主机的数据 → failoverLeft=0。
+          // 跨请求 pickUrl 改路 / 健康上报保留；JavBus 图片镜像重试由调用方 javbusMirrorImageUrl 负责。
+          const r = await netFetch(url, 'GET', headers, undefined, timeoutMs, 5, opts.signal, opts.skipGateway === true, 0, [], attemptOpts, deadline)
+          if (r.status < 200 || r.status >= 300) throw new Error(`HTTP ${r.status}`)
+          await new Promise<void>((resolve, reject) => {
+            writer.once('error', reject)
+            writer.end(() => resolve())
+          })
+          return fs.existsSync(savePath) && fs.statSync(savePath).size > 0
+        } catch (e) {
+          // 半截文件绝不能留给下游当有效缓存（图片魔数/size 校验只是兜底）
+          try { writer.destroy() } catch { /* ignore */ }
+          try { fs.unlinkSync(savePath) } catch { /* ignore */ }
+          throw e
+        }
       }, opts.retries ?? 2, opts.retryDelay ?? 1000, (e: unknown) => {
         if (!shouldRetryNetError(e)) return false
         // 4xx 客户端错误（404/403 等）无需重试

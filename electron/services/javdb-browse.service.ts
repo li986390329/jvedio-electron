@@ -134,6 +134,9 @@ async function fetchPage(url: string, timeoutSec = FETCH_TIMEOUT_SEC): Promise<s
       logService.warn('JavdbBrowse', `JavDB 会话准备失败：${String(e?.message || e).slice(0, 120)}`))
     const r = await HttpClient.get(url, {
       timeout: timeoutSec, retries: 0,
+      // 【⑭ 盘点补接】原「retries=0 无镜像不接」的前提已被 ⑪ 递增号镜像自救打破：
+      // javdb 命中后族内可有镜像，failover 最多 3 跳 × 15s ≈ 60s 最坏，预算收口 30s
+      budgetMs: 30_000,
       // 【2026-11-27】根因对齐：旧代码走默认空 partition、useSessionCookies=false，
       // 与「网页里能正常访问」的 JavDbView（persist:javdb + over18/风控 Cookie + Chrome UA）
       // 根本不是同一个请求身份。站点对无 Cookie 请求挂起 → 每页 15s 超时、续页直接停抓。

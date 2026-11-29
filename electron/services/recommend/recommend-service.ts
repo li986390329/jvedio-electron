@@ -50,6 +50,7 @@ const SOURCE_LABEL: Record<SignalSource, string> = {
   favorite: '收藏',
   rating: '评分',
   watch: '高完成度观看',
+  browse: '详情浏览',
 };
 const STATUS_TEXT: Record<RecommendSnapshotDTO['status'], string> = {
   ok: '',
@@ -111,14 +112,25 @@ export class RecommendService {
     return `rec-${Date.now().toString(36)}-${this.snapshotSeq.toString(36)}`;
   }
 
+  /** 本地日期键：跨天检测用（会话跨天后必须重建，让每日种子变化生效） */
+  private dayKey(ms: number): string {
+    const d = new Date(ms);
+    return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+  }
+
   private createSession(dbId: number, includeWatched: boolean, showRecent: boolean, data: RecommendSnapshotData, keepId?: string): Session {
+    const nowMs = Date.now();
+    const d = new Date(nowMs);
+    // 每日种子 = 本地日期（如 20261129）：同日恒定（重启不变）、跨日变化
+    const dailySeed = d.getFullYear() * 10000 + (d.getMonth() + 1) * 100 + d.getDate();
     const result = computeRecommendations({
       movies: data.movies,
       signals: data.signals,
       explicitPreferences: data.explicitPreferences,
       includeWatched,
       showRecent,
-      nowMs: Date.now(),
+      nowMs,
+      dailySeed,
     });
     const prev = keepId ? this.sessions.get(dbId) : undefined;
     const session: Session = {
@@ -146,6 +158,7 @@ export class RecommendService {
     const label = groupLabel(r.group);
     if (r.type === 'negative') return `与负向偏好特征「${r.name}」相符，匹配分已降低（${label}）`;
     if (r.explicit) return `你明确喜欢此${label}：${r.name}`;
+    if (r.inferred) return `${label}「${r.name}」常与你喜欢的特征一同出现（由影片库自动推断）`;
     const kinds = r.sourceKinds.map(k => SOURCE_LABEL[k] || k).join('、') || '本地影片';
     return `${label}「${r.name}」来自${kinds}的 ${r.sourceCount} 部影片`;
   }
@@ -161,6 +174,7 @@ export class RecommendService {
       explicit: r.explicit,
       sourceKinds: r.sourceKinds,
       sourceCount: r.sourceCount,
+      ...(r.inferred ? { inferred: true } : {}),
     };
   }
 
@@ -170,17 +184,42 @@ export class RecommendService {
     const current = Math.max(1, Math.min(page, pageCount));
     const rows = pages[current - 1] || [];
     const cardById = new Map(session.data.cards.map(c => [c.DataID, c]));
+    const highlightByKey = new Map(session.result.dailyHighlights.map(h => [h.key, h]));
     const items: RecommendItemDTO[] = [];
     for (const c of rows) {
       const video = cardById.get(c.dataId);
       if (!video) continue;   // 影片已被删除：不返回残缺卡片
+      const reasons = c.reasons.map(r => this.toReasonDTO(r));
+      // 今日主打：命中当日轮换特征的候选在理由行加「今日主打」标记。
+      // 主打特征往往就是主匹配理由（正向画像特征高频重叠），此时不能只靠
+      // unshift 新增——必须给已有理由打 daily 标记，否则加成生效但标签永不显示。
+      const hit = c.dailyHitKey ? highlightByKey.get(c.dailyHitKey) : undefined;
+      if (hit) {
+        const existing = reasons.find(r => r.key === hit.key);
+        if (existing) existing.daily = true;
+        else {
+          reasons.unshift({
+            type: 'positive',
+            group: hit.group,
+            key: hit.key,
+            name: hit.name,
+            text: `今日主打${groupLabel(hit.group)}「${hit.name}」`,
+            impact: 0,
+            explicit: false,
+            sourceKinds: hit.sourceKinds,
+            sourceCount: hit.sourceCount,
+            daily: true,
+          });
+        }
+      }
       items.push({
         dataId: c.dataId,
         video,
         matchScore: c.matchScore,
         confidence: c.confidenceLevel,
-        reasons: c.reasons.map(r => this.toReasonDTO(r)),
+        reasons,
         isRecent: c.isRecent,
+        ...(c.explore ? { explore: true, exploreKind: c.exploreKind } : {}),
       });
     }
     let status: RecommendSnapshotDTO['status'] = 'ok';
@@ -190,7 +229,9 @@ export class RecommendService {
     const hasPositive = session.result.profile.some(p => p.affinity > 0);
     const hasNegative = session.result.profile.some(p => p.affinity < 0);
     if (!hasPositive) status = hasNegative ? 'only-negative' : 'cold-start';
-    else if (!session.result.total) status = session.showRecent ? 'no-candidate' : 'all-cooling';
+    // v1.8 修复：曝光从不排除候选（只降名次），total 与 showRecent 无关，
+    // 旧「all-cooling」分支是伪状态——total=0 一律按无候选处理。
+    else if (!session.result.total) status = 'no-candidate';
 
     return {
       snapshotId: session.snapshotId,
@@ -211,7 +252,7 @@ export class RecommendService {
     };
   }
 
-  /** 打开 / 刷新 / 翻页。翻页沿用同一会话，不改 snapshotId。 */
+  /** 打开 / 刷新 / 翻页。翻页沿用同一会话，不改 snapshotId；跨天后旧会话一律重建（每日种子换新） */
   async load(p: RecommendLoadParams): Promise<RecommendSnapshotDTO> {
     const dbId = asInt(p?.dbId, 1, Number.MAX_SAFE_INTEGER, 0);
     if (!dbId) throw new RecommendError('invalid-db');
@@ -220,7 +261,10 @@ export class RecommendService {
     const includeWatched = !!p?.includeWatched;
     const showRecent = !!p?.showRecent;
     let session = this.sessions.get(dbId);
-    const reuse = !!session && !p?.refresh && !!p?.snapshotId
+    // 跨天：即使 snapshotId 仍匹配，也要重建——每日种子/主打特征/阶梯罚分都随日期变化
+    const reuse = !!session
+      && this.dayKey(session.generatedAt) === this.dayKey(Date.now())
+      && !p?.refresh && !!p?.snapshotId
       && p.snapshotId === session.snapshotId
       && session.includeWatched === includeWatched
       && session.showRecent === showRecent;
@@ -238,7 +282,7 @@ export class RecommendService {
     return this.buildSnapshot(current, page, stale);
   }
 
-  setPref(p: RecommendPrefParams): { ok: true; revision: number } {
+  setPref(p: RecommendPrefParams): { ok: true; revision: number; prevValue: 0 | 1 | -1 } {
     if (!validKey(p?.key) || !validName(p?.name) || !GROUP_KEYS.has(String(p?.group))) {
       throw new RecommendError('invalid-feature');
     }
@@ -246,12 +290,14 @@ export class RecommendService {
     const dbId = asInt(p?.dbId, 1, Number.MAX_SAFE_INTEGER, 0);
     if (!dbId) throw new RecommendError('invalid-db');
     return this.replayOp(p.opId, 'pref', () => {
+      // 撤销恢复原值（v1.8）：先读现值再写，渲染层撤销时按 prevValue 还原而不是粗暴移除
+      const prevValue = this.repo.getPrefValue(p.key);
       if (p.value === 0) this.repo.removePref(p.key);
       else this.repo.setPref(p.key, p.group as FeatureGroupKey, p.name, p.value, Date.now());
 
       const session = this.sessions.get(dbId);
       const next = session ? this.recompute(session) : undefined;
-      return { ok: true as const, revision: next?.revision || 0 };
+      return { ok: true as const, revision: next?.revision || 0, prevValue };
     });
   }
 
@@ -284,6 +330,16 @@ export class RecommendService {
       if (recorded) session.exposed.add(dataId);
       return { recorded };
     });
+  }
+
+  /**
+   * 详情浏览事件（v1.8）：渲染层打开详情时尽力而为上报（fire-and-forget，无 opId 幂等——
+   * 每次打开都是真实事件，重复打开按天去重）。弱兴趣信号，下一份快照生效。
+   */
+  recordBrowse(p: { dataId?: number }): { recorded: boolean } {
+    const dataId = asInt(p?.dataId, 1, Number.MAX_SAFE_INTEGER, 0);
+    if (!dataId) throw new RecommendError('invalid-video');
+    return { recorded: this.repo.recordEvent(dataId, 'detail-open', Date.now()) };
   }
 
   /** 画像可见性 + 设置页可选特征 */
@@ -325,6 +381,7 @@ export class RecommendService {
       });
     }
 
+    const health = this.repo.healthCounts(Date.now());
     return {
       features: profile
         .slice()
@@ -340,14 +397,20 @@ export class RecommendService {
           explicit: p.explicit,
           sourceKinds: p.sourceKinds,
           sourceCount: p.sourceCount,
+          ...(p.inferred ? { inferred: true } : {}),
           ...(p.lastWatchAtMs ? { lastWatchAtMs: p.lastWatchAtMs } : {}),
         })),
       options: [...optionByKey.values()]
         .sort((a, b) => Math.abs(b.value) - Math.abs(a.value) || b.count - a.count || a.key.localeCompare(b.key))
         .slice(0, 400),
-      sourceCounts: session?.result.sourceCounts || { favorite: 0, rating: 0, watch: 0 },
+      sourceCounts: session?.result.sourceCounts || { favorite: 0, rating: 0, watch: 0, browse: 0 },
       dislikedCount: data.dislikedIds.length,
       exposureCount: Object.keys(data.exposures).length,
+      health: {
+        exposureCount30d: health.exposure30d,
+        browseCount30d: health.browse30d,
+        dislikedCount: data.dislikedIds.length,
+      },
     };
   }
 

@@ -328,8 +328,19 @@ const modulePlaylistFilms = new Map<string, NfCard[]>();
 const moduleImageSrc = reactive<Record<string, string>>({});
 const moduleImageLoading = reactive<Record<string, boolean>>({});
 /** 代理失败的 key 负缓存：失败图（图床不可达/被拒）不再逐次挂载重试 ——
- *  失败本身也是「持久在本地」的一部分；强制刷新时清空允许重试 */
-const moduleImageFailed = new Set<string>();
+ *  失败本身也是「持久在本地」的一部分；2026-11-29 加 60s TTL，网络恢复后允许自动重试；
+ *  强制刷新时清空允许重试 */
+const moduleImageFailed = new Map<string, number>();
+const IMAGE_FAIL_TTL_MS = 60_000;
+function imageFailedRecently(key: string): boolean {
+  const at = moduleImageFailed.get(key);
+  if (at === undefined) return false;
+  if (Date.now() - at > IMAGE_FAIL_TTL_MS) { moduleImageFailed.delete(key); return false; }
+  return true;
+}
+function markImageFailed(key: string): void {
+  moduleImageFailed.set(key, Date.now());
+}
 
 /** 判断模块缓存里的数据是否够新（主进程 TTL 7 天，会话内直接信模块缓存）。
  *  needRecommended=true 时额外要求推荐轮播非空：主页曾因站点 SSR 抖动只解析出
@@ -656,7 +667,7 @@ function queueImages(items: Array<{ key: string; url?: string }>): void {
   const pending: Array<{ key: string; url: string }> = [];
   for (const it of items) {
     if (!it.url || !/^https?:\/\//i.test(it.url)) continue;
-    if (imageSrc[it.key] || imageLoading[it.key] || moduleImageFailed.has(it.key)) continue;
+    if (imageSrc[it.key] || imageLoading[it.key] || imageFailedRecently(it.key)) continue;
     // 同步标记 loading 占位，防止批量预检在途时 watch 再次触发导致重复入队
     imageLoading[it.key] = true;
     pending.push({ key: it.key, url: it.url });
@@ -732,10 +743,10 @@ function pathToFileUrlOf(f: string): string {
 }
 
 /** 图片加载失败：删掉该条代理结果并记入负缓存，自然回落到首字占位块。
- *  负缓存让这张图在本会话内不再重试（刷新按钮会清空允许重来）。 */
+ *  负缓存让这张图 60s 内不再重试（刷新按钮会清空允许重来）。 */
 function onImgFail(key: string): void {
   delete imageSrc[key];
-  moduleImageFailed.add(key);
+  markImageFailed(key);
 }
 
 /** 强制刷新：清空负缓存，让之前失败的图有重试机会 */

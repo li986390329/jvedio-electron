@@ -349,6 +349,14 @@ export const APP_DATAS_TABLES: Record<string, string> = {
       ExposureAt INTEGER NOT NULL,
       UNIQUE(SnapshotID, DataID)
     )`,
+  /** 详情浏览事件（v1.8）：弱兴趣信号源；Kind 目前只有 'detail-open'，90 天外由写入路径修剪 */
+  recommend_event: `
+    CREATE TABLE IF NOT EXISTS recommend_event (
+      EventID INTEGER PRIMARY KEY AUTOINCREMENT,
+      DataID INTEGER NOT NULL,
+      Kind TEXT NOT NULL,
+      EventAt INTEGER NOT NULL
+    )`,
   /** PRD 14.3：写请求按 opId 幂等；只存本功能操作结果与关联键，不存影片/特征名 */
   recommend_operation: `
     CREATE TABLE IF NOT EXISTS recommend_operation (
@@ -420,6 +428,7 @@ export const INDEXES: string[] = [
   "CREATE INDEX IF NOT EXISTS actor_info_idx_ActorName ON actor_info (ActorName)",
   // 猜你喜欢：曝光冷却查询按影片 + 时间范围
   "CREATE INDEX IF NOT EXISTS recommend_exposure_idx_DataID_Time ON recommend_exposure (DataID,ExposureAt)",
+  "CREATE INDEX IF NOT EXISTS recommend_event_idx_DataID_At ON recommend_event (DataID,EventAt)",
 ]
 
 // ==================== 初始化数据（Sqlite.cs:166-167 + Sqlite.SQL:14-15）====================

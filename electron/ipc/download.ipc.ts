@@ -112,8 +112,21 @@ export function registerDownloadIpc(ipcMain: IpcMain, getMainWindow: () => Brows
       if (params.skipExist !== false && fs.existsSync(savePath) && fs.statSync(savePath).size > 0) {
         return { ok: true, data: savePath }
       }
+      // 【⑯】网页另存接入真进度：按 url 节流（≥300ms）推 download:fileProgress，
+      // 渲染层下载按钮显示百分比（total 未知时给已下载字节数）
+      const nameForProgress = safeName
+      let lastSentAt = 0
       const ok = await HttpClient.download(params.url, savePath, {
         timeout: params.timeout ?? 60,
+        onProgress: (loaded, total) => {
+          const now = Date.now()
+          if (now - lastSentAt < 300 && loaded < (total || Infinity)) return
+          lastSentAt = now
+          try {
+            const w = getMainWindow()
+            if (w && !w.isDestroyed()) w.webContents.send('download:fileProgress', { url: params.url, name: nameForProgress, loaded, total })
+          } catch { /* 推送失败不影响下载 */ }
+        },
       })
       if (!ok) return { ok: false, error: '下载失败或文件为空' }
       return { ok: true, data: savePath }

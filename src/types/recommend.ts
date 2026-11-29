@@ -5,7 +5,7 @@
 
 export type RecommendGroup = 'genre' | 'actor' | 'studio' | 'series' | 'director';
 export type RecommendConfidence = 'high' | 'medium' | 'low';
-export type RecommendSignalSource = 'favorite' | 'rating' | 'watch';
+export type RecommendSignalSource = 'favorite' | 'rating' | 'watch' | 'browse';
 
 export interface RecommendCardRowDTO {
   DataID: number;
@@ -44,6 +44,10 @@ export interface RecommendReasonDTO {
   explicit: boolean;
   sourceKinds: RecommendSignalSource[];
   sourceCount: number;
+  /** 今日主打（每日轮换特征）的展示理由，非画像证据 */
+  daily?: boolean;
+  /** 来自共现推断特征（无直接观看/评分证据） */
+  inferred?: boolean;
 }
 
 export interface RecommendItemDTO {
@@ -53,6 +57,9 @@ export interface RecommendItemDTO {
   confidence: RecommendConfidence;
   reasons: RecommendReasonDTO[];
   isRecent: boolean;
+  /** 探索位：脚注显示探索文案而非匹配分（edge=拓展口味 / fresh=新片尝鲜） */
+  explore?: boolean;
+  exploreKind?: 'edge' | 'fresh';
 }
 
 export interface RecommendSnapshotDTO {
@@ -86,6 +93,8 @@ export interface RecommendProfileFeatureDTO {
   sourceCount: number;
   /** 观看信号的最近观看时间（UTC ms），用于展示时间衰减状态 */
   lastWatchAtMs?: number;
+  /** 共现推断特征：无直接证据，由影片库共现自动学得 */
+  inferred?: boolean;
 }
 
 export interface RecommendFeatureOptionDTO {
@@ -106,6 +115,12 @@ export interface RecommendProfileDTO {
   sourceCounts: Record<RecommendSignalSource, number>;
   dislikedCount: number;
   exposureCount: number;
+  /** 算法健康度（v1.8）：近 30 天行为计数，只做展示不做归因 */
+  health?: {
+    exposureCount30d: number;
+    browseCount30d: number;
+    dislikedCount: number;
+  };
 }
 
 export interface RecommendLoadParams {

@@ -11,6 +11,9 @@
 //   4. 任何异常都吞掉只记日志，网关绝不抛错、绝不阻塞启动或业务请求。
 //
 // 依赖方向：只依赖 HttpClient / logService，不反向依赖任何 discovery service，避免循环引用。
+import * as fs from 'fs'
+import * as path from 'path'
+import { app } from 'electron'
 import { HttpClient, setGatewayHook, type HttpClientGatewayHook, type HttpClientOptions } from '../utils/http-client'
 import { logService } from './log-service'
 import { siteAccelConfig } from './site-accel-config.service'
@@ -28,6 +31,15 @@ interface FamilyDef {
   alternates: string[]
   /** 预热探测路径：轻量 GET，只关心是否拿到 HTTP 响应 */
   probePath: string
+  /**
+   * 【⑪ 递增号镜像自救】主域名连续失败且族内无第二镜像时，探测末段数字 +1..+3 的
+   * 同族域名（javdb580 → javdb581/582/583）。**仅对有编号规律实证的族配置**——
+   * javdb 实证：本仓 Tampermonkey 脚本以 javdb\d*\.com 通配（jumpvideo.js:9 等）；
+   * netflav 无编号证据，不配置（盲探有撞抢注域名的风险）。
+   * validate 用页面内容锚点判定「真的是本站」，锚点与解析器同源：
+   * javdb 列表页 a[href^="/v/"]（javdb-browse.service.ts:165）+ 标题含 JavDB。
+   */
+  numberedMirror?: { validate(html: string): boolean }
 }
 
 // 【谨慎】JavLibrary 确认有 2 个同构镜像（c99i / h103n，均 /cn/ 路径）；
@@ -44,7 +56,10 @@ interface FamilyDef {
 // **追加**在后面，不会因「只填了备用域名」而覆盖内置项。
 const FAMILIES: FamilyDef[] = [
   { id: 'javlib', label: 'JavLibrary', primary: 'https://www.c99i.com', alternates: ['https://www.h103n.com'], probePath: '/cn/' },
-  { id: 'javdb', label: 'JavDB', primary: 'https://javdb580.com', alternates: [], probePath: '/' },
+  {
+    id: 'javdb', label: 'JavDB', primary: 'https://javdb580.com', alternates: [], probePath: '/',
+    numberedMirror: { validate: javdbMirrorPageValid },
+  },
   { id: 'netflav', label: 'Netflav', primary: 'https://netflav5.com', alternates: [], probePath: '/' },
   { id: 'javbus', label: 'JavBus', primary: 'https://www.javsee.bond', alternates: [], probePath: '/' },
 ]
@@ -109,17 +124,35 @@ export function javbusHosts(): Set<string> {
  */
 const probeLatency = new Map<string, number>()
 
+/**
+ * 业务请求实测延迟 EWMA（hostname → ms）：reportSuccess 每次成功滚动更新。
+ * 业务请求是最真实的探针（含页面大小/拥堵差异），与启动探测值互为补充；
+ * 排序优先 EWMA，其次启动探测值，都没有排末尾。【2026-11-29】
+ */
+const ewmaLatency = new Map<string, number>()
+
 /** 未探测域名排末尾；Array.sort 稳定，同档保持配置原顺序 */
 function rankOf(host: string): number {
-  const v = probeLatency.get(hostKey(host))
+  const k = hostKey(host)
+  const v = ewmaLatency.get(k) ?? probeLatency.get(k)
   return typeof v === 'number' && Number.isFinite(v) ? v : Number.MAX_SAFE_INTEGER
 }
 
-/** 取某族的有效镜像列表（内置 + 用户新增），按预热实测延迟快→慢。健康域名的首选仍由 pick() 独立决定，零影响红线不变。 */
+/** 取某族的有效镜像列表（内置 + 用户新增），按预热实测延迟快→慢。健康域名的首选仍由 pick() 独立决定，零影响红线不变。
+ *  【2026-11-29 复查修复】headersTimeoutMsFor 已进入每请求热路径（netFetch 每次询问），
+ *  mergedMirrors 每次都读 SQLite 配置——加 30s TTL 缓存（与 familyIndex 同款策略），
+ *  用户改镜像配置最多 30s 生效的语义不变。 */
+const mirrorsCache = new Map<SiteFamily, { list: string[]; at: number }>()
+const MIRRORS_TTL_MS = 30_000
+
 function mirrorsOf(def: FamilyDef): string[] {
+  const now = Date.now()
+  const cached = mirrorsCache.get(def.id)
+  if (cached && now - cached.at < MIRRORS_TTL_MS) return cached.list
   const list = mergedMirrors(def)
-  if (probeLatency.size === 0) return list
-  return list.slice().sort((a, b) => rankOf(a) - rankOf(b))
+  const sorted = probeLatency.size === 0 && ewmaLatency.size === 0 ? list : list.slice().sort((a, b) => rankOf(a) - rankOf(b))
+  mirrorsCache.set(def.id, { list: sorted, at: now })
+  return sorted
 }
 
 /** 从 javbus 首页 HTML 提取站点公布的「防屏蔽地址」（严格锚定该标签，避免误抓导航/头像链接）。 */
@@ -146,6 +179,38 @@ export function extractJavbusMirrorUrls(html: string): string[] {
 
 /** 连续失败多少次才判定域名不健康并切换（避免单次数抖动误切） */
 const FAIL_THRESHOLD = 2
+/** 【⑪】递增号镜像发现的防抖间隔：每族 10min 最多一轮（失败触发式，站点已不可达才探测） */
+const NUMBERED_DISCOVERY_INTERVAL_MS = 10 * 60 * 1000
+
+/**
+ * 【⑪】由主域名末段数字生成递增号候选：javdb580.com → javdb581/582/583.com。
+ * 域名无数字后缀返回 []。纯函数（导出供探针直测）。
+ */
+export function numberedMirrorCandidates(primary: string, count = 3): string[] {
+  try {
+    const u = new URL(primary)
+    const hm = /^(.*?)(\d+)((?:\.[a-z0-9-]+)+)$/i.exec(u.hostname)
+    if (!hm) return []
+    const n = parseInt(hm[2], 10)
+    if (!Number.isFinite(n)) return []
+    const out: string[] = []
+    for (let i = 1; i <= count; i++) {
+      out.push(`${u.protocol}//${hm[1]}${n + i}${hm[3]}/`)
+    }
+    return out
+  } catch {
+    return []
+  }
+}
+
+/**
+ * 【⑪】javdb 递增号镜像页面校验（导出供探针直测）：业务锚点 /v/ 链接
+ * （与 javdb-browse.service.ts:165 解析同源）+ 前 2000 字符含 JavDB（标题区）。
+ * Cloudflare 验证页 / 抢注域名页两者皆无 → false。
+ */
+export function javdbMirrorPageValid(html: string): boolean {
+  return /href="\/v\/[a-z0-9]+/i.test(html) && /javdb/i.test(html.slice(0, 2000))
+}
 /**
  * 熔断冷却时长：冷却期内不再选它，到期后半开探测。
  * ⚠ 仅对「有 ≥2 个候选域名」的族生效——单域名族冷却没有任何镜像可切，
@@ -156,6 +221,24 @@ const FAIL_THRESHOLD = 2
 const COOLDOWN_MS = 3 * 60 * 1000
 /** 预热探测超时（秒）——只建连取响应，短超时避免拖慢启动 */
 const PROBE_TIMEOUT_SEC = 6
+/**
+ * 【2026-11-29 分段超时】响应头阶段超时（ms）：仅对「可用镜像 ≥2」的族域名启用。
+ * 黑洞型故障（丢包挂起、SYN 无响应）在头阶段即被打断并立即 failover，不再白撞满
+ * 15s 总超时。单域名族/静态资源/外部域一律 0（慢站不能误杀，失败也无路可切）。
+ */
+const HEADERS_TIMEOUT_MS = 4000
+/** EWMA 平滑系数：新请求延迟权重（0.3 ≈ 最近 ~10 次请求的有效窗口） */
+const EWMA_ALPHA = 0.3
+/** 周期重探间隔：probeLatency/EWMA 随时段漂移刷新 + 冷却域名半开复活 */
+const REPROBE_INTERVAL_MS = 15 * 60 * 1000
+/** 周期重探覆盖的族：javbus 不重探（其预热含防屏蔽地址发现逻辑，运行期由 EWMA 覆盖） */
+const REPROBE_FAMILIES: SiteFamily[] = ['javlib', 'javdb', 'netflav']
+/** 健康持久化文件：failures / EWMA / 最近错误跨启动保留（冷却与连续计数不恢复，新会话给容错机会） */
+const HEALTH_FILE = 'site-health.json'
+/** 恢复保鲜窗口：EWMA 超 7 天不再参与排序（过期死域不该排在从未探测的镜像前），
+ *  失败计数超 24h 不再恢复展示（避免跨启动无限累积） */
+const HEALTH_EWMA_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000
+const HEALTH_FAIL_MAX_AGE_MS = 24 * 60 * 60 * 1000
 
 interface HostState {
   /** 本次启动累计失败次数（展示用；成功不清零，否则健康面板永远显示 0） */
@@ -253,7 +336,26 @@ class SiteGateway {
     s.consecutive = 0
     s.cooldownUntil = 0
     s.lastOkAt = Date.now()
-    if (typeof latencyMs === 'number') s.lastLatencyMs = latencyMs
+    if (typeof latencyMs === 'number') {
+      s.lastLatencyMs = latencyMs
+      this.noteEwma(host, latencyMs)
+    }
+  }
+
+  /**
+   * 【2026-11-29】延迟 EWMA（公开：reportSuccess 调用 + 探针直测）。
+   * EWMA 显著变化（>20% 或首采）才标脏持久化，避免浏览期每请求都写盘。
+   */
+  noteEwma(host: string, latencyMs: number): void {
+    const k = this.keyOf(host)
+    if (!Number.isFinite(latencyMs) || latencyMs < 0) return
+    const prev = ewmaLatency.get(k)
+    const next = prev === undefined ? latencyMs : prev * (1 - EWMA_ALPHA) + latencyMs * EWMA_ALPHA
+    ewmaLatency.set(k, next)
+    if (prev === undefined || Math.abs(next - prev) / Math.max(1, prev) > 0.2) {
+      this.healthDirty = true
+      this.scheduleHealthFlush()
+    }
   }
 
   /**
@@ -271,9 +373,20 @@ class SiteGateway {
     s.consecutive += 1
     s.lastFailureAt = now
     s.lastError = errorTextOf(error)
+    this.healthDirty = true
+    this.scheduleHealthFlush()
+    // 【2026-11-29 IP 池自愈】连续失败 ≥2 且该 host 在 resolver 映射内 → 标记失效 IP，
+    // 下次启动 buildResolverRules 跳过该 IP 回退正常 DNS（运行期命令行开关无法热更）。
+    // 单域名族也适用 —— IP 映射主要就是给 javdb/netflav 这类无镜像族兜底的。
+    if (s.consecutive >= FAIL_THRESHOLD) {
+      try { siteAccelConfig.markDeadIp(host, error) } catch { /* ignore */ }
+    }
     // 单域名族（javdb/netflav，用户未加备用域名时）冷却毫无意义：
     // 没有镜像可切，pickUrl 只能原样返回，唯一域名被白白打入冷宫 10min。
     if (!def || mirrorsOf(def).length < 2) {
+      // 【⑪】javdb 这类有编号规律的族连续失败 → 失败触发式递增号镜像发现
+      //（fire-and-forget、10min 防抖、站点已不可达才探测，最大 3 个候选请求）
+      if (s.consecutive >= FAIL_THRESHOLD && def) this.maybeDiscoverNumberedMirrors(family)
       logService.debug('SiteGateway', `${family} 单域名族失败已计数但不冷却：${host}（累计 ${s.failures}，交由业务 retry/降级）`)
       return
     }
@@ -319,29 +432,53 @@ class SiteGateway {
     return null
   }
 
-  /** 供设置页展示：各域名健康快照（failures 为本次启动累计，不再被成功清零） */
+  /** 供设置页展示：各域名健康快照（failures 含跨启动恢复的历史，不再被成功清零）；
+   *  ewmaMs 为业务请求延迟滑动平均（0=尚无样本）；noMirror=true 表示该族镜像全部冷却
+   *  ——「该加备用域名了」的最强信号（2026-11-29 ⑩）。 */
   snapshot(): Array<{
-    family: SiteFamily; host: string; failures: number; coolingMs: number; latencyMs: number
-    lastFailureAt: number; lastError: string
+    family: SiteFamily; host: string; failures: number; coolingMs: number; latencyMs: number; ewmaMs: number
+    noMirror: boolean; lastFailureAt: number; lastError: string
   }> {
     const out: Array<{
-      family: SiteFamily; host: string; failures: number; coolingMs: number; latencyMs: number
-      lastFailureAt: number; lastError: string
+      family: SiteFamily; host: string; failures: number; coolingMs: number; latencyMs: number; ewmaMs: number
+      noMirror: boolean; lastFailureAt: number; lastError: string
     }> = []
     const now = Date.now()
     for (const def of FAMILIES) {
-      for (const host of mirrorsOf(def)) {
+      const mirrors = mirrorsOf(def)
+      for (const host of mirrors) {
         const s = this.stateOf(host)
+        const cooling = s.cooldownUntil > now
+        // 冷却中且族内没有其它可用镜像（含用户配置镜像）→ 整族不可用
+        const otherUsable = cooling ? mirrors.some(h => h !== host && this.usable(h, now)) : true
+        const ewma = ewmaLatency.get(this.keyOf(host))
         out.push({
           family: def.id, host, failures: s.failures,
           coolingMs: Math.max(0, s.cooldownUntil - now),
           latencyMs: s.lastLatencyMs,
+          ewmaMs: typeof ewma === 'number' ? Math.round(ewma) : 0,
+          noMirror: cooling && !otherUsable,
           lastFailureAt: s.lastFailureAt,
           lastError: s.lastError,
         })
       }
     }
     return out
+  }
+
+  /**
+   * 【2026-11-29 分段超时决策】族域名且当前可用（未冷却）镜像 ≥2 → 返回响应头阶段
+   * 超时（HEADERS_TIMEOUT_MS）：黑洞型故障提前打断走 failover。单域名族 / 静态资源 /
+   * 外部域（DMM 图床等）返回 0 —— 慢站不能误杀，失败也无镜像可切。
+   */
+  headersTimeoutMsFor(url: string): number {
+    const family = this.familyOfUrl(url)
+    if (!family) return 0
+    const def = FAMILIES.find(f => f.id === family)
+    if (!def) return 0
+    const now = Date.now()
+    const usableCount = mirrorsOf(def).filter(h => this.usable(h, now)).length
+    return usableCount >= 2 ? HEADERS_TIMEOUT_MS : 0
   }
 
   /**
@@ -466,8 +603,97 @@ class SiteGateway {
       failoverUrl: (url, tried) => this.failoverUrl(url, tried),
       onSuccess: (url, status, latency) => this.hookSuccess(url, status, latency),
       onFailure: (url, error) => this.hookFailure(url, error),
+      headersTimeoutMs: (url) => this.headersTimeoutMsFor(url),
     }
     setGatewayHook(hook)
+  }
+
+  // ============ 健康持久化（2026-11-29）============
+  private healthDirty = false
+  private healthFlushTimer: ReturnType<typeof setTimeout> | null = null
+  /** 周期重探防重入 */
+  private reprobeRunning = false
+
+  private healthPath(): string {
+    return path.join(app.getPath('userData'), HEALTH_FILE)
+  }
+
+  /**
+   * 启动时恢复跨会话健康：failures/lastError 供面板如实展示，EWMA 预填排序表
+   * （probeLatency 缺省时也预填，让冷启动的 failover 顺序立即正确避让长期坏域名）。
+   * 不恢复 consecutive/cooldown —— 新会话给域名容错机会。
+   */
+  private loadPersistedHealth(): void {
+    try {
+      const f = this.healthPath()
+      if (!fs.existsSync(f)) return
+      const obj = JSON.parse(fs.readFileSync(f, 'utf-8'))
+      const hosts = obj?.hosts
+      if (!hosts || typeof hosts !== 'object' || Array.isArray(hosts)) return
+      const now = Date.now()
+      for (const [host, rec] of Object.entries(hosts as Record<string, any>)) {
+        const k = String(host).toLowerCase()
+        const recAt = Number(rec?.at) || 0
+        const ewma = Number(rec?.ewmaMs)
+        // 保鲜门槛（2026-11-29 复查修复）：过期记录不恢复，死域不靠旧数据排到未探测镜像前
+        if (Number.isFinite(ewma) && ewma > 0 && recAt && now - recAt <= HEALTH_EWMA_MAX_AGE_MS) {
+          ewmaLatency.set(k, ewma)
+          if (!probeLatency.has(k)) probeLatency.set(k, ewma)
+        }
+        if (rec?.failures && recAt && now - recAt <= HEALTH_FAIL_MAX_AGE_MS) {
+          const s = this.stateOf(k)
+          s.failures = Math.max(s.failures, Number(rec.failures) || 0)
+          s.lastError = String(rec.lastError || s.lastError || '')
+        }
+      }
+      logService.info('SiteGateway', `健康状态已恢复：${Object.keys(hosts).length} 个域名（${HEALTH_FILE}）`)
+    } catch { /* 文件损坏/不可读：静默按无持久化处理 */ }
+  }
+
+  private scheduleHealthFlush(): void {
+    if (this.healthFlushTimer || !this.healthDirty) return
+    this.healthFlushTimer = setTimeout(() => {
+      this.healthFlushTimer = null
+      this.flushHealth()
+    }, 2000)
+    ;(this.healthFlushTimer as unknown as { unref?: () => void }).unref?.()
+  }
+
+  private flushHealth(): void {
+    try {
+      this.healthDirty = false
+      const hosts: Record<string, { failures: number; ewmaMs?: number; lastError?: string; at: number }> = {}
+      for (const [k, s] of this.states) {
+        if (!s.failures && !s.lastLatencyMs) continue
+        const rec: { failures: number; ewmaMs?: number; lastError?: string; at: number } = { failures: s.failures, at: Date.now() }
+        const ewma = ewmaLatency.get(k)
+        if (typeof ewma === 'number') rec.ewmaMs = Math.round(ewma)
+        if (s.lastError) rec.lastError = s.lastError.slice(0, 200)
+        hosts[k] = rec
+      }
+      const f = this.healthPath()
+      fs.mkdirSync(path.dirname(f), { recursive: true })
+      fs.writeFileSync(f, JSON.stringify({ savedAt: Date.now(), hosts }, null, 2), 'utf-8')
+    } catch { /* 持久化失败不影响任何业务 */ }
+  }
+
+  /** 周期重探（15min）：时段漂移刷新探测延迟；probe 成功清冷却 = 冷却域名由探针
+   *  「半开」复活，业务请求不再第一个撞坏域名（P1⑥）。javbus 不重探（预热含防屏蔽
+   *  地址发现逻辑，运行期延迟由业务请求 EWMA 覆盖）。探测失败只记 debug，不影响健康。 */
+  private scheduleReprobe(): void {
+    const timer = setInterval(() => {
+      if (this.reprobeRunning) return
+      this.reprobeRunning = true
+      try {
+        const tasks: Promise<void>[] = []
+        for (const def of FAMILIES) {
+          if (!REPROBE_FAMILIES.includes(def.id)) continue
+          for (const host of mirrorsOf(def)) tasks.push(this.probe(def, host))
+        }
+        void Promise.all(tasks).finally(() => { this.reprobeRunning = false })
+      } catch { this.reprobeRunning = false }
+    }, REPROBE_INTERVAL_MS)
+    ;(timer as unknown as { unref?: () => void }).unref?.()
   }
 
   /**
@@ -475,10 +701,16 @@ class SiteGateway {
    * - fire-and-forget 调用方不 await；内部并发 + 短超时；
    * - 探测失败只记 debug 日志，绝不 reportFailure（否则启动即把域名打成冷却，影响业务）；
    * - 探测成功会清掉历史失败状态，使此前被冷却的域名在重启后重新可用。
+   * 【2026-11-29】首轮完成后：恢复跨启动健康 → 周期重探。
    */
   warmup(): void {
     if (this.warmed) return
     this.warmed = true
+    this.loadPersistedHealth()
+    // 退出兜底：防抖窗口（≤2s）内未落盘的健康数据在 will-quit 时强制写一次
+    try {
+      app.on('will-quit', () => { try { this.flushHealth() } catch { /* ignore */ } })
+    } catch { /* ignore */ }
     const tasks: Promise<void>[] = []
     let domainCount = 0
     for (const def of FAMILIES) {
@@ -494,6 +726,7 @@ class SiteGateway {
     }
     void Promise.all(tasks).then(() => {
       logService.info('SiteGateway', `站点预热完成：${FAMILIES.length} 族 / ${domainCount} 个域名 + JavBus 独立发现`)
+      this.scheduleReprobe()
     })
   }
 
@@ -578,10 +811,84 @@ class SiteGateway {
       }
       siteAccelConfig.write({ mirrors: { ...(cfg.mirrors || {}), javbus: merged } })
       this.familyIndex = null   // 新域名立即进入域名索引，无需等 30s TTL
+      mirrorsCache.delete(def.id)   // 镜像列表缓存同步失效，新域名立即可用
       logService.info('SiteGateway',
         `JavBus 镜像池补充 ${merged.length - prev.length} 个 → ${additions.map(u => this.keyOf(u)).join(', ')}（永久域名保持原样，耗时 ${Date.now() - t0}ms）`)
     } catch (e: any) {
       logService.warn('SiteGateway', `JavBus 镜像池补充失败：${e?.message || e}`)
+    }
+  }
+
+  /**
+   * 【⑪ 递增号镜像自救】单域名族（仅 javdb 配置 numberedMirror）主域名连续失败且无镜像时，
+   * 失败触发式探测末段数字 +1..+3 的同族域名；命中 → 复用 warmupJavbus 写入流程补进用户
+   * 镜像池，pickUrl/failover/冷却立即接管。防抖每族 10min 一轮；探测失败属常态只记日志。
+   */
+  private discoveryAttempted = new Map<SiteFamily, number>()
+  private discoveryRunning = new Set<SiteFamily>()
+
+  private maybeDiscoverNumberedMirrors(family: SiteFamily): void {
+    try {
+      const def = FAMILIES.find(f => f.id === family)
+      if (!def?.numberedMirror) return   // 仅配置了编号规律的族参与
+      if (mirrorsOf(def).length >= 2) return   // 已有镜像（含用户配置）：无自救必要
+      const now = Date.now()
+      if (now - (this.discoveryAttempted.get(family) || 0) < NUMBERED_DISCOVERY_INTERVAL_MS) return
+      this.discoveryAttempted.set(family, now)
+      if (this.discoveryRunning.has(family)) return
+      this.discoveryRunning.add(family)
+      void this.discoverNumberedMirrors(def).finally(() => { this.discoveryRunning.delete(family) })
+    } catch { /* 自救绝不影响业务失败处理 */ }
+  }
+
+  private async discoverNumberedMirrors(def: FamilyDef): Promise<void> {
+    const candidates = numberedMirrorCandidates(def.primary)
+    if (!candidates.length) return
+    logService.info('SiteGateway', `${def.label} 主域名连续失败且无镜像，递增号镜像发现：${candidates.map(c => this.keyOf(c)).join(', ')}`)
+    const results = await Promise.all(candidates.map(async host => {
+      const s = Date.now()
+      let html = ''
+      let status = -1
+      try {
+        // 与 probe() 的 javdb 分支同一会话身份（persist:javdb + 桌面 UA），保证探测结论对真实业务有效
+        const opts: HttpClientOptions = {
+          timeout: PROBE_TIMEOUT_SEC, retries: 0, quiet: true, ignoreCert: true, skipGateway: true,
+          headers: { Accept: 'text/html,*/*;q=0.8' },
+        }
+        if (def.id === 'javdb') {
+          opts.partition = JAVDB_PARTITION
+          opts.useSessionCookies = true
+          opts.headers = { ...(opts.headers || {}), 'User-Agent': DESKTOP_UA }
+        }
+        const res = await HttpClient.get(`${host.replace(/\/+$/, '')}${def.probePath}`, opts)
+        status = res?.status ?? -1
+        html = status >= 200 && status < 400 ? String(res?.data || '') : ''
+      } catch { /* ignore */ }
+      const valid = status >= 200 && status < 400 && !!html && def.numberedMirror!.validate(html)
+      return { host, ms: Date.now() - s, valid }
+    }))
+    const hits = results.filter(r => r.valid).sort((a, b) => a.ms - b.ms)
+    if (!hits.length) {
+      logService.info('SiteGateway', `${def.label} 递增号镜像发现：候选全部无效（${results.map(r => `${this.keyOf(r.host)}:${r.valid ? 'OK' : 'FAIL'}`).join(', ')}）`)
+      return
+    }
+    logService.info('SiteGateway', `${def.label} 递增号镜像发现命中：${hits.map(h => `${this.keyOf(h.host)}(${h.ms}ms)`).join(', ')}`)
+    try {
+      const cfg = siteAccelConfig.read()
+      const prev = Array.isArray(cfg.mirrors?.[def.id]) ? cfg.mirrors[def.id] : []
+      const merged = [...prev]
+      const seen = new Set(merged.map(h => this.keyOf(h)))
+      const additions = hits.map(h => h.host).filter(h => !seen.has(this.keyOf(h)))
+      for (const u of additions) { seen.add(this.keyOf(u)); merged.push(u) }
+      siteAccelConfig.write({ mirrors: { ...(cfg.mirrors || {}), [def.id]: merged } })
+      this.familyIndex = null          // 新域名立即进入域名索引与镜像缓存
+      mirrorsCache.delete(def.id)
+      const best = hits[0]
+      this.reportSuccess(def.id, best.host, best.ms)
+      probeLatency.set(this.keyOf(best.host), best.ms)
+      logService.info('SiteGateway', `${def.label} 镜像池补充 ${additions.length} 个 → ${additions.map(u => this.keyOf(u)).join(', ')}（永久域名保持原样）`)
+    } catch (e: any) {
+      logService.warn('SiteGateway', `${def.label} 递增号镜像池补充失败：${e?.message || e}`)
     }
   }
 

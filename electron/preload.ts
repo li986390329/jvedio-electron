@@ -634,6 +634,12 @@ const api = {
       const handler = (_e: any, data: any) => callback(data);
       ipcRenderer.on('download:progress', handler);
       return () => ipcRenderer.removeListener('download:progress', handler);
+    },
+    /** 【⑯】网页另存（download:file）的真进度：{ url, name, loaded, total } */
+    onFileProgress: (callback: (p: { url: string; name: string; loaded: number; total: number }) => void) => {
+      const handler = (_e: any, data: any) => callback(data);
+      ipcRenderer.on('download:fileProgress', handler);
+      return () => ipcRenderer.removeListener('download:fileProgress', handler);
     }
   },
   task: {
@@ -837,13 +843,14 @@ const api = {
     start: (opts: { datasPath: string; targetDbId?: number }) => invokeSafe('db:migrateLegacy', opts)
   },
 
-  // ========== 猜你喜欢：只暴露六个用途受限的方法，不暴露任意通道 / 路径 / DB ==========
+  // ========== 猜你喜欢：只暴露用途受限的方法，不暴露任意通道 / 路径 / DB ==========
   recommend: {
     load: (p: RecommendLoadParams) => invokeSafe('recommend:load', p),
     profile: (p: { dbId: number }) => invokeSafe('recommend:profile', p),
     setPref: (p: RecommendPrefParams) => invokeSafe('recommend:setPref', p),
     setDislike: (p: RecommendDislikeParams) => invokeSafe('recommend:setDislike', p),
     recordExposure: (p: RecommendExposureParams) => invokeSafe('recommend:exposure', p),
+    recordBrowse: (p: { dataId: number }) => invokeSafe('recommend:recordBrowse', p),
     clear: (p?: { opId?: string }) => invokeSafe('recommend:clear', p),
   },
 

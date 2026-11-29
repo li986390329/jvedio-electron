@@ -103,6 +103,7 @@ async function fetchPage(url: string): Promise<string | null> {
   try {
     const r = await HttpClient.get(url, {
       timeout: FETCH_TIMEOUT_SEC, retries: 1, retryDelay: 600, quiet: true,
+      budgetMs: 30_000,   // 【⑭】镜像池可扩到 5-8 个：15s×failover3×retry2 最坏 ~99s → 收口 30s
       headers: REQUEST_HEADERS,
     })
     if (!r || r.status < 200 || r.status >= 400) return null
@@ -465,6 +466,7 @@ export async function fetchJavbusVideoDetail(url: string, seed?: JavdbSeed): Pro
   try { origin = new URL(url).origin } catch { /* 用当前最快镜像 */ }
   const r = await HttpClient.get(url, {
     timeout: FETCH_TIMEOUT_SEC, retries: 1, retryDelay: 600, quiet: true,
+    budgetMs: 30_000,   // 【⑭】同 fetchPage：封顶 failover×retry 的最坏等待
     headers: {
       'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
       'Accept-Language': 'zh-CN,zh;q=0.9,ja;q=0.8',

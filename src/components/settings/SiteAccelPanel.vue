@@ -21,16 +21,21 @@
         </div>
         <div class="sa-actions">
           <el-button size="small" type="primary" :loading="saving" @click="saveMirrors">保存</el-button>
-          <el-button size="small" :loading="loadingHealth" title="刷新健康状态（失败次数为本次启动累计，成功不会清零）" @click="loadHealth">健康状态</el-button>
+          <el-button size="small" :loading="loadingHealth" title="刷新健康状态（失败次数为跨启动累计，仅保留近 24h 历史；成功不清零）" @click="loadHealth">健康状态</el-button>
         </div>
         <div v-if="health.length" class="sa-health">
-          <div v-for="h in health" :key="h.host" class="sa-health-row">
+          <div v-if="noMirrorFamilies.length" class="sa-nomirror-tip">
+            {{ noMirrorFamilies.join('、') }} 的镜像域名池全部冷却中，请在上方镜像域名池补充备用域名
+          </div>
+          <div v-for="h in sortedHealth" :key="h.host" class="sa-health-row">
             <span class="sa-health-host">{{ h.family }} · {{ h.host }}</span>
+            <span v-if="latText(h)" class="sa-health-lat">{{ latText(h) }}</span>
             <span
               class="sa-health-state"
-              :class="h.coolingMs > 0 ? 'is-cool' : (h.failures > 0 ? 'is-fail' : 'is-ok')"
-              :title="h.coolingMs > 0 ? '冷却中，请求会自动切到同族镜像' : (h.lastError ? `最近失败：${h.lastError}` : '')">
-              <template v-if="h.coolingMs > 0">冷却 {{ Math.ceil(h.coolingMs / 60000) }} 分</template>
+              :class="h.noMirror ? 'is-nomirror' : (h.coolingMs > 0 ? 'is-cool' : (h.failures > 0 ? 'is-fail' : 'is-ok'))"
+              :title="h.noMirror ? '族内全部镜像冷却中，请求保持原域名并按原有失败/降级逻辑处理' : (h.coolingMs > 0 ? '冷却中，请求会自动切到同族镜像' : (h.lastError ? `最近失败：${h.lastError}` : ''))">
+              <template v-if="h.noMirror">族内镜像全部冷却</template>
+              <template v-else-if="h.coolingMs > 0">冷却 {{ Math.ceil(h.coolingMs / 60000) }} 分</template>
               <template v-else-if="h.failures > 0">
                 失败 {{ h.failures }} 次<span v-if="h.lastFailureAt" class="sa-health-when"> · {{ shortTime(h.lastFailureAt) }}</span>
               </template>
@@ -108,7 +113,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import { ElMessage } from 'element-plus'
 import { useApi } from '@/composables/use-api'
 import { runAction, runActionData } from '@/composables/use-async-action'
@@ -122,6 +127,7 @@ type AccelConfig = {
 }
 type Health = {
   family: string; host: string; failures: number; coolingMs: number; latencyMs: number
+  ewmaMs?: number; noMirror?: boolean
   lastFailureAt?: number; lastError?: string
 }
 type AutoIpEntry = { host: string; ip: string; hits: number; at: number }
@@ -152,7 +158,10 @@ const mirrorFamilies = ref<MirrorFamily[]>([
   { id: 'javlib', label: 'JavLibrary', builtIn: ['https://www.c99i.com', 'https://www.h103n.com'], text: '' },
   { id: 'javdb', label: 'JavDB', builtIn: ['https://javdb580.com'], text: '' },
   { id: 'netflav', label: 'Netflav', builtIn: ['https://netflav5.com'], text: '' },
-  { id: 'javbus', label: 'JavBus', builtIn: ['https://www.javbus.com'], text: '' },
+  // 【2026-11-29 盘点修复】javbus builtIn 必须与 site-gateway FAMILIES primary 同步
+  //（11-25 primary 已改 www.javsee.bond，面板漏改）：预填/恢复默认若写 javbus.com，
+  // 保存后会进入镜像池成为 failover 候选——而该域名在本环境不可能成功，只会白撞 15s。
+  { id: 'javbus', label: 'JavBus', builtIn: ['https://www.javsee.bond'], text: '' },
 ])
 const ipMapText = ref('')
 const ipMapEnabled = ref(false)
@@ -262,6 +271,32 @@ function shortTime(ts?: number): string {
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
 }
 
+/** 【⑩】族内按有效延迟升序展示（EWMA 优先，无样本排后）——仅排序，不改数据 */
+const sortedHealth = computed(() => {
+  const eff = (h: Health) => (h.ewmaMs && h.ewmaMs > 0 ? h.ewmaMs : (h.latencyMs && h.latencyMs > 0 ? h.latencyMs : Number.MAX_SAFE_INTEGER))
+  return health.value.slice().sort((a, b) => eff(a) - eff(b))
+})
+
+/** 【⑩】族内全部镜像冷却的族标签 → 横幅提示「该补充备用域名了」 */
+const noMirrorFamilies = computed(() => {
+  const labels: Record<string, string> = { javlib: 'JavLibrary', javdb: 'JavDB', netflav: 'Netflav', javbus: 'JavBus' }
+  const out: string[] = []
+  for (const h of health.value) {
+    if (!h.noMirror) continue
+    const label = labels[h.family] || h.family
+    if (!out.includes(label)) out.push(label)
+  }
+  return out
+})
+
+/** 【⑩】延迟徽标：最近一次实测 + EWMA 平均（无样本不显示） */
+function latText(h: Health): string {
+  const parts: string[] = []
+  if (h.latencyMs && h.latencyMs > 0) parts.push(`最近 ${h.latencyMs}ms`)
+  if (h.ewmaMs && h.ewmaMs > 0) parts.push(`均 ${h.ewmaMs}ms`)
+  return parts.join(' · ')
+}
+
 async function loadHealth(): Promise<void> {
   if (!hasApi || !api?.discovery?.siteHealth) return
   loadingHealth.value = true
@@ -336,12 +371,15 @@ onMounted(() => { void loadConfig() })
 .sa-row-body { flex: 1; min-width: 0; }
 .sa-row-body .sa-link { display: inline-block; margin-top: 4px; }
 .sa-actions { display: flex; gap: 8px; margin-top: 10px; }
+.sa-nomirror-tip { margin: 8px 0 4px; padding: 6px 10px; border: 1px dashed var(--fg-danger); border-radius: var(--r-sm); color: var(--fg-danger); font-size: 12px; line-height: 1.5; }
 .sa-health { margin-top: 12px; border-top: 1px solid var(--border-color); padding-top: 8px; }
 .sa-health-row { display: flex; justify-content: space-between; gap: 12px; padding: 3px 0; font-size: 12px; }
-.sa-health-host { color: var(--fg-base); word-break: break-all; }
+.sa-health-host { color: var(--fg-base); word-break: break-all; flex: 1; min-width: 0; }
+.sa-health-lat { white-space: nowrap; color: var(--fg-muted); font-variant-numeric: tabular-nums; }
 .sa-health-state { white-space: nowrap; }
 .sa-health-state.is-ok { color: var(--fg-success); }
 .sa-health-state.is-fail { color: var(--fg-warning); }
 .sa-health-state.is-cool { color: var(--fg-warning); }
+.sa-health-state.is-nomirror { color: var(--fg-danger); font-weight: 600; }
 .sa-health-when { color: var(--fg-muted); }
 </style>

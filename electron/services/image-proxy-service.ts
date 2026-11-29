@@ -16,6 +16,7 @@ import { app } from 'electron'
 import { HttpClient } from '../utils/http-client'
 import { logService } from './log-service'
 import { discoveryService } from './discovery-service'
+import { fetchImageBuffer, withImageSlot } from './image-fetch-core'
 
 /**
  * 图片魔数（JPEG/PNG/WEBP/GIF）。用来识别被文本解码写坏的缓存文件，
@@ -180,16 +181,20 @@ export async function resolveNetflavImage(url: string, key: string): Promise<Ima
       if (placeholder) { try { fsMod.unlinkSync(file) } catch { /* ignore */ } invalidateImageMemo(file) }
       // 【镜像源防盗链重试】女优作品列表后段混有 7mmtv/99av 等镜像站的封面，
       //  它们做 Referer 防盗链：无 Referer 被拒 → 带 netflav 页面 Referer 重试一次。
+      // 【2026-11-29】attempts 循环整体进全局图片并发池（withImageSlot），语义不变。
       const baseHeaders = { Accept: 'image/*,*/*' }
       const attempts = isDmmHost(url)
         ? [{ ...baseHeaders, Referer: 'https://netflav5.com/' }]
         : [baseHeaders, { ...baseHeaders, Referer: 'https://netflav5.com/' }]
-      let r: { status: number; data: Buffer } | null = null
-      for (const headers of attempts) {
-        const t = await HttpClient.getBuffer(url, { timeout: 12, retries: 0, quiet: true, headers })
-        if (t && t.status >= 200 && t.status < 400 && hasImageMagic(t.data)) { r = t; break }
-        r = t
-      }
+      const r = await withImageSlot(async (): Promise<{ status: number; data: Buffer } | null> => {
+        let last: { status: number; data: Buffer } | null = null
+        for (const headers of attempts) {
+          const t = await HttpClient.getBuffer(url, { timeout: 12, retries: 0, quiet: true, headers })
+          if (t && t.status >= 200 && t.status < 400 && hasImageMagic(t.data)) return t
+          last = t
+        }
+        return last
+      })
       if (!r || r.status < 200 || r.status >= 400) return { ok: false, error: `HTTP ${r?.status || 0}` }
       if (!hasImageMagic(r.data)) return { ok: false, error: '响应不是有效图片' }
       if (isDmmPlaceholderBuffer(r.data, url)) return { ok: false, error: 'DMM Now Printing 占位封面' }
@@ -234,10 +239,10 @@ export async function resolveJavdbImage(url: string, key: string): Promise<Image
     if (isValidImageCached(file, url)) return { ok: true, data: { file } }
     {
       fsMod.mkdirSync(pathMod.dirname(file), { recursive: true })
-      const r = await HttpClient.getBuffer(url, {
-        timeout: 12, retries: 0, quiet: true,
-        headers: { Accept: 'image/*,*/*' }, // jdbstatic 不带站外 Referer（外域 Referer 被拒的坑）
-      })
+      // 【2026-11-29】fetchImageBuffer：进全局图片并发池 + JavBus 族域名网络失败自动换
+      // 镜像重试一次（JavBus 面板封面复用本通道，此前只有详情缩略图有镜像重试）。
+      // jdbstatic 等 javdb 域名不在族内，行为与改动前一致（无 Referer、无镜像逻辑）。
+      const r = await fetchImageBuffer(url, { Accept: 'image/*,*/*' }, 12)
       if (!r || r.status < 200 || r.status >= 400) return { ok: false, error: `HTTP ${r?.status || 0}` }
       if (!hasImageMagic(r.data)) return { ok: false, error: '响应不是有效图片' }
       fsMod.writeFileSync(file, r.data)

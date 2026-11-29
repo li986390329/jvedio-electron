@@ -74,9 +74,17 @@
               @open-detail="emit('open-detail', $event)"
               @play="emit('play', $event)" />
 
-            <!-- 推荐专属信息只有这一行；完整依据放进 title，不占视觉空间 -->
+            <!-- 推荐专属信息只有这一行；完整依据放进 title，不占视觉空间；
+                 「减少这类」只在有正向理由时展示（fresh 探索位无特征可减，避免死按钮） -->
             <div class="rec-foot">
               <span class="rec-foot-text" :title="reasonTip(item)">{{ shortReason(item) }}</span>
+              <button
+                v-if="item.reasons.some(r => r.type === 'positive')"
+                class="rec-foot-dislike"
+                title="减少这类推荐（可撤销）"
+                @click.stop="onDislikeFeature(item)">
+                <el-icon :size="12"><Remove /></el-icon>
+              </button>
               <button class="rec-foot-dislike" title="不感兴趣（可撤销）" @click.stop="onDislike(item)">
                 <el-icon :size="12"><Delete /></el-icon>
               </button>
@@ -100,9 +108,9 @@
 
     <!-- 撤销：轻量 snackbar，仅保留撤销入口，不占列表空间 -->
     <Transition name="rec-snack">
-      <div v-if="lastDisliked" class="rec-undo">
-        <span>已减少该影片的推荐</span>
-        <button class="rec-undo-btn" @click="undoDislike">撤销</button>
+      <div v-if="lastFeedback" class="rec-undo">
+        <span>{{ lastFeedback.label }}</span>
+        <button class="rec-undo-btn" @click="onUndo">撤销</button>
       </div>
     </Transition>
 
@@ -117,7 +125,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { ElMessage } from 'element-plus';
-import { ArrowDown, Delete, Loading, MagicStick, Refresh, Setting } from '@element-plus/icons-vue';
+import { ArrowDown, Delete, Loading, MagicStick, Refresh, Remove, Setting } from '@element-plus/icons-vue';
 import VideoCard from '@/components/video/VideoCard.vue';
 import StateBlock from '@/components/common/StateBlock.vue';
 import RecommendPrefDialog from './RecommendPrefDialog.vue';
@@ -140,7 +148,8 @@ const snapshot = computed(() => store.snapshot);
 /** 无限滚动：展示已放开的所有页，而不是只有当前页 */
 const items = computed(() => store.loadedItems);
 const prefVisible = ref(false);
-const lastDisliked = ref<number | null>(null);
+/** 最近一次负反馈（影片级/特征级统一），供 snackbar 撤销 */
+const lastFeedback = ref<{ label: string; undo: () => Promise<{ ok: boolean; error?: string }> } | null>(null);
 const listScrollRef = ref<any>(null);
 
 /** 与「全部视频」网格共用同一个卡片宽度基准：默认 300 × .75 = 225 → 内容区约 1040px 时正好 4 列 */
@@ -168,21 +177,39 @@ function toVideo(row: RecommendItemDTO['video']): any {
 const GROUP_LABEL: Record<string, string> = {
   genre: '类型', actor: '演员', studio: '片商', series: '系列', director: '导演',
 };
-/** 常态只显示「匹配 92 · 剧情」：一个数字 + 一个短特征，不写长句 */
+/** 常态只显示「匹配 92 · 剧情」：一个数字 + 一个短特征，不写长句；
+ * 命中今日主打时带出叙事；探索位显示探索文案（无匹配分） */
 function shortReason(item: RecommendItemDTO): string {
-  const pos = item.reasons.find(r => r.type === 'positive');
+  if (item.explore) {
+    const pos = item.reasons.find(r => r.type === 'positive');
+    if (pos) {
+      const label = GROUP_LABEL[pos.group] || pos.group;
+      const name = pos.name && pos.name.length > 10 ? `${pos.name.slice(0, 10)}…` : pos.name;
+      return `新口味 · ${label}「${name}」`;
+    }
+    return '新片尝鲜';
+  }
+  const positives = item.reasons.filter(r => r.type === 'positive');
+  // 主打特征可能不是 impact 最高的理由（多命中影片），有标记就优先展示
+  const pos = positives.find(r => r.daily) || positives[0];
   const label = pos ? (GROUP_LABEL[pos.group] || pos.group) : '整体画像';
   const name = pos?.name && pos.name.length > 10 ? `${pos.name.slice(0, 10)}…` : pos?.name;
   const feature = name ? `${label}「${name}」` : label;
-  return `匹配 ${item.matchScore} · ${feature}`;
+  return `匹配 ${item.matchScore} · ${pos?.daily ? '今日主打 ' : ''}${feature}`;
 }
 /** 完整依据放进原生 tooltip：证据分档、全部正向特征、近期标记，常态零视觉成本 */
 function reasonTip(item: RecommendItemDTO): string {
+  if (item.explore) {
+    const pos = item.reasons.find(r => r.type === 'positive');
+    return pos
+      ? `探索位 · 拓展口味：与你的${GROUP_LABEL[pos.group] || pos.group}「${pos.name}」相邻，被其他偏好暂时压住`
+      : '探索位 · 新片尝鲜：与当前画像无交集，点开观看可帮画像学习；不感兴趣可直接反馈';
+  }
   const ev = item.confidence === 'high' ? '依据充分' : item.confidence === 'medium' ? '依据一般' : '依据有限';
   const pos = item.reasons.filter(r => r.type === 'positive').slice(0, 3)
-    .map(r => `${GROUP_LABEL[r.group] || r.group}「${r.name}」`);
+    .map(r => `${r.daily ? '今日主打' : r.inferred ? '推断喜欢' : '喜欢'}${GROUP_LABEL[r.group] || r.group}「${r.name}」`);
   const bits = [`匹配分 ${item.matchScore}（按未舍入匹配度四舍五入）`, ev];
-  if (pos.length) bits.push(`喜欢${pos.join('、')}`);
+  if (pos.length) bits.push(pos.join('、'));
   if (item.isRecent) bits.push('近期推荐过');
   return bits.join(' · ');
 }
@@ -217,7 +244,10 @@ function onQueryChange(): void {
 async function onDislike(item: RecommendItemDTO): Promise<void> {
   const r = await store.setDislike({ dbId: props.dbId, dataId: item.dataId, action: 'set' });
   if (r.ok) {
-    lastDisliked.value = item.dataId;
+    lastFeedback.value = {
+      label: '已减少该影片的推荐',
+      undo: () => store.setDislike({ dbId: props.dbId, dataId: item.dataId, action: 'undo' }),
+    };
     resetScrollTop();   // 反馈后列表从第一页重算，回到顶部
     ElMessage.success('已减少该影片的推荐');
   } else {
@@ -225,12 +255,35 @@ async function onDislike(item: RecommendItemDTO): Promise<void> {
   }
 }
 
-async function undoDislike(): Promise<void> {
-  const id = lastDisliked.value;
-  if (!id) return;
-  const r = await store.setDislike({ dbId: props.dbId, dataId: id, action: 'undo' });
+/** 特征级负反馈：对卡片展示的主理由特征写入显式 -1（走 setPref 通道，画像立即可见）；
+ * 撤销按主进程返回的 prevValue 恢复原值（原来显式喜欢 → 恢复喜欢，无 → 移除） */
+async function onDislikeFeature(item: RecommendItemDTO): Promise<void> {
+  const positives = item.reasons.filter(r => r.type === 'positive');
+  const pos = positives.find(r => r.daily) || positives[0];
+  if (!pos) return;
+  const label = `已减少${GROUP_LABEL[pos.group] || pos.group}「${pos.name}」的推荐`;
+  const r = await store.setPref({
+    dbId: props.dbId, key: pos.key, group: pos.group, name: pos.name, value: -1,
+  });
   if (r.ok) {
-    lastDisliked.value = null;
+    const prev = r.data?.prevValue ?? 0;
+    lastFeedback.value = {
+      label,
+      undo: () => store.setPref({ dbId: props.dbId, key: pos.key, group: pos.group, name: pos.name, value: prev }),
+    };
+    resetScrollTop();
+    ElMessage.success(label);
+  } else {
+    ElMessage.error(`操作失败：${r.error || '未知错误'}`);
+  }
+}
+
+async function onUndo(): Promise<void> {
+  const fb = lastFeedback.value;
+  if (!fb) return;
+  const r = await fb.undo();
+  if (r.ok) {
+    lastFeedback.value = null;
     resetScrollTop();
     ElMessage.success('已撤销');
   } else {
@@ -286,10 +339,19 @@ function resetExposure(): void {
 // 反馈重算沿用 snapshotId 但递增 revision，两者都要重置曝光去重态
 watch([() => snapshot.value?.snapshotId, () => snapshot.value?.revision], () => resetExposure());
 watch(items, () => void nextTick(setupObserver));
+/** 快照是否在今天生成；跨天后进入本 Tab 自动换新（配合主进程每日种子扰动） */
+function generatedToday(ms: number): boolean {
+  const d = new Date(ms);
+  const n = new Date();
+  return d.getFullYear() === n.getFullYear() && d.getMonth() === n.getMonth() && d.getDate() === n.getDate();
+}
+
 onMounted(() => {
   // 切回本 Tab 时 store 里已保留累积列表与续页位置，不再重复发起首屏请求。
   // 只有首次进入（尚无快照）才加载；点「刷新」才重建快照。
+  // 跨天例外：昨天的快照进入今天就自动换新——每日种子/主打特征/阶梯罚分都以日期为准。
   if (!store.snapshot) void store.load(props.dbId);
+  else if (!generatedToday(store.snapshot.generatedAt)) void store.load(props.dbId, { refresh: true });
   void nextTick(setupObserver);
 });
 onBeforeUnmount(() => {

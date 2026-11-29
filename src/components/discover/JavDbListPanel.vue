@@ -197,8 +197,18 @@ const modulePages = new Map<string, { cards: JdbCard[]; fetchedAt: number; hasMo
 /** 图片代理结果（file://）：磁盘持久化在主进程，内存映射跨挂载保留 */
 const moduleImageSrc = reactive<Record<string, string>>({});
 const moduleImageLoading = reactive<Record<string, boolean>>({});
-/** 代理失败负缓存：失败 key 本会话不再重试（刷新时清空） */
-const moduleImageFailed = new Set<string>();
+/** 代理失败负缓存：失败 key 60s 内不再重试（2026-11-29 加 TTL，网络恢复后允许自动重试；刷新时清空） */
+const moduleImageFailed = new Map<string, number>();
+const IMAGE_FAIL_TTL_MS = 60_000;
+function imageFailedRecently(key: string): boolean {
+  const at = moduleImageFailed.get(key);
+  if (at === undefined) return false;
+  if (Date.now() - at > IMAGE_FAIL_TTL_MS) { moduleImageFailed.delete(key); return false; }
+  return true;
+}
+function markImageFailed(key: string): void {
+  moduleImageFailed.set(key, Date.now());
+}
 </script>
 
 <script setup lang="ts">
@@ -369,7 +379,7 @@ const IMG_CONCURRENCY = 5;
 function queueImages(items: Array<{ key: string; url?: string }>): void {
   for (const it of items) {
     if (!it.url || !/^https?:\/\//i.test(it.url)) continue;
-    if (imageSrc[it.key] || imageLoading[it.key] || moduleImageFailed.has(it.key)) continue;
+    if (imageSrc[it.key] || imageLoading[it.key] || imageFailedRecently(it.key)) continue;
     imageLoading[it.key] = true;
     imageQueue.push({ key: it.key, url: it.url });
   }
@@ -386,8 +396,8 @@ async function drainImages(): Promise<void> {
       try {
         const r = await api.discovery.javdbImage({ videoId: next.key, url: next.url });
         if (r?.ok && r.data?.file) imageSrc[next.key] = 'file:///' + String(r.data.file).replace(/\\/g, '/');
-        else moduleImageFailed.add(next.key);
-      } catch { moduleImageFailed.add(next.key); }
+        else markImageFailed(next.key);
+      } catch { markImageFailed(next.key); }
       finally {
         delete imageLoading[next.key];
         imageActive -= 1;
@@ -400,7 +410,7 @@ async function drainImages(): Promise<void> {
 /** 批量预检：重启后内存映射全空，一次 IPC 拿回全部已缓存封面，miss 的才进下载队列 */
 async function precheckImages(items: Array<{ key: string; url?: string }>): Promise<void> {
   const pending = items.filter(it => it.url && /^https?:\/\//i.test(it.url)
-    && !imageSrc[it.key] && !imageLoading[it.key] && !moduleImageFailed.has(it.key));
+    && !imageSrc[it.key] && !imageLoading[it.key] && !imageFailedRecently(it.key));
   if (!pending.length || !hasApi || !api?.discovery?.javdbImageBatch) return;
   try {
     const r = await api.discovery.javdbImageBatch({
@@ -414,7 +424,7 @@ async function precheckImages(items: Array<{ key: string; url?: string }>): Prom
 
 function onImgFail(key: string): void {
   delete imageSrc[key];
-  moduleImageFailed.add(key);
+  markImageFailed(key);
 }
 
 function clearImageFailures(): void {

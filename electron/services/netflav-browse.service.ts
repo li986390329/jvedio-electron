@@ -147,6 +147,7 @@ async function fetchPage(url: string, signal?: AbortSignal, timeoutSec = FETCH_T
     // 「列表抓取失败：/share?c=...」，日志证明同链路其它片单能成功，就是抖动，多给两次机会。
     const r = await HttpClient.get(url, {
       timeout: timeoutSec, retries, signal, quiet: true,
+      budgetMs: 30_000,   // 【⑭】单次调用总预算：failover×retry 最坏等待收口（详见 http-client.budgetMs）
       headers: { Accept: 'text/html,application/xhtml+xml' },
     })
     if (!r || r.status < 200 || r.status >= 400) {

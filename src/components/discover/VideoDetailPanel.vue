@@ -387,8 +387,8 @@
                         v-if="l.kind !== 'magnet'"
                         size="small"
                         :icon="Download"
-                        :loading="dlMap[l.url]"
-                        @click="downloadLink(l)">下载</el-button>
+                        :loading="dlLoading(l.url)"
+                        @click="downloadLink(l)">{{ dlButtonText(l.url) }}</el-button>
                     </div>
                   </div>
                 </div>
@@ -1152,15 +1152,13 @@ async function openTrailerWindow(): Promise<void> {
     void trailerRef.value?.openTrailer();
     return;
   }
-  try {
-    const r = await winApi.openTrailer({
-      code,
-      links: (detail.value?.links || []).map(l => ({ url: String(l.url || ''), kind: String(l.kind || '') })),
-    });
-    if (!r?.ok) throw new Error(r?.error || '打开预告片窗口失败');
-  } catch {
-    void trailerRef.value?.openTrailer();
-  }
+  // runAction 信封通道：信封失败与异常统一 ok:false → 回退内联浮层。
+  // 此前手写信封判断触发 check:asyncstyle 基线（手写样板应归零）。
+  const r = await runAction(() => winApi.openTrailer({
+    code,
+    links: (detail.value?.links || []).map(l => ({ url: String(l.url || ''), kind: String(l.kind || '') })),
+  }), { silent: true });
+  if (!r.ok) void trailerRef.value?.openTrailer();
 }
 /* ---------- T3 下载封面 ---------- */
 const coverDownloading = ref(false);
@@ -1188,7 +1186,8 @@ async function onDownloadCover(): Promise<void> {
 /* ---------- T1b 预告片（P0-2 已迁出为独立 composable） ----------
    岛内实现见 ./composables/use-trailer-player.ts；浮层模板与 tp-* 样式仍在本组件。 */
 
-const dlMap = ref<Record<string, boolean>>({});
+/** 【⑯】下载状态：true=在途；对象=主进程推送的真进度（{done, percent, loaded, total}） */
+const dlMap = ref<Record<string, boolean | { done: boolean; percent?: number; loaded?: number; total?: number }>>({});
 /** 资源链接下载：走同一条代理通道，文件名带番号前缀避免互相覆盖 */
 function downloadName(l: VideoDetailLink): string {
   const vid = String(detail.value?.vid || props.item?.vid || 'misc')
@@ -1196,6 +1195,32 @@ function downloadName(l: VideoDetailLink): string {
   const name = String(l.title && l.title !== l.host ? l.title : 'file')
     .replace(/[\\/:*?"<>|]+/g, '_').slice(0, 90);
   return `${vid}_${name}`;
+}
+
+/** 【⑯】订阅主进程网页另存进度：无 total 显示已下载 MB，有 total 显示百分比。
+ *  组件可能反复挂载，监听器必须在卸载时解绑，否则每次打开详情都累积一个监听器。 */
+if (api?.download?.onFileProgress) {
+  const offFileProgress = api.download.onFileProgress((p) => {
+    const cur = dlMap.value[p.url];
+    if (typeof cur !== 'object' || cur.done) return;   // 只更新在途条目
+    const percent = p.total > 0 ? Math.min(99, Math.round((p.loaded / p.total) * 100)) : undefined;
+    dlMap.value = { ...dlMap.value, [p.url]: { done: false, percent, loaded: p.loaded, total: p.total } };
+  });
+  onBeforeUnmount(() => offFileProgress());
+}
+
+/** 按钮文案：在途且 total 已知 → 百分比；total 未知 → 已下载 MB */
+function dlButtonText(url: string): string {
+  const st = dlMap.value[url];
+  if (typeof st === 'object' && st.percent !== undefined) return `${st.percent}%`;
+  if (typeof st === 'object' && st.loaded && st.loaded > 0) return `${(st.loaded / 1024 / 1024).toFixed(1)}MB`;
+  return '下载';
+}
+
+/** 在途判定：布尔 true 或进度对象未完成 */
+function dlLoading(url: string): boolean {
+  const st = dlMap.value[url];
+  return st === true || (typeof st === 'object' && !st.done);
 }
 
 async function downloadLink(l: VideoDetailLink): Promise<void> {

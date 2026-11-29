@@ -121,8 +121,9 @@ export const useRecommendStore = defineStore('recommend', () => {
     showRecent.value = next.showRecent ?? showRecent.value;
   }
 
-  async function setPref(p: RecommendPrefParams): Promise<{ ok: boolean; error?: string }> {
-    const r = await runRec(() => api.recommend.setPref({ ...p, opId: p.opId || newOpId('pref') }));
+  async function setPref(p: RecommendPrefParams): Promise<{ ok: boolean; error?: string; data?: { ok: true; revision: number; prevValue: 0 | 1 | -1 } }> {
+    const r = await runRec<{ ok: true; revision: number; prevValue: 0 | 1 | -1 }>(
+      () => api.recommend.setPref({ ...p, opId: p.opId || newOpId('pref') }));
     if (r.ok) await load(p.dbId);
     return r;
   }
@@ -157,6 +158,15 @@ export const useRecommendStore = defineStore('recommend', () => {
     }
   }
 
+  /**
+   * 详情浏览上报（v1.8）：尽力而为，失败静默丢弃——弱信号不值得重试队列。
+   * 主进程按天去重，同一影片当天反复打开只计一次。
+   */
+  async function recordBrowse(dataId: number): Promise<void> {
+    if (!hasApi || !api?.recommend) return;
+    await runRec(() => api.recommend.recordBrowse({ dataId }));
+  }
+
   async function profile(dbId: number): Promise<RecommendProfileDTO | null> {
     const r = await runRec<RecommendProfileDTO>(() => api.recommend.profile({ dbId }));
     return r.ok ? (r.data || null) : null;
@@ -185,6 +195,6 @@ export const useRecommendStore = defineStore('recommend', () => {
   return {
     snapshot, loading, loadingMore, error, includeWatched, showRecent, page,
     loadedItems, hasMore, hasData, pendingExposureCount,
-    load, loadMore, setQuery, setPref, setDislike, recordExposure, profile, clear, reset,
+    load, loadMore, setQuery, setPref, setDislike, recordExposure, recordBrowse, profile, clear, reset,
   };
 });

@@ -7,7 +7,7 @@
  */
 import type Database from 'better-sqlite3'
 import { splitMultiValue, VALID_VIDEO_SQL } from '../video-scope'
-import { DAY_MS, EXPOSURE_WINDOW_DAYS, makeFeatureKey } from '../../services/recommend/recommend-core'
+import { BROWSE_WINDOW_DAYS, DAY_MS, EXPOSURE_WINDOW_DAYS, makeFeatureKey } from '../../services/recommend/recommend-core'
 import type {
   CandidateMovie,
   ExplicitPreference,
@@ -171,6 +171,22 @@ export class RecommendRepo {
       };
     }
 
+    // 详情浏览事件（v1.8）：14 天窗口、按天去重（同一天反复打开只算一次）
+    const browses: Record<number, number> = {};
+    try {
+      const browseFrom = nowMs - BROWSE_WINDOW_DAYS * DAY_MS;
+      for (const r of this.datas.prepare(`
+        SELECT DataID,COUNT(DISTINCT EventAt/@dayMs) AS Cnt
+          FROM recommend_event
+         WHERE Kind='detail-open' AND EventAt>=@from
+         GROUP BY DataID
+      `).all({ from: browseFrom, dayMs: DAY_MS }) as { DataID: number; Cnt: number }[]) {
+        browses[Number(r.DataID)] = Number(r.Cnt) || 0;
+      }
+    } catch {
+      // 旧库无 recommend_event 表（建表前打开）：浏览信号静默缺席，不阻塞快照
+    }
+
     const explicitPreferences: ExplicitPreference[] = (this.datas.prepare(`
       SELECT FeatureKey,GroupName,FeatureName,PrefValue FROM recommend_feature_pref
     `).all() as { FeatureKey: string; GroupName: string; FeatureName: string; PrefValue: number }[])
@@ -224,6 +240,7 @@ export class RecommendRepo {
         watchState,
         disliked: dislikeSet.has(id),
         exposure: exposures[id],
+        releaseYear: Number(r.ReleaseYear) || 0,
       });
       cards.push({
         DataID: id,
@@ -260,6 +277,7 @@ export class RecommendRepo {
         progressSec: p ? p.pos : null,
         durationSec: p && p.dur > 0 ? p.dur : null,
         lastWatchAtMs: p ? p.lastMs : null,
+        browseCount14d: browses[c.DataID] || 0,
       };
     });
 
@@ -335,6 +353,44 @@ export class RecommendRepo {
     `).run({ id: dataId, sid: snapshotId, now: nowMs }).changes > 0;
   }
 
+  /** 详情浏览事件（v1.8）：写入并顺带修剪 90 天外的旧事件，控制表体积 */
+  recordEvent(dataId: number, kind: string, nowMs: number): boolean {
+    const tx = this.datas.transaction((): boolean => {
+      this.datas.prepare('DELETE FROM recommend_event WHERE EventAt < @old')
+        .run({ old: nowMs - 90 * DAY_MS });
+      return this.datas.prepare(`
+        INSERT INTO recommend_event(DataID,Kind,EventAt) VALUES(@id,@kind,@now)
+      `).run({ id: dataId, kind, now: nowMs }).changes > 0;
+    });
+    return tx();
+  }
+
+  /** 健康度计数（v1.8）：近 30 天曝光影片数 / 详情打开影片数 */
+  healthCounts(nowMs: number): { exposure30d: number; browse30d: number } {
+    const from = nowMs - 30 * DAY_MS;
+    const e = this.datas.prepare(
+      'SELECT COUNT(DISTINCT DataID) AS C FROM recommend_exposure WHERE ExposureAt>=@from',
+    ).get({ from }) as { C: number } | undefined;
+    let browse30d = 0;
+    try {
+      const b = this.datas.prepare(
+        "SELECT COUNT(DISTINCT DataID) AS C FROM recommend_event WHERE Kind='detail-open' AND EventAt>=@from",
+      ).get({ from }) as { C: number } | undefined;
+      browse30d = Number(b?.C) || 0;
+    } catch {
+      // 旧库无 recommend_event 表：浏览计数按 0
+    }
+    return { exposure30d: Number(e?.C) || 0, browse30d };
+  }
+
+  /** 读取显式偏好现值（撤销恢复原值用）；无记录返回 0 */
+  getPrefValue(key: string): 0 | 1 | -1 {
+    const row = this.datas.prepare('SELECT PrefValue FROM recommend_feature_pref WHERE FeatureKey=@key')
+      .get({ key }) as { PrefValue: number } | undefined;
+    const v = Number(row?.PrefValue);
+    return v === 1 || v === -1 ? v : 0;
+  }
+
   /** PRD 14.3：同 opId 重放返回首次结果，不产生第二次写操作或修订号 */
   getOperation(opId: string): { kind: string; result: string } | null {
     const row = this.datas.prepare('SELECT Kind,Result FROM recommend_operation WHERE OpId=@id')
@@ -370,5 +426,10 @@ export class RecommendRepo {
     const marks = ids.map(() => '?').join(',');
     this.datas.prepare(`DELETE FROM recommend_dislike WHERE DataID IN (${marks})`).run(...ids);
     this.datas.prepare(`DELETE FROM recommend_exposure WHERE DataID IN (${marks})`).run(...ids);
+    try {
+      this.datas.prepare(`DELETE FROM recommend_event WHERE DataID IN (${marks})`).run(...ids);
+    } catch {
+      // 旧库无 recommend_event 表：跳过
+    }
   }
 }

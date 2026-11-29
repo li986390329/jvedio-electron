@@ -94,6 +94,12 @@ export function registerRecommendIpc(ipcMain: IpcMain): void {
     return { ok: true, data };
   });
 
+  ipcHandle(ipcMain, 'recommend:recordBrowse', (_e, raw) => {
+    const p = obj(raw);
+    rejectExtra(p, ['dataId']);
+    return { ok: true, data: service.recordBrowse({ dataId: intIn(p.dataId, 1, MAX_INT) }) };
+  });
+
   ipcHandle(ipcMain, 'recommend:clear', (_e, raw) => {
     const p = obj(raw);
     rejectExtra(p, ['opId']);
