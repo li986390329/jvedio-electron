@@ -10,7 +10,7 @@ import * as path from 'path'
 import * as os from 'os'
 import { ASR_EXE_NAMES } from './engine-locate'
 import { app } from 'electron'
-import { runFileSync } from '../../utils/process-runner'
+import { runFile, runFileSync } from '../../utils/process-runner'
 
 
 /**
@@ -45,9 +45,38 @@ export interface GpuProbe {
  * 千万别用「同目录有没有 cudart*.dll」判断：官方包两种构建都会把 CUDA 运行库
  * 一并放出，CPU 版照样躺在目录里（grep exe 的导入表命中为 0，但跑起来毫无区别）。
  */
+const noEngine: GpuProbe = { has: false, note: '未定位到 whisper-cli，无法判断', devices: 0, vramMB: 0, evidence: '' }
+
+/** 把 `--help` 的输出解析成结论。同步/异步两条路共用，避免判据分叉。 */
+function parseGpuHelp(text: string): GpuProbe {
+  const pick = (re: RegExp) => {
+    const m = re.exec(text)
+    return m ? m[0].trim() : ''
+  }
+  const evidence = pick(/ggml_cuda_init[^\n]*/i) || pick(/load_backend:[^\n]*backend[^\n]*/i)
+
+  let devices = 0
+  let vramMB = 0
+  const dev = /found\s+(\d+)\s+CUDA devices[^\(]*\(Total VRAM:\s*(\d+)\s*MiB\)/i.exec(text)
+  if (dev) { devices = parseInt(dev[1], 10) || 0; vramMB = parseInt(dev[2], 10) || 0 }
+
+  if (/loaded CUDA backend/i.test(text)) {
+    const devTxt = devices > 0 ? `（检测到 ${devices} 个 CUDA 设备，显存约 ${vramMB} MiB）` : ''
+    return { has: true, note: `已启用 GPU 后端${devTxt}，识别走显卡`, devices, vramMB, evidence }
+  }
+  const noCuda = /no CUDA|no GPU found|CUDA error|failed to load CUDA/i.test(text)
+  return {
+    has: false,
+    note: noCuda
+      ? '当前 whisper-cli 没有加载 CUDA 后端（日志：no CUDA），显卡完全没被用上。'
+        + '请换 whisper.cpp Releases 里的 whisper-cublas-bin-x64 包'
+      : '未能确认 whisper-cli 是否启用 GPU，建议重新体检一次',
+    devices, vramMB, evidence,
+  }
+}
+
 export function detectGpuBackend(exe: string): GpuProbe {
-  const empty: GpuProbe = { has: false, note: '未定位到 whisper-cli，无法判断', devices: 0, vramMB: 0, evidence: '' }
-  if (!exe) return empty
+  if (!exe) return noEngine
   try {
     const r = runFileSync(exe, ['--help'], { timeoutMs: 30_000 })
     // 旧实现忽略了 spawnSync 的启动错误：exe 路径失效时会静默走到空输出，
@@ -55,39 +84,30 @@ export function detectGpuBackend(exe: string): GpuProbe {
     if (r.error) {
       const code = (r.error as NodeJS.ErrnoException).code
       const why = code === 'ENOENT' ? '路径不存在' : (r.error.message || '启动失败')
-      return { ...empty, note: `无法执行 whisper-cli（${why}），请到设置里重新指定路径` }
+      return { ...noEngine, note: `无法执行 whisper-cli（${why}），请到设置里重新指定路径` }
     }
-    const text = `${r.stdout}\n${r.stderr}`
-    const pick = (re: RegExp) => {
-      const m = re.exec(text)
-      return m ? m[0].trim() : ''
-    }
-    const evidence = pick(/ggml_cuda_init[^\n]*/i) || pick(/load_backend:[^\n]*backend[^\n]*/i)
-
-    let devices = 0
-    let vramMB = 0
-    const dev = /found\s+(\d+)\s+CUDA devices[^\(]*\(Total VRAM:\s*(\d+)\s*MiB\)/i.exec(text)
-    if (dev) { devices = parseInt(dev[1], 10) || 0; vramMB = parseInt(dev[2], 10) || 0 }
-
-    if (/loaded CUDA backend/i.test(text)) {
-      const devTxt = devices > 0 ? `（检测到 ${devices} 个 CUDA 设备，显存约 ${vramMB} MiB）` : ''
-      return {
-        has: true,
-        note: `已启用 GPU 后端${devTxt}，识别走显卡`,
-        devices, vramMB, evidence,
-      }
-    }
-    const noCuda = /no CUDA|no GPU found|CUDA error|failed to load CUDA/i.test(text)
-    return {
-      has: false,
-      note: noCuda
-        ? '当前 whisper-cli 没有加载 CUDA 后端（日志：no CUDA），显卡完全没被用上。'
-          + '请换 whisper.cpp Releases 里的 whisper-cublas-bin-x64 包'
-        : '未能确认 whisper-cli 是否启用 GPU，建议重新体检一次',
-      devices, vramMB, evidence,
-    }
+    return parseGpuHelp(`${r.stdout}\n${r.stderr}`)
   } catch (e: any) {
-    return { ...empty, note: `探测 whisper-cli 失败：${e?.message || e}` }
+    return { ...noEngine, note: `探测 whisper-cli 失败：${e?.message || e}` }
+  }
+}
+
+/**
+ * 异步版：给设置页「体检」用。spawnSync 会阻塞 Electron 主进程几十秒，
+ * 期间整个窗口点不动 —— 这正是「点字幕 tab 页面卡死」的根因。
+ * 解析逻辑与同步版共用 parseGpuHelp，判据不会有两套。
+ */
+export async function detectGpuBackendAsync(exe: string): Promise<GpuProbe> {
+  if (!exe) return noEngine
+  try {
+    const r = await runFile(exe, ['--help'], { timeoutMs: 30_000 })
+    return parseGpuHelp(`${r.stdout}\n${r.stderr}`)
+  } catch (e: any) {
+    const code = (e as NodeJS.ErrnoException)?.code
+    const why = code === 'ENOENT' ? '路径不存在' : (e?.killed ? '执行超时' : (e?.message || '启动失败'))
+    // 非零退出码时 stdout/stderr 仍有后端日志（whisper --help 通常 0，兜底保留）
+    if (e?.stdout || e?.stderr) return parseGpuHelp(`${e.stdout || ''}\n${e.stderr || ''}`)
+    return { ...noEngine, note: `无法执行 whisper-cli（${why}），请到设置里重新指定路径` }
   }
 }
 

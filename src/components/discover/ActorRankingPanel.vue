@@ -101,21 +101,32 @@
           </span>
 
           <div class="avatar-box" :class="{ loading: avatarStates[item.name] === 'loading' }">
-            <img
-              v-if="avatarSrc(item)"
-              :src="avatarSrc(item)"
-              :alt="item.name"
-              loading="lazy"
-              referrerpolicy="no-referrer"
-              @error="onImgError(item)" />
-            <div v-else class="avatar-fallback">{{ initial(item.name) }}</div>
+            <!-- 只有图片层做圆形裁剪；角标放在裁剪层之外，否则圆形右下角会把角标整块裁掉 -->
+            <div class="avatar-clip">
+              <img
+                v-if="avatarSrc(item)"
+                :src="avatarSrc(item)"
+                :alt="item.name"
+                loading="lazy"
+                referrerpolicy="no-referrer"
+                @error="onImgError(item)" />
+              <div v-else class="avatar-fallback">{{ initial(item.name) }}</div>
+              <span v-if="avatarStates[item.name] === 'loading'" class="ava-spin">
+                <el-icon class="is-loading"><Loading /></el-icon>
+              </span>
+            </div>
 
-            <!-- 头像状态角标 -->
-            <span v-if="avatarStates[item.name] === 'loading'" class="ava-spin">
-              <el-icon class="is-loading"><Loading /></el-icon>
-            </span>
-            <span v-else-if="item.localAvatarPath" class="ava-flag local" title="本地头像">本地</span>
-            <span v-else-if="item.inLibrary" class="ava-flag" title="本地库已有该演员">在库</span>
+            <!-- 头像状态点：不用文字 pill 压在头像上，悬停 title 说明含义 -->
+            <span
+              v-if="item.localAvatarPath && avatarStates[item.name] !== 'loading'"
+              class="ava-dot local"
+              title="使用本地头像"
+              aria-label="使用本地头像"></span>
+            <span
+              v-else-if="item.inLibrary && avatarStates[item.name] !== 'loading'"
+              class="ava-dot library"
+              title="本地库已有该演员"
+              aria-label="本地库已有该演员"></span>
           </div>
 
           <div class="name text-ellipsis">{{ item.name }}</div>
@@ -484,7 +495,8 @@ defineExpose({ load });
   height: 88px;
   margin: var(--sp-2) auto var(--sp-3);
   border-radius: var(--r-full);
-  overflow: hidden;
+  /* 不能在这里 overflow:hidden：圆形裁剪会把贴在下缘的「本地/在库」角标一起裁掉。
+     裁剪只作用于内层 .avatar-clip，角标作为兄弟节点留在框外。 */
   background: var(--sidebar-hover-bg);
   display: flex;
   align-items: center;
@@ -492,6 +504,16 @@ defineExpose({ load });
   /* 装裱：一圈卡纸 + 细描边，让头像像展品一样被"框"起来 */
   box-shadow: 0 0 0 4px var(--cf-mat), 0 0 0 5px var(--cf-frame);
   transition: box-shadow var(--dur-base) var(--ease-standard);
+}
+.avatar-clip {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  overflow: hidden;
+  background: var(--sidebar-hover-bg);
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
 .rank-card:hover .avatar-box {
   box-shadow: 0 0 0 4px var(--cf-mat), 0 0 0 5px var(--cf-frame-hi);
@@ -521,21 +543,20 @@ defineExpose({ load });
   color: #fff;
   font-size: var(--fs-lg);
 }
-.ava-flag {
+/* 状态点：文字 pill 太抢眼，改成贴在外框右下缘的小圆点；title 承载说明 */
+.ava-dot {
   position: absolute;
-  right: 0;
-  bottom: 0;
-  padding: 0 var(--sp-1);
-  font-size: var(--fs-2xs);
-  line-height: 14px;
-  border-radius: var(--r-sm) 0 0 0;
-  background: rgba(0, 0, 0, .5);
-  color: #d1d5db;
+  z-index: 2;
+  right: 3px;
+  bottom: 7px;
+  width: 10px;
+  height: 10px;
+  border-radius: var(--r-full);
+  border: 2px solid var(--card-bg);
+  box-sizing: content-box;
 }
-.ava-flag.local {
-  background: rgba(103, 194, 58, .85);
-  color: #fff;
-}
+.ava-dot.local { background: var(--el-color-success); }
+.ava-dot.library { background: var(--el-color-primary); }
 
 .name {
   font-size: var(--fs-base);

@@ -187,13 +187,15 @@ watch(() => {
   if (!t) return '';
   if (t.type === 'GeoDiscover') {
     const kind = String(t.payload?.kind || '');
-    return ({ actorRanking: 'ActorRank', bestRated: 'BestRated', newRelease: 'NewRelease', wishlist: 'Wishlist', javdb: 'JavDb' } as Record<string, string>)[kind] || '';
+    return ({ actorRanking: 'ActorRank', bestRated: 'BestRated', newRelease: 'NewRelease', wishlist: 'Wishlist', javdb: 'JavDb', javbus: 'JavBus' } as Record<string, string>)[kind] || '';
   }
   if (t.type === 'GeoNetflav') {
     const kind = String(t.payload?.kind || 'recommended');
     return ({ recommended: 'NfRecommended', actress: 'NfActress', year: 'NfYear', others: 'NfOthers' } as Record<string, string>)[kind] || '';
   }
   if (t.type === 'GeoJavDbList') return 'JavDbList';
+  if (t.type === 'GeoDiskAnalyze') return 'DiskAnalyze';
+  if (t.type === 'GeoRecommend') return 'Recommend';
   return '';
 }, tag => { activeTag.value = (tag as SNItem['tag']) || ''; }, { immediate: true });
 /** 多目录扫描对话框 */
@@ -214,10 +216,14 @@ watch(() => appStore.currentDbId, v => localDbId.value = v, { immediate: true })
 const defaultItems: SNItem[] = [
   // 【问题 F】补齐 tabPayload.scope，MainView 的 applyTabPayloadToFilters 读取该字段后真实应用筛选
   { tag: 'All',         label: '全部视频', icon: 'VideoCamera', countKey: 'AllVideoCount',      group: 'default',  openTab: 'GeoVideo',      tabPayload: { scope: 'AllVideos' } },
+  // 猜你喜欢紧随「全部视频」：它是本机推荐，不属于在线发现组
+  { tag: 'Recommend',   label: '猜你喜欢', icon: 'MagicStick',                                   group: 'default',  openTab: 'GeoRecommend' },
   { tag: 'Favorite',    label: '我的收藏', icon: 'Star',        countKey: 'FavoriteVideoCount',  group: 'default',  openTab: 'GeoStar',       tabPayload: { scope: 'Favorite', favoriteOnly: true } },
   { tag: 'RecentWatch', label: '最近观看', icon: 'Clock',       countKey: 'RecentWatchCount',    group: 'default',  openTab: 'GeoRecentPlay', tabPayload: { scope: 'RecentPlay' } },
   { tag: 'Actor',       label: '演员列表', icon: 'User',        countKey: 'AllActorCount',       group: 'default',  openTab: 'GeoActor' },
   { tag: 'Label',       label: '我的标签', icon: 'CollectionTag',countKey: 'AllLabelCount',      group: 'default',  openTab: 'GeoLabel', tabPayload: { classify: 'Label' } },
+  // 紧随「我的标签」：本机影片占用分析，和在线发现无关
+  { tag: 'DiskAnalyze', label: '磁盘分析', icon: 'PieChart',                                   group: 'default',  openTab: 'GeoDiskAnalyze' },
 ];
 const classifyItems: SNItem[] = [
   { tag: 'Genre',    label: '类型',   icon: 'Tickets', countKey: 'AllGenreCount',    group: 'classify', openTab: 'GeoLabel', tabPayload: { classify: 'Genre' } },
@@ -235,10 +241,12 @@ const classifyItems: SNItem[] = [
  */
 const ACCENTS: Record<string, string> = {
   All: 'var(--el-color-primary)',
+  Recommend: '#8B5CF6',
   Favorite: 'var(--el-color-warning)',
   RecentWatch: 'var(--el-color-success)',
   Actor: '#8B5CF6',
   Label: '#0EA5A5',
+  DiskAnalyze: '#0EA5A5',
   // 自动分类：四项同属「元数据维度」，统一用中性 info 灰蓝
   Genre: 'var(--el-color-info)',
   Series: 'var(--el-color-info)',
@@ -251,6 +259,7 @@ const ACCENTS: Record<string, string> = {
   BestRated: '#F4803C',
   NewRelease: '#F4803C',
   JavDb: '#F4803C',
+  JavBus: '#F4803C',
   // DB 列表（javdb580 解析浏览）：品牌蓝，与内嵌浏览的 JavDB 区分
   JavDbList: '#2F80ED',
   // 意向收藏是「我自己留下的」，不是外部数据源 → 用收藏语义色
@@ -353,6 +362,7 @@ const discoverItems: SNItem[] = [
   { tag: 'NewRelease', label: '新发行',     icon: 'Promotion',  group: 'discover', openTab: 'GeoDiscover', tabPayload: { kind: 'newRelease' } },
   { tag: 'Wishlist',   label: '意向收藏',   icon: 'Star',       group: 'discover', openTab: 'GeoDiscover', tabPayload: { kind: 'wishlist' } },
   { tag: 'JavDb',      label: 'JavDB',      icon: 'ChromeFilled', group: 'discover', openTab: 'GeoDiscover', tabPayload: { kind: 'javdb' } },
+  { tag: 'JavBus',     label: 'JavBus',     icon: 'Camera',       group: 'discover', openTab: 'GeoDiscover', tabPayload: { kind: 'javbus' } },
   { tag: 'JavDbList',  label: '新片速递',   icon: 'DataAnalysis', group: 'discover', openTab: 'GeoJavDbList', tabPayload: { tab: 'all' } },
 ];
 

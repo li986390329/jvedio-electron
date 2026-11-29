@@ -11,14 +11,14 @@ import { ConfigService } from '../config-service'
 import {
   asrModelDir, asrRoot, locateEngine, modelSearchDirs, scanModelIn,
 } from './engine-locate'
-import { detectGpuBackend, scanLooseEngine } from './engine-gpu'
+import { detectGpuBackendAsync, scanLooseEngine, type GpuProbe } from './engine-gpu'
 import { lastInstalledEngineDir } from './engine-zip'
 import {
-  findPython, lastTranslateSetup, probeTranslateDevice, resolveNllbModelDir,
+  findPythonAsync, lastTranslateSetup, probeTranslateDeviceAsync, resolveNllbModelDir,
   type TranslateDeviceProbe,
 } from './engine-translate'
 
-export function engineDiagnostics(): {
+export interface Diagnostics {
   ffmpeg: boolean
   engineExe: string
   engineDir: string
@@ -51,27 +51,48 @@ export function engineDiagnostics(): {
   nllbModelDir: string
   ready: boolean
   steps: { key: string; done: boolean; title: string; hint: string }[]
-} {
+}
+
+interface DiagnosticsBase {
+  eng: ReturnType<typeof locateEngine>
+  loose: { exe: string; zip: string }
+  usedExe: string
+  c: any
+  py: string
+  lastSetup: ReturnType<typeof lastTranslateSetup>
+  scriptPath: string
+  model: string
+  hasEngine: boolean
+  asrOk: boolean
+  cmd: string
+}
+
+/** 定位引擎/模型/配置：纯 fs 操作，快；py 由调用方探测后传入 */
+function collectBase(py: string): DiagnosticsBase {
   const eng = locateEngine()
   const loose = eng.exe ? { exe: '', zip: '' } : scanLooseEngine()
   // 实际会拿去跑的那个exe：可能是兜底扫描出来的，不能只拿 locateEngine 的结果
   const usedExe = eng.exe || loose.exe
   const c = ConfigService.read('SubtitleConfig') as any
-  const py = findPython()
   const lastSetup = lastTranslateSetup()
   const scriptPath = lastSetup.script
   const modelPath = String(c?.AsrModelPath || '')
   let model = ''
   if (modelPath && fs.existsSync(modelPath)) model = modelPath
   if (!model) for (const d of modelSearchDirs()) { model = scanModelIn(d); if (model) break }
-
   const hasEngine = !!eng.exe || !!loose.exe
-  const asrOk = hasEngine && !!model
   // 优先用本次会话刚写入的值，避免依赖 ConfigService 回读时序
   const cmd = String(c?.TranslateCommand || '').trim() || lastSetup.command
-  const gpu = detectGpuBackend(usedExe)
-  const tdev = probeTranslateDevice(py)
+  return { eng, loose, usedExe, c, py, lastSetup, scriptPath, model, hasEngine, asrOk: hasEngine && !!model, cmd }
+}
 
+/** 把基础信息 + GPU/翻译探测结果组装成 UI 用的诊断 */
+function assembleDiagnostics(
+  base: DiagnosticsBase,
+  gpu: GpuProbe,
+  tdev: TranslateDeviceProbe,
+): Diagnostics {
+  const { eng, loose, c, py, scriptPath, model, hasEngine, asrOk, cmd } = base
   return {
     ffmpeg: true, // ffmpeg 由 ffmpegService 管理，缺失在别处已提示
     engineExe: eng.exe || loose.exe,
@@ -86,7 +107,7 @@ export function engineDiagnostics(): {
     gpuEvidence: gpu.evidence,
     gpuDevices: gpu.devices,
     gpuVramMB: gpu.vramMB,
-    cpuCores: require('os').cpus().length,
+    cpuCores: os.cpus().length,
     beamOff: c?.AsrBeam === false,
     python: py,
     translateCommand: cmd,
@@ -119,4 +140,26 @@ export function engineDiagnostics(): {
       },
     ],
   }
+}
+
+/**
+ * 设置页「体检」专用（异步）。
+ * 旧实现有 3 处 spawnSync（findPython 最多 3×15s、whisper --help 30s、
+ * python 探测 30s），串起来最长能把 Electron 主进程卡死 100 秒以上 ——
+ * 表现就是「一点字幕 tab 整个窗口点不动，等检测完才恢复」。
+ * 这里全程走异步 execFile，且三个探测互不依赖，并发执行。
+ */
+export async function engineDiagnosticsAsync(): Promise<Diagnostics> {
+  // fs 定位（找引擎/模型/配置）都是本地文件操作，很快，不阻塞事件循环
+  const eng = locateEngine()
+  const loose = eng.exe ? { exe: '', zip: '' } : scanLooseEngine()
+  const usedExe = eng.exe || loose.exe
+  // 三个外部进程探测互不依赖：并发跑，总耗时取最慢的一个而非三者之和。
+  // 全程 execFile 异步，主进程事件循环不被占用，窗口保持可响应。
+  const [py, gpu, tdev] = await Promise.all([
+    findPythonAsync(),
+    detectGpuBackendAsync(usedExe),
+    probeTranslateDeviceAsync(),
+  ])
+  return assembleDiagnostics(collectBase(py), gpu, tdev)
 }

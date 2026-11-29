@@ -27,11 +27,13 @@ import { parseVideoDetailHtml } from './discovery-detail-parser'
 import type { VideoDetail } from './discovery-detail-parser'
 import { fetchNetflavVideoDetail } from './netflav-browse.service'
 import { fetchJavdbVideoDetail } from './javdb-browse.service'
-import { siteGateway } from './site-gateway.service'
+import { fetchJavbusVideoDetail, isJavbusUrl, rebaseJavbusDetail } from './javbus-browse.service'
+import { javbusHosts, javbusPreferredBase, siteGateway } from './site-gateway.service'
 import type { JavdbSeed } from './javdb-browse.service'
 import {
   findLibraryHit, lookupActorByName, lookupLibraryByVids, type LibraryHit,
 } from './discovery-library'
+import { applyLocalDetailImages, detailImageSignature } from '../utils/detail-image-cache'
 import { discoveryWishlist } from './discovery-wishlist'
 
 /** 影片榜单筛选模式：month=上个月（mode=1/空） / all=全部（mode=2） */
@@ -138,6 +140,12 @@ export interface CacheMeta {
   error?: string
   /** 落盘时打上的当天日期戳（YYYY-MM-DD），仅供 isToday 判定 */
   cacheDate?: string
+  /**
+   * SWR：本次先把缓存吐给 UI 立即展示，真实抓取在后台进行；
+   * 抓完会通过 discovery:detailUpdated 推送新 payload（渲染层静默替换）。
+   * 与 stale 的区别：stale=抓取失败降级（带错误提示），revalidating=抓取仍在进行（无错误）。
+   */
+  revalidating?: boolean
 }
 
 /** 榜单条目通用返回结构 */
@@ -171,6 +179,21 @@ export function formatFetchTime(ts: number): string {
 }
 
 export class DiscoveryService {
+  /**
+   * 后台缩略图下载的取消器：详情是「基础信息先返回、图片后台补全」，
+   * 用户连续点片/切 tab 时旧任务必须掐掉，否则几十个 net 下载并发把浏览器
+   * 网络栈连接池打满 → 前台详情/列表请求排队 → 假死（2026-11-23 卡死根因）。
+   * 只保留最新一个：新详情到来时先 abort 上一个。
+   */
+  private thumbCtrl: AbortController | null = null
+
+  /**
+   * SWR 后台刷新去重：同一 key 已有后台抓取在跑时，后续 force 请求直接复用缓存，
+   * 不再并发重复抓（否则连点刷新会对同一 URL 打出多条 20s 超时请求）。
+   * 抓取结束（成功/失败）即移除，允许下次刷新重新触发。
+   */
+  private revalidatingKeys = new Set<string>()
+
   /**
    * 缓存目录：可在设置页迁移（默认 <userData>/discovery）。
    * 【按天缓存】这里的 json 就是「发现」页的持久化缓存：同一天进来直接读，
@@ -223,7 +246,8 @@ export class DiscoveryService {
    * @param tag 日志标识（如「影片详情」）
    */
   private async fetchPage(url: string, baseUrl: string, tag: string): Promise<string> {
-    logService.info('Discovery', `抓取${tag}：${url}`)
+    const t0 = Date.now()
+    logService.info('Discovery', `抓取${tag}开始：${url}`)
     try {
       const res = await HttpClient.get(url, {
         timeout: 20,
@@ -232,7 +256,11 @@ export class DiscoveryService {
         ignoreCert: true,
         headers: {
           Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-          Referer: this.pageBase(baseUrl),
+          // 【2026-11-25 referer 串域修复】Referer 必须按「目标 URL」推导，不能用调用方的
+          // JavLibrary baseUrl：JavBus 详情（javsee.bond/HALT-098）此前被硬套成 c99i/cn/，
+          // Chromium 判为 invalid referrer → ERR_BLOCKED_BY_CLIENT（请求根本没发出）。
+          // JavLibrary 系页面仍需 /cn/，靠 pathname 识别；其余站点一律 origin + '/'。
+          Referer: this.refererOf(url),
           Cookie: 'over18=18',
         },
       })
@@ -242,8 +270,10 @@ export class DiscoveryService {
       const html = res.data || ''
       if (!html) throw new Error('响应内容为空')
       // 成功/失败上报已上移到 HttpClient 顶层 hook（三族通用，业务零配置）——此处不再手动上报
+      logService.info('Discovery', `抓取${tag}成功：${url} HTTP=${res.status} 字节=${html.length} 耗时=${Date.now() - t0}ms`)
       return html
     } catch (e) {
+      logService.warn('Discovery', `抓取${tag}失败：${url} 耗时=${Date.now() - t0}ms 错误=${e instanceof Error ? e.message : String(e)}`)
       throw e
     }
   }
@@ -406,6 +436,7 @@ export class DiscoveryService {
   private async cacheDetailCover(key: string, detail: VideoDetail): Promise<void> {
     const coverUrl = String(detail?.coverUrl || '')
     if (!/^https?:\/\//i.test(coverUrl)) return
+    const t0 = Date.now()
     try {
       const dir = path.join(app.getPath('userData'), 'imgcache', key)
       fs.mkdirSync(dir, { recursive: true })
@@ -413,6 +444,7 @@ export class DiscoveryService {
       const coverFile = path.join(dir, `cover.${ext}`)
       if (fs.existsSync(coverFile) && fs.statSync(coverFile).size > 0) {
         detail.coverUrl = pathToFileURL(coverFile).href
+        logService.info('DetailCache', `封面(${key}) 命中本地 (${Date.now() - t0}ms)`)
         return
       }
       const okDl = await HttpClient.download(coverUrl, coverFile, {
@@ -420,8 +452,13 @@ export class DiscoveryService {
       })
       if (okDl && fs.existsSync(coverFile) && fs.statSync(coverFile).size > 0) {
         detail.coverUrl = pathToFileURL(coverFile).href
+        logService.info('DetailCache', `封面(${key}) 下载成功 (${Date.now() - t0}ms)`)
+      } else {
+        logService.warn('DetailCache', `封面(${key}) 下载失败，保留远程 URL (${Date.now() - t0}ms) ${coverUrl}`)
       }
-    } catch { /* 封面缓存失败不影响详情返回（远程地址兜底） */ }
+    } catch (e: any) {
+      logService.warn('DetailCache', `封面(${key}) 缓存异常，保留远程 URL (${Date.now() - t0}ms)：${e?.message || e}`)
+    }
   }
 
   /**
@@ -430,21 +467,63 @@ export class DiscoveryService {
    * 渲染层不再每次点开都向图床拉图（图床被墙时预览图全裂的老问题一并解决）。
    * 已存在的文件直接复用；单张失败保留远程 URL 兜底。
    */
-  private async cacheDetailThumbs(key: string, detail: VideoDetail): Promise<void> {
+  private async cacheDetailThumbs(key: string, detail: VideoDetail, signal?: AbortSignal): Promise<void> {
+    // 【2026-11-26】JavBus 详情一次 10 组缩略图（thumb+full 共 21 个下载），
+    // 与在线片源 17 站探测 / 磁力搜索同时跑会打满 net 连接池，前台列表排队假死。
+    // 只缓存前 8 组（thumb+full 候选取舍一致），单张 5s，整批预算压到 30s。
+    const isJbus = key.startsWith('jbus-')
+    const jobThumbs = isJbus ? (detail?.thumbs || []).slice(0, 8) : (detail?.thumbs || [])
     const thumbs = detail?.thumbs || []
     const coverUrl = String(detail?.coverUrl || '')
     if (!thumbs.length && !/^https?:\/\//i.test(coverUrl)) return
     const dir = path.join(app.getPath('userData'), 'imgcache', key)
     try { fs.mkdirSync(dir, { recursive: true }) } catch { return }
-    const jobs: Array<Promise<void>> = []
+    const t0 = Date.now()
+    type Job = () => Promise<void>
+    const jobs: Job[] = []
+    let statLocal = 0
+    let statOk = 0
+    let statFail = 0
     const download = async (url: string, file: string): Promise<boolean> => {
       try {
-        if (fs.existsSync(file) && fs.statSync(file).size > 0) return true
-        const okDl = await HttpClient.download(url, file, {
-          timeout: 10, retries: 0, headers: { Referer: new URL(url).origin, Accept: 'image/*,*/*' },
-        })
-        return !!okDl && fs.existsSync(file) && fs.statSync(file).size > 0
-      } catch { return false }
+        if (signal?.aborted) return false
+        if (fs.existsSync(file) && fs.statSync(file).size > 0) { statLocal++; return true }
+        const opts = {
+          timeout: isJbus ? 5 : 8, retries: 0, signal,
+          headers: { Referer: new URL(url).origin, Accept: 'image/*,*/*' },
+        }
+        let okDl = false
+        let lastErr: unknown = null
+        try { okDl = await HttpClient.download(url, file, opts) } catch (e) { lastErr = e }
+        // 【2026-11-28】JavBus 图片（/pics/*）被网关当静态资源、不走自动 failover。
+        // 首选域名刚被冷却时，即使 detail 已 rebase 也可能在下载途中失效；
+        // 这里只对 JavBus 族域名换一次健康镜像重试，DMM 等外部图床绝不改写。
+        if (!okDl && !signal?.aborted) {
+          try {
+            const parsed = new URL(url)
+            if (javbusHosts().has(parsed.hostname.toLowerCase())) {
+              // 网络层失败（超时/证书）计入网关健康：连续 2 次即冷却，后面整批图自动换镜像。
+              // HTTP 4xx 说明这张图不存在，不能连累整个域名。
+              const errMsg = lastErr instanceof Error ? lastErr.message : String(lastErr || '')
+              if (lastErr && !/^HTTP 4\d\d$/.test(errMsg)) {
+                siteGateway.reportFailure('javbus', parsed.hostname.toLowerCase(), lastErr)
+              }
+              const alt = new URL(siteGateway.pick('javbus', javbusPreferredBase(), true))
+              if (alt.host && alt.host !== parsed.host) {
+                const altUrl = new URL(url)
+                altUrl.host = alt.host
+                logService.info('DetailCache', `图片镜像重试：${parsed.host} → ${alt.host}（${path.basename(file)}）`)
+                okDl = await HttpClient.download(altUrl.href, file, {
+                  ...opts, headers: { ...opts.headers, Referer: `${alt.origin}/` },
+                })
+              }
+            }
+          } catch { /* 镜像 URL 构造失败：保留首次失败结果 */ }
+        }
+        const ok = !!okDl && fs.existsSync(file) && fs.statSync(file).size > 0
+        if (ok) statOk++; else statFail++
+        return ok
+      } catch { statFail++; return false }
     }
     const toFileUrl = (f: string): string => pathToFileURL(f).href
     // 【封面也持久化】详情弹窗封面此前每次打开都是远程直连（被墙图床裂图）——
@@ -452,23 +531,39 @@ export class DiscoveryService {
     if (/^https?:\/\//i.test(coverUrl)) {
       const ext = (coverUrl.match(/\.(jpe?g|png|webp)(?:[?#]|$)/i)?.[1] || 'jpg').toLowerCase()
       const coverFile = path.join(dir, `cover.${ext}`)
-      jobs.push(download(coverUrl, coverFile).then(got => {
-        if (got) detail.coverUrl = toFileUrl(coverFile)
-      }))
+      jobs.push(async () => {
+        const got = await download(coverUrl, coverFile)
+        if (got && !signal?.aborted) detail.coverUrl = toFileUrl(coverFile)
+      })
     }
-    thumbs.forEach((t, i) => {
+    jobThumbs.forEach((t, i) => {
       const pair: Array<'thumb' | 'full'> = ['thumb', 'full']
       for (const k of pair) {
         const url = String(t[k] || '')
         if (!/^https?:\/\//i.test(url)) continue
         const ext = (url.match(/\.(jpe?g|png|webp)(?:[?#]|$)/i)?.[1] || 'jpg').toLowerCase()
         const file = path.join(dir, `${i}_${k}.${ext}`)
-        jobs.push(download(url, file).then(got => {
-          if (got) (t as any)[k] = toFileUrl(file)
-        }))
+        jobs.push(async () => {
+          const got = await download(url, file)
+          if (got && !signal?.aborted) (t as any)[k] = toFileUrl(file)
+        })
       }
     })
-    await Promise.all(jobs)
+    // 【并发护栏】一次详情可达 ~25 张图（thumb+full 各一份）；旧代码 Promise.all 全部并发，
+    // 83ms 内打出 24 个 net 请求打满连接池 → 前台详情/列表排队假死。
+    // 改为 4 路 worker 池 + AbortSignal：换片/关面板可立即掐掉，后台不再饿死前台。
+    const CONCURRENCY = 4
+    let cursor = 0
+    const worker = async (): Promise<void> => {
+      while (!signal?.aborted) {
+        const i = cursor++
+        if (i >= jobs.length) return
+        try { await jobs[i]() } catch { /* 单张失败不影响其它 */ }
+      }
+    }
+    logService.info('DetailCache', `图片缓存开始(${key})：任务=${jobs.length} 并发=${CONCURRENCY}`)
+    await Promise.all(Array.from({ length: Math.min(CONCURRENCY, jobs.length) }, () => worker()))
+    logService.info('DetailCache', `图片缓存结束(${key})：本地命中=${statLocal} 新下载=${statOk} 失败=${statFail} 未领=${Math.max(0, jobs.length - cursor)} 用时=${Date.now() - t0}ms${signal?.aborted ? ' [已中止]' : ''}`)
   }
 
   /** 缓存键：有 videoId 用它（可读），否则用 URL 的短哈希 */
@@ -539,6 +634,8 @@ export class DiscoveryService {
     videoId?: string; url?: string; force?: boolean; baseUrl?: string;
     /** 列表页已知字段种子：JavDB 详情解析缺字段时兜底补齐 vid/title/cover */
     seed?: JavdbSeed;
+    /** SWR 后台刷新完成回调（成功时回传缓存 key + 新 payload，供 IPC 推送渲染层静默替换） */
+    onRevalidated?: (key: string, payload: VideoDetailPayload) => void;
   } = {}): Promise<VideoDetailPayload> {
     const baseUrl = (opts.baseUrl || '').trim() || this.getLibraryBaseUrl()
     const videoId = (opts.videoId || '').trim()
@@ -547,6 +644,11 @@ export class DiscoveryService {
     const callerUrl = (opts.url || '').trim()
     const url = callerUrl || (videoId ? this.videoDetailUrl(baseUrl, videoId) : '')
     if (!url) throw new Error('缺少详情页地址（videoId 与 url 均为空）')
+
+    // 【JavBus 详情】2026-11-25 由 seed-only 兜底改为真解析：javsee.bond/{vid} 结构与
+    // JavLibrary 不同，走 javbus-browse 的专用解析器（dv=1 + 自身 origin Referer），
+    // 与下面的 netflav/javdb 分支一样复用同一套缓存、封面落盘、预览图后台化流程。
+    // 绝不能落 JavLibrary 通用抓取：Referer 会被套成 c99i/cn/ → 跨站非法 referrer。
 
     // Netflav 影片页（netflav5.com/video?id=xxx）分支：解析走 netflav-browse 的
     // JSON 提取，enrich/入库缓存/预览图后台化与 javdb 详情完全复用（Netflav 卡片
@@ -561,50 +663,174 @@ export class DiscoveryService {
     // 修解析器后旧缓存仍供数（用户实测「只有识别码」）—— 前缀升级让污染行全部失效。
     const isJavdb = /javdb\d*\.com/i.test(callerUrl)
       || (!!videoId && !callerUrl && !!this.readDetailCacheDb(`jdb-v2-${videoId}`))
+    // 【2026-11-26】不能再用 javsee|javbus 字面量：预热发现的 buscdn.casa /
+    // seedmm.casa 根本不含 "javbus"，会被判成 JavLibrary 套 c99i/cn/ 错解析。
+    const isJavbus = isJavbusUrl(callerUrl)
+      || (!!videoId && !callerUrl && !!this.readDetailCacheDb(`jbus-${videoId}`))
     const key = isNetflav
       ? `nf-${videoId || this.hashKey(url)}`
       : isJavdb
         ? `jdb-v2-${videoId || this.hashKey(url)}`
-        : this.detailCacheKey({ videoId, url })
+        : isJavbus
+          ? `jbus-${videoId || this.hashKey(url)}`
+          : this.detailCacheKey({ videoId, url })
     // 收藏过的片子给更长的缓存期（15 天 vs 7 天）。这里只用 videoId 查：
     // 决定有效期发生在抓取之前，此时还没有番号 vid（要抓到才知道）。
     const wished = videoId ? discoveryWishlist.has({ videoId }).has : false
 
+    // 缓存命中时的本地回填（rebase 旧 javbus 图片链接 + 本地库命中/收藏标记）
+    const onHit = (p: VideoDetailPayload): void => {
+      if (isJavbus) rebaseJavbusDetail(p.detail)
+      // 【2026-11-28】缓存里的远程 javsee 图片即使 rebase 到最快镜像，图床仍可能超时。
+      // imgcache 里已落盘的图同步回填，命中缓存的第一帧就显示本地图，不再灰块。
+      applyLocalDetailImages(path.join(app.getPath('userData'), 'imgcache', key), p.detail)
+      this.enrichDetail(p.detail)
+    }
+    // 真正的实时抓取（抽成局部函数，SWR 后台刷新与首次抓取共用同一套逻辑）
+    const doFetch = (): Promise<VideoDetailPayload> => this.doFetchDetail({
+      key, url, baseUrl, seed: opts.seed, isJavbus,
+      // 后台图片批次完成后若 URL 变成 file://，再推一次静默更新给当前面板。
+      // 与 SWR 刷新共用同一回调：渲染层按 videoId/url 比对，切片后旧推送会被丢弃。
+      onImagesReady: (k, p) => opts.onRevalidated?.(k, p),
+    })
+
+    // ==================== SWR：有缓存先出缓存，后台再刷新 ====================
+    // 【为什么要 SWR】此前 force/缓存过期都是阻塞式抓取：有缓存也要等 20–42s 抓完
+    // （失败才降级吐出旧缓存）。这期间 payload=null → UI 只能拿种子（标题+封面），
+    // 主体 section 全空，看起来就是「骨架屏 / 没信息」（2026-11-26 实测 javme33rru）。
+    // 改为：有缓存就立即回填返回，不再让 UI 空等；需要刷新时后台静默重抓，
+    // 抓完写缓存并通过 onRevalidated 推给渲染层替换 —— 与 Netflav 后台补全同一套路。
+    //   - force=true（用户点刷新）或缓存过期 → 先出缓存 + 后台刷新（revalidating=true）
+    //   - 缓存仍在 TTL 内且非 force → 直接出缓存，不刷新（保留原来的节能行为）
+    //   - 完全没有缓存 → 走下方阻塞抓取（首屏确实无内容可展示）
+    const cached = this.readDetailCacheDb(key)
+    if (cached) {
+      onHit(cached)
+      const ttl = wished ? WISHED_DETAIL_TTL_MS : DETAIL_TTL_MS
+      const withinTtl = Date.now() - (cached.fetchedAt || 0) <= ttl
+      if (opts.force || !withinTtl) {
+        this.scheduleRevalidate(key, doFetch, opts.onRevalidated)
+        return { ...cached, fromCache: true, revalidating: true }
+      }
+      // TTL 内、非 force：缓存够新，直接给，不发后台请求。
+      return { ...cached, fromCache: true }
+    }
+
+    // 无缓存：首屏阻塞抓取，失败降级走 loadWithCache 的 stale 分支（此时无旧缓存可给）。
     return this.loadWithCache<VideoDetailPayload>({
       key,
       sub: 'detail',
-      force: opts.force,
+      force: true, // 上面已确认无缓存，确保 loadWithCache 不做二次命中判定
       maxAgeMs: wished ? WISHED_DETAIL_TTL_MS : DETAIL_TTL_MS,
       label: `影片详情(${key})`,
       failText: '获取影片详情失败',
-      // 【2026-11-13 入库】详情 payload 持久化到 datas 库 discovery_detail_cache
-      //（替代 detail/*.json 文件缓存）；TTL 判定仍由 loadWithCache 的 maxAgeMs 负责
-      read: () => this.readDetailCacheDb(key),
+      read: () => null,
       write: p => this.writeDetailCacheDb(key, p),
-      onHit: p => { this.enrichDetail(p.detail) },
-      fetch: async () => {
-        // 抓取分支只看 url（键分类在上方，含 videoId-only 的 nf-/jdb- 缓存探测）；
-        // 极端情况（force + 只传 videoId + 缓存命中）会走 javlib 默认 URL 抓取失败，
-        // loadWithCache 自动降级回过期缓存并标 stale —— 行为安全。
-        const detail = this.enrichDetail(
-          /netflav/i.test(url) ? await fetchNetflavVideoDetail(url)
-            : /javdb\d*\.com/i.test(url) ? await fetchJavdbVideoDetail(url, opts.seed)
-              : await this.fetchVideoDetail(url, baseUrl),
-        )
-        // 【2026-11-21 定稿的分工】基础信息 + 封面是"初步可展示"的下限，必须在
-        // 返回前就绪；其余（预览图/在线片源/磁力）全部后台，渲染层拿到 payload
-        // 后再异步铺开。封面单张超时压到 5s，避免慢图床拖垮首屏（见 cacheDetailCover）。
-        await this.cacheDetailCover(key, detail)
-        const fetchedAt = Date.now()
-        // 预览图后台落盘 + 写回 payload（下次打开即本地 file://），不阻塞本次返回
-        void this.cacheDetailThumbs(key, detail)
-          .then(() => this.writeDetailCacheDb(key, {
-            detail, fetchedAt, fetchedAtText: formatFetchTime(fetchedAt), fromCache: false,
-          }))
-          .catch((e: any) => logService.warn('Discovery', `预览图本地缓存失败(${key})：${e?.message || e}`))
-        return { detail, fetchedAt, fetchedAtText: formatFetchTime(fetchedAt), fromCache: false }
-      },
+      onHit,
+      fetch: doFetch,
     })
+  }
+
+  /**
+   * SWR 后台刷新调度：同 key 已有在途刷新就跳过（连点刷新不叠加请求），
+   * 抓完写缓存 + 回调推送；失败也推送旧缓存（带 stale/error），让 UI 从
+   * 「后台更新中」回落到「旧缓存 + 失败提示」，否则标签会永远停在更新中。
+   * 用 Promise 微任务让出当前 tick，先让缓存 payload 返回给渲染层。
+   */
+  private scheduleRevalidate(
+    key: string,
+    doFetch: () => Promise<VideoDetailPayload>,
+    onRevalidated?: (key: string, payload: VideoDetailPayload) => void,
+  ): void {
+    if (this.revalidatingKeys.has(key)) {
+      logService.info('Discovery', `详情(${key}) 后台刷新已在途，跳过重复请求`)
+      return
+    }
+    this.revalidatingKeys.add(key)
+    logService.info('Discovery', `详情(${key}) 命中缓存，先出缓存 + 后台刷新`)
+    void Promise.resolve()
+      .then(doFetch)
+      .then(payload => {
+        this.writeDetailCacheDb(key, payload)
+        onRevalidated?.(key, payload)
+        logService.info('Discovery', `详情(${key}) 后台刷新完成，已推送更新`)
+      })
+      .catch((e: any) => {
+        const msg = e?.message || String(e)
+        logService.warn('Discovery', `详情(${key}) 后台刷新失败，保留缓存：${msg}`)
+        // 推送 stale 旧缓存：UI 清掉 revalidating 标签，显示「旧缓存 + 失败原因」。
+        const cached = this.readDetailCacheDb(key)
+        if (cached) onRevalidated?.(key, { ...cached, fromCache: true, stale: true, error: msg })
+      })
+      .finally(() => this.revalidatingKeys.delete(key))
+  }
+
+  /** 实时抓取详情：解析 → 封面本地化 → 预览图后台落盘。SWR 后台刷新与首屏共用。 */
+  private async doFetchDetail(o: {
+    key: string; url: string; baseUrl: string; seed?: JavdbSeed; isJavbus: boolean;
+    /** 图片批次落盘并改写 URL 后回传；渲染层据此把远程灰块换成 file:// */
+    onImagesReady?: (key: string, payload: VideoDetailPayload) => void;
+  }): Promise<VideoDetailPayload> {
+    const { key, url, baseUrl, isJavbus } = o
+    // 抓取分支只看 url（键分类在上方，含 videoId-only 的 nf-/jdb- 缓存探测）；
+    // 极端情况（force + 只传 videoId + 缓存命中）会走 javlib 默认 URL 抓取失败，
+    // 降级路径保留旧缓存并标 stale —— 行为安全。
+    const detail = this.enrichDetail(
+      /netflav/i.test(url) ? await fetchNetflavVideoDetail(url)
+        : /javdb\d*\.com/i.test(url) ? await fetchJavdbVideoDetail(url, o.seed)
+          : isJavbusUrl(url) ? await fetchJavbusVideoDetail(url, o.seed)
+            : await this.fetchVideoDetail(url, baseUrl),
+    )
+    // 【2026-11-28】新抓到的 JavBus 页面可能内嵌写死的 javsee.bond 图片绝对地址
+    // （实测 ATID-712：即使页面从 busjav 镜像抓回，cover/sample 仍是 javsee.bond）。
+    // 缓存命中路径已在 onHit rebase，实时抓取必须同样处理，否则 5s 超时 + 全灰。
+    if (isJavbus) rebaseJavbusDetail(detail)
+    // 同步复用 imgcache 里已有的图：force 刷新/后台重抓都从远程 URL 开始，
+    // 不复用本地文件就会把上一帧的 file:// 图退回去（用户点「刷新」后全黑的根因）。
+    applyLocalDetailImages(path.join(app.getPath('userData'), 'imgcache', key), detail)
+    // 基础信息 + 封面是"初步可展示"下限，返回前就绪；其余后台铺开。
+    // 封面单张超时 5s（见 cacheDetailCover）；JavBus 封面靠 seed + 后台批次落盘，
+    // 此处不再同步等 5s（2026-11-26 日志实测封面超时 5007ms 拖住打开详情）。
+    if (!key.startsWith('jbus-')) await this.cacheDetailCover(key, detail)
+    const fetchedAt = Date.now()
+    // 预览图后台落盘 + 写回 payload（下次打开即本地 file://），不阻塞本次返回。
+    // 先掐掉上一部片未完成的下载批次，避免并发堆积拖垮前台（2026-11-23 卡死根因）。
+    try { this.thumbCtrl?.abort() } catch { /* ignore */ }
+    const ctrl = new AbortController()
+    this.thumbCtrl = ctrl
+    // 总超时护栏：后台批次自动收手，避免长期占用 net 连接池饿死前台列表请求。
+    // 预算 ≥ 并发最坏下载时长：普通 4 路 × 8s × ~25 张 ≈ 50s（70s 兜底）；JavBus 8 组 × 5s 用 30s。
+    const imageBudgetMs = isJavbus ? 30_000 : 70_000
+    const hardStop = setTimeout(() => {
+      logService.warn('DetailCache', `图片缓存(${key}) 达 ${imageBudgetMs / 1000}s 硬上限，中止剩余任务`)
+      try { ctrl.abort() } catch { /* ignore */ }
+    }, imageBudgetMs)
+    const batchAt = Date.now()
+    const urlsBefore = detailImageSignature(detail)
+    void this.cacheDetailThumbs(key, detail, ctrl.signal)
+      .finally(() => clearTimeout(hardStop))
+      .then(() => {
+        // 即使被 abort 也写回：detail 里已成功下载的图片已就地改写成 file://，可安全复用。
+        // 仅「换片 abort」（this.thumbCtrl 已指向新 controller）才跳过——那批属于上一部片。
+        if (this.thumbCtrl !== ctrl && ctrl.signal.aborted) {
+          logService.info('DetailCache', `图片缓存(${key}) 被新详情顶替，跳过写回缓存`)
+          return
+        }
+        const payload: VideoDetailPayload = {
+          detail, fetchedAt, fetchedAtText: formatFetchTime(fetchedAt), fromCache: false,
+        }
+        this.writeDetailCacheDb(key, payload)
+        logService.info('DetailCache', `图片缓存(${key}) 已写回 payload，用时=${Date.now() - batchAt}ms${ctrl.signal.aborted ? ' [硬超时中止后保留已完成部分]' : ''}`)
+        // 【2026-11-28】后台图下载完才把 URL 改成 file://；此前打开着的面板拿的是
+        // 抓取瞬间的副本，不推就一直显示远程灰块（点刷新又会退回远程，死循环）。
+        // 只有 URL 真变了才推，避免无图可下时无意义重渲染。
+        if (detailImageSignature(detail) !== urlsBefore) {
+          o.onImagesReady?.(key, payload)
+          logService.info('DetailCache', `图片缓存(${key}) 已推送本地图更新到详情面板`)
+        }
+      })
+      .catch((e: any) => logService.warn('DetailCache', `图片缓存失败(${key})：${e?.message || e}`))
+    return { detail, fetchedAt, fetchedAtText: formatFetchTime(fetchedAt), fromCache: false }
   }
 
   // ==================== 演员作品页（/cn/vl_star.php?s=xxxx） ====================
@@ -817,13 +1043,29 @@ export class DiscoveryService {
       }
     } catch { /* 配置不可用时用默认值 */ }
     // 无用户配置：经网关选路。主域名健康时 pick 恒返回 DEFAULT_BASE_URL（零影响），
-    // 仅当 c99i 连续失败进入冷却后，才回退到 h103n / javsee 备用镜像。
+    // 仅当 c99i 连续失败进入冷却后，才回退到 h103n 备用镜像。
     try { return siteGateway.pick('javlib', DEFAULT_BASE_URL); } catch { return DEFAULT_BASE_URL }
   }
 
   /** 页面基地址：https://www.c99i.com/cn/ */
   private pageBase(baseUrl: string): string {
     return `${baseUrl.replace(/\/+$/, '')}/cn/`
+  }
+
+  /**
+   * 请求 Referer 按「目标 URL 自己」推导，确保与目标同源（Chromium 的 referrer 校验要求）。
+   * - JavLibrary 系页面（pathname 以 /cn/ 开头）：保留 /cn/ 路径，防盗链习惯不变；
+   * - 其它站点（JavBus/JavDB/Netflav…）：origin + '/'，避免把 JavLibrary 的 c99i/cn/ 串过去。
+   * 【2026-11-25】此前 fetchPage 无条件用 pageBase(baseUrl)，JavBus 详情被套成 c99i/cn/
+   * → ERR_BLOCKED_BY_CLIENT。此处是治本点；网关 failover 换 host 时另有一处同步改写（http-client）。
+   */
+  private refererOf(url: string): string {
+    try {
+      const u = new URL(url)
+      return /^\/cn\//i.test(u.pathname) ? `${u.origin}/cn/` : `${u.origin}/`
+    } catch {
+      return ''
+    }
   }
 
   /** 抓取并解析 star_mostfav.php */

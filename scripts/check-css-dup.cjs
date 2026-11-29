@@ -3,8 +3,9 @@
  *
  * 为什么要它：CSS 是全项目唯一没有脚本兜底的重复源。此前为了「顺手」，
  *  同一个视图根容器的十件套被 6 个 .vue 各抄一遍、同一张封面图的四件套被
- *  5 个面板各抄一遍、设置页的面板头被 5 个面板各抄一遍 —— 其中 settings.css
- *  早就写好了 `.set-head` 共享外壳，那 5 份只是没人删的遗留。
+ *  5 个面板各抄一遍、设置页的面板头被 10 个面板各抄一遍 —— 其中 settings.css
+ *  早就写好了 `.set-*` 共享外壳，那 10 份只是没人删的遗留。现在标题统一由
+ *  SettingsView 的内容头渲染，面板自己的按钮统一走 `.set-ops`。
  *  这类重复的危险不在体积，而在「改一处改不到全部」：任何一次有意识的调整
  *  只能落到当时打开的那一份，同一个设置页里于是出现
  *  「这几个面板像同一个模板印的，那几个不像」的观感。
@@ -64,8 +65,8 @@ console.log('\n=== A. 已下沉到共享样式里的规则，.vue 里不许再�
 const SUNK = {
   '.ds-view-root': bodyOf(ds, '.ds-view-root {'),
   '.ds-img-cover': bodyOf(ds, '.ds-img-cover {'),
-  '.set-head': bodyOf(set, '.set-head {'),
-  '.set-head-t': bodyOf(set, '.set-head-t {'),
+  '.set-ops': bodyOf(set, '.set-ops {'),
+  '.set-alert': bodyOf(set, '.set-alert {'),
 }
 for (const [k, v] of Object.entries(SUNK)) ok(!!v, `取到共享样式 ${k} 的规则体`)
 
@@ -95,7 +96,7 @@ for (const f of vueFiles) {
   const src = fs.readFileSync(f, 'utf8')
   if (/\.panel-head|class="panel-head"/.test(src)) revived.push(rel)
 }
-ok(revived.length === 0, '设置面板不再自选 .panel-head（统一用 .set-head）', revived.join('\n       '))
+ok(revived.length === 0, '设置面板不再自选 .panel-head（统一用 set-panel / set-ops）', revived.join('\n       '))
 
 /* ---------- ③ 共享类必须有人用 ---------- */
 console.log('\n=== C. 共享类仍被使用（防止变成新的假真源）===')

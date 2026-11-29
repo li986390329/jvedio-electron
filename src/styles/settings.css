@@ -5,6 +5,7 @@
    逐份走样（有的 margin-bottom:12px，有的 14px；有的 desc 有 line-height
    有的没有），同一页里来回切面板时能明显感到「不是一个模板印出来的」。
    这里统一成 `.set-*` 一套类，面板只写自己的特殊样式。
+   标题与说明统一由 SettingsView 的内容头渲染，面板不再自带第二套标题。
 
    为什么不能用 `.panel-head` 这个名字：发现页的 ActorRankingPanel /
    BestRatedPanel 也在用同名类（语义完全不同），全局规则会打到它们身上。
@@ -18,41 +19,23 @@
   display: flex;
   flex-direction: column;
   gap: var(--sp-5);
-  /* 表单行不是越长越好读：超过 ~880px 后，眼睛要在「标签→控件」之间横跨
-     太远。限宽让留白落在右侧，而不是把控件拉散。 */
-  max-width: 880px;
+  /* 填满内容区：上一版限到 880px 会在宽窗口右侧留一大块空白，
+     表格/路径列看着像没铺开。外层 .content-inner 已有内边距，无需再限宽。 */
+  width: 100%;
+  min-width: 0;
 }
 
-/* ---------- 面板头（标题 + 说明 + 可选操作区） ---------- */
-.set-head {
+/* ---------- 面板操作条 ----------
+   标题、说明、保存按钮都在 SettingsView 的内容头里；面板只剩「这一页自己的动作」，
+   统一右对齐成一条，不再为每个面板复制一份「标题 + 按钮」的头。 */
+.set-ops {
   display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: var(--sp-4);
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
 }
-.set-head-t {
-  margin: 0;
-  font-size: var(--fs-lg);
-  font-weight: var(--fw-semibold);
-  letter-spacing: var(--ls-tight);
-  line-height: var(--lh-tight);
-}
-.set-head-d {
-  margin: var(--sp-1) 0 0;
-  max-width: 66ch;
-  font-size: var(--fs-sm);
-  color: var(--window-muted-fg);
-  line-height: var(--lh-normal);
-}
-/* 说明正文里的代码片（库表名 / 字段名 / 开关名）：要在整段文字里能被一眼认出来。
-   这条此前由 ActorSourcePanel / ScanSourcePanel / ServersPanel 各写一份，
-   漏改一处表现为「同一个说明界面，有的代码有底有的没有」。 */
-.set-head-d code {
-  padding: 1px 5px;
-  border-radius: 4px;
-  background: var(--el-fill-color-light);
-}
-.set-head-ops { flex: 0 0 auto; display: flex; gap: var(--sp-2); }
+@container set (max-width: 460px) { .set-ops { justify-content: flex-start; } }
 
 /* ---------- 分组卡片 ----------
    取代原来一排 `<el-divider content-position="left">`：
@@ -96,6 +79,9 @@
 .set-form { --set-label-w: 172px; }
 .set-form .el-form-item { margin-bottom: var(--sp-3); }
 .set-form .el-form-item:last-child { margin-bottom: 0; }
+/* 标签统一左对齐：Element Plus 默认 label-position=right，长短不一的标签
+   右对齐后左边缘参差（重命名「规则」里尤其明显），统一左对齐才成一条直线。 */
+.set-form .el-form-item__label { text-align: left; }
 /* 表单里的补充说明：跟控件基线对齐，颜色退一档，不与标签抢读 */
 .set-form .el-form-item__content { gap: var(--sp-2); }
 @container set (max-width: 640px) { .set-form { --set-label-w: 132px; } }
@@ -132,6 +118,7 @@
   display: flex;
   align-items: flex-start;
   gap: var(--sp-2);
+  margin: 0;
   font-size: var(--fs-sm);
   color: var(--window-muted-fg);
   line-height: var(--lh-normal);

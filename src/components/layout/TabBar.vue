@@ -75,6 +75,8 @@ import * as ICONS from '@element-plus/icons-vue';
 import { Loading, Close, Lock, Refresh } from '@element-plus/icons-vue';
 import { useAppStore } from '@/stores/app.store';
 import { useVideoStore } from '@/stores/video.store';
+import { useRecommendStore } from '@/stores/recommend.store';
+import { useDiskAnalyzeStore } from '@/stores/disk-analyze.store';
 import type { TabItem, TabType } from '@/types';
 
 /* 与 --tabbar-height 保持一致（38px） */
@@ -93,6 +95,7 @@ const DISCOVER_ICONS: Record<string, any> = {
   newRelease: ICONS.Promotion,
   wishlist: ICONS.Star,
   javdb: ICONS.ChromeFilled,
+  javbus: ICONS.Camera,
 };
 const NETFLAV_ICONS: Record<string, any> = {
   recommended: ICONS.VideoPlay,
@@ -109,6 +112,7 @@ function iconFor(tab: TabItem): any {
   }
   const m: Record<TabType, any> = {
     GeoVideo: ICONS.VideoCamera,
+    GeoRecommend: ICONS.MagicStick,
     GeoStar: ICONS.Star,
     GeoRecentPlay: ICONS.Clock,
     GeoAsso: ICONS.Link,
@@ -117,6 +121,7 @@ function iconFor(tab: TabItem): any {
     GeoTask: ICONS.List,
     GeoNetflav: ICONS.Compass, GeoDiscover: ICONS.Compass,
     GeoJavDbList: ICONS.DataAnalysis,
+    GeoDiskAnalyze: ICONS.PieChart,
   };
   return m[tab.type] || ICONS.Grid;
 }
@@ -131,7 +136,10 @@ function refreshAt(i: number): void {
   if (i < 0) return;
   // 仅视频类 Tab 的数据源是 videoStore；演员/标签/发现/任务 Tab 走各自逻辑，
   // 不应触发无关的视频列表刷新（也避免多一次无意义 IPC）
-  if (appStore.tabItems[i]?.type === 'GeoVideo') void videoStore.loadList();
+  const type = appStore.tabItems[i]?.type;
+  if (type === 'GeoVideo') void videoStore.loadList();
+  if (type === 'GeoRecommend') void useRecommendStore().load(appStore.currentDbId, { refresh: true });
+  if (type === 'GeoDiskAnalyze') void useDiskAnalyzeStore().load(appStore.currentDbId);
 }
 function closeAt(i: number): void { appStore.closeTab(i); }
 function closeOthers(i: number): void { appStore.closeOtherTabs(i); }

@@ -53,6 +53,14 @@ const routes: RouteRecordRaw[] = [
     meta: { title: '播放器' },
   },
   {
+    // 预告片独立窗口：#/trailer?code=…&url=…&source=…&type=…
+    // 脚本 3.1.2 的 standalone trailer player 对应物
+    path: '/trailer',
+    name: 'Trailer',
+    component: () => import('@/views/TrailerView.vue'),
+    meta: { title: '预告片' },
+  },
+  {
     path: '/settings',
     name: 'Settings',
     component: () => import('@/views/SettingsView.vue'),

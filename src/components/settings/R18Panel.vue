@@ -1,5 +1,5 @@
 <template>
-  <div class="r18-panel">
+  <div class="r18-panel set-panel">
     <el-alert type="info" :closable="false" show-icon class="tip">
       数据来自你自备的 PostgreSQL 实例（已导入 r18 dotdev dump）。本模块只查询，不抓取网页；
       刮削时若未启用，将自动退为其它站点。
@@ -189,8 +189,7 @@ async function onLookup(): Promise<void> {
 </script>
 
 <style scoped>
-.r18-panel { max-width: 880px; }
-.tip { margin-bottom: 16px; }
+.tip { margin-bottom: 0; }
 .form { margin-top: 4px; }
 .full { width: 100%; }
 .hint { margin-left: 10px; color: var(--el-text-color-secondary); font-size: var(--fs-sm); }

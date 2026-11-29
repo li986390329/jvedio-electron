@@ -23,11 +23,14 @@ import { registerJavDbIpc } from './javdb.ipc';
 import { registerOnlineViewIpc } from './online-view.ipc';
 import { registerPlayerIpc } from './player.ipc';
 import { registerResourceIpc } from './resource.ipc';
+import { registerRecommendIpc } from './recommend.ipc';
+import { registerDiskIpc } from './disk.ipc';
 // P0-3 自 main.ts createWindow 迁出的窗口体系：通用控制 / 应用级 / 详情窗 / 播放窗
 import { registerWindowControlIpc } from './window.ipc';
 import { registerAppIpc } from './app.ipc';
 import { registerDetailWindowIpc } from '../windows/detail-window';
 import { registerPlayerWindowIpc } from '../windows/player-window';
+import { registerTrailerWindowIpc } from '../windows/trailer-window';
 
 export function registerIpcHandlers(ipcMain: IpcMain, getMainWindow: () => BrowserWindow | null = () => null): void {
   registerDatabaseIpc(ipcMain);
@@ -57,9 +60,14 @@ export function registerIpcHandlers(ipcMain: IpcMain, getMainWindow: () => Brows
   registerPlayerIpc(ipcMain);
   // 关键资源目录（数据库 / 图片 / 缓存 / 日志）的查看与迁移
   registerResourceIpc(ipcMain, getMainWindow);
+  // 猜你喜欢：本地推荐（零网络、窄接口）
+  registerRecommendIpc(ipcMain);
+  // 磁盘分析：影片占用/低分大文件统计；删除只删源文件并保留库内刮削信息
+  registerDiskIpc(ipcMain);
   // 窗口体系（P0-3 自 main.ts createWindow 迁出，注册一次/进程）
   registerWindowControlIpc(ipcMain);
   registerAppIpc(ipcMain);
   registerDetailWindowIpc(ipcMain);
   registerPlayerWindowIpc(ipcMain);
+  registerTrailerWindowIpc(ipcMain);
 }

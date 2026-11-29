@@ -7,13 +7,6 @@
 -->
 <template>
   <div class="set-panel">
-    <div class="set-head">
-      <div>
-        <h3 class="set-head-t">重命名</h3>
-        <p class="set-head-d">批量重命名影片文件时的默认规则。</p>
-      </div>
-    </div>
-
     <!-- ===== 规则 ===== -->
     <section class="set-card">
       <div class="set-card-hd"><span class="set-card-t">规则</span></div>

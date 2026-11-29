@@ -38,13 +38,16 @@ import { app } from 'electron'
 import { HttpClient } from '../utils/http-client'
 import { logService } from './log-service'
 
-/** other-func2.js（3.0.8）token() 的解码值：脚本以 XOR37 字节数组存储——
- *  [107,77,29,99,68,73,100,102,111,103,102,72,104,95,105,111,103,65,127,73,64,64,76,97,108,16,115,18,73,20,21,95,66,28,19,81,68,112,104,74,74,83,66]
- *  逐字节 ^37 → "Nh8FalACJBCmMzLJBdZleeiDI5V7l10zg96taUMoovg"。
- *  【2026-11-21 修正】此前存的 2xSBaT… 是一次错误的解码结果（同一数组不可能解出两个值），
- *  错 token 导致主站节点 401 鉴权全灭只剩 worker（用户实测「Javxy：鉴权被拒 HTTP 401」）。
- *  另：v3.0.8 起服务端还要求 X-Javxy-Principal 匿名设备头（本服务已随请求携带）。 */
-const JAVXY_TOKEN = 'Nh8FalACJBCmMzLJBdZleeiDI5V7l10zg96taUMoovg'
+/** other-func2.js 的 token() 以 XOR37 字节数组存储；服务端会随脚本版本轮换 token：
+ *   2.9.8.3 → 73G-hqpdQmSKnRr8G87ry0ufXh7ruQn1dUZlA2uWOR8
+ *   3.0.8   → Nh8FalACJBCmMzLJBdZleeiDI5V7l10zg96taUMoovg
+ *   3.1.2   → GzXHvRXuKzKZUUQ6l8HCJlxi811Y-c2U8gciwyPowmI
+ * 3.1.2 字节数组：
+ *  [98,95,125,109,83,119,125,80,110,95,110,127,112,112,116,19,73,29,109,102,111,73,93,76,29,20,20,124,8,70,23,112,29,66,70,76,82,92,117,74,82,72,108]
+ *  【2026-11-28 修正】此前仍用 3.0.8 的 token，主站节点 401 鉴权全灭只剩 worker
+ *  （用户实测「Javxy：鉴权被拒 HTTP 401」）；脚本升到 3.1.2 后必须同步轮换。
+ *  另：服务端还要求 X-Javxy-Principal 匿名设备头（本服务已随请求携带）。 */
+const JAVXY_TOKEN = 'GzXHvRXuKzKZUUQ6l8HCJlxi811Y-c2U8gciwyPowmI'
 /** 脚本 Ge.principalID() 是持久化匿名 ID；这里进程内固定，避免每次请求都变 */
 const JAVXY_PRINCIPAL = `anon_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 12)}`
 /** 脚本 Ge.endpoints()：主站优先，worker 兜底（顺序不能反） */
@@ -354,6 +357,20 @@ function parseJavxyError(body: string): string | null {
   }
 }
 
+/** 401/403/错误响应体摘要：JSON 取 code/message，HTML 取可见前缀，避免刷屏 */
+function errorSnippet(body: string, max = 90): string {
+  const t = String(body || '').trim()
+  if (!t) return '空响应'
+  try {
+    const p = JSON.parse(t)
+    const code = String(p?.code || '').trim()
+    const msg = String(p?.message || p?.error || '').trim()
+    return [code, msg].filter(Boolean).join(' / ').slice(0, max) || t.slice(0, max)
+  } catch {
+    return t.replace(/\s+/g, ' ').slice(0, max)
+  }
+}
+
 function apiHeaders(ep: { auth: boolean }): Record<string, string> {
   const h: Record<string, string> = {
     Accept: 'application/json,text/plain,*/*',
@@ -442,6 +459,15 @@ async function fromJavxyCcCd(
   else if (opts.proxyPlayback) q.set('purpose', 'proxy-playback')
   const requestID = opts.requestID || createQueryRequestID()
   q.set('request_id', requestID)
+  // 【可观测性】把协议版本/节点链/查询参数写进 diagnostics，
+  // 让弹窗里不只是一句「暂未返回可用地址」，能直接看出是哪个节点、哪一版 token 失败。
+  diagnostics.push(
+    `Javxy 取源：${JAVXY_ENDPOINTS.length} 节点串行（主站 v3.1.2 鉴权 → Worker 兜底）` +
+    ` · 番号 ${vid}` +
+    (skip.length ? ` · skip=${skip.join('|')}` : '') +
+    (src.length ? ` · source=${src.join('|')}` : '') +
+    (prefer.length ? ` · prefer=${prefer.join('|')}` : ''),
+  )
 
   let rateLimited = false
   for (const ep of JAVXY_ENDPOINTS) {
@@ -452,7 +478,7 @@ async function fromJavxyCcCd(
         timeout: QUERY_TIMEOUT_SEC, retries: 0, headers: apiHeaders(ep), quiet: true,
       })
     } catch (e: any) {
-      diagnostics.push(`${ep.label}：网络失败（${String(e?.message || e).slice(0, 80)}），尝试下一节点`)
+      diagnostics.push(`${ep.label}：网络失败（${String(e?.message || e).slice(0, 140)}），尝试下一节点`)
       continue
     }
     if (!r || r.status >= 500 || r.status === 0) {
@@ -472,7 +498,7 @@ async function fromJavxyCcCd(
         diagnostics.push(`${ep.label}：Javxy 返回 IP 封禁（ip_banned），已停止本次查询`)
         return null
       }
-      diagnostics.push(`${ep.label}：鉴权被拒 HTTP ${r.status}（token 可能已随脚本更新失效），尝试下一节点`)
+      diagnostics.push(`${ep.label}：鉴权被拒 HTTP ${r.status}（token v3.1.2，响应 ${errorSnippet(r.data)}），尝试下一节点`)
       continue
     }
     if (r.status < 200 || r.status >= 400) {

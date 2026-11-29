@@ -5,13 +5,6 @@
 -->
 <template>
   <div class="set-panel">
-    <div class="set-head">
-      <div>
-        <h3 class="set-head-t">下载</h3>
-        <p class="set-head-d">刮削时自动下载哪些资源，以及是否覆盖本地已编辑的内容。</p>
-      </div>
-    </div>
-
     <el-alert
       class="set-alert"
       type="info"

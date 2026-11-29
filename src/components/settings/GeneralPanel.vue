@@ -6,13 +6,6 @@
 -->
 <template>
   <div class="set-panel">
-    <div class="set-head">
-      <div>
-        <h3 class="set-head-t">通用</h3>
-        <p class="set-head-d">界面语言、主题、卡片宽度与播放器路径等基础选项。</p>
-      </div>
-    </div>
-
     <!-- ===== 外观 ===== -->
     <section class="set-card">
       <div class="set-card-hd">
@@ -105,6 +98,14 @@
                 退回这里配置的播放器（留空则为系统默认）。
               </span>
             </p>
+          </el-form-item>
+          <el-form-item v-if="win.UseInternalPlayer" label="左右键快进">
+            <el-input-number
+              v-model="win.PlayerSeekSeconds"
+              class="set-w-num"
+              :min="1" :max="120" :step="1" :precision="0"
+              controls-position="right" />
+            <span class="set-hint-inline ds-num">秒（1~120，默认 5）· ← 快退 / → 快进；↑ / ↓ 调整音量</span>
           </el-form-item>
         </el-form>
       </div>

@@ -11,7 +11,8 @@ export default defineConfig({
   },
   test: {
     environment: 'node',
-    include: ['src/**/*.spec.ts'],
+    // 猜你喜欢的核心公式是纯函数，放在主进程侧但用同一套 node 环境单测
+    include: ['src/**/*.spec.ts', 'electron/services/recommend/**/*.spec.ts'],
     // 行为测试不需要 vite 的 electron 插件链
   },
 });

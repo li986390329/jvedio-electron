@@ -4,29 +4,20 @@
   持久化到 config 键 `Servers`（CrawlerServerConfig[]）。
 -->
 <template>
-  <div class="panel">
-    <div class="set-head">
-      <div>
-        <h3 class="set-head-t">地址配置</h3>
-        <p class="set-head-d">
-          影片刮削站点的入口地址。站点搬迁 / 换域名时改这里即可，无需改代码；
-          <code>enabled</code> 关闭的站点不会被自动选站使用。
-        </p>
-      </div>
-      <div class="head-ops set-head-ops">
-        <el-button :icon="Refresh" :loading="loading" @click="load">重新载入</el-button>
-        <el-button :icon="Connection" :loading="testingIndex === -1" @click="testAll">测试全部</el-button>
-        <el-button :icon="Plus" type="primary" @click="openCreate">新增地址</el-button>
-      </div>
+  <div class="set-panel">
+    <div class="set-ops">
+      <el-button :icon="Refresh" :loading="loading" @click="load">重新载入</el-button>
+      <el-button :icon="Connection" :loading="testingIndex === -1" @click="testAll">测试全部</el-button>
+      <el-button :icon="Plus" type="primary" @click="openCreate">新增地址</el-button>
     </div>
 
     <el-alert
       v-if="!rows.length"
-      type="info" show-icon :closable="false" style="margin:12px 0"
+      class="set-alert" type="info" show-icon :closable="false"
       title="还没有配置任何站点地址" />
     <el-alert
       v-else-if="!hasBusOrLibrary"
-      type="warning" show-icon :closable="false" style="margin:12px 0"
+      class="set-alert" type="warning" show-icon :closable="false"
       title="当前没有启用任何可用站点，自动选站会失败。请至少启用一个地址。" />
 
     <el-table :data="rows" size="small" border stripe empty-text="暂无地址配置">
@@ -362,8 +353,6 @@ onMounted(async () => {
 </script>
 
 <style scoped>
-.panel { display: flex; flex-direction: column; }
-.head-ops { display: flex; gap: var(--sp-2); flex-shrink: 0; }
 .mono { font-family: Consolas, Menlo, monospace; font-size: var(--fs-sm); }
 .path-text { word-break: break-all; }
 .muted { font-size: var(--fs-sm); color: var(--window-muted-fg); }

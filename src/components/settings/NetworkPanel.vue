@@ -6,19 +6,12 @@
 -->
 <template>
   <div class="set-panel">
-    <div class="set-head">
-      <div>
-        <h3 class="set-head-t">网络 / 代理</h3>
-        <p class="set-head-d">爬虫与图片下载依赖此处的代理设置；修改后需重启应用才会对已有 HTTP 客户端生效。</p>
-      </div>
-    </div>
-
     <el-alert
       class="set-alert"
       type="warning"
       show-icon
       :closable="false"
-      title="若刮削一直超时 / 失败，优先检查这里的代理配置与 HTTP 超时时间。" />
+      title="刮削超时 / 失败时优先检查代理配置；修改后需重启应用才会对已有 HTTP 客户端生效。" />
 
     <!-- ===== 代理 ===== -->
     <section class="set-card">

@@ -264,6 +264,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus';
 import { Scissor, Setting } from '@element-plus/icons-vue';
 import { useApi } from '@/composables/use-api';
+import { runActionData } from '@/composables/use-async-action';
 import SubtitleSearchDialog from './SubtitleSearchDialog.vue';
 import { basename, formatClock } from '@/utils/format';
 import {
@@ -313,6 +314,8 @@ const emit = defineEmits<{
 const { api, hasApi } = useApi();
 
 const RATES = [0.5, 0.75, 1, 1.25, 1.5, 2, 3];
+/** ↑ / ↓ 的音量步进（0~1 UI 值，即 10%） */
+const VOLUME_STEP = 0.1;
 const FONTS = ['默认', '微软雅黑', '黑体', '宋体', '楷体', 'Arial', 'Georgia'];
 const FONT_SIZES = [14, 16, 18, 20, 22, 26, 30, 36];
 
@@ -331,6 +334,8 @@ const errorMsg = ref('');
 const flash = ref('');
 /** 拖动进度条期间：忽略 time-pos 推送 */
 const scrubbing = ref(false);
+/** ← / → 每次快退 / 快进的秒数（设置页配置，默认 5；配置缺失/非法时回退默认值） */
+const seekSeconds = ref(5);
 let flashTimer: any = null;
 
 /* ==================== 字幕 ==================== */
@@ -568,6 +573,22 @@ function resetPlaybackState(): void {
 // 换片即复位（父级 path 变化：点播放记录 / player:open / 自动接下一段）
 watch(() => props.path, resetPlaybackState);
 
+/**
+ * 读取快捷键配置（静默）。
+ * ConfigService.read 会把新增键补进老配置，这里再兜一层范围校验：
+ * 配置缺失 / 手工改坏时回退 5 秒，不让快进步长变成 undefined / NaN。
+ * 窗口重新获得焦点时也重读：设置页改完秒数切回播放器即可生效。
+ */
+async function loadPlayerConfig(): Promise<void> {
+  if (!hasApi || !api?.config?.get) return;
+  const cfg = await runActionData<{ PlayerSeekSeconds?: number }>(
+    () => api.config.get('WindowConfig.Settings'),
+    { silent: true },
+  );
+  const sec = Number(cfg?.PlayerSeekSeconds);
+  if (Number.isFinite(sec) && sec >= 1 && sec <= 120) seekSeconds.value = Math.round(sec);
+}
+
 function seekBy(delta: number): void {
   if (!hasApi || !api?.mpv || !duration.value || stopped.value) return;
   void api.mpv.seek(delta, 'relative');
@@ -579,13 +600,28 @@ function toggleMute(): void {
   void api.mpv.mute(!muted.value);
 }
 
-function onVolumeInput(e: Event): void {
+/**
+ * 设置音量（UI 0~1 → mpv 0~100）。
+ * 【坑】原来键盘 / 滑杆把 muted 置回 false 却没通知 mpv，mpv 侧仍保持 mute，
+ * 表现为「图标显示有声、实际没声」；升音量时显式下发 mute(false)。
+ */
+function applyVolume(v: number, unmuteOnRaise = false): void {
   if (!hasApi || !api?.mpv) return;
-  const val = Number((e.target as HTMLInputElement).value);
-  volume.value = val;
-  muted.value = val === 0;
+  const nv = Math.min(1, Math.max(0, Math.round(v * 100) / 100));
+  volume.value = nv;
+  if (nv === 0) {
+    muted.value = true;
+  } else if (unmuteOnRaise && muted.value) {
+    muted.value = false;
+    void api.mpv.mute(false);
+  }
   // UI 是 0~1，mpv 是 0~100
-  void api.mpv.volume(Math.round(val * 100));
+  void api.mpv.volume(Math.round(nv * 100));
+}
+
+function onVolumeInput(e: Event): void {
+  const val = Number((e.target as HTMLInputElement).value);
+  applyVolume(val, true);
 }
 
 /* ---------- 倍速：hover 弹出 ---------- */
@@ -651,31 +687,49 @@ function onScrubChange(e: Event): void {
 }
 
 /* ---------- 键盘快捷键 ---------- */
+/**
+ * 输入框 / 下拉 / 其它 range（如字幕位置条）保留原生键盘行为；
+ * 播放器自己的进度条 / 音量条则要交给下面的快捷键 ——
+ * 否则焦点在 range 上时被浏览器按 step 消费（进度 0.1 秒、音量 0.01），
+ * 表现就是「点过进度条后左右键只走一点点」。
+ */
+function isTypingTarget(t: EventTarget | null): boolean {
+  const el = t as HTMLElement | null;
+  if (!el || !el.tagName) return false;
+  if (el.isContentEditable || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT') return true;
+  if (el.tagName !== 'INPUT') return false;
+  const input = el as HTMLInputElement;
+  if (input.type === 'range') {
+    return !(input.classList.contains('vp-seek') || input.classList.contains('vp-vol'));
+  }
+  return true;
+}
+
 function onKey(e: KeyboardEvent): void {
-  const tag = (e.target as HTMLElement)?.tagName;
-  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+  if (isTypingTarget(e.target)) return;
   switch (e.key) {
     case ' ': e.preventDefault(); togglePlay(); break;
-    case 'ArrowLeft': e.preventDefault(); seekBy(-10); break;
-    case 'ArrowRight': e.preventDefault(); seekBy(10); break;
-    case 'ArrowUp': {
+    case 'ArrowLeft': e.preventDefault(); seekBy(-seekSeconds.value); break;
+    case 'ArrowRight': e.preventDefault(); seekBy(seekSeconds.value); break;
+    case 'ArrowUp':
       e.preventDefault();
-      const nv = Math.min(1, volume.value + 0.1);
-      volume.value = nv; muted.value = false;
-      if (hasApi && api?.mpv) void api.mpv.volume(Math.round(nv * 100));
+      applyVolume(volume.value + VOLUME_STEP, true);
+      showFlash(`音量 ${Math.round(volume.value * 100)}%`);
       break;
-    }
-    case 'ArrowDown': {
+    case 'ArrowDown':
       e.preventDefault();
-      const nv = Math.max(0, volume.value - 0.1);
-      volume.value = nv;
-      if (hasApi && api?.mpv) void api.mpv.volume(Math.round(nv * 100));
+      applyVolume(volume.value - VOLUME_STEP);
+      showFlash(`音量 ${Math.round(volume.value * 100)}%`);
       break;
-    }
     case 'm': case 'M': toggleMute(); break;
     case 'f': case 'F': toggleFullscreen(); break;
     case 'Escape': if (isFullscreen.value) toggleFullscreen(); break;
   }
+}
+
+/** 重新聚焦播放器时重读快捷键设置（设置页改完不必重开播放器） */
+function onWindowFocus(): void {
+  void loadPlayerConfig();
 }
 
 /* ---------- 生命周期 ---------- */
@@ -689,7 +743,9 @@ let readyTimer: any = null;
 
 onMounted(() => {
   window.addEventListener('keydown', onKey);
+  window.addEventListener('focus', onWindowFocus);
   window.addEventListener('mousemove', onWindowMouseMove);
+  void loadPlayerConfig();
 
   // mpv 属性推送驱动 UI（主进程已对 time-pos 节流到约 4Hz，无渲染压力）
   if (hasApi && api?.mpv?.onProp) {
@@ -788,6 +844,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKey);
+  window.removeEventListener('focus', onWindowFocus);
   window.removeEventListener('mousemove', onWindowMouseMove);
   window.removeEventListener('resize', updateVideoMargin);
   stateRetryTimers.forEach((t) => clearTimeout(t));

@@ -5,20 +5,10 @@
 -->
 <template>
   <div class="set-panel">
-    <div class="set-head">
-      <div>
-        <h3 class="set-head-t">同步（补全）设置</h3>
-        <p class="set-head-d">
-          控制「同步 / 补全」任务的并发请求数。运行中修改<b>即时生效</b>，
-          无需重启任务：调大立刻拉起更多排队任务，调小则已启动的任务跑完不再补充。
-        </p>
-      </div>
-    </div>
-
     <section class="set-card">
       <div class="set-card-hd">
         <span class="set-card-t">并发数</span>
-        <span class="set-card-d ds-num">当前 {{ scrape.Concurrency }} 个</span>
+        <span class="set-card-d">运行中调整即时生效 · 当前 {{ scrape.Concurrency }} 个</span>
       </div>
       <div class="set-card-bd">
         <div class="set-row">

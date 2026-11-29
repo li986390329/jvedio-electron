@@ -11,11 +11,13 @@
 //   4. 任何异常都吞掉只记日志，网关绝不抛错、绝不阻塞启动或业务请求。
 //
 // 依赖方向：只依赖 HttpClient / logService，不反向依赖任何 discovery service，避免循环引用。
-import { HttpClient, setGatewayHook, type HttpClientGatewayHook } from '../utils/http-client'
+import { HttpClient, setGatewayHook, type HttpClientGatewayHook, type HttpClientOptions } from '../utils/http-client'
 import { logService } from './log-service'
 import { siteAccelConfig } from './site-accel-config.service'
+// JavDB 探测要与业务用同一会话身份；该模块不反向依赖网关，静态 import 无循环。
+import { JAVDB_PARTITION, DESKTOP_UA } from './javdb-view.service'
 
-export type SiteFamily = 'javlib' | 'javdb' | 'netflav'
+export type SiteFamily = 'javlib' | 'javdb' | 'netflav' | 'javbus'
 
 /** 站点族：primary 必须与业务代码里的默认值逐字相同，确保零影响 */
 interface FamilyDef {
@@ -28,54 +30,150 @@ interface FamilyDef {
   probePath: string
 }
 
-// 【谨慎】只有 JavLibrary 确认有 3 个同构镜像（c99i / h103n / javsee，均 /cn/ 路径）；
+// 【谨慎】JavLibrary 确认有 2 个同构镜像（c99i / h103n，均 /cn/ 路径）；
+// ⚠ javsee.bond 属于 JavBus 而非 JavLibrary，切勿列入本族——切过去页面结构不同会解析失败。
 // javdb / netflav 目前各只有一个可用域名，alternates 留空 —— 保留框架，将来加域名只需在此登记。
 // 注意 h103n 的规范入口带 /cn/main.php，但榜单页 /cn/star_mostfav.php 同构，故列入。
-// 【方案A】内置默认可用配置覆盖：siteAccelConfig.read().mirrors[family] 若非空，
-// 则用用户配置，否则用下方内置默认（零影响）。
-// ⚠ 用户常按字面「填入备用域名」只写备用、漏掉主域名；但业务代码里写死的是 primary，
-//   而 hostname→族索引/健康上报都基于本列表 —— 若 primary 不在列表内，主域名失败永不被记录，
-//   就永远不会触发切换。故 mirrorsOf 始终保证 primary 在列表内（见函数内 unshift）。
+// 【2026-11-25】javbus 族 primary 由 www.javbus.com 改为 www.javsee.bond：
+// 用户实测 www.javbus.com 在本环境不可能成功，留在候选里只会让 failover 每次白撞
+// 15s 超时再切下一站，把整族域名依次打穿。移除后它也不再被 familyOfUrl 识别，
+// bus.plugin 对 www.javbus.com 的原有请求完全不经网关（零影响）。
+// javsee.bond 是发现栏 JavBus tab 的数据源（dv=1 cookie 跳过年龄验证，列表页同构）；
+// 用户在设置页追加的 cdnbus/busfan/busjav 等域名接在后面，供列表页 failover 使用。
+// 【方案A】用户配置优先级见 mirrorsOf：内置项始终保留在候选内，用户新增的镜像
+// **追加**在后面，不会因「只填了备用域名」而覆盖内置项。
 const FAMILIES: FamilyDef[] = [
-  { id: 'javlib', label: 'JavLibrary', primary: 'https://www.c99i.com', alternates: ['https://www.h103n.com', 'https://www.javsee.bond'], probePath: '/cn/' },
+  { id: 'javlib', label: 'JavLibrary', primary: 'https://www.c99i.com', alternates: ['https://www.h103n.com'], probePath: '/cn/' },
   { id: 'javdb', label: 'JavDB', primary: 'https://javdb580.com', alternates: [], probePath: '/' },
   { id: 'netflav', label: 'Netflav', primary: 'https://netflav5.com', alternates: [], probePath: '/' },
+  { id: 'javbus', label: 'JavBus', primary: 'https://www.javsee.bond', alternates: [], probePath: '/' },
 ]
+
+/**
+ * 合并内置镜像与用户新增镜像：内置（primary + alternates）始终在前且不会被覆盖，
+ * 用户在设置页追加的域名接在后面并去重。这样「新增备用域名」绝不会顶掉内置项。
+ */
+function mergedMirrors(def: FamilyDef): string[] {
+  const builtIn = [def.primary, ...def.alternates]
+  const out: string[] = []
+  const seen = new Set<string>()
+  const add = (s: unknown): void => {
+    const v = String(s || '').trim().replace(/\/+$/, '')
+    if (!/^https?:\/\//i.test(v)) return
+    const k = hostKey(v)
+    if (seen.has(k)) return
+    seen.add(k)
+    out.push(v)
+  }
+  builtIn.forEach(add)
+  try {
+    const configured = siteAccelConfig.read().mirrors[def.id]
+    if (Array.isArray(configured)) configured.forEach(add)
+  } catch { /* 配置不可用时仅用内置 */ }
+  return out
+}
 
 /** 域名归一到 hostname（模块级，供 mirrorsOf 与 SiteGateway 共用） */
 function hostKey(host: string): string {
   try { return new URL(host).hostname.toLowerCase() } catch { return String(host).toLowerCase() }
 }
 
-/** 取某族的有效镜像列表（用户配置优先，否则内置）。首个为首选。 */
+/**
+ * javbus 按预热延迟排好的镜像完整 origin（https://host），最快有效域名在首位。
+ * 由 warmupJavbus 在后台发现流程结束后写入；未探测前为空，行为与改动前完全一致。
+ * 【2026-11-26】不再只当 failover 排序用：业务（列表/详情/封面/预览图）直接取
+ * javbusPreferredBase() 构造 URL，否则探测出 buscdn.casa 最快却永远只用 javsee.bond。
+ */
+let javbusFastOrder: string[] = []
+
+/** JavBus 永久兜底域名（预热未出结果时用；与 FAMILIES 的 primary 一致） */
+const JAVBUS_FALLBACK_BASE = 'https://www.javsee.bond'
+
+/** 当前 JavBus 首选域名（预热完成前为永久域名，完成后为探测到的最快有效域名） */
+export function javbusPreferredBase(): string {
+  return javbusFastOrder[0] || JAVBUS_FALLBACK_BASE
+}
+
+/** JavBus 族全部域名 hostname（含用户配置镜像）——用于识别/改写缓存里的旧站链接 */
+export function javbusHosts(): Set<string> {
+  const def = FAMILIES.find(f => f.id === 'javbus')
+  return new Set(def ? mirrorsOf(def).map(h => hostKey(h)) : [])
+}
+
+/**
+ * 预热实测延迟（hostname → ms）：只由启动预热写入，未探测/探测失败的域名不进表。
+ * mirrorsOf 据此把候选按「快→慢」排，使 failover 顺序与日志里的预热排名一致。
+ * 【2026-11-28 修复】旧实现只给 javbus 排序，且 rank 用完整 origin 作 key、
+ * 查找却传 hostname → rank.has() 恒 false，排序完全失效；primary 还恒定首位，
+ * 于是探测出 buscdn.casa 最快，failover 仍先切 javsee.bond，看起来像「随机顺序」。
+ */
+const probeLatency = new Map<string, number>()
+
+/** 未探测域名排末尾；Array.sort 稳定，同档保持配置原顺序 */
+function rankOf(host: string): number {
+  const v = probeLatency.get(hostKey(host))
+  return typeof v === 'number' && Number.isFinite(v) ? v : Number.MAX_SAFE_INTEGER
+}
+
+/** 取某族的有效镜像列表（内置 + 用户新增），按预热实测延迟快→慢。健康域名的首选仍由 pick() 独立决定，零影响红线不变。 */
 function mirrorsOf(def: FamilyDef): string[] {
-  try {
-    const configured = siteAccelConfig.read().mirrors[def.id]
-    if (Array.isArray(configured) && configured.length) {
-      const list = configured.map(s => String(s || '').trim().replace(/\/+$/, '')).filter(s => /^https?:\/\//i.test(s))
-      if (list.length) {
-        // 业务代码写死 primary，索引与失败上报都基于本列表；用户只填备用域名时补回 primary，
-        // 否则 familyOfUrl(primary)=null → 主域名失败永不被上报 → 永不切换。
-        if (!list.some(h => hostKey(h) === hostKey(def.primary))) list.unshift(def.primary)
-        return list
-      }
-    }
-  } catch { /* 配置不可用时用内置 */ }
-  return [def.primary, ...def.alternates]
+  const list = mergedMirrors(def)
+  if (probeLatency.size === 0) return list
+  return list.slice().sort((a, b) => rankOf(a) - rankOf(b))
+}
+
+/** 从 javbus 首页 HTML 提取站点公布的「防屏蔽地址」（严格锚定该标签，避免误抓导航/头像链接）。 */
+const AVOID_BLOCK_LINK_RE = /防屏蔽地址\s*[：:]\s*(?:<\/strong>\s*)?<a\b[^>]*\bhref\s*=\s*["']([^"']+)["']/gi
+
+export function extractJavbusMirrorUrls(html: string): string[] {
+  const out: string[] = []
+  if (!html || typeof html !== 'string') return out
+  AVOID_BLOCK_LINK_RE.lastIndex = 0
+  let m: RegExpExecArray | null
+  while ((m = AVOID_BLOCK_LINK_RE.exec(html))) {
+    const raw = String(m[1] || '').trim()
+    if (!raw) continue
+    try {
+      const u = new URL(raw)
+      if (!/^https?:$/i.test(u.protocol) || !u.hostname) continue
+      // 规范到 origin+'/'：丢 query/hash，避免带参数的推广链接被当镜像；按 hostname 去重
+      const norm = `${u.protocol}//${u.hostname.toLowerCase()}/`
+      if (!out.some(x => hostKey(x) === hostKey(norm))) out.push(norm)
+    } catch { /* ignore */ }
+  }
+  return out
 }
 
 /** 连续失败多少次才判定域名不健康并切换（避免单次数抖动误切） */
 const FAIL_THRESHOLD = 2
-/** 熔断冷却时长：冷却期内不再选它，到期后半开探测 */
-const COOLDOWN_MS = 10 * 60 * 1000
+/**
+ * 熔断冷却时长：冷却期内不再选它，到期后半开探测。
+ * ⚠ 仅对「有 ≥2 个候选域名」的族生效——单域名族冷却没有任何镜像可切，
+ * 只会让唯一域名白白不可用（2026-11-24 javdb580 实测问题）。
+ * 【2026-11-28】10min → 3min：一次网络抖动就把域名打入冷宫 10 分钟，
+ * 后续请求被迫改路并反复切换；3min 足够避开瞬时故障，误切代价可控。
+ */
+const COOLDOWN_MS = 3 * 60 * 1000
 /** 预热探测超时（秒）——只建连取响应，短超时避免拖慢启动 */
 const PROBE_TIMEOUT_SEC = 6
 
 interface HostState {
+  /** 本次启动累计失败次数（展示用；成功不清零，否则健康面板永远显示 0） */
   failures: number
+  /** 连续失败次数（仅用于冷却判定；成功清零，保持原有切换行为不变） */
+  consecutive: number
   cooldownUntil: number
   lastLatencyMs: number
   lastOkAt: number
+  lastFailureAt: number
+  lastError: string
+}
+
+/** 底层异常 → 健康面板可展示的一行原因 */
+function errorTextOf(error?: unknown): string {
+  if (!error) return ''
+  const raw = error instanceof Error ? error.message : String(error)
+  return raw.replace(/\s+/g, ' ').trim().slice(0, 160)
 }
 
 class SiteGateway {
@@ -85,6 +183,8 @@ class SiteGateway {
   /** hostname → 站族索引（含用户配置镜像）；30s TTL 避免每请求都读配置库 */
   private familyIndex: Map<string, SiteFamily> | null = null
   private familyIndexAt = 0
+  /** 「冷却但无镜像可切」提示去重：同一 host 每个冷却周期只记一次，避免刷屏 */
+  private noMirrorWarned = new Set<string>()
 
   /** 构建/刷新域名索引；镜像配置变更最多 30s 后生效，期间零 DB 读取 */
   private index(): Map<string, SiteFamily> {
@@ -106,7 +206,10 @@ class SiteGateway {
   private stateOf(host: string): HostState {
     const k = this.keyOf(host)
     let s = this.states.get(k)
-    if (!s) { s = { failures: 0, cooldownUntil: 0, lastLatencyMs: 0, lastOkAt: 0 }; this.states.set(k, s) }
+    if (!s) {
+      s = { failures: 0, consecutive: 0, cooldownUntil: 0, lastLatencyMs: 0, lastOkAt: 0, lastFailureAt: 0, lastError: '' }
+      this.states.set(k, s)
+    }
     return s
   }
 
@@ -120,7 +223,7 @@ class SiteGateway {
    * 候选顺序：用户首选（若有）→ 族内置 primary → 其余 alternates，去重后跳过冷却项。
    * 这样即使首选是备用镜像（用户手动配了 h103n），它挂了也能回退到内置镜像。
    */
-  pick(family: SiteFamily, preferred?: string): string {
+  pick(family: SiteFamily, preferred?: string, quiet = false): string {
     const def = FAMILIES.find(f => f.id === family)
     const first = (preferred || '').trim().replace(/\/+$/, '') || def?.primary || ''
     const now = Date.now()
@@ -135,7 +238,8 @@ class SiteGateway {
     if (this.usable(first, now)) return first
     for (const h of candidates.slice(1)) {
       if (this.usable(h, now)) {
-        logService.warn('SiteGateway', `${def.label} 域名冷却中，切换镜像：${first} → ${h}`)
+        // quiet=true：图片/link 批量 rebase 会调用几十次，日志只留真正发请求的那一处
+        if (!quiet) logService.warn('SiteGateway', `${def.label} 域名冷却中，切换镜像：${first} → ${h}`)
         return h
       }
     }
@@ -143,45 +247,119 @@ class SiteGateway {
     return first
   }
 
-  /** 业务请求成功后调用：清空失败计数与冷却，记录延迟 */
+  /** 业务请求成功后调用：只清连续失败与冷却；累计失败数保留，供健康面板如实展示 */
   reportSuccess(family: SiteFamily, host: string, latencyMs?: number): void {
     const s = this.stateOf(host)
-    s.failures = 0
+    s.consecutive = 0
     s.cooldownUntil = 0
     s.lastOkAt = Date.now()
     if (typeof latencyMs === 'number') s.lastLatencyMs = latencyMs
   }
 
-  /** 业务请求失败后调用（仅网络层失败）：累计到阈值进入冷却 */
-  reportFailure(family: SiteFamily, host: string): void {
+  /**
+   * 业务请求网络层失败后调用。
+   * 【2026-11-28 修复】此前有两处让健康面板恒显「0 失败」：
+   *   ① 单域名族直接 return，失败根本没记；
+   *   ② reportSuccess 把同一个 failures 清零，重试成功后历史失败被抹掉。
+   * 现在累计失败对所有族生效（展示用），冷却仍只对多镜像族生效（行为不变）。
+   */
+  reportFailure(family: SiteFamily, host: string, error?: unknown): void {
+    const def = FAMILIES.find(f => f.id === family)
     const s = this.stateOf(host)
+    const now = Date.now()
     s.failures += 1
-    if (s.failures >= FAIL_THRESHOLD) {
-      s.cooldownUntil = Date.now() + COOLDOWN_MS
-      if (s.failures === FAIL_THRESHOLD) {
-        logService.warn('SiteGateway', `${family} 域名连续失败 ${s.failures} 次，冷却 ${COOLDOWN_MS / 60000}min：${host}`)
-      }
+    s.consecutive += 1
+    s.lastFailureAt = now
+    s.lastError = errorTextOf(error)
+    // 单域名族（javdb/netflav，用户未加备用域名时）冷却毫无意义：
+    // 没有镜像可切，pickUrl 只能原样返回，唯一域名被白白打入冷宫 10min。
+    if (!def || mirrorsOf(def).length < 2) {
+      logService.debug('SiteGateway', `${family} 单域名族失败已计数但不冷却：${host}（累计 ${s.failures}，交由业务 retry/降级）`)
+      return
+    }
+    // 冷却窗口固定：已在冷却中就不续期，避免持续失败导致「永远冷却」
+    if (s.consecutive >= FAIL_THRESHOLD && s.cooldownUntil <= now) {
+      s.cooldownUntil = now + COOLDOWN_MS
+      logService.warn('SiteGateway', `${def.label} 域名连续失败 ${s.consecutive} 次，冷却 ${COOLDOWN_MS / 60000}min：${host}`)
     }
   }
 
-  /** 供日志/诊断：当前各域名健康快照 */
-  snapshot(): Array<{ family: SiteFamily; host: string; failures: number; coolingMs: number; latencyMs: number }> {
-    const out: Array<{ family: SiteFamily; host: string; failures: number; coolingMs: number; latencyMs: number }> = []
+  /**
+   * 【请求内镜像 failover —— 2026-11-24 修复的核心】
+   * pick()/pickUrl() 只在「下一次请求」生效，而业务单次调用的重试预算很小
+   * （javbus-browse / javdb-browse 均 retries=1，共 2 次尝试）：第 2 次失败才刚触发
+   * 冷却，业务却已耗尽重试并降级空列表——表现为「配了镜像却永远不切」。
+   * 本方法在 HttpClient 单次调用内部、网络失败后立即给出同族下一个健康镜像，
+   * 不消耗业务 retry。triedHosts 防止 A→B→A 来回抖；单域名族返回 null。
+   */
+  failoverUrl(failedUrl: string, triedHosts: string[] = []): string | null {
+    const family = this.familyOfUrl(failedUrl)
+    if (!family) return null
+    const def = FAMILIES.find(f => f.id === family)
+    if (!def) return null
+    let u: URL
+    try { u = new URL(failedUrl) } catch { return null }
+    const failedHost = u.hostname.toLowerCase()
+    const tried = new Set(triedHosts.map(h => String(h).toLowerCase()))
+    tried.add(failedHost)
+    const now = Date.now()
+    for (const h of mirrorsOf(def)) {
+      const host = this.keyOf(h)
+      if (tried.has(host) || !this.usable(h, now)) continue
+      // 已确认原域名网络失败且找到了可切镜像 → 直接冷却原域名。
+      // 否则每次业务调用都要先在坏域名上白撞一次超时（15s）才切，用户仍感知卡顿。
+      const s = this.stateOf(failedHost)
+      if (s.cooldownUntil <= now) s.cooldownUntil = now + COOLDOWN_MS
+      this.noMirrorWarned.delete(failedHost)
+      u.hostname = host
+      u.port = ''
+      logService.warn('SiteGateway', `${def.label} ${failedHost} 请求失败，本次自动切换镜像：${failedHost} → ${host}（${u.pathname}），原域名冷却 ${COOLDOWN_MS / 60000}min`)
+      return u.toString()
+    }
+    return null
+  }
+
+  /** 供设置页展示：各域名健康快照（failures 为本次启动累计，不再被成功清零） */
+  snapshot(): Array<{
+    family: SiteFamily; host: string; failures: number; coolingMs: number; latencyMs: number
+    lastFailureAt: number; lastError: string
+  }> {
+    const out: Array<{
+      family: SiteFamily; host: string; failures: number; coolingMs: number; latencyMs: number
+      lastFailureAt: number; lastError: string
+    }> = []
     const now = Date.now()
     for (const def of FAMILIES) {
       for (const host of mirrorsOf(def)) {
         const s = this.stateOf(host)
-        out.push({ family: def.id, host, failures: s.failures, coolingMs: Math.max(0, s.cooldownUntil - now), latencyMs: s.lastLatencyMs })
+        out.push({
+          family: def.id, host, failures: s.failures,
+          coolingMs: Math.max(0, s.cooldownUntil - now),
+          latencyMs: s.lastLatencyMs,
+          lastFailureAt: s.lastFailureAt,
+          lastError: s.lastError,
+        })
       }
     }
     return out
   }
 
-  /** URL 的 hostname 属于哪个站族（含用户配置镜像）；非目标域名返回 null */
+  /**
+   * URL 的 hostname 属于哪个站族（含用户配置镜像）；非目标域名返回 null。
+   * 【2026-11-25 关键修复】静态资源一律返回 null —— 一处豁免覆盖 pickUrl /
+   * failoverUrl / hookSuccess / hookFailure 全部 hook 路径。
+   * 原因：封面路径（如 JavBus 的 /pics/thumb/xxx.jpg）是站点专属资源，换镜像后
+   * 同名文件往往不存在；单张图片超时/404 也不代表域名不可达。此前每张封面失败
+   * 都冷却原域名并切下一个镜像，30 张图并发把整族域名依次打穿，列表页被迫反复
+   * 改路（实测单页耗时 55~90s，且 javbus.com 这种不可能成功的域名被反复重试）。
+   */
   private familyOfUrl(url: string): SiteFamily | null {
-    let host: string
-    try { host = new URL(url).hostname.toLowerCase() } catch { return null }
-    return this.index().get(host) || null
+    let u: URL
+    try { u = new URL(url) } catch { return null }
+    const p = u.pathname.toLowerCase()
+    if (/\.(jpe?g|png|gif|webp|avif|bmp|svg|ico|css|js|mjs|woff2?|ttf|otf)$/i.test(p)
+      || /^\/(pics?|imgs?|images?|thumbs?|covers?|static|assets)\//i.test(p)) return null
+    return this.index().get(u.hostname.toLowerCase()) || null
   }
 
   /**
@@ -201,7 +379,16 @@ class SiteGateway {
     const replacement = this.pick(family, `${u.protocol}//${originalHost}`)
     let newHost: string
     try { newHost = new URL(replacement).hostname.toLowerCase() } catch { return url }
-    if (newHost === originalHost) return url   // 全冷却/无镜像：保持原样走原有降级
+    if (newHost === originalHost) {
+      // 冷却了却没有健康镜像可切（javdb/netflav 内置单域名时最常见）——
+      // 这是「网关看似在工作但提升不明显」的关键可观测点，每个冷却周期只提示一次。
+      if (!this.noMirrorWarned.has(originalHost)) {
+        this.noMirrorWarned.add(originalHost)
+        logService.warn('SiteGateway', `${family} ${originalHost} 已冷却，但无可切镜像（请在设置→站点加速→镜像域名池添加备用域名），本次保持原域名`)
+      }
+      return url
+    }
+    this.noMirrorWarned.delete(originalHost)   // 成功切走后可再次提示后续冷却
     u.hostname = newHost
     logService.warn('SiteGateway', `${family} ${originalHost} 冷却中，请求自动改路：${originalHost} → ${newHost}（${u.pathname}）`)
     return u.toString()
@@ -217,10 +404,10 @@ class SiteGateway {
   }
 
   /** 【hook —— onFailure】任何请求网络层失败后自动上报，按 URL 识别站族 */
-  private hookFailure(url: string): void {
+  private hookFailure(url: string, error?: unknown): void {
     const family = this.familyOfUrl(url)
     if (!family) return
-    this.reportFailure(family, url)
+    this.reportFailure(family, url, error)
   }
 
   /** 直连判定缓存：resolveProxy 是 async，30s 内复用，避免每请求一次代理探测 */
@@ -276,8 +463,9 @@ class SiteGateway {
   installHook(): void {
     const hook: HttpClientGatewayHook = {
       pickUrl: (url) => this.pickUrl(url),
+      failoverUrl: (url, tried) => this.failoverUrl(url, tried),
       onSuccess: (url, status, latency) => this.hookSuccess(url, status, latency),
-      onFailure: (url) => this.hookFailure(url),
+      onFailure: (url, error) => this.hookFailure(url, error),
     }
     setGatewayHook(hook)
   }
@@ -292,33 +480,140 @@ class SiteGateway {
     if (this.warmed) return
     this.warmed = true
     const tasks: Promise<void>[] = []
+    let domainCount = 0
     for (const def of FAMILIES) {
+      if (def.id === 'javbus') {
+        // javbus 独立处理：后台异步探测候选速度 + 解析首页「防屏蔽地址」补入镜像池。
+        // 全程 skipGateway / try-catch，不污染健康状态、不阻塞启动。
+        tasks.push(this.warmupJavbus(def))
+        continue
+      }
       for (const host of mirrorsOf(def)) {
-        tasks.push(this.probe(def, host))
+        tasks.push(this.probe(def, host)); domainCount++
       }
     }
     void Promise.all(tasks).then(() => {
-      logService.info('SiteGateway', `站点预热完成：${FAMILIES.length} 族 / ${tasks.length} 个域名`)
+      logService.info('SiteGateway', `站点预热完成：${FAMILIES.length} 族 / ${domainCount} 个域名 + JavBus 独立发现`)
     })
+  }
+
+  /**
+   * JavBus 独立预热（后台异步、fire-and-forget）：
+   *  1. 并发探测候选域名首页（dv=1 过年龄验证），按「有效 + 加载快」排序；
+   *  2. 用最快有效页面解析站点公布的「防屏蔽地址」，合并所有有效页面取并集；
+   *  3. 去重（排除永久 primary 与已配置镜像）后补入用户镜像池，使下次启动即可用；
+   *  4. 探测结果写入 javbusFastOrder，令后续 failover 优先切到快域名。
+   * 任何失败只记日志，绝不抛错、绝不冷却域名（探测失败属常态）。
+   */
+  private async warmupJavbus(def: FamilyDef): Promise<void> {
+    const t0 = Date.now()
+    const candidates = mirrorsOf(def)
+    const results = await Promise.all(candidates.map(async host => {
+      const s = Date.now()
+      let status = -1
+      let html = ''
+      try {
+        const url = `${host.replace(/\/+$/, '')}${def.probePath}`
+        const res = await HttpClient.get(url, {
+          timeout: PROBE_TIMEOUT_SEC, retries: 0, quiet: true, ignoreCert: true,
+          skipGateway: true,   // 探测不计入冷却、不被改路
+          headers: { Accept: 'text/html,*/*;q=0.8', Cookie: 'dv=1; over18=18' },
+        })
+        status = res?.status ?? -1
+        html = status > 0 && status < 500 ? String(res?.data || '') : ''
+      } catch { /* ignore */ }
+      // 有效首页必须含影片列表节点，排除年龄验证页 / 错误页 / 跳转页
+      const valid = /movie-box/i.test(html)
+      return { host, html, ms: Date.now() - s, valid, status }
+    }))
+
+    // 有效优先，其次按加载耗时升序 —— 快域名排前
+    const ranked = results.slice().sort((a, b) => (a.valid === b.valid ? a.ms - b.ms : (a.valid ? -1 : 1)))
+    // 存完整 origin 而非 hostname：javbusPreferredBase() 直接拿来拼列表/详情/图片 URL。
+    javbusFastOrder = ranked.filter(r => r.valid).map(r => String(r.host).replace(/\/+$/, ''))
+    // 【2026-11-28】同步写入通用排序表：failover / 健康面板按实测速度切，
+    // 与业务构造 URL 用的 javbusPreferredBase() 保持同一顺序。
+    for (const r of results) {
+      if (!r.valid) continue
+      this.reportSuccess(def.id, r.host, r.ms)
+      probeLatency.set(this.keyOf(r.host), r.ms)
+    }
+    const best = ranked.find(r => r.valid)
+    logService.info('SiteGateway',
+      `JavBus 预热探测：${ranked.map(r => `${this.keyOf(r.host)} ${r.valid ? 'OK' : 'FAIL'}(${r.ms}ms)`).join(' > ')}`)
+    logService.info('SiteGateway',
+      `JavBus 最快域名：${best ? this.keyOf(best.host) : '无（沿用永久域名）'}(${best?.ms ?? '-'}ms) → 列表/详情/图片统一使用 ${javbusPreferredBase()}`)
+
+    // 从最快页面开始解析「防屏蔽地址」，合并所有有效页面取并集
+    const found: string[] = []
+    for (const r of ranked) {
+      if (!r.valid) continue
+      for (const u of extractJavbusMirrorUrls(r.html)) {
+        if (!found.some(x => this.keyOf(x) === this.keyOf(u))) found.push(u)
+      }
+    }
+    if (!found.length) {
+      logService.info('SiteGateway', `JavBus 防屏蔽地址：未发现新地址（探测 ${results.length} 域名，耗时 ${Date.now() - t0}ms）`)
+      return
+    }
+    logService.info('SiteGateway',
+      `JavBus 防屏蔽地址：${best ? this.keyOf(best.host) : '-'} 等页面发现 ${found.length} 个 → ${found.map(u => this.keyOf(u)).join(', ')}`)
+
+    // 去重：永久 primary 与已配置镜像一律跳过，只补真正的新域名
+    const existing = new Set(candidates.map(h => this.keyOf(h)))
+    const additions = found.filter(u => !existing.has(this.keyOf(u)))
+    if (!additions.length) {
+      logService.info('SiteGateway', `JavBus 防屏蔽地址：全部已在镜像池，无新增（耗时 ${Date.now() - t0}ms）`)
+      return
+    }
+    try {
+      const cfg = siteAccelConfig.read()
+      const prev = Array.isArray(cfg.mirrors?.javbus) ? cfg.mirrors.javbus : []
+      const merged = [...prev]
+      const seen = new Set(merged.map(h => this.keyOf(h)))
+      for (const u of additions) {
+        const k = this.keyOf(u)
+        if (seen.has(k)) continue
+        seen.add(k); merged.push(u)
+      }
+      siteAccelConfig.write({ mirrors: { ...(cfg.mirrors || {}), javbus: merged } })
+      this.familyIndex = null   // 新域名立即进入域名索引，无需等 30s TTL
+      logService.info('SiteGateway',
+        `JavBus 镜像池补充 ${merged.length - prev.length} 个 → ${additions.map(u => this.keyOf(u)).join(', ')}（永久域名保持原样，耗时 ${Date.now() - t0}ms）`)
+    } catch (e: any) {
+      logService.warn('SiteGateway', `JavBus 镜像池补充失败：${e?.message || e}`)
+    }
   }
 
   private async probe(def: FamilyDef, host: string): Promise<void> {
     const url = `${host.replace(/\/+$/, '')}${def.probePath}`
     const t0 = Date.now()
+    const opts: HttpClientOptions = {
+      timeout: PROBE_TIMEOUT_SEC,
+      retries: 0,
+      quiet: true,
+      ignoreCert: true,
+      skipGateway: true,   // 探测不计入冷却、不被改路（探测失败属常态）
+      headers: { Accept: 'text/html,*/*;q=0.8' },
+    }
+    // 【2026-11-28】JavDB 业务请求走 persist:javdb 会话 + 桌面 UA（风控要求）。
+    // 若预热用 defaultSession 无 Cookie 探测，403 也会被当成成功，排出来的快域名
+    // 在真实请求里照样被拦/超时，日志就出现「预热 OK 但真实请求反复切换」。
+    if (def.id === 'javdb') {
+      opts.partition = JAVDB_PARTITION
+      opts.useSessionCookies = true
+      opts.headers = { ...(opts.headers || {}), 'User-Agent': DESKTOP_UA }
+    }
     try {
-      const res = await HttpClient.get(url, {
-        timeout: PROBE_TIMEOUT_SEC,
-        retries: 0,
-        quiet: true,
-        ignoreCert: true,
-        skipGateway: true,   // 探测不计入冷却、不被改路（探测失败属常态）
-        headers: { Accept: 'text/html,*/*;q=0.8' },
-      })
-      if (res && res.status > 0 && res.status < 500) {
-        this.reportSuccess(def.id, host, Date.now() - t0)
-        logService.debug('SiteGateway', `预热 ${def.label} ${host} → ${res.status} (${Date.now() - t0}ms)`)
+      const res = await HttpClient.get(url, opts)
+      // 4xx（403/404/429）不算健康：能拿到状态码只证明连通，不代表业务路径可用。
+      if (res && res.status >= 200 && res.status < 400) {
+        const ms = Date.now() - t0
+        this.reportSuccess(def.id, host, ms)
+        probeLatency.set(this.keyOf(host), ms)
+        logService.debug('SiteGateway', `预热 ${def.label} ${host} → ${res.status} (${ms}ms)`)
       } else {
-        logService.debug('SiteGateway', `预热 ${def.label} ${host} → HTTP ${res?.status ?? '无响应'}`)
+        logService.debug('SiteGateway', `预热 ${def.label} ${host} → HTTP ${res?.status ?? '无响应'}（不计入排序）`)
       }
     } catch (e: any) {
       // 探测失败属常态（GFW 闪断），只记 debug，不影响业务选路

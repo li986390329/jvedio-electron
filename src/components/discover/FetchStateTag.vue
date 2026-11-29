@@ -24,10 +24,12 @@
 import { computed } from 'vue';
 import { formatFetchAt } from '@/utils/format';
 
-/** 只需缓存元信息：stale（降级）/ fromCache（命中）/ 获取时间 */
+/** 只需缓存元信息：stale（降级）/ fromCache（命中）/ revalidating（后台刷新中）/ 获取时间 */
 interface StateLike {
   stale?: boolean;
   fromCache?: boolean;
+  /** SWR：缓存已展示，真实抓取在后台进行 */
+  revalidating?: boolean;
   /** 内容获取时间（可读文本） */
   fetchedAtText?: string;
 }
@@ -48,6 +50,8 @@ const state = computed<{ label: string; type?: TagType; title?: string } | null>
   // 把获取时间挂到 title 上，鼠标一停就知道这份数据是几号的。
   const when = p.fetchedAtText ? `（获取于 ${formatFetchAt(p.fetchedAtText)}）` : '';
   if (p.stale) return { label: '旧缓存', type: 'warning', title: `重新获取失败，展示的是旧数据${when}` };
+  // SWR：内容已在展示，后台正在拉新数据 —— 明确区分于「还没数据的获取中」。
+  if (p.revalidating) return { label: '后台更新中', type: 'info', title: `正在展示缓存，同时后台获取最新内容${when}` };
   if (p.fromCache) return { label: '缓存', title: `本次未重新抓取，用的是缓存${when}` };
   return { label: '实时', type: 'success', title: `本次实时抓取${when}` };
 });

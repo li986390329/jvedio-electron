@@ -12,7 +12,7 @@
 //
 // 站点内的「切换线路/备份播放」按钮多为 target=_blank：setWindowOpenHandler
 // 拦下来在**同一窗口**里导航，闭环不弹系统浏览器。
-import { BrowserWindow } from 'electron'
+import { BrowserWindow, session } from 'electron'
 import { DESKTOP_UA, friendlyNetError } from '../services/javdb-view.service'
 import { ONLINE_WATCH_PARTITION } from '../services/online-watch.const'
 import { logService } from '../services/log-service'
@@ -54,6 +54,17 @@ class OnlineWatchService {
         // 导航失败不换窗口，交给站点错误页/用户刷新
         return { ok: true, focused: true }
       }
+    }
+
+    // 独立 partition 有独立证书校验器：HttpClient 的 ignoreCert 只作用于 defaultSession，
+    // 看片站/代理 MITM 证书在本会话会报 net_error -101（ERR_CERT_AUTHORITY_INVALID），
+    // 表现就是控制台成片 handshake failed。与爬虫默认 IgnoreCertVal=true 保持一致。
+    try {
+      session.fromPartition(ONLINE_WATCH_PARTITION).setCertificateVerifyProc((_req: any, cb: (r: number) => void) => {
+        try { cb(0) } catch { /* ignore */ }
+      })
+    } catch (e: any) {
+      logService.warn('OnlineWatch', `设置证书校验忽略失败：${e?.message || e}`)
     }
 
     const win = new BrowserWindow({

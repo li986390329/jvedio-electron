@@ -1,0 +1,141 @@
+/**
+ * 猜你喜欢 —— 渲染层可见的最小 DTO（主进程只返回界面真正要显示的字段）
+ * 对应 electron/services/recommend/recommend-service.ts 的输出。
+ */
+
+export type RecommendGroup = 'genre' | 'actor' | 'studio' | 'series' | 'director';
+export type RecommendConfidence = 'high' | 'medium' | 'low';
+export type RecommendSignalSource = 'favorite' | 'rating' | 'watch';
+
+export interface RecommendCardRowDTO {
+  DataID: number;
+  DBId: number;
+  Title: string;
+  VID: string;
+  Genre: string;
+  ImageUrls: string;
+  Studio: string;
+  Series: string;
+  Director: string;
+  Grade: number;
+  FavoriteCount: number;
+  Path: string;
+  PathExist: number;
+  ActorNames: string;
+  Label: string;
+  /** 与全部视频卡片同源：日期 / 时长 / 刮削评分 / 已看次数 / 不同步 / 标签ID（中字戳） */
+  ReleaseDate: string;
+  ReleaseYear: number;
+  Duration: number;
+  Rating: number;
+  ViewCount: number;
+  HideSync: number;
+  TagIDs: string;
+}
+
+export interface RecommendReasonDTO {
+  type: 'positive' | 'negative';
+  group: RecommendGroup;
+  key: string;
+  name: string;
+  /** 已本地化的可解释文案 */
+  text: string;
+  impact: number;
+  explicit: boolean;
+  sourceKinds: RecommendSignalSource[];
+  sourceCount: number;
+}
+
+export interface RecommendItemDTO {
+  dataId: number;
+  video: RecommendCardRowDTO;
+  matchScore: number;
+  confidence: RecommendConfidence;
+  reasons: RecommendReasonDTO[];
+  isRecent: boolean;
+}
+
+export interface RecommendSnapshotDTO {
+  snapshotId: string;
+  revision: number;
+  generatedAt: number;
+  /** 输入数据已变化：可继续看当前页，但应提示刷新 */
+  stale: boolean;
+  coldStart: boolean;
+  status: 'ok' | 'cold-start' | 'only-negative' | 'no-candidate' | 'all-cooling';
+  dbId: number;
+  includeWatched: boolean;
+  showRecent: boolean;
+  page: number;
+  pageCount: number;
+  pageSize: number;
+  total: number;
+  items: RecommendItemDTO[];
+  message: string;
+}
+
+export interface RecommendProfileFeatureDTO {
+  key: string;
+  group: RecommendGroup;
+  label: string;
+  name: string;
+  affinity: number;
+  confidence: number;
+  explicit: boolean;
+  sourceKinds: RecommendSignalSource[];
+  sourceCount: number;
+  /** 观看信号的最近观看时间（UTC ms），用于展示时间衰减状态 */
+  lastWatchAtMs?: number;
+}
+
+export interface RecommendFeatureOptionDTO {
+  key: string;
+  group: RecommendGroup;
+  label: string;
+  name: string;
+  count: number;
+  value: 0 | 1 | -1;
+  /** 行为派生画像（显式偏好会覆盖它），没有证据时缺省 */
+  affinity?: number;
+  confidence?: number;
+}
+
+export interface RecommendProfileDTO {
+  features: RecommendProfileFeatureDTO[];
+  options: RecommendFeatureOptionDTO[];
+  sourceCounts: Record<RecommendSignalSource, number>;
+  dislikedCount: number;
+  exposureCount: number;
+}
+
+export interface RecommendLoadParams {
+  dbId: number;
+  page?: number;
+  snapshotId?: string;
+  refresh?: boolean;
+  includeWatched?: boolean;
+  showRecent?: boolean;
+}
+
+export interface RecommendPrefParams {
+  dbId: number;
+  key: string;
+  group: RecommendGroup;
+  name: string;
+  value: 1 | -1 | 0;
+  opId?: string;
+}
+
+export interface RecommendDislikeParams {
+  dbId: number;
+  dataId: number;
+  /** set = 不感兴趣；undo = 撤销 */
+  action: 'set' | 'undo';
+  opId?: string;
+}
+
+export interface RecommendExposureParams {
+  snapshotId: string;
+  dataId: number;
+  opId?: string;
+}

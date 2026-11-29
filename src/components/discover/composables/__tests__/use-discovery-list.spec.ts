@@ -61,6 +61,27 @@ describe('useDiscoveryList', () => {
     expect(api.items.value.length).toBe(before);
   });
 
+  it('真实模板形态：传解包后的 ElScrollbar 实例，触底能追加下一页', async () => {
+    const api = setup(async (page: number) => makePayload([{ videoId: 'p' + page }], page, 3));
+    await api.load(false, 1);
+    // `<script setup>` 的 ref 在模板里经 proxyRefs 自动解包 —— 模板写
+    // @scroll="onListScroll(listScrollRef)" 传进来的是组件实例（无 .value），
+    // 不是 Ref 对象。按真实形态模拟，锁住 ref 解包这个回归点。
+    const scrollbar = { wrapRef: { scrollTop: 0, clientHeight: 100, scrollHeight: 100 } };
+    api.onListScroll(scrollbar as any);
+    await vi_wait();
+    expect(api.items.value.map(x => x.videoId)).toEqual(['p1', 'p2']);
+    expect(api.loadedPages.value).toBe(2);
+  });
+
+  it('未触底（离底部 > 400px）不追加', async () => {
+    const api = setup(async (page: number) => makePayload([{ videoId: 'p' + page }], page, 3));
+    await api.load(false, 1);
+    api.onListScroll({ wrapRef: { scrollTop: 0, clientHeight: 100, scrollHeight: 1000 } } as any);
+    await vi_wait();
+    expect(api.items.value.length).toBe(1);
+  });
+
   it('stale：列表照常展示 + errorText 说明来自缓存', async () => {
     const api = setup(async () => makePayload([{ videoId: 'a' }], 1, 1, { stale: true, error: '网络错误' }));
     await api.load(false, 1);

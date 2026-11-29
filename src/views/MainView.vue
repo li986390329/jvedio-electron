@@ -117,6 +117,14 @@
             @ctx-edit-info="onEditInfo"
             @scraped="onScraped" />
 
+            <!-- 猜你喜欢（本机推荐：卡片/详情/播放复用视频列表入口） -->
+            <RecommendPanel
+              v-else-if="currentTab?.type === 'GeoRecommend'"
+              :db-id="appStore.currentDbId"
+              @open-detail="onOpenDetail"
+              @play="onPlayVideo"
+              @go-library="onGoLibraryFromRecommend" />
+
             <!-- 演员 -->
             <ActorView
               v-else-if="currentTab?.type === 'GeoActor'"
@@ -150,6 +158,12 @@
             <JavDbListPanel v-else-if="currentTab?.type === 'GeoJavDbList'"
               :tab="(currentTab?.payload?.tab as any) || 'all'"
               @search-vid="onDiscoverSearchVid" />
+
+            <!-- 磁盘分析（本机影片占用/低分大文件；删除只碰源文件） -->
+            <DiskAnalyzePanel
+              v-else-if="currentTab?.type === 'GeoDiskAnalyze'"
+              :db-id="appStore.currentDbId"
+              @open-detail="onOpenDiskDetail" />
 
             <!-- 任务 -->
             <TaskPanel
@@ -225,6 +239,8 @@ import ActorView from '@/views/ActorView.vue';
 import DiscoverView from '@/views/DiscoverView.vue';
 import NetflavPanel from '@/components/discover/NetflavPanel.vue';
 import JavDbListPanel from '@/components/discover/JavDbListPanel.vue';
+import RecommendPanel from '@/components/discover/RecommendPanel.vue';
+import DiskAnalyzePanel from '@/components/disk/DiskAnalyzePanel.vue';
 import LabelBrowser from '@/components/hints/LabelBrowser.vue';
 import TaskPanel from '@/components/hints/TaskPanel.vue';
 // 扫描新增 / 扫描进度 / 批量同步 三个对话框
@@ -363,7 +379,21 @@ const discoverKind = computed<DiscoverKind>(
 
 /** 视频工具栏只服务视频列表型 Tab（演员/任务/发现/Netflav 都有自己的头部） */
 const showVideoToolbar = computed(() =>
-  !!currentTab.value && !['GeoActor', 'GeoDiscover', 'GeoTask', 'GeoNetflav', 'GeoJavDbList'].includes(currentTab.value.type));
+  !!currentTab.value && !['GeoRecommend', 'GeoActor', 'GeoDiscover', 'GeoTask', 'GeoNetflav', 'GeoJavDbList', 'GeoDiskAnalyze'].includes(currentTab.value.type));
+
+/** 磁盘分析面板的「详情」：与非视频 Tab 一样直接开独立详情窗，不套视频列表的筛选序列 */
+function onOpenDiskDetail(dataId: number): void {
+  if (!hasApi) {
+    router.push({ name: 'Details', params: { id: dataId } });
+    return;
+  }
+  void runAction(() => api.window.openDetails(dataId), { label: '打开详情窗口' });
+}
+
+/** 推荐冷启动空态：跳到全部视频，让用户可以先评分/收藏建立画像（PRD 6.1） */
+function onGoLibraryFromRecommend(): void {
+  appStore.addTab('GeoVideo', '全部视频', { scope: 'AllVideos' }, { select: true });
+}
 
 /** 点击排行榜演员卡片 → 切到视频列表并按演员名搜索其本地作品 */
 function onDiscoverSearchActor(name: string): void {

@@ -16,7 +16,7 @@
   「数据库在哪」这个问题必须先于打开数据库才能得到答案。
 -->
 <template>
-  <div class="rp-root">
+  <div class="rp-root set-panel">
     <!-- ===== 头部：四条数字先给出现状 ===== -->
     <header class="rp-head">
       <p class="rp-statline">
@@ -287,8 +287,6 @@ onMounted(() => {
 </script>
 
 <style scoped>
-.rp-root { display: flex; flex-direction: column; gap: var(--sp-6); }
-
 /* 头部：数字领衔 */
 .rp-head { display: flex; flex-direction: column; gap: var(--sp-2); }
 .rp-statline {

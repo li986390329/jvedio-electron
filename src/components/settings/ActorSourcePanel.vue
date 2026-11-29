@@ -4,25 +4,16 @@
   持久化到 config 键 `ActorSources`，保存后立即影响下一次「同步演员信息」。
 -->
 <template>
-  <div class="panel">
-    <div class="set-head">
-      <div>
-        <h3 class="set-head-t">演员信息数据源</h3>
-        <p class="set-head-d">
-          配置从哪些站点抓取演员档案与头像。可换镜像地址、按需开关；
-          <code>capabilities</code> 决定该源提供档案字段还是仅头像。
-        </p>
-      </div>
-      <div class="head-ops set-head-ops">
-        <el-button :icon="Refresh" :loading="loading" @click="load">重新载入</el-button>
-        <el-button :icon="Connection" :loading="testingIndex === -1" @click="testAll">测试全部</el-button>
-        <el-button :icon="Plus" type="primary" @click="openCreate">新增数据源</el-button>
-      </div>
+  <div class="set-panel">
+    <div class="set-ops">
+      <el-button :icon="Refresh" :loading="loading" @click="load">重新载入</el-button>
+      <el-button :icon="Connection" :loading="testingIndex === -1" @click="testAll">测试全部</el-button>
+      <el-button :icon="Plus" type="primary" @click="openCreate">新增数据源</el-button>
     </div>
 
     <el-alert
       v-if="!rows.filter(r => r.enabled).length"
-      type="warning" show-icon :closable="false" style="margin:12px 0"
+      class="set-alert" type="warning" show-icon :closable="false"
       title="当前没有启用任何数据源，同步演员信息不会抓到任何内容。请至少启用一个。" />
 
     <el-table :data="rows" size="small" border stripe empty-text="暂无演员数据源">
@@ -345,8 +336,6 @@ onMounted(() => void load());
 </script>
 
 <style scoped>
-.panel { display: flex; flex-direction: column; }
-.head-ops { display: flex; gap: var(--sp-2); flex-shrink: 0; }
 .mono { font-family: Consolas, Menlo, monospace; font-size: var(--fs-sm); }
 .path-text { word-break: break-all; }
 .muted { font-size: var(--fs-sm); color: var(--window-muted-fg); }

@@ -7,9 +7,8 @@
   原来的若干文件路径输入框收进「高级」，默认不再打扰。
 -->
 <template>
-  <div class="panel">
-    <div class="set-head">
-      <h3 class="set-head-t">字幕生成（离线）</h3>
+  <div class="set-panel">
+    <div class="set-ops">
       <el-button :loading="checking" @click="check">重新体检</el-button>
     </div>
 
@@ -747,9 +746,6 @@ onMounted(() => {
 </script>
 
 <style scoped>
-.panel { display: flex; flex-direction: column; }
-.set-head { margin-bottom: 12px; }
-
 .overall {
   display: flex; align-items: center; gap: var(--sp-2); font-size: var(--fs-base);
   padding: 8px 12px; border-radius: 10px; border: 1px solid var(--divider-color);
@@ -757,7 +753,7 @@ onMounted(() => {
 .overall.ok { color: var(--fg-success); border-color: var(--el-color-success-light-7); background: var(--el-color-success-light-9); }
 .overall.todo { color: var(--fg-warning); border-color: var(--el-color-warning-light-7); background: var(--el-color-warning-light-9); }
 
-.blk { border: 1px solid var(--divider-color); border-radius: 10px; padding: 10px 12px; margin-top: 12px; }
+.blk { border: 1px solid var(--divider-color); border-radius: 10px; padding: 10px 12px; }
 .blk.done { border-color: var(--el-color-success-light-7); }
 .blk-hd { display: flex; align-items: center; gap: var(--sp-2); margin-bottom: 10px; }
 .blk-title { font-size: var(--fs-base); font-weight: var(--fw-semibold); }

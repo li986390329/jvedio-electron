@@ -113,9 +113,17 @@ export function useDiscoveryList<T, P extends DiscoveryPayloadLike<T> = Discover
   }
 
   /** 列表滚动到底（余量 400px）→ 追加下一页（无限滚动，不再需要点页码）。
-   *  ElScrollbar 的 @scroll 只带 scrollTop/scrollLeft —— 真实尺寸要从 wrapRef 读。 */
-  function onListScroll(listScrollRef: Ref<any>): void {
-    const wrap = (listScrollRef.value as any)?.wrapRef as HTMLElement | undefined;
+   *  ElScrollbar 的 @scroll 只带 scrollTop/scrollLeft —— 真实尺寸要从 wrapRef 读。
+   *
+   *  【入参形态】模板里写 `@scroll="onListScroll(listScrollRef)"`：`<script setup>`
+   *  的 ref 在模板中会经 proxyRefs **自动解包**，因此传进来的已经是 ElScrollbar
+   *  组件实例（含 wrapRef），不是 Ref 对象。早期实现按 `Ref` 读 `.value`，拿到
+   *  undefined → wrap 为空 → 每次滚动都静默 return，无限滚动整个失效（高评价 /
+   *  新发行 / 演员作品三处同时中招）。这里统一兼容实例与 Ref 两种形态：
+   *  有 `.value` 就取一层（单测/外部直接传 Ref 的旧调用），否则直接用入参。 */
+  function onListScroll(scrollbar: Ref<any> | any): void {
+    const inst = (scrollbar as any)?.value ?? scrollbar;
+    const wrap = inst?.wrapRef as HTMLElement | undefined;
     if (!wrap) return;
     if (loading.value || loadingMore.value || !hasMore.value) return;
     if (wrap.scrollTop + wrap.clientHeight >= wrap.scrollHeight - 400) {

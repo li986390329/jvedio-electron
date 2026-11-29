@@ -8,6 +8,7 @@
  */
 import type Database from 'better-sqlite3'
 import { VALID_VIDEO_SQL, splitMultiValue } from '../db/video-scope'
+import { RecommendRepo } from '../db/repositories/recommend.repo'
 
 export class VideoQueryStore {
   constructor(private db: Database.Database) {}
@@ -30,6 +31,8 @@ export class VideoQueryStore {
       this.db.prepare(`DELETE FROM metadata_comic WHERE DataID IN (${ph})`).run(...dataIds)
       this.db.prepare(`DELETE FROM metadata_game WHERE DataID IN (${ph})`).run(...dataIds)
       this.db.prepare(`DELETE FROM common_magnets WHERE DataID IN (${ph})`).run(...dataIds)
+      // 猜你喜欢：随影片删除清理负反馈/曝光（整库删除同样不能残留）
+      new RecommendRepo(this.db).purgeVideos(dataIds)
       this.db.prepare(`DELETE FROM metadata WHERE DataID IN (${ph})`).run(...dataIds)
     }
   }

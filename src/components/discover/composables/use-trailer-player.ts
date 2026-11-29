@@ -87,6 +87,8 @@ interface TrailerState {
   sourceVerify: Record<string, number>;
   /** 【最小化】浮层缩成右下角小条：解析/播放后台继续，主页面可操作 */
   minimized: boolean;
+  /** 脚本 3.1.2：自动播放被浏览器拒绝后静音重试成功，提示用户点音量键开声 */
+  mutedAutoplay: boolean;
 }
 
 export function useTrailerPlayer(opts: TrailerPlayerOptions) {
@@ -103,6 +105,7 @@ export function useTrailerPlayer(opts: TrailerPlayerOptions) {
       showSources: false,
     /** 【最小化】预告片浮层缩成右下角小条：解析/播放后台继续，主页面可操作 */
     minimized: false,
+      mutedAutoplay: false,
       attempts: [], diagnostics: [], failedSources: [], statusText: '',
       startedAt: 0, force: false, fromSuccess: false, memoryUrl: '',
       memorySource: '', trustedSource: '', sourceVerify: {},
@@ -292,6 +295,32 @@ export function useTrailerPlayer(opts: TrailerPlayerOptions) {
     const el = e.currentTarget as HTMLVideoElement | null;
     return !!el && el.dataset.gen === String(trailer.gen);
   }
+  /**
+   * 脚本 3.1.2 requestPlayback：首次 play() 被 NotAllowedError 拒绝时静音重试一次，
+   * 并提示「已静音自动播放，点击音量按钮开启声音」。所有播放入口统一走这里，
+   * 不能在 HLS/MP4 分支各写一份 `.play().catch(() => {})`，否则静音回落不会生效。
+   */
+  function requestPlayback(): void {
+    const el = trailerVideoEl.value;
+    if (!el) return;
+    void el.play().catch((err: any) => {
+      if (err?.name !== 'NotAllowedError' || el.muted) return;
+      trailer.mutedAutoplay = true;
+      el.muted = true;
+      trailer.statusText = '已静音自动播放，点击音量按钮开启声音';
+      scheduleGuard(trailer.gen);
+      void el.play().catch(() => { /* 用户点播放键即可 */ });
+    });
+  }
+  /** 用户手动开声后清掉静音提示（脚本 volume 按钮里的 ye=!1 分支） */
+  function onTrailerVolumeChange(e: Event): void {
+    const el = e.currentTarget as HTMLVideoElement | null;
+    if (el && !el.muted && trailer.mutedAutoplay) {
+      trailer.mutedAutoplay = false;
+      if (trailer.statusText === '已静音自动播放，点击音量按钮开启声音') trailer.statusText = '';
+    }
+  }
+
   function markTrailerFail(url: string, reason: string): void {
     const i = trailer.urls.indexOf(url);
     if (i >= 0) trailer.status[i] = 'fail';
@@ -385,6 +414,47 @@ export function useTrailerPlayer(opts: TrailerPlayerOptions) {
   }
 
   /**
+   * 独立播放窗口的「带 url 直达」分支（脚本 3.1.2 boot() 里 xi.open({code,url,...})）。
+   * 不重新查询源，直接把外部传入的地址装成一次结构化结果并挂载播放；
+   * 只有 code 时仍走 openTrailer() 的完整解析链。
+   */
+  async function openDirectTrailer(o: {
+    code?: string; url: string; source?: string; type?: 'hls' | 'video';
+  }): Promise<void> {
+    const url = String(o?.url || '').trim();
+    if (!url) return;
+    clearTrailerGuard();
+    destroyHls();
+    trailerGen++;
+    fallbackInFlight = false;
+    guardExtensions = 0;
+    successReported = false;
+    const code = String(o?.code || '').trim() || getVid();
+    Object.assign(trailer, initialTrailer(), {
+      open: true,
+      gen: trailerGen,
+      startedAt: Date.now(),
+      loading: true,
+      loadingText: '正在加载预告片…',
+      title: `${code} 预告片`.trim(),
+    });
+    const type: 'hls' | 'video' = o.type === 'hls' || o.type === 'video'
+      ? o.type
+      : (/\.m3u8(?:[?#].*)?$/i.test(url) ? 'hls' : 'video');
+    const source = String(o?.source || '').trim() || 'Javxy';
+    const result: TrailerPlaybackResult = {
+      url, source, javxySource: source, type,
+      qualities: {}, quality: null, urls: [url], directUrl: url,
+      proxied: false, requiresJP: false, fallbackSources: [], requestID: '', endpoint: '',
+    };
+    applyResult(result);
+    trailer.loading = false;
+    await nextTick();
+    if (!trailer.open) return;
+    await attachVideoSrc(trailer.url);
+  }
+
+  /**
    * 脚本 attachM3u8Src(va)：hls.js 通过 MediaSource 把 <video>.src 变成 blob:URL，
    * 这正是网页脚本成功播放时 video 标签的状态。构造参数逐项对齐 other-func.js。
    */
@@ -404,7 +474,7 @@ export function useTrailerPlayer(opts: TrailerPlayerOptions) {
       // 脚本 tryNativeHlsFallback：原生 HLS 能力（Chromium 一般没有）
       if (el.canPlayType('application/vnd.apple.mpegurl')) {
         el.src = url;
-        void el.play().catch(() => { /* 交给 controls 手动播放 */ });
+        requestPlayback();
         return;
       }
       markTrailerFail(url, '当前环境不支持 HLS(MediaSource)');
@@ -441,7 +511,7 @@ export function useTrailerPlayer(opts: TrailerPlayerOptions) {
       if (gen !== trailer.gen) return;
       trailer.statusText = 'HLS 清单已解析，正在加载首片…';
       try { hls.startLoad(0); } catch { /* ignore */ }
-      void el.play().catch(() => { /* 无用户手势时由 controls 手动播放 */ });
+      requestPlayback();
     });
     const markActivity = (): void => {
       if (gen !== trailer.gen) return;
@@ -463,7 +533,7 @@ export function useTrailerPlayer(opts: TrailerPlayerOptions) {
           hls.stopLoad();
           window.setTimeout(() => {
             if (gen !== trailer.gen) return;
-            try { hls.startLoad(-1); void el.play().catch(() => {}); } catch { /* ignore */ }
+            try { hls.startLoad(-1); requestPlayback(); } catch { /* ignore */ }
             scheduleGuard(gen);
           }, hlsRetryCount * 1000);
         } catch { /* ignore */ }
@@ -474,7 +544,7 @@ export function useTrailerPlayer(opts: TrailerPlayerOptions) {
         try {
           hls.recoverMediaError();
           hls.startLoad(-1);
-          void el.play().catch(() => {});
+          requestPlayback();
           scheduleGuard(gen);
           return;
         } catch { /* 落到切源 */ }
@@ -520,7 +590,7 @@ export function useTrailerPlayer(opts: TrailerPlayerOptions) {
     if (isHlsUrl(url)) await attachM3u8Src(url, gen, el);
     else {
       el.src = url;
-      void el.play().catch(() => { /* 交给 controls 手动播放 */ });
+      requestPlayback();
     }
     scheduleGuard(gen);
   }
@@ -734,7 +804,7 @@ export function useTrailerPlayer(opts: TrailerPlayerOptions) {
     trailer.playing = true;
     trailer.playableUrl = trailer.currentUrl;
     trailer.status[trailer.urlIndex] = 'ok';
-    trailer.statusText = '';
+    trailer.statusText = trailer.mutedAutoplay ? '已静音自动播放，点击音量按钮开启声音' : '';
     trailer.error = '';
     trailer.loading = false;
     rememberTrailerSuccess();
@@ -762,7 +832,7 @@ export function useTrailerPlayer(opts: TrailerPlayerOptions) {
         try { hlsInstance.startLoad(0); } catch { /* ignore */ }
       }
       el.currentTime = 0;
-      void el.play().catch(() => { /* 交给 controls 手动播放 */ });
+      requestPlayback();
     } catch { /* ignore */ }
   }
   function onTrailerTimeUpdate(e: Event): void {
@@ -855,6 +925,8 @@ export function useTrailerPlayer(opts: TrailerPlayerOptions) {
     trailerState,
     trailerStateText,
     openTrailer,
+    openDirectTrailer,
+    requestPlayback,
     resetTrailer,
     forgetTrailerSource,
     downloadTrailer,
@@ -866,6 +938,7 @@ export function useTrailerPlayer(opts: TrailerPlayerOptions) {
     sourceStatus,
     sourceStatusText,
     isHlsUrl,
+    onTrailerVolumeChange,
     onTrailerLoaded,
     onTrailerPlaying,
     onTrailerProgress,

@@ -5,18 +5,7 @@
   修正 = 本地文件改名（VID + 分段后缀 + 原扩展名） + 同步更新库内地址（metadata.Path）。
 -->
 <template>
-  <div class="panel">
-    <div class="set-head">
-      <div>
-        <h3 class="set-head-t">文件名规范化</h3>
-        <p class="set-head-d">
-          扫描出「本地文件名 ≠ 已识别番号」的影片，勾选后可一键把文件名改为规范的番号命名，
-          并同步更新库内地址。分段（-cd1 / _2）会保留。<br />
-          <b>仅处理已刮削过的影片</b>（以库内存在真实标题为准）；未刮削的条目番号本身不可信，不会列入修正。
-        </p>
-      </div>
-    </div>
-
+  <div class="set-panel">
     <div class="toolbar">
       <el-button type="primary" :icon="Search" :loading="loading" @click="doScan">扫描</el-button>
       <el-button :disabled="!needCount" @click="selectAll">全选可修正</el-button>
@@ -36,6 +25,8 @@
         一键修正（{{ sel.length }}）
       </el-button>
     </div>
+
+    <p class="set-hint">仅处理已刮削过的影片（库内有真实标题）；番号分段（-cd1 / _2）会保留，未刮削条目不列入修正。</p>
 
     <div v-if="scanned" class="stat">
       <el-tag type="info" effect="plain">共 {{ rows.length }} 条</el-tag>
@@ -189,8 +180,6 @@ async function doApply(): Promise<void> {
 </script>
 
 <style scoped>
-.panel { display: flex; flex-direction: column; }
-.set-head { margin-bottom: 12px; }
 .toolbar { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; margin-bottom: 10px; }
 .spacer { flex: 1; }
 .stat { display: flex; gap: var(--sp-2); margin-bottom: 10px; flex-wrap: wrap; }

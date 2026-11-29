@@ -2,8 +2,8 @@
 // ---------------------------------------------------------------
 // 【2026-11-14】数据源 netflav5.com（Next.js SSR，卡片 DOM 可 cheerio 解析）。
 // 主页一次抓取涵盖四类内容（对齐站点导航）：
-//   推薦給你 = 主页顶部 homecoverheader 轮播（16 条头条：标题/日期/简介/封面）
-//   熱門女優 = 主页 actorSwiper 女優列表（名字 + /all?actress={enc} 影片页链接）
+//   推薦給你 = __NEXT_DATA__.initialState.trending.docs（16 条头条；DOM 轮播可能只给空壳）
+//   熱門女優 = __NEXT_DATA__.initialState.actress.docs（30 位；DOM swiper 同理降级兜底）
 //   其他影片 = 主页三分类区块（有碼 /censored、無碼 /uncensored、中文字幕 /chinese-sub）
 //   年度精選 = 站点 footer 的 /2019../2025 年度精選页（直接抓 HTML 解析，不再本地按日期聚合）
 // 影片页 https://netflav5.com/video?id={hash} 由观看窗口打开（站内含播放源）。
@@ -181,9 +181,12 @@ export function buildCoverIndex(html: string, $: cheerio.CheerioAPI): CoverIndex
     if (k && url && !byCode.has(k)) byCode.set(k, url)
   }
   try {
-    const d = JSON.parse($('#__NEXT_DATA__').html() || '{}')
-    const docs = d?.props?.initialState?.all?.docs
-    if (Array.isArray(docs)) {
+    const state = JSON.parse($('#__NEXT_DATA__').html() || '{}')?.props?.initialState || {}
+    // 站点改版后 all.docs 是空对象，真数据分散在 trending / censored / uncensored / chinese。
+    // 只索引 SSR 自己给出的 URL（绝不按番号拼 URL），按 videoId 与番号两路回填懒加载空壳。
+    for (const key of ['all', 'trending', 'censored', 'uncensored', 'chinese', 'recent', 'related', 'search', 'randomShareList']) {
+      const docs = state?.[key]?.docs
+      if (!Array.isArray(docs)) continue
       for (const doc of docs) {
         const u = [doc?.preview_hp, doc?.preview]
           .find(x => /^https?:\/\//i.test(String(x || '')))
@@ -389,6 +392,68 @@ function realImageSrc($: cheerio.CheerioAPI, el: any): string {
   return found
 }
 
+/** 读取站点 SSR 真源。DOM 轮播/女優区块 2026-11-27 起改成客户端渲染空壳
+ *  （<a href="/video?id=..."><div class="withRatio _3x4">，无 img / 文本 / 简介），
+ *  但 __NEXT_DATA__.initialState 仍带完整字段，JSON 字段名是站点 API 契约，比 class hash 稳。 */
+function readInitialState($: cheerio.CheerioAPI): any {
+  try {
+    return JSON.parse($('#__NEXT_DATA__').html() || '{}')?.props?.initialState || null
+  } catch { return null }
+}
+
+/** 只认 SSR 给出的 http(s) 直链：不吃 1x1 base64 占位 / 空字符串 */
+function ssrImage(...urls: unknown[]): string {
+  return String(urls.find(u => /^https?:\/\//i.test(String(u || ''))) || '')
+}
+
+/** 推薦給你：SSR trending.docs 优先（videoId 与 DOM 轮播顺序一一对应）。
+ *  站点改版后旧 DOM 解析拿到的 16 张卡片既无标题也无封面，被过滤成 0 条。 */
+export function parseTrendingSSR($: cheerio.CheerioAPI, idx?: CoverIndex): NetflavCard[] {
+  const docs: any[] = readInitialState($)?.trending?.docs
+  if (!Array.isArray(docs)) return []
+  const out: NetflavCard[] = []
+  const seen = new Set<string>()
+  for (const doc of docs) {
+    const videoId = String(doc?.videoId || '').trim()
+    if (!videoId || seen.has(videoId)) continue
+    seen.add(videoId)
+    const title = String(doc?.title || doc?.title_zh || doc?.title_en || '').trim()
+    const code = String(doc?.code || '').trim() || extractCodeFromTitle(title)
+    const desc = String(doc?.description || '').replace(/\s+/g, ' ').trim()
+    out.push({
+      videoId,
+      title,
+      date: String(doc?.sourceDate || '').slice(0, 10),
+      cover: ssrImage(doc?.preview_hp, doc?.preview) || coverFromIndex(idx, videoId, title, code),
+      ...(code ? { code } : {}),
+      ...(desc ? { desc } : {}),
+    })
+  }
+  return out
+}
+
+/** 熱門女優：SSR actress.docs 优先；listPath 按站点 /all?actress={enc} 约定构造。 */
+export function parseActressesSSR($: cheerio.CheerioAPI): NetflavActress[] {
+  const docs: any[] = readInitialState($)?.actress?.docs
+  if (!Array.isArray(docs)) return []
+  const out: NetflavActress[] = []
+  const seen = new Set<string>()
+  for (const doc of docs) {
+    const name = String(doc?.name || doc?.name_en || '').trim()
+    if (!name || seen.has(name)) continue
+    seen.add(name)
+    const avatar = ssrImage(doc?.icon, doc?.preview)
+    const videoCount = Number(doc?.videoCount) || undefined
+    out.push({
+      name,
+      listPath: `/all?actress=${encodeURIComponent(name)}`,
+      ...(avatar ? { avatar } : {}),
+      ...(videoCount ? { videoCount } : {}),
+    })
+  }
+  return out
+}
+
 /**
  * 【结构无关提取】遍历全部 a[href^="/video?id="]，同 href 的多个 <a> 合并：
  *  封面来自带 img 的 a、标题/日期来自带文本的 a（grid 卡片是两个同 href 的 a）。
@@ -548,18 +613,21 @@ export function parseNetflavHome(html: string): Omit<NetflavHome, 'fetchedAt' | 
   const idx = buildCoverIndex(html, $)
   const all = parseVideoCards($, undefined, idx)
   const sections = parseSections($, idx)
-  const actresses = parseActresses($)
+  // SSR 真源优先：2026-11-27 起主页女優 swiper 被改成客户端渲染，DOM 里一个 actress 链接都没有。
+  const ssrActresses = parseActressesSSR($)
+  const actresses = ssrActresses.length ? ssrActresses : parseActresses($)
   const sectionIds = new Set<string>([
     ...sections.censored, ...sections.uncensored, ...sections.chineseSub,
   ].map(c => c.videoId))
-  // 推薦給你 = homecoverheader 头条轮播（带简介），站点固定 16 条。
-  // 旧写法用「无简介的卡片补足 16」，会把三分类影片混进推荐位。
-  // 注意：头条和三分类本来就会复用同一部影片（样本里重叠 7 部），
-  // 不能按 videoId 排除，否则 16 条会被削成 9 条。
+  // 推薦給你 = SSR trending.docs（站点固定 16 条）。站点改版后 DOM 轮播只剩空
+  //  <a href="/video?id=..."><div class="withRatio _3x4">，旧 DOM 解析必得 0 条。
+  // 降级顺序：SSR → 旧 homecoverheader 带简介头条 → 不属于三分类的卡片。
+  // 注意：头条和三分类本来就会复用同一部影片，不能按 videoId 排除，否则会被削短。
+  const ssrTrending = parseTrendingSSR($, idx)
   const headliners = all.filter(c => c.desc)
-  const recommended = (headliners.length
-    ? headliners
-    : all.filter(c => !sectionIds.has(c.videoId))).slice(0, 16)
+  const recommended = (ssrTrending.length
+    ? ssrTrending
+    : headliners.length ? headliners : all.filter(c => !sectionIds.has(c.videoId))).slice(0, 16)
   return { recommended, actresses, ...sections }
 }
 
@@ -680,8 +748,14 @@ function isBlankPayload(p: any): boolean {
 /** 主页（推荐/女優/三分类一次抓取，7 天本地优先） */
 export async function fetchNetflavHome(opts: { force?: boolean } = {}, onProgress?: (ev: { phase: string }) => void): Promise<NetflavHome> {
   const local = readCache('home')
-  if (local && !opts.force && !isBlankPayload(local.payload)) {
-    return { ...local.payload as NetflavHome, fetchedAt: local.updatedAt }
+  // 【2026-11-27 脏缓存自愈】站点改版后用旧解析器缓存的 home 里 recommended=[]、
+  // actresses 只剩 1 条菜单项，但三分类各 20 条 → isBlankPayload() 判为非空，
+  // 7 天 TTL 内永远命中它，「推荐给你」就一直空白。推荐为空即视为无效缓存，主动重抓。
+  const localHome = local?.payload as NetflavHome | undefined
+  const localUsable = !!local && !isBlankPayload(local.payload)
+    && Array.isArray(localHome?.recommended) && localHome.recommended.length > 0
+  if (localUsable && !opts.force) {
+    return { ...localHome!, fetchedAt: local!.updatedAt }
   }
   onProgress?.({ phase: 'fetch' })
   const html = await fetchPage(BASE + '/')

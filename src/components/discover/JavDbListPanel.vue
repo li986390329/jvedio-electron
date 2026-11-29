@@ -6,8 +6,9 @@
           + 筛选下拉(vft) + 站点排序下拉(vst，随档变化) + 本地排序下拉(评分/评价，纯客户端)
           + 刷新。筛选/站点排序切换 URL 重新拉取；本地排序只作用于已加载数据。
   卡片：本栏目独有的横版尺寸封面（16:10，220px 网格，object-position: top 保住海报上部人脸区）
-        + 番号 + 标题 + 评分 + 日期 + 标签（可播放/中字/含磁链/今日新种）。
-  加载：无限滚动（客户端按 30 条一批放开可见数，滚动到底追加，无网络请求）。
+        + 番号 + 标题 + 评分 + 日期 + 标签（可播放/中字/含磁链/今日新种）
+        + 右上状态角标（已收藏/已在库，与高评价同款，IPC 实时回填不落列表缓存）。
+  加载：真无限滚动（首屏 1 页，滚动到底向主进程请求下一页并追加，按 videoId 去重）。
   封面走主进程代理（c0.jdbstatic.com 被墙）落盘持久化，批量预检 + 失败负缓存同 NetflavPanel。
   点击卡片 → 按番号跳本地库搜索（emit searchVid，MainView 接发现页同款 onDiscoverSearchVid）。
   注意：不能叫 JavdbPanel.vue —— 那个名字已被「内嵌站点浏览」面板占用。
@@ -25,7 +26,11 @@
           <span class="fetch-time ds-num">获取于 {{ localTip }}</span>
         </template>
         <span v-if="!loading && cards.length" class="head-meta-sep" aria-hidden="true">·</span>
-        <span v-if="!loading && cards.length" class="head-stat ds-num">共 {{ cards.length }} 部</span>
+        <span v-if="!loading && cards.length" class="head-stat ds-num">已加载 {{ cards.length }} 部</span>
+        <template v-if="!loading && inLibraryCount">
+          <span class="head-meta-sep" aria-hidden="true">·</span>
+          <span class="head-stat ds-num">本地已收录 {{ inLibraryCount }} 部</span>
+        </template>
       </div>
       <div class="head-right">
         <el-radio-group :model-value="activeTab" size="small" @change="onTab">
@@ -108,9 +113,10 @@
       <el-scrollbar ref="listScrollRef" class="panel-body" @scroll="onListScroll">
         <div class="grid">
           <div
-            v-for="(m, i) in visibleCards"
+            v-for="(m, i) in sortedCards"
             :key="m.videoId + i"
             class="card ds-enter"
+            :class="{ owned: m.inLibrary }"
             :title="`点击查看详情：${m.title}`"
             @click="openDetail(m)">
             <div class="cover-box ds-frame">
@@ -121,6 +127,11 @@
                 @error="onImgFail(m.videoId)" />
               <div v-else class="cover-fallback ds-num">{{ m.vid || '—' }}</div>
               <span v-if="m.canPlay" class="play-flag" :class="{ cn: m.cnSub }">{{ m.cnSub ? '中字可播放' : '可播放' }}</span>
+              <!-- 与高评价 / JavBus 同款两枚状态角标：意向收藏 / 本地库已收录（左上留给可播放标记） -->
+              <div class="flags">
+                <span v-if="m.wished" class="wish-flag" title="已加入意向收藏（发现 → 意向收藏可查看）">已收藏</span>
+                <span v-if="m.inLibrary" class="owned-flag" title="本地库已收录该番号">已在库</span>
+              </div>
               <span class="cover-hint ds-caption">
                 <el-icon><View /></el-icon>查看详情
               </span>
@@ -157,11 +168,14 @@
       @close="detailVisible = false"
       @search-vid="vid => emit('searchVid', vid)" />
 
-    <!-- 无限滚动提示：客户端切片是瞬时完成的，没有「加载中」状态，
-         因此用静态下箭头提示可继续滚动，不挂转圈图标（转圈会误导为「正在请求却卡住」） -->
-    <div v-if="hasMore" class="load-more-hint">
+    <!-- 真分页提示：触底会发 IPC，所以「加载中」是真实状态；站点无新片/连续失败才置 hasMore=false -->
+    <div v-if="loadingMore" class="load-more-hint">
+      <el-icon class="load-more-arrow is-loading"><ArrowDown /></el-icon>
+      正在加载下一页… · 已加载 {{ totalCount }} 部
+    </div>
+    <div v-else-if="hasMore" class="load-more-hint">
       <el-icon class="load-more-arrow"><ArrowDown /></el-icon>
-      向下滚动加载更多 · 已显示 {{ visibleCards.length }} / {{ totalCount }}
+      向下滚动加载更多 · 已加载 {{ totalCount }} 部
     </div>
     <div v-else-if="!loading && cards.length" class="load-end-hint ds-num">
       — 已全部加载 {{ totalCount }} 部 —
@@ -175,9 +189,11 @@ export interface JdbCard {
   videoId: string; vid: string; title: string; cover: string;
   score: number; votes: number; date: string;
   canPlay?: boolean; cnSub?: boolean; hasMagnet?: boolean; freshTag?: string;
+  /** 与高评价榜单同口径的本地状态（主进程每次 IPC 实时比对，不落列表缓存） */
+  wished?: boolean; inLibrary?: boolean; dataId?: number; localCoverPath?: string;
 }
-/** 已抓页面缓存：`${tab}:p${page}` → 卡片（本次会话内有效） */
-const modulePages = new Map<string, { cards: JdbCard[]; fetchedAt: number }>();
+/** 已加载列表缓存：`${tab}:${filter}:${vst}` → 全量卡片（本次会话内有效，续页后整体更新） */
+const modulePages = new Map<string, { cards: JdbCard[]; fetchedAt: number; hasMore?: boolean }>();
 /** 图片代理结果（file://）：磁盘持久化在主进程，内存映射跨挂载保留 */
 const moduleImageSrc = reactive<Record<string, string>>({});
 const moduleImageLoading = reactive<Record<string, boolean>>({});
@@ -215,9 +231,6 @@ const TABS = [
 ] as const;
 type TabKey = typeof TABS[number]['key'];
 
-/** 无限滚动每批放开的条数（数据由主进程一次性合并多页返回，渲染层只切片） */
-const PAGE_SIZE = 30;
-
 const loading = ref(false);
 const error = ref('');
 const activeTab = ref<TabKey>((props.tab as TabKey) || 'all');
@@ -236,8 +249,9 @@ const fetchState = computed(() => {
     fetchedAtText: `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`,
   };
 });
-/** 无限滚动：当前可见条数（客户端切片，数据已全量在内存，滚动到底逐批放开） */
-const visibleCount = ref(PAGE_SIZE);
+/** 无限滚动：主进程是否还有下一页 / 续页请求在途（真分页，触底发 IPC） */
+const hasMore = ref(true);
+const loadingMore = ref(false);
 const listScrollRef = ref<any>(null);
 
 /* ---------- 筛选 / 排序 ----------
@@ -280,7 +294,7 @@ const CLIENT_SORTS: Array<{ key: ClientSortKey; label: string }> = [
 const clientSort = ref<ClientSortKey | ''>('');
 function toggleClientSort(k: ClientSortKey): void {
   clientSort.value = clientSort.value === k ? '' : k;
-  resetVisible();
+  resetScroll();
 }
 
 const imageSrc = moduleImageSrc;
@@ -299,23 +313,50 @@ const sortedCards = computed<JdbCard[]>(() => {
   });
   return list;
 });
-/** 无限滚动：排序结果里放开前 visibleCount 条 */
-const visibleCards = computed(() => sortedCards.value.slice(0, visibleCount.value));
 const totalCount = computed(() => sortedCards.value.length);
-const hasMore = computed(() => visibleCount.value < totalCount.value);
+/** 与高评价同款：头部显示本次已抓卡片中本地库命中的数量 */
+const inLibraryCount = computed(() => cards.value.filter(c => c.inLibrary).length);
 
-/** 滚动到底（余量 200px）→ 追加一批；数据已在内存，无网络请求 */
+/** 触底（余量 200px）→ 向主进程请求下一页；同一时刻只允许一个续页请求 */
 function onListScroll(): void {
-  if (!hasMore.value) return;
+  if (loading.value || loadingMore.value || !hasMore.value) return;
   const wrap = (listScrollRef.value as any)?.wrapRef as HTMLElement | undefined;
   if (!wrap) return;
   if (wrap.scrollTop + wrap.clientHeight >= wrap.scrollHeight - 200) {
-    visibleCount.value = Math.min(visibleCount.value + PAGE_SIZE, totalCount.value);
+    void loadMore();
   }
 }
-/** 数据/栏目变化后重置可见条数与滚动位置（否则停在上次底部，看不到新数据） */
-function resetVisible(): void {
-  visibleCount.value = PAGE_SIZE;
+
+/** 真正加载下一页：主进程按会话追加并去重，整个结果集回传后整体替换（保留已加载卡片） */
+async function loadMore(): Promise<void> {
+  if (loading.value || loadingMore.value || !hasMore.value) return;
+  if (!hasApi || !api?.discovery?.javdbTab) return;
+  loadingMore.value = true;
+  const r = await runAction(() => api.discovery.javdbTab({
+    tab: activeTab.value, filter: filterKey.value, vst: siteSortKey.value, more: true,
+  }), {
+    silent: true, label: '加载新片速递下一页',
+    onError: msg => { error.value = msg; },
+  });
+  loadingMore.value = false;
+  if (!r.ok || !r.data) {
+    // 失败即停，避免触底反复撞同一页；点「刷新」可重新尝试
+    hasMore.value = false;
+    return;
+  }
+  error.value = '';
+  const list = (r.data.cards || []) as JdbCard[];
+  cards.value = list;
+  hasMore.value = r.data.hasMore !== false;
+  const key = cacheKey(activeTab.value, filterKey.value, siteSortKey.value);
+  if (list.length) modulePages.set(key, { cards: list, fetchedAt: r.data.fetchedAt || Date.now(), hasMore: hasMore.value });
+  const items = list.map(c => ({ key: c.videoId, url: c.cover }));
+  void precheckImages(items);
+  queueImages(items);
+}
+
+/** 数据/栏目变化后复位滚动位置（否则停在上次底部，看不到新数据） */
+function resetScroll(): void {
   const wrap = (listScrollRef.value as any)?.wrapRef as HTMLElement | undefined;
   if (wrap) wrap.scrollTop = 0;
 }
@@ -391,14 +432,21 @@ async function load(tab: TabKey, filter: FilterKey, vst?: number, force = false)
     return;
   }
   const key = cacheKey(tab, filter, vst);
-  // 模块缓存命中：秒开（零 IPC）
+  // 模块缓存命中：秒开（零 IPC）。空数组缓存视为未命中——0 部往往是上次抓取失败的
+  // 空壳，命中它会「无影片 + 零请求日志」（2026-11-26 实测），必须重新走 IPC。
   if (!force && modulePages.has(key)) {
     const cached = modulePages.get(key)!;
-    cards.value = cached.cards;
-    localTip.value = localTipOf(cached.fetchedAt);
-    fetchMeta.value = { fromLocal: true, fetchedAt: cached.fetchedAt };
-    resetVisible();
-    return;
+    if (cached.cards && cached.cards.length) {
+      cards.value = cached.cards;
+      localTip.value = localTipOf(cached.fetchedAt);
+      fetchMeta.value = { fromLocal: true, fetchedAt: cached.fetchedAt };
+      // 模块缓存只存卡片，hasMore 由主进程会话负责；缓存里的旧标记可能是
+      // 上次超时留下的 false，信它会导致切回 tab 后再也不请求下一页。
+      hasMore.value = true;
+      resetScroll();
+      return;
+    }
+    modulePages.delete(key);
   }
   loading.value = true;
   error.value = '';
@@ -412,10 +460,13 @@ async function load(tab: TabKey, filter: FilterKey, vst?: number, force = false)
   const list = (r.data.cards || []) as JdbCard[];
   cards.value = list;
   const fetchedAt = r.data.fetchedAt || Date.now();
-  modulePages.set(key, { cards: list, fetchedAt });
+  hasMore.value = r.data.hasMore !== false;
+  // 空结果不进模块缓存：下次点击要能重新请求，而不是一直空着
+  if (list.length) modulePages.set(key, { cards: list, fetchedAt, hasMore: hasMore.value });
+  else modulePages.delete(key);
   localTip.value = r.data.fetchedAt ? localTipOf(r.data.fetchedAt) : '';
   fetchMeta.value = { fromLocal: !!r.data.fromLocal, fetchedAt };
-  resetVisible();
+  resetScroll();
   // 已缓存封面批量预检（重启后秒铺），miss 的进下载队列
   const items = list.map(c => ({ key: c.videoId, url: c.cover }));
   await precheckImages(items);
@@ -424,7 +475,8 @@ async function load(tab: TabKey, filter: FilterKey, vst?: number, force = false)
 
 /** 统一「切换后重新拉取」入口：清空旧数据 + 复位滚动 + 拉新档 */
 function reload(): void {
-  resetVisible();
+  resetScroll();
+  hasMore.value = true;
   cards.value = [];
   error.value = '';
   void load(activeTab.value, filterKey.value, siteSortKey.value);
@@ -592,6 +644,10 @@ watch([cards, activeTab], () => {
   border-color: var(--cf-frame-hi);
   box-shadow: var(--elev-3);
 }
+/* 已在库：整卡描边用成功色，与高评价榜单一致 */
+.card.owned {
+  border-color: color-mix(in srgb, var(--el-color-success) 45%, var(--divider-color));
+}
 /* 装裱画框：横版 16:10（javdb 海报是竖图，object-position: top 保住上部人脸区，
    裁掉的是下部身位——这是本栏目刻意的横版卡片尺寸，不与其他竖版榜单统一） */
 .cover-box.ds-frame {
@@ -627,6 +683,21 @@ watch([cards, activeTab], () => {
   background: color-mix(in srgb, var(--el-color-success) 75%, transparent);
 }
 .play-flag.cn { background: color-mix(in srgb, var(--el-color-primary) 75%, transparent); }
+/* 状态角标竖排挂右上（左上留给可播放标记）：收藏=琥珀、已在库=绿，与高评价同款 */
+.flags {
+  position: absolute; right: 0; top: 0; z-index: 2;
+  display: flex; flex-direction: column; align-items: flex-end; gap: 2px;
+}
+.owned-flag,
+.wish-flag {
+  padding: 0 5px;
+  font-size: var(--fs-2xs);
+  line-height: 15px;
+  border-radius: var(--r-sm);
+  color: #fff;
+}
+.owned-flag { background: rgba(103, 194, 58, .9); }
+.wish-flag { background: rgba(230, 162, 60, .92); }
 /* 策展展签：悬停滑入，与 DiscoverView 卡片同款 */
 .cover-hint.ds-caption {
   z-index: 3;

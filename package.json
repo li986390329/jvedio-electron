@@ -30,7 +30,8 @@
     "check:wishlist": "node scripts/check-wishlist.cjs",
     "check:actorcolumns": "node scripts/check-actor-columns.cjs",
     "check:cssdup": "node scripts/check-css-dup.cjs",
-    "check:vuecontract": "node scripts/check-vue-contract.cjs"
+    "check:vuecontract": "node scripts/check-vue-contract.cjs",
+    "probe:disk": "node scripts/probe-disk-analyze.cjs"
   },
   "dependencies": {
     "@element-plus/icons-vue": "^2.3.1",

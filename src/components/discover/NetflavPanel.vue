@@ -331,9 +331,14 @@ const moduleImageLoading = reactive<Record<string, boolean>>({});
  *  失败本身也是「持久在本地」的一部分；强制刷新时清空允许重试 */
 const moduleImageFailed = new Set<string>();
 
-/** 判断模块缓存里的数据是否够新（主进程 TTL 7 天，会话内直接信模块缓存） */
-function moduleHomeUsable(): boolean {
-  return !!moduleHome;
+/** 判断模块缓存里的数据是否够新（主进程 TTL 7 天，会话内直接信模块缓存）。
+ *  needRecommended=true 时额外要求推荐轮播非空：主页曾因站点 SSR 抖动只解析出
+ *  女优/分类、recommended=[]，这种「半空壳」命中后会一直显示「该栏目暂无影片」，
+ *  即使之后 force 刷新解析成功也回不来 —— 推荐 tab 必须把它当未命中继续取。 */
+function moduleHomeUsable(needRecommended = false): boolean {
+  if (!moduleHome) return false;
+  if (needRecommended && !moduleHome.recommended?.length) return false;
+  return true;
 }
 </script>
 
@@ -428,7 +433,9 @@ const showingPlaylistFilms = computed(() => activeTab.value === 'year' && view.v
 const cards = computed<NfCard[]>(() => {
   const h = home.value;
   if (!h) return [];
-  if (activeTab.value === 'recommended') return h.recommended;
+  // 旧缓存/半空壳可能没有 recommended 字段：返回空数组而不是 undefined，
+  // 否则 pagedCards 的 .slice() 会抛错，整页白屏（看起来就是「解析成功但不展示」）。
+  if (activeTab.value === 'recommended') return h.recommended || [];
   if (showingPlaylistFilms.value) return playlistFilms.value; // 片单影片列表（StateBlock 通用网格渲染）
   if (showingYear.value) return []; // 年度子 tab 有独立布局（演员/片单行/两网格）
   if (activeTab.value === 'actress') return actressFilms.value;
@@ -832,26 +839,30 @@ async function fetchList(
     silent: true, label: `获取 ${title || path}`,
     onError: msg => { if (seq === reqSeq && !quiet) error.value = `${title || path}：${msg}`; },
   });
-  // 切页/新请求已让本次失效：不写 loading、不写数据、不写错误
+  // 【2026-11-27 修复】缓存写入不受 seq 守卫影响：后台完成时即使已切走 tab，
+  // 数据本身有效，必须落模块缓存，切回时才能秒开。此前守卫在缓存写入之前，
+  // 后台完成的数据被整个丢弃 → 切回命中不了缓存、又不会重新取 → 空白页。
+  const cards = r.ok && r.data?.cards ? (r.data.cards as NfCard[]) : null;
+  if (cards) {
+    if (target === 'actressFilms') moduleActressFilms.set(path, cards);
+    else if (target === 'playlistFilms') modulePlaylistFilms.set(path, cards);
+    else if (home.value) {
+      const field = path === '/censored' ? 'censored'
+        : path === '/uncensored' ? 'uncensored'
+        : path === '/chinese-sub' ? 'chineseSub' : null;
+      if (field) (home.value as any)[field] = cards;
+    }
+  }
+  // seq 守卫只挡「当前视图」的 UI 状态写入（loading/error/可见 ref），避免旧请求串到新栏目
   if (seq !== reqSeq) return;
   if (!quiet) {
     loading.value = false;
     loadingLabel.value = '';
   }
-  if (!r.ok || !r.data?.cards) return;
+  if (!cards) return;
   error.value = '';
-  if (target === 'actressFilms') {
-    actressFilms.value = r.data.cards as NfCard[];
-    moduleActressFilms.set(path, actressFilms.value);
-  } else if (target === 'playlistFilms') {
-    playlistFilms.value = r.data.cards as NfCard[];
-    modulePlaylistFilms.set(path, playlistFilms.value);
-  } else if (home.value) {
-    const field = path === '/censored' ? 'censored'
-      : path === '/uncensored' ? 'uncensored'
-      : path === '/chinese-sub' ? 'chineseSub' : null;
-    if (field) (home.value as any)[field] = r.data.cards;
-  }
+  if (target === 'actressFilms') actressFilms.value = cards;
+  else if (target === 'playlistFilms') playlistFilms.value = cards;
 }
 
 async function fetchYear(year: string, force = false, quiet = false): Promise<void> {
@@ -872,12 +883,36 @@ async function fetchYear(year: string, force = false, quiet = false): Promise<vo
     silent: true, label: `获取 ${label}`,
     onError: msg => { if (seq === reqSeq && !quiet) error.value = `${label}：${msg}`; },
   });
+  // 【2026-11-27 修复】年度页的解析、空数据校验与缓存写入全部不受 seq 守卫影响：
+  // 后台完成时即使已切走 tab，数据本身有效就必须落模块缓存，切回时才能命中秒开。
+  // 此前这些都在 `if (seq !== reqSeq) return` 之后，切走期间的后台结果被整个丢弃。
+  let page: NfYearPage | null = null;
+  if (r.ok && r.data) {
+    const candidate: NfYearPage = {
+      topActresses: (r.data.topActresses || []) as NfYearPage['topActresses'],
+      playlists: (r.data.playlists || []) as NfYearPage['playlists'],
+      censored: (r.data.censored || []) as NfCard[],
+      chineseSub: (r.data.chineseSub || []) as NfCard[],
+    };
+    // 三个可见区块全空 = 异常（站点年度页必有内容）：不缓存也不展示。
+    // 演员数据不再展示，故不计入校验，避免「只有演员、其余全空」时误判为正常。
+    const total = candidate.playlists.length + candidate.censored.length + candidate.chineseSub.length;
+    if (total) {
+      page = candidate;
+      moduleYearPages.set(year, candidate);
+    }
+  }
+  // seq 守卫只挡「当前视图」的 UI 状态（loading/error/可见 ref），避免旧请求串到新栏目
   if (seq !== reqSeq) return;
   if (!quiet) {
     loading.value = false;
     loadingLabel.value = '';
   }
-  if (!r.ok || !r.data) return;
+  // quiet（封面后台补全静默重拉）拿空数据时直接放弃，不扰动已展示的错误态
+  if (!page) {
+    if (!quiet && r.ok && r.data) error.value = '年度页数据为空（请重启应用加载最新主进程，或稍后重试）';
+    return;
+  }
   error.value = '';
   yearCensoredVisible.value = PAGE_SIZE;
   yearChineseVisible.value = PAGE_SIZE;
@@ -885,22 +920,7 @@ async function fetchYear(year: string, force = false, quiet = false): Promise<vo
   // 上一年的窗口计数对新年份没有意义（measureStrips/observeRows 会重新设定）
   for (const k of Object.keys(plVisible)) delete plVisible[k];
   for (const k of Object.keys(rowActive)) delete rowActive[k];
-  const page: NfYearPage = {
-    topActresses: (r.data.topActresses || []) as NfYearPage['topActresses'],
-    playlists: (r.data.playlists || []) as NfYearPage['playlists'],
-    censored: (r.data.censored || []) as NfCard[],
-    chineseSub: (r.data.chineseSub || []) as NfCard[],
-  };
-  // 三个可见区块（片单/有码/中文）全空 = 异常（站点年度页必有内容）：显式报错而不是静默空态。
-  // 演员数据仍会解析但不再展示，故不计入校验，避免「只有演员、其余全空」时误判为正常。
-  // quiet（封面后台补全完成后的静默重拉）不扰动错误态——拿空数据时直接放弃本次更新。
-  const total = page.playlists.length + page.censored.length + page.chineseSub.length;
-  if (!total) {
-    if (!quiet) error.value = '年度页数据为空（请重启应用加载最新主进程，或稍后重试）';
-    return;
-  }
   yearData.value = page;
-  moduleYearPages.set(year, page);
 }
 
 async function reload(force: boolean): Promise<void> {
@@ -908,8 +928,10 @@ async function reload(force: boolean): Promise<void> {
     error.value = '当前环境不支持 Netflav 浏览';
     return;
   }
-  // 模块缓存命中（非强制刷新）：直接渲染上次的数据，零 IPC —— 与发现 tab 秒开一致
-  if (!force && moduleHomeUsable()) {
+  // 模块缓存命中（非强制刷新）：直接渲染上次的数据，零 IPC —— 与发现 tab 秒开一致。
+  // 推荐 tab 不允许「半空壳」（只有女优/分类、recommended=[]）命中，否则页面永远空着。
+  const needRecommended = activeTab.value === 'recommended';
+  if (!force && moduleHomeUsable(needRecommended)) {
     home.value = moduleHome;
     localTip.value = moduleHome!.fetchedAt ? localTipOf(moduleHome!.fetchedAt) : '';
     if (activeTab.value === 'year' && !yearSel.value && years.value.length) yearSel.value = years.value[0];
@@ -924,12 +946,20 @@ async function reload(force: boolean): Promise<void> {
     silent: true, label: '获取 Netflav 内容',
     onError: msg => { if (seq === reqSeq) error.value = `Netflav 首页：${msg}`; },
   });
+  // 【2026-11-27 修复】主页数据落模块缓存不受 seq 守卫影响：切走期间后台完成也要缓存，
+  // 切回任意 Netflav tab 时 reload(false) 才能秒开。守卫只挡当前视图的 loading/error/ref。
+  // 【二次修复】按 fetchedAt 只接受更新的响应：慢的旧请求后返回不得把新缓存覆盖成旧空壳。
+  if (r.ok && r.data) {
+    const fetched = r.data as NfHome;
+    if (!moduleHome || (fetched.fetchedAt || 0) > (moduleHome.fetchedAt || 0)) moduleHome = fetched;
+  }
   if (seq !== reqSeq) return;
   loading.value = false;
   loadingLabel.value = '';
   if (!r.ok || !r.data) return;
+  // 【2026-11-27 二次修复】用本次响应回填当前视图，不能再读共享的 moduleHome：
+  // 并发 reload（切 tab + 刷新）时它已被更晚的请求换掉，「推荐给你」就会拿到空壳。
   home.value = r.data as NfHome;
-  moduleHome = home.value;
   localTip.value = r.data.fetchedAt ? localTipOf(r.data.fetchedAt) : '';
   if (activeTab.value === 'year' && !yearSel.value && years.value.length) yearSel.value = years.value[0];
   // 从侧栏直接打开「其他影片」时没有经过 onTab，主页若没带该分类数据要补一次
@@ -1000,9 +1030,42 @@ watch(() => props.kind, (k?: string) => {
     cancelPending(); // 旧栏目的在途请求立即作废，loading/错误提示不串到新栏目
     activeTab.value = k as TabKey;
     resetPaging();
-    if (k === 'year' && !yearSel.value && years.value.length) yearSel.value = years.value[0];
-    if (k === 'year' && view.value === 'playlistFilms') view.value = 'actressList'; // 回到年度列表态
-    if (k === 'actress' && view.value === 'actressFilms') view.value = 'actressList';
+    // 【2026-11-27】组件无 :key、切 tab 复用实例，onMounted 不再跑；后台完成的
+    // 数据已落模块缓存，但当前视图的 ref 可能被切走时的 seq 守卫挡住没写入。
+    // 切回时必须从缓存回填，否则命中不了缓存又不会重新取 → 空白页。
+    if (!home.value && moduleHome) home.value = moduleHome;
+    if (k === 'recommended') {
+      // 【2026-11-27 二次修复】「推荐给你」解析成功却空白的直接原因：
+      // 后台刷新已把新数据写进 moduleHome，但切走时的 seq 守卫挡住了 home 赋值，
+      // home 仍是上次留下的空壳；条件式回填（!home.value）救不了它。
+      // 这里用有效缓存无条件覆盖（带 fetchedAt 比较，不让旧数据回退）。
+      if (moduleHome?.recommended?.length
+          && (!home.value || (moduleHome.fetchedAt || 0) >= (home.value.fetchedAt || 0))) {
+        home.value = moduleHome;
+      } else if (!moduleHome?.recommended?.length && !home.value?.recommended?.length) {
+        // 缓存与视图都没有推荐数据：主动取一次（主进程 7 天缓存命中为零网络秒回）
+        void reload(false);
+      }
+    }
+    if (k === 'year') {
+      if (view.value === 'playlistFilms') view.value = 'actressList'; // 回到年度列表态
+      if (!yearSel.value && years.value.length) {
+        yearSel.value = years.value[0]; // watch(yearSel) → fetchYear（命中模块缓存秒回）
+      } else if (yearSel.value && !yearData.value) {
+        // yearSel 已有值 → watch 不会重新触发，显式从缓存回填或重抓
+        const cached = moduleYearPages.get(yearSel.value);
+        if (cached) yearData.value = cached;
+        else void fetchYear(yearSel.value);
+      }
+    }
+    if (k === 'actress') {
+      if (view.value === 'actressFilms') view.value = 'actressList';
+      // 切回女优影片下钻态（若实例保留）：从缓存回填
+      if (view.value === 'actressList' && currentListPath.value && !actressFilms.value.length) {
+        const cached = moduleActressFilms.get(currentListPath.value);
+        if (cached) actressFilms.value = cached;
+      }
+    }
     if (k === 'others') ensureCat(false);
   }
 });
@@ -1019,8 +1082,14 @@ onMounted(() => {
     unsubYearCovers = api.discovery.onNetflavYearCovers((p: { year: string }) => {
       const y = String(p?.year || '');
       if (!y) return;
-      moduleYearPages.delete(y);
-      if (activeTab.value === 'year' && yearSel.value === y) void fetchYear(y, false, true);
+      // 【2026-11-27】只在用户仍停留在该年度时才删旧缓存 + 静默重拉取回带封面的新数据。
+      // 切到别的年度/tab 时不删缓存——此前无条件 delete 导致切走期间缓存被清空又不重取，
+      // 切回时命中不了缓存、yearSel 已有值又不触发 fetchYear → 空白页。
+      // 保留旧缓存不影响封面：图片队列 watch 仍会按 file:// 重新排队加载。
+      if (activeTab.value === 'year' && yearSel.value === y) {
+        moduleYearPages.delete(y);
+        void fetchYear(y, false, true);
+      }
     });
   }
   // 列表后台分页合并/封面补全完成 → 静默重拉该列表（用户还停在这一层时才拉）。

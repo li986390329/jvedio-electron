@@ -30,6 +30,8 @@
             @goto-actor="(...a) => emit('gotoActor', ...a)" />
 
           <JavDbPanel v-else-if="active === 'javdb'" />
+
+          <JavBusPanel v-else-if="active === 'javbus'" />
         </div>
       </Transition>
     </div>
@@ -42,6 +44,7 @@ import ActorRankingPanel from '@/components/discover/ActorRankingPanel.vue';
 import BestRatedPanel from '@/components/discover/BestRatedPanel.vue';
 import WishlistPanel from '@/components/discover/WishlistPanel.vue';
 import JavDbPanel from '@/components/discover/JavDbPanel.vue';
+import JavBusPanel from '@/components/discover/JavBusPanel.vue';
 import type { DiscoverKind } from '@/types';
 
 const props = defineProps<{ kind?: DiscoverKind }>();

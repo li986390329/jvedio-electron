@@ -9,21 +9,35 @@ import * as os from 'os'
 import { app } from 'electron'
 import { ConfigService } from '../config-service'
 import { logService } from '../log-service'
-import { runFileSync } from '../../utils/process-runner'
+import { runFile, runFileSync } from '../../utils/process-runner'
 import { NLLB_TRANSLATE_SCRIPT, TRANSLATE_SCRIPT } from './engine-translate-scripts'
 
+const PY_CANDIDATES = process.platform === 'win32'
+  ? ['py', 'python', 'python3']
+  : ['python3', 'python']
+
+/**
+ * 不只验「能不能跑」，直接验 argostranslate 在不在。
+ * 机器上有多个 Python 很常见：py / Python314 装了 argos，
+ * 而 PATH 里的 python 没装 —— 只看 --version 会挑错那个，
+ * 结果生成出来的命令一跑就 ModuleNotFoundError。
+ */
 export function findPython(): string {
-  const candidates = process.platform === 'win32'
-    ? ['py', 'python', 'python3']
-    : ['python3', 'python']
-  for (const c of candidates) {
+  for (const c of PY_CANDIDATES) {
     try {
-      // 不只验「能不能跑」，直接验 argostranslate 在不在。
-      // 机器上有多个 Python 很常见：py / Python314 装了 argos，
-      // 而 PATH 里的 python 没装 —— 只看 --version 会挑错那个，
-      // 结果生成出来的命令一跑就 ModuleNotFoundError。
       const r = runFileSync(c, ['-c', 'import argostranslate'], { timeoutMs: 15_000 })
       if (!r.error && r.status === 0) return c
+    } catch { /* 继续找下一个 */ }
+  }
+  return ''
+}
+
+/** 异步版：设置页体检用，避免串行 spawnSync 阻塞主进程 */
+export async function findPythonAsync(): Promise<string> {
+  for (const c of PY_CANDIDATES) {
+    try {
+      await runFile(c, ['-c', 'import argostranslate'], { timeoutMs: 15_000 })
+      return c
     } catch { /* 继续找下一个 */ }
   }
   return ''
@@ -58,47 +72,66 @@ export interface TranslateDeviceProbe {
  * 但一推理就抛 "Library cublas64_12.dll is not found"。
  * 所以除了设备数，还得看 cuBLAS 的 dll 在不在。
  */
+const probeDevicePyCode = [
+  'import json, os, sys',
+  'try:',
+  '    import ctranslate2',
+  'except Exception:',
+  '    print(json.dumps({"devices": 0, "cublas": False, "dir": ""})); sys.exit(0)',
+  'try:',
+  '    n = int(ctranslate2.get_cuda_device_count())',
+  'except Exception:',
+  '    n = 0',
+  'd = os.path.dirname(ctranslate2.__file__)',
+  'has = any(os.path.exists(os.path.join(d, f)) for f in ("cublas64_12.dll", "cublasLt64_12.dll"))',
+  'print(json.dumps({"devices": n, "cublas": has, "dir": d}))',
+].join('\n')
+
+/** 把 python 探测输出解析成结论。同步/异步共用，判据不会分叉。 */
+function parseTranslateDevice(stdout: string, empty: TranslateDeviceProbe): TranslateDeviceProbe {
+  const j = JSON.parse(String(stdout || '{}'))
+  const devices = Number(j?.devices) || 0
+  const cublas = !!j?.cublas
+  if (devices === 0) {
+    return {
+      device: 'cpu', devices: 0, cudaReady: false,
+      note: '有两种可能：显卡驱动没装好，或这台机器根本没有 NVIDIA 显卡。翻译会跑 CPU，小模型下差别不大。',
+    }
+  }
+  if (!cublas) {
+    return {
+      device: 'cpu', devices, cudaReady: false,
+      note: `找到了 ${devices} 个 CUDA 设备，但 ctranslate2 缺 cuBLAS 运行库（${j?.dir || ''} 下没有 cublas64_12.dll），推理会静默退回 CPU。` +
+        '想用显卡：pip install nvidia-cublas-cu12 后把 nvidia/cublas/lib 里的 cublas64_12.dll、cublasLt64_12.dll 拷到 ctranslate2 包目录。',
+    }
+  }
+  return {
+    device: 'cuda', devices, cudaReady: true,
+    note: `检测到 ${devices} 个 CUDA 设备，翻译会走显卡。`,
+  }
+}
+
 export function probeTranslateDevice(pythonOverride?: string): TranslateDeviceProbe {
   const empty: TranslateDeviceProbe = { device: 'cpu', devices: 0, cudaReady: false, note: '未探测' }
   const exe = pythonOverride || findPython()
   if (!exe) return { ...empty, note: '没找到 python，无法探测' }
-  const code = [
-    'import json, os, sys',
-    'try:',
-    '    import ctranslate2',
-    'except Exception:',
-    '    print(json.dumps({"devices": 0, "cublas": False, "dir": ""})); sys.exit(0)',
-    'try:',
-    '    n = int(ctranslate2.get_cuda_device_count())',
-    'except Exception:',
-    '    n = 0',
-    'd = os.path.dirname(ctranslate2.__file__)',
-    'has = any(os.path.exists(os.path.join(d, f)) for f in ("cublas64_12.dll", "cublasLt64_12.dll"))',
-    'print(json.dumps({"devices": n, "cublas": has, "dir": d}))',
-  ].join('\n')
   try {
-    const r = runFileSync(exe, ['-c', code], { timeoutMs: 30_000 })
+    const r = runFileSync(exe, ['-c', probeDevicePyCode], { timeoutMs: 30_000 })
     if (r.error) throw r.error
-    const j = JSON.parse(String(r.stdout || '{}'))
-    const devices = Number(j?.devices) || 0
-    const cublas = !!j?.cublas
-    if (devices === 0) {
-      return {
-        device: 'cpu', devices: 0, cudaReady: false,
-        note: '有两种可能：显卡驱动没装好，或这台机器根本没有 NVIDIA 显卡。翻译会跑 CPU，小模型下差别不大。',
-      }
-    }
-    if (!cublas) {
-      return {
-        device: 'cpu', devices, cudaReady: false,
-        note: `找到了 ${devices} 个 CUDA 设备，但 ctranslate2 缺 cuBLAS 运行库（${j?.dir || ''} 下没有 cublas64_12.dll），推理会静默退回 CPU。` +
-          '想用显卡：pip install nvidia-cublas-cu12 后把 nvidia/cublas/lib 里的 cublas64_12.dll、cublasLt64_12.dll 拷到 ctranslate2 包目录。',
-      }
-    }
-    return {
-      device: 'cuda', devices, cudaReady: true,
-      note: `检测到 ${devices} 个 CUDA 设备，翻译会走显卡。`,
-    }
+    return parseTranslateDevice(String(r.stdout || ''), empty)
+  } catch (e: any) {
+    return { ...empty, note: `探测失败：${e?.message || e}` }
+  }
+}
+
+/** 异步版：设置页体检用，避免 spawnSync 阻塞主进程 */
+export async function probeTranslateDeviceAsync(pythonOverride?: string): Promise<TranslateDeviceProbe> {
+  const empty: TranslateDeviceProbe = { device: 'cpu', devices: 0, cudaReady: false, note: '未探测' }
+  const exe = pythonOverride || await findPythonAsync()
+  if (!exe) return { ...empty, note: '没找到 python，无法探测' }
+  try {
+    const r = await runFile(exe, ['-c', probeDevicePyCode], { timeoutMs: 30_000 })
+    return parseTranslateDevice(String(r.stdout || ''), empty)
   } catch (e: any) {
     return { ...empty, note: `探测失败：${e?.message || e}` }
   }

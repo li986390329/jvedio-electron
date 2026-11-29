@@ -17,6 +17,9 @@
 
 import type {
   ActorRankItem, ActorWorksPayload, DiscoveryPayload, VideoDetailPayload, VideoRankItem,
+  RecommendDislikeParams, RecommendExposureParams, RecommendLoadParams, RecommendPrefParams,
+  RecommendProfileDTO, RecommendSnapshotDTO,
+  DiskAnalyzeDTO, DiskAnalyzeParams, DiskDeleteParams, DiskDeleteResult,
   WishInput, WishItem,
 } from '../../src/types';
 
@@ -49,6 +52,19 @@ export type TrailerPlaybackResult = {
   fallbackSources: string[];
   requestID: string;
   endpoint: string;
+};
+
+/**
+ * 打开预告片独立窗口的载荷。
+ * code/url 至少给一个：只给 code 时独立窗口内重新解析（脚本 boot() 的 resolver 分支），
+ * 给了 url 时直接挂载（脚本 boot() 的 hls 分支）。links 是详情评论区的取源线索。
+ */
+export type TrailerOpenPayload = {
+  code?: string;
+  url?: string;
+  source?: string;
+  type?: 'hls' | 'video';
+  links?: Array<{ url: string; kind: string }>;
 };
 
 export type IpcResult<T = any> = { ok: boolean; data?: T; error?: string };
@@ -284,6 +300,12 @@ export interface ApiContract {
       Promise<IpcResult<{ id?: number; reused?: boolean }>>;
     /** 播放器窗口订阅：复用窗口时切换片源（send 通道） */
     onPlayerOpen?: (callback: (payload: { path: string; dataId?: number | string }) => void) => () => void;
+    /** 打开预告片独立窗口（脚本 3.1.2 的 standalone player）；单实例复用 */
+    openTrailer: (payload: TrailerOpenPayload) => Promise<IpcResult<{ id?: number; reused?: boolean }>>;
+    /** 预告片独立窗口订阅完整载荷（含 details 链接线索） */
+    onTrailerOpen: (callback: (payload: TrailerOpenPayload) => void) => () => void;
+    /** 预告片独立窗口关闭自己 */
+    closeTrailer: () => void;
   };
 
   db: {
@@ -818,6 +840,8 @@ export interface ApiContract {
     onNetflavYearCovers: (callback: (p: { year: string }) => void) => () => void;
     /** Netflav 列表（女优/片单/分类）后台分页合并+封面补全完成推送（{path}）——静默重拉拿全量 */
     onNetflavListUpdated: (callback: (p: { path: string }) => void) => () => void;
+    /** 影片详情 SWR 后台刷新完成推送（{key, payload, videoId, url}）——渲染层静默替换当前详情，不再显示骨架 */
+    onDetailUpdated: (callback: (p: { key: string; payload: VideoDetailPayload; videoId?: string; url?: string }) => void) => () => void;
     /** 在线片源站点清单（含默认隐藏标记与信誉统计，按启用/未勾选分组排序） */
     streamingSites: () => Promise<IpcResult<Array<{ name: string; disabledByDefault: boolean; ok: number; fail: number; timeout: number }>>>;
     /**
@@ -880,16 +904,32 @@ export interface ApiContract {
       fromLocal: boolean; fetchedAt: number;
     }>>;
     // ========== JavDB 列表（发现栏 DB tab / 新片速递，javdb580.com 固定 tab 解析） ==========
-    /** 固定 tab（全部/有码/欧美）+ 筛选档（vft）+ 站点排序档（vst）多页合并，24h 本地优先。
+    /** 固定 tab（全部/有码/欧美）+ 筛选档（vft）+ 站点排序档（vst）：首屏 1 页，
+     *  触底 more:true 按会话逐页续抓（真无限滚动），24h 本地优先。
      *  vst 仅含磁链(1/2)/可播放(3/1)/中字可播放(3/1)生效，其余档忽略。 */
-    javdbTab: (p: { tab: string; filter?: string; vst?: number; force?: boolean }) => Promise<IpcResult<{
+    javdbTab: (p: { tab: string; filter?: string; vst?: number; force?: boolean; more?: boolean }) => Promise<IpcResult<{
       tab: string; label: string; path: string; filter: string; vst?: number; pages: number;
       cards: Array<{
         videoId: string; vid: string; title: string; cover: string;
         score: number; votes: number; date: string;
         canPlay?: boolean; cnSub?: boolean; hasMagnet?: boolean; freshTag?: string;
+        /** 与高评价榜单同口径：意向收藏 / 本地库命中（每次 IPC 实时比对，不写进列表缓存） */
+        wished?: boolean; inLibrary?: boolean; dataId?: number; localCoverPath?: string;
       }>;
-      fromLocal: boolean; fetchedAt: number;
+      fromLocal: boolean; fetchedAt: number; hasMore: boolean;
+    }>>;
+    // ========== JavBus 列表（发现栏 JavBus tab，javsee.bond 固定分类解析） ==========
+    /** 四分类（有码/无码/高清/字幕）：首屏 3 页，more:true 按会话逐页续抓（真无限滚动）；
+     *  24h 本地优先；封面复用 javdbImage 通道（key 前缀 jb_ 隔离）。 */
+    javbusTab: (p: { tab: string; force?: boolean; more?: boolean }) => Promise<IpcResult<{
+      tab: string; label: string; path: string; pages: number;
+      cards: Array<{
+        videoId: string; vid: string; title: string; cover: string;
+        date: string; freshTag?: string; baseUrl?: string;
+        /** 与高评价榜单同口径：意向收藏 / 本地库命中（每次 IPC 实时比对，不写进列表缓存） */
+        wished?: boolean; inLibrary?: boolean; dataId?: number; localCoverPath?: string;
+      }>;
+      fromLocal: boolean; fetchedAt: number; hasMore: boolean; baseUrl?: string;
     }>>;
     /** 封面代理（c0.jdbstatic.com 被墙）→ imgcache/javdb/ 落盘 → file:// */
     javdbImage: (p: { videoId: string; url: string }) => Promise<IpcResult<{ file: string }>>;
@@ -1005,9 +1045,10 @@ export interface ApiContract {
     siteIpMap: () => Promise<IpcResult<Record<string, string>>>;
     /** 写 IP 映射（含启用开关）：命令行开关需重启，返回 needsRestart */
     setSiteIpMap: (p: { map: Record<string, string>; enabled?: boolean }) => Promise<IpcResult<{ count: number; needsRestart: boolean }>>;
-    /** 域名健康快照（供 UI 展示镜像冷却状态） */
+    /** 域名健康快照（供 UI 展示镜像冷却状态；failures 为本次启动累计，成功不清零） */
     siteHealth: () => Promise<IpcResult<Array<{
       family: string; host: string; failures: number; coolingMs: number; latencyMs: number;
+      lastFailureAt?: number; lastError?: string;
     }>>>;
     /** 直连下自动收集的 IP 池：{ host: { ip: { hits, at } } } */
     autoIpPool: () => Promise<IpcResult<Record<string, Record<string, { hits: number; at: number }>>>>;
@@ -1081,6 +1122,30 @@ export interface ApiContract {
   };
   migrateLegacy: {
     start: (opts: { datasPath: string; targetDbId?: number }) => Promise<IpcResult<any>>;
+  };
+
+  // ========== 猜你喜欢（本机单用户、零网络、窄接口）==========
+  recommend: {
+    /** 打开/刷新/翻页；刷新或筛选变化生成新 snapshotId，翻页沿用原快照 */
+    load: (p: RecommendLoadParams) => Promise<IpcResult<RecommendSnapshotDTO>>;
+    /** 画像与可选特征（偏好设置用） */
+    profile: (p: { dbId: number }) => Promise<IpcResult<RecommendProfileDTO>>;
+    /** 设置/移除显式特征偏好；value=0 表示移除 */
+    setPref: (p: RecommendPrefParams) => Promise<IpcResult<{ ok: true; revision: number }>>;
+    /** 标记不感兴趣 / 撤销 */
+    setDislike: (p: RecommendDislikeParams) => Promise<IpcResult<{ ok: true; revision: number }>>;
+    /** 曝光记录（同快照同影片幂等，时间由主进程生成） */
+    recordExposure: (p: RecommendExposureParams) => Promise<IpcResult<{ recorded: boolean }>>;
+    /** 二次确认后清除本功能数据 */
+    clear: (p?: { opId?: string }) => Promise<IpcResult<{ prefs: number; dislikes: number; exposures: number }>>;
+  };
+
+  // ========== 磁盘分析（统计只读；删除只删源文件，保留 scrape 信息）==========
+  disk: {
+    /** 逐个 stat 影片源文件，返回实时占用、评分、分布与汇总 */
+    analyze: (p: DiskAnalyzeParams) => Promise<IpcResult<DiskAnalyzeDTO>>;
+    /** 批量删除源文件；仅全部文件成功后清空 Path/PathExist，库内刮削信息保留 */
+    delete: (p: DiskDeleteParams) => Promise<IpcResult<DiskDeleteResult>>;
   };
 
   // ========== 关键资源目录（旧契约漏掉的一块）==========

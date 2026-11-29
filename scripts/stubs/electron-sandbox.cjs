@@ -21,6 +21,11 @@ const app = {
 
 const log = {
   info: () => {}, warn: () => {}, error: () => {}, debug: () => {}, verbose: () => {}, silly: () => {},
+  // electron-log v5 的 LogService 会写这几个 transport 配置；补上空对象让探针不再刷初始化失败栈
+  transports: {
+    file: { level: 'info', maxSize: 0, resolvePathFn: () => '' },
+    console: { level: 'info', eol: '\n', format: '' },
+  },
 }
 
 const stub = {

@@ -6,7 +6,7 @@
   3) 批量压缩：按体积筛出候选影片，提交后台任务
 -->
 <template>
-  <div class="vcp">
+  <div class="vcp set-panel">
     <!-- ===== ffmpeg 环境 ===== -->
     <div class="block">
       <div class="block-head">
@@ -94,7 +94,7 @@
     <div class="block">
       <div class="block-head"><span class="block-title">默认压缩参数</span></div>
 
-      <div class="row">
+      <div class="row row-top">
         <span class="lbl">压缩档位</span>
         <div class="presets">
           <div
@@ -380,13 +380,15 @@ onMounted(() => { void checkEnv(); });
 </script>
 
 <style scoped>
-.vcp { display: flex; flex-direction: column; gap: 18px; }
 .block { display: flex; flex-direction: column; }
 .block-head { display: flex; align-items: center; gap: var(--sp-2); margin-bottom: 10px; }
 .block-title { font-size: var(--fs-md); font-weight: var(--fw-semibold); }
 .spacer { flex: 1; }
 .row { display: flex; align-items: center; gap: var(--sp-2); margin-top: 8px; flex-wrap: wrap; }
-.lbl { width: 110px; flex-shrink: 0; font-size: var(--fs-base); color: var(--window-muted-fg); }
+/* 档位是多行卡片列表：标签要贴首行顶部对齐，不能落在整块垂直中间 */
+.row-top { align-items: flex-start; }
+.row-top .lbl { padding-top: 10px; }
+.lbl { width: 110px; flex-shrink: 0; font-size: var(--fs-base); color: var(--window-muted-fg); text-align: left; }
 .grow { flex: 1; min-width: 200px; }
 .hint { font-size: var(--fs-sm); color: var(--window-muted-fg); }
 .mt8 { margin-top: 8px; }

@@ -5,6 +5,8 @@ export * from './database';
 export * from './actor';
 export * from './common';
 export * from './enums';
+export * from './recommend';
+export * from './disk';
 
 /* ============================================================
    Tab 系统类型（TabItemManager / TabItemEx）
@@ -13,6 +15,7 @@ export * from './enums';
 
 export type TabType =
   | 'GeoVideo'       // 全部视频
+  | 'GeoRecommend'   // 猜你喜欢（本机本地推荐）
   | 'GeoStar'        // 收藏（Grade>0）
   | 'GeoRecentPlay'  // 最近观看
   | 'GeoAsso'        // 关联
@@ -21,7 +24,8 @@ export type TabType =
   | 'GeoTask'        // 任务
   | 'GeoDiscover'   // 发现（在线榜单：演员排行榜/高评价/新发行）
   | 'GeoNetflav'    // Netflav 浏览（热门女优/推荐/年度精选/分类影片）
-  | 'GeoJavDbList';  // JavDB 列表浏览（DB tab：全部/有码/欧美）
+  | 'GeoJavDbList'  // JavDB 列表浏览（DB tab：全部/有码/欧美）
+  | 'GeoDiskAnalyze'; // 磁盘分析（本机影片占用/低分大文件）
 
 export interface TabItem {
   id: string;            // 唯一id
@@ -43,9 +47,9 @@ export interface TabItem {
    ============================================================ */
 
 export interface SideNavItem {
-  tag: 'All' | 'Favorite' | 'RecentWatch' | 'Actor' | 'Label'
+  tag: 'All' | 'Recommend' | 'Favorite' | 'RecentWatch' | 'Actor' | 'Label'
      | 'Genre' | 'Series' | 'Studio' | 'Director'
-     | 'ActorRank' | 'BestRated' | 'NewRelease' | 'Wishlist' | 'JavDb'
+     | 'ActorRank' | 'BestRated' | 'NewRelease' | 'Wishlist' | 'JavDb' | 'DiskAnalyze'
      /** 自定义清单：tag 形如 List:{清单名}（清单是用户随时增删的动态分组） */
      | (string & {});
   label: string;         // 显示文本（AllVideo/Favorites/...）
@@ -260,9 +264,9 @@ export interface VideoFilterState {
    数据来自 JavLibrary 榜单页，由主进程 discovery-service 抓取+解析
    ============================================================ */
 
-/** 发现栏目子栏目：演员排行榜 / 高评价 / 新发行 / 意向收藏 / JavDB（内嵌网页） */
+/** 发现栏目子栏目：演员排行榜 / 高评价 / 新发行 / 意向收藏 / JavDB（内嵌网页） / JavBus（列表浏览） */
 export type DiscoverKind =
-  | 'actorRanking' | 'bestRated' | 'newRelease' | 'wishlist' | 'javdb';
+  | 'actorRanking' | 'bestRated' | 'newRelease' | 'wishlist' | 'javdb' | 'javbus';
 
 /* ========== 意向收藏（远程影片的「想看」清单） ==========
    落盘在 <userData>/discovery-wishlist.json（跨影片库），
@@ -517,6 +521,8 @@ export interface VideoDetailPayload {
   stale?: boolean;
   /** 降级原因 */
   error?: string;
+  /** SWR：先出缓存立即展示，真实抓取在后台进行，完成后通过 onDetailUpdated 推送替换 */
+  revalidating?: boolean;
 }
 
 /* ========== 演员作品页（/cn/vl_star.php?s=xxxx） ==========

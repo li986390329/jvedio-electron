@@ -1,6 +1,9 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type { ApiContract } from './shared/api-contract';
-import type { WishInput } from '../src/types';
+import type {
+  RecommendDislikeParams, RecommendExposureParams, RecommendLoadParams, RecommendPrefParams,
+  DiskAnalyzeParams, DiskDeleteParams, WishInput,
+} from '../src/types';
 
 /**
  * 订阅型方法的回调载荷一律从契约里取，不在这里重抄一遍。
@@ -126,6 +129,16 @@ const api = {
       ipcRenderer.on('player:open', handler);
       return () => ipcRenderer.removeListener('player:open', handler);
     },
+    /** 打开预告片独立窗口（渲染层点预览图下的「预告片」格子） */
+    openTrailer: (payload: any) => invokeSafe('window:openTrailer', payload),
+    /** 预告片独立窗口收到的完整载荷（code/url/source/links） */
+    onTrailerOpen: (callback: (payload: any) => void) => {
+      const handler = (_e: any, data: any) => callback(data);
+      ipcRenderer.on('trailer:open', handler);
+      return () => ipcRenderer.removeListener('trailer:open', handler);
+    },
+    /** 独立预告片窗口关闭自己（不影响播放器/详情窗口） */
+    closeTrailer: () => sendSafe('trailer:close'),
     /** 播放器窗口的续播进度实时推送（主页卡片即时更新进度条） */
     onPlayerProgress: (callback: (p: {
       Path: string; PositionSec: number; DurationSec: number; Finished: number;
@@ -437,6 +450,12 @@ const api = {
       ipcRenderer.on('discovery:netflavListUpdated', handler);
       return () => ipcRenderer.removeListener('discovery:netflavListUpdated', handler);
     },
+    /** 影片详情 SWR 后台刷新完成推送（payload: {key, payload, videoId, url}）——渲染层静默替换当前详情 */
+    onDetailUpdated: (callback: (p: { key: string; payload: any; videoId?: string; url?: string }) => void) => {
+      const handler = (_e: any, data: any) => callback(data);
+      ipcRenderer.on('discovery:detailUpdated', handler);
+      return () => ipcRenderer.removeListener('discovery:detailUpdated', handler);
+    },
     streamingSites: () => invokeSafe('discovery:streamingSites'),
     // ---- 磁力聚合搜索（other-func2 六引擎移植）----
     netflavHome: (params: any) => invokeSafe('discovery:netflavHome', params),
@@ -445,6 +464,7 @@ const api = {
     netflavImageBatch: (params: any) => invokeSafe('discovery:netflavImageBatch', params),
     netflavYear: (params: any) => invokeSafe('discovery:netflavYear', params),
     javdbTab: (params: any) => invokeSafe('discovery:javdbTab', params),
+    javbusTab: (params: any) => invokeSafe('discovery:javbusTab', params),
     javdbImage: (params: any) => invokeSafe('discovery:javdbImage', params),
     javdbImageBatch: (params: any) => invokeSafe('discovery:javdbImageBatch', params),
     previewImage: (params: any) => invokeSafe('discovery:previewImage', params),
@@ -815,6 +835,22 @@ const api = {
   },
   migrateLegacy: {
     start: (opts: { datasPath: string; targetDbId?: number }) => invokeSafe('db:migrateLegacy', opts)
+  },
+
+  // ========== 猜你喜欢：只暴露六个用途受限的方法，不暴露任意通道 / 路径 / DB ==========
+  recommend: {
+    load: (p: RecommendLoadParams) => invokeSafe('recommend:load', p),
+    profile: (p: { dbId: number }) => invokeSafe('recommend:profile', p),
+    setPref: (p: RecommendPrefParams) => invokeSafe('recommend:setPref', p),
+    setDislike: (p: RecommendDislikeParams) => invokeSafe('recommend:setDislike', p),
+    recordExposure: (p: RecommendExposureParams) => invokeSafe('recommend:exposure', p),
+    clear: (p?: { opId?: string }) => invokeSafe('recommend:clear', p),
+  },
+
+  // ========== 磁盘分析：统计 + 只删源文件（保留刮削信息）==========
+  disk: {
+    analyze: (p: DiskAnalyzeParams) => invokeSafe('disk:analyze', p),
+    delete: (p: DiskDeleteParams) => invokeSafe('disk:delete', p),
   },
 
   /**

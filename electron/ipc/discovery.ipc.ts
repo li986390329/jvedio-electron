@@ -5,6 +5,7 @@ import { discoveryService } from '../services/discovery-service'
 import { logService } from '../services/log-service'
 import { discoveryWishlist } from '../services/discovery-wishlist'
 import type { WishInput } from '../services/discovery-wishlist'
+import { lookupLibraryByVids, findLibraryHit } from '../services/discovery-library'
 import { probeStreaming, listStreamingSites } from '../services/streaming-source.service'
 import { searchMagnetAggregate } from '../services/magnet-aggregate.service'
 import { resolveFullVideo } from '../services/fullvideo-source.service'
@@ -12,6 +13,7 @@ import {
   fetchNetflavHome, fetchNetflavList, fetchNetflavYear,
 } from '../services/netflav-browse.service'
 import { fetchJavdbTab } from '../services/javdb-browse.service'
+import { fetchJavbusTab } from '../services/javbus-browse.service'
 import { siteGateway } from '../services/site-gateway.service'
 import { siteAccelConfig, type IpMap } from '../services/site-accel-config.service'
 import { fetchPreviewImage } from '../services/preview-source.service'
@@ -28,6 +30,35 @@ import {
   fetchActorAvatarsBatch, cancelAvatarBatch,
   resolveNetflavImage, precheckNetflavImages, resolveJavdbImage, precheckJavdbImages,
 } from '../services/image-proxy-service'
+
+/**
+ * 在线榜单卡片回填「已收藏 / 已在库」（与高评价榜单同一套口径）。
+ * JavBus 与 JavDB（新片速递）共用：两者卡片都是 vid=番号 / videoId=站点视频码，
+ * 与 discoveryWishlist / discovery-library 的匹配口径一致。
+ *
+ * 必须在 IPC 层实时算、且只改返回给渲染层的副本：
+ *  - fetchJavbusTab / fetchJavdbTab 的 session 与 24h 缓存是共享引用，写进去会把
+ *    「此刻的收藏状态」冻进缓存（之后取消收藏仍显示已收藏）；
+ *  - 每次请求（含缓存命中 / more 续页）都重新比对，切收藏后刷新即可更新。
+ * 批量查库 + 批量读收藏清单，N 张卡片固定两次 I/O，不逐条查。
+ */
+function enrichLocalStatus(cards: any[]): any[] {
+  if (!Array.isArray(cards) || !cards.length) return cards || []
+  const hits = lookupLibraryByVids(cards.map(c => String(c?.vid || '')))
+  const wished = discoveryWishlist.hasMany(
+    cards.map(c => ({ videoId: String(c?.videoId || ''), vid: String(c?.vid || '') })),
+  )
+  return cards.map((c, i) => {
+    const hit = findLibraryHit(hits, String(c?.vid || ''))
+    return {
+      ...c,
+      wished: !!wished[i],
+      inLibrary: !!hit,
+      dataId: hit?.dataId || 0,
+      localCoverPath: hit?.localCoverPath || '',
+    }
+  })
+}
 
 export function registerDiscoveryIpc(
   ipcMain: IpcMain,
@@ -82,7 +113,16 @@ export function registerDiscoveryIpc(
     seed?: { vid?: string; title?: string; cover?: string; score?: number; date?: string };
   }) => {
     try {
-      const data = await discoveryService.getVideoDetail(params || {})
+      const data = await discoveryService.getVideoDetail({
+        ...params,
+        // SWR：命中缓存时先秒回缓存，后台刷新完成后推送新 payload 让渲染层静默替换。
+        // videoId/url 回显调用方的原始值，供渲染层判定是否仍是当前打开的片（避免用被清洗的 cache key）。
+        onRevalidated: (key, payload) => emit('discovery:detailUpdated', {
+          key, payload,
+          videoId: (params?.videoId || '').trim(),
+          url: (params?.url || '').trim(),
+        }),
+      })
       return { ok: true, data }
     } catch (e: any) {
       return { ok: false, error: e?.message || String(e) }
@@ -287,15 +327,33 @@ export function registerDiscoveryIpc(
   ) => precheckNetflavImages(Array.isArray(params?.items) ? params!.items! : []))
 
 
-  // JavDB 列表（发现栏 DB tab / 新片速递）：固定 tab + 筛选档（vft）+ 站点排序档（vst）+ 多页合并，24h 本地优先
+  // JavDB 列表（发现栏 DB tab / 新片速递）：首屏 1 页 + more:true 会话续页，24h 本地优先
   ipcHandle(ipcMain, 'discovery:javdbTab', async (
-    _e, params?: { tab?: string; filter?: string; vst?: number; force?: boolean },
+    _e, params?: { tab?: string; filter?: string; vst?: number; force?: boolean; more?: boolean },
   ) => {
     try {
       const r = await fetchJavdbTab(String(params?.tab || 'all'), {
-        force: !!params?.force, filter: String(params?.filter || 'magnet'), vst: params?.vst,
+        force: !!params?.force, filter: String(params?.filter || 'magnet'),
+        vst: params?.vst, more: !!params?.more,
       })
-      return { ok: true, data: r }
+      // 与高评价 / JavBus 同款：实时回填「已收藏 / 已在库」到返回副本，
+      // 不写回 fetchJavdbTab 的会话与 24h 缓存（否则状态被冻在抓取时刻）。
+      return { ok: true, data: { ...r, cards: enrichLocalStatus(r.cards) } }
+    } catch (e: any) {
+      logService.error('Discovery', `javdbTab 失败：${e?.message || String(e)}`)
+      return { ok: false, error: e?.message || String(e) }
+    }
+  })
+
+  // JavBus 列表（发现栏 JavBus tab）：首屏 3 页，more:true 按会话逐页续抓，24h 本地优先
+  ipcHandle(ipcMain, 'discovery:javbusTab', async (
+    _e, params?: { tab?: string; force?: boolean; more?: boolean },
+  ) => {
+    try {
+      const r = await fetchJavbusTab(String(params?.tab || 'censored'), {
+        force: !!params?.force, more: !!params?.more,
+      })
+      return { ok: true, data: { ...r, cards: enrichLocalStatus(r.cards) } }
     } catch (e: any) {
       return { ok: false, error: e?.message || String(e) }
     }

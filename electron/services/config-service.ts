@@ -203,6 +203,8 @@ export interface WindowSettingsConfig {
    *       VideoPlayerPath 同时作为内置模式下的备用外播程序。
    */
   UseInternalPlayer: boolean
+  /** 内置播放器：← / → 每次快退 / 快进的秒数（1~120，默认 5） */
+  PlayerSeekSeconds: number
   DefaultDBID: number
   CrawlerSelectedIndex: number
   TabControlSelectedIndex: number
@@ -563,6 +565,7 @@ export const CONFIG_DEFAULTS: AllConfigKeys = {
     SaveInfoToNFO: false, OverwriteNFO: false, NFOSavePath: '',
     ListenEnabled: false, ListenPort: '', VideoPlayerPath: '',
     UseInternalPlayer: true,
+    PlayerSeekSeconds: 5,
     DefaultDBID: 0, CrawlerSelectedIndex: 0, TabControlSelectedIndex: 0,
     OpenDataBaseDefault: false, SkipExistImage: false, AutoHandleHeader: false
   },

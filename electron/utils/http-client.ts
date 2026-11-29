@@ -58,6 +58,22 @@ export interface HttpClientOptions {
    * 绝不能计入冷却（否则启动即把域名打成冷却）。业务请求默认走 hook。
    */
   skipGateway?: boolean
+  /**
+   * Electron net 专用：请求绑定到指定 partition 的会话。默认空 partition（defaultSession）
+   * 不携带任何站点 Cookie；而内嵌网页用的是 persist:javdb 等独立会话（含 over18 / 风控 Cookie）。
+   * 需要「网页能开、程序抓取超时」的站点必须显式指定，才能真正同一身份访问。
+   * 不传则行为与改动前完全一致。
+   */
+  partition?: string
+  /** 随请求携带该会话的 Cookie（配 partition 使用；默认 false = 不带 Cookie） */
+  useSessionCookies?: boolean
+}
+
+/** net 请求的会话身份：由 HttpClientOptions 收敛后一路透传到 redirect / failover 递归 */
+interface NetRequestOptions {
+  partition?: string
+  useSessionCookies?: boolean
+  quiet?: boolean
 }
 
 const DEFAULT_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
@@ -70,9 +86,17 @@ const DEFAULT_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36
 export interface HttpClientGatewayHook {
   /** 发请求前选路：非目标域名或健康时原样返回 url；仅目标域名冷却时返回替换 host 后的 URL */
   pickUrl(url: string): string
+  /**
+   * 网络失败后取同族下一个健康镜像（保留 path/query/hash），无镜像可切返回 null。
+   * 用于「单次业务调用内部」的 failover —— 跨请求的 pickUrl 切换太晚，
+   * 业务 retries=1 时重试预算会在冷却生效前耗尽（2026-11-24 javbus 问题）。
+   * 可选方法：未实现的 hook 行为与改动前完全一致。
+   */
+  failoverUrl?(url: string, triedHosts: string[]): string | null
   /** 请求结算：成功后清冷却、记录 IP；失败累计冷却。原样传入「选路后」的 URL */
   onSuccess(url: string, status: number, latencyMs: number): void
-  onFailure(url: string): void
+  /** error 是底层 net/axios 异常，用于健康面板展示失败原因（可选，老 hook 无需改） */
+  onFailure(url: string, error?: unknown): void
 }
 let gatewayHook: HttpClientGatewayHook | null = null
 /** 由 site-gateway 在启动时注册；传 null 可卸载（测试用） */
@@ -87,9 +111,31 @@ function gwSuccess(url: string, status: number, latencyMs: number): void {
   if (!gatewayHook) return
   try { gatewayHook.onSuccess(url, status, latencyMs) } catch { /* ignore */ }
 }
-function gwFailure(url: string): void {
+function gwFailure(url: string, error?: unknown): void {
   if (!gatewayHook) return
-  try { gatewayHook.onFailure(url) } catch { /* ignore */ }
+  try { gatewayHook.onFailure(url, error) } catch { /* ignore */ }
+}
+/** 失败后立即询问网关是否有同族健康镜像可切（可选 hook，缺省返回 null） */
+function gwFailover(url: string, triedHosts: string[]): string | null {
+  if (!gatewayHook || !gatewayHook.failoverUrl) return null
+  try { return gatewayHook.failoverUrl(url, triedHosts) || null } catch { return null }
+}
+/** 取 URL 的 hostname，用于 failover 去重与日志 */
+function hostOf(url: string): string {
+  try { return new URL(url).hostname.toLowerCase() } catch { return '' }
+}
+
+/**
+ * 【2026-11-27】日志里标注网关改路后的「实际请求域名」。
+ * 网关在 netFetch 内部把 c99i 换成 h103n，业务传入的 url 仍是 c99i；
+ * 若日志只打 url，用户会误以为镜像切换没生效。传原始 url + 错误对象上的 requestUrl，
+ * 两者不同则追加「实际请求 h103n」。健康请求（无改路）零影响。
+ */
+function routeSuffix(url: string, e: unknown): string {
+  const actual = e && typeof e === 'object' ? String((e as any).requestUrl || '') : ''
+  if (!actual || actual === url) return ''
+  const from = hostOf(url), to = hostOf(actual)
+  return from === to ? '' : ` [实际请求 ${actual}]`
 }
 
 function sleep(ms: number): Promise<void> {
@@ -248,6 +294,23 @@ function isAbortError(e: unknown): boolean {
   return /已被取消|已取消|abort|AbortError|ERR_ABORTED/i.test(msg)
 }
 
+/**
+ * 【2026-11-25】请求构造错误：请求根本没出网 / 被本机浏览器栈拦截，与域名健康无关。
+ * 典型：Referer 跨站被 Chromium 判 invalid referrer → net::ERR_BLOCKED_BY_CLIENT。
+ * 这类错误若走网关的 gwFailure → 冷却 + 换镜像，只会把好域名误伤、且 headers 原样透传
+ * 换几个域名都是同一个错。故：不冷却、不 failover、不重试（重试必然同错）。
+ */
+function isRequestConstructionError(e: unknown): boolean {
+  if (!e) return false
+  const msg = e instanceof Error ? e.message : String(e)
+  return /ERR_BLOCKED_BY_CLIENT|ERR_BLOCKED_RESPONSE|ERR_INVALID_URL|ERR_UNSAFE_PORT|ERR_INVALID_REDIRECT/i.test(msg)
+}
+
+/** 重试判定统一入口：取消 / 请求构造错误一律不重试（重试必然同错，只会刷屏 + 拖慢） */
+function shouldRetryNetError(e: unknown): boolean {
+  return !isAbortError(e) && !isRequestConstructionError(e)
+}
+
 // ============ 主进程 net 代理配置 ============
 // 关键：net.request 使用 session.defaultSession，而本应用启动时从未配置过它的代理，
 // 导致主进程走直连（日本 AV 站等会被 GFW 重置 → ERR_CONNECTION_RESET）。
@@ -308,10 +371,12 @@ interface NetResp { status: number; headers: Record<string, string[]>; data: Buf
 /** 单次 net 请求（带超时与取消信号，超时/取消则 abort 并 reject） */
 function oneNetRequest(
   url: string, method: string, headers: Record<string, string>, body: string | undefined, timeoutMs: number,
-  signal?: AbortSignal,
+  signal?: AbortSignal, netOpts: NetRequestOptions = {},
 ): Promise<NetResp> {
   return new Promise((resolve, reject) => {
     let settled = false
+    let gotResponse = false
+    let gotFirstByte = false
     let timer: ReturnType<typeof setTimeout> | undefined
     let request: any
     const finish = (fn: () => void): void => {
@@ -326,7 +391,14 @@ function oneNetRequest(
       finish(() => reject(new Error('net 请求已被取消')))
     }
     try {
-      request = net.request({ url, method })
+      // 默认 partition='' + useSessionCookies=false：请求不带任何站点 Cookie。
+      // 需要「网页能开、抓取超时」的站点（如 JavDB 的 over18/风控 Cookie）显式传入
+      // partition + useSessionCookies，与内嵌 WebContentsView 用同一身份。
+      request = net.request({
+        url, method,
+        ...(netOpts.partition ? { partition: netOpts.partition } : {}),
+        ...(netOpts.useSessionCookies ? { useSessionCookies: true, credentials: 'include' as const } : {}),
+      })
     } catch (e: any) {
       return reject(e)
     }
@@ -344,16 +416,32 @@ function oneNetRequest(
       try { request.setHeader('Content-Length', String(Buffer.byteLength(body, 'utf8'))) } catch { /* ignore */ }
     }
     timer = setTimeout(() => {
+      // 【2026-11-27 可观测性】旧代码只抛「net 超时 15000ms」，底层 Chromium 错误码
+      // （ERR_PROXY_CONNECTION_FAILED / ERR_CONNECTION_TIMED_OUT / ERR_SSL_*）全被吞掉，
+      // 用户只看到「请求失败」无法判断是代理、DNS 还是站点挂起。记录卡在哪一阶段。
+      if (!netOpts.quiet) {
+        const stage = gotFirstByte ? '等待响应体结束' : gotResponse ? '等待响应体首字节' : '等待响应头'
+        logService.warn('HttpClient', `net 超时诊断：${method} ${url} | 阶段=${stage} | 超时=${timeoutMs}ms | 会话=${netOpts.partition || 'default'} | Cookie=${netOpts.useSessionCookies ? 'on' : 'off'}`)
+      }
       try { request.abort() } catch { /* ignore */ }
       finish(() => reject(new Error(`net 超时 ${timeoutMs}ms`)))
     }, timeoutMs)
     request.on('response', (response: any) => {
+      gotResponse = true
       const chunks: Buffer[] = []
-      response.on('data', (c: Buffer) => chunks.push(c))
+      response.on('data', (c: Buffer) => { gotFirstByte = true; chunks.push(c) })
+      response.on('error', (e: any) => {
+        if (!netOpts.quiet) logService.warn('HttpClient', `net 响应体错误：${method} ${url} | ${e?.code || ''} ${e?.message || e}`)
+        finish(() => reject(e))
+      })
       response.on('end', () => finish(() => resolve({ status: response.statusCode, headers: response.headers || {}, data: Buffer.concat(chunks) })))
-      response.on('error', (e: any) => finish(() => reject(e)))
     })
-    request.on('error', (e: any) => finish(() => reject(e)))
+    request.on('error', (e: any) => {
+      // 即使超时已 settle 也要打：abort 之后底层仍可能上来一个真错误，
+      // 这是判断「代理不通 / TLS 被拦 / DNS 失败」的唯一真源。
+      if (!netOpts.quiet) logService.warn('HttpClient', `net 底层错误：${method} ${url} | code=${e?.code || '-'} | ${e?.message || e}`)
+      finish(() => reject(e))
+    })
     if (body) request.write(body)
     request.end()
   })
@@ -365,19 +453,77 @@ function hasHeader(headers: Record<string, string>, name: string): boolean {
   return Object.keys(headers).some(k => k.toLowerCase() === lower)
 }
 
+/**
+ * 【2026-11-25】镜像切换后按新 host 重算同源头（Referer / Origin）。
+ * 不含 Cookie —— 站点专属登录态必须原样带过去，改 host 反而掉登录。
+ * 只有头值属于「旧 host 的 origin 派生」时才改写；调用方显式指定的外部 Referer
+ * （如 DMM CDN 要求 www.dmm.co.jp）一律保留。
+ */
+function rebaseHeadersForHost(headers: Record<string, string>, fromUrl: string, toUrl: string): Record<string, string> {
+  let fromOrigin = ''
+  let toOrigin = ''
+  try { fromOrigin = new URL(fromUrl).origin } catch { return headers }
+  try { toOrigin = new URL(toUrl).origin } catch { return headers }
+  if (!fromOrigin || fromOrigin === toOrigin) return headers
+  const out = { ...headers }
+  for (const key of ['Referer', 'referer', 'Origin', 'origin']) {
+    const v = out[key]
+    if (!v) continue
+    // 仅改写「以旧 origin 开头」的值；外部指定的 Referer 保持原样。
+    if (v === fromOrigin || v.startsWith(fromOrigin + '/')) {
+      const rest = v.slice(fromOrigin.length)
+      out[key] = toOrigin + rest
+    }
+  }
+  return out
+}
+
 /** net 请求 + 跟随重定向（301/302/303 转 GET，307/308 保留方法） */
 async function netFetch(
   url: string, method: string, headers: Record<string, string>, body: string | undefined, timeoutMs: number, redirectsLeft = 5,
-  signal?: AbortSignal, skipGateway = false,
+  signal?: AbortSignal, skipGateway = false, failoverLeft = 3, triedHosts: string[] = [],
+  netOpts: NetRequestOptions = {},
 ): Promise<NetResp> {
   // 【网关顶层拦截】发请求前按 URL 选路：非目标域名/健康时原样，仅目标域名冷却时换镜像 host。
   const picked = skipGateway ? url : gwPick(url)
+  // 【2026-11-27 可观测性修复】实际发往网络的是 picked（如 h103n），而业务原始 url 是 c99i。
+  // 此前 get()/重试/失败日志全打原始 url，用户看到「网关说切到 h103n，但请求日志全是 c99i」，
+  // 误以为切换没生效（11-26 高评价翻页日志实证：h103n 实际被请求多次并触发冷却）。
+  // 只在真正改路时打这一行，健康请求零额外日志。
+  if (picked !== url) {
+    logService.info('HttpClient', `网关改路：实际请求 ${method} ${picked}（业务目标 ${url}）`)
+  }
+  // 【2026-11-25 补漏】gwPick 是「跨请求」改路（c99i 冷却 → h103n），而 headers 由业务层
+  // 按原始 URL 推导（Referer=c99i/cn/）。不跟着重算就变成「以旧域名 Referer 请求新域名」，
+  // Chromium 判 invalid referrer → ERR_BLOCKED_BY_CLIENT，请求根本没出网（日志实测）。
+  // failover 路径下面另算；健康域名 picked===url 时原样返回，对其它 tab 零影响。
+  const pickedHeaders = picked === url ? headers : rebaseHeadersForHost(headers, url, picked)
   const t0 = Date.now()
   let res: NetResp
   try {
-    res = await oneNetRequest(picked, method, headers, body, timeoutMs, signal)
+    res = await oneNetRequest(picked, method, pickedHeaders, body, timeoutMs, signal, netOpts)
   } catch (e) {
-    if (!skipGateway) gwFailure(picked)   // 网络层失败（超时/Reset/DNS）：累计冷却
+    // 【2026-11-27】把本次真正请求的 URL 挂到错误上：外层 get() 日志/业务层据此显示
+    // 实际失败域名（h103n），不再只报业务原始域名（c99i）造成「切了却没用」的错觉。
+    if (e && typeof e === 'object') (e as any).requestUrl = picked
+    // 【2026-11-25】请求构造错误（Referer 非法等）：根本没出网，与域名健康无关。
+    // 不冷却、不切镜像、不重试（换任何镜像都是同一个错），直接抛给业务降级。
+    if (!skipGateway && !isRequestConstructionError(e)) {
+      gwFailure(picked, e)   // 网络层失败（超时/Reset/DNS）：累计计数 + 记录原因（冷却仅多域名族）
+      // 【请求内镜像 failover】业务重试预算常见只有 retries=1 —— 第 2 次失败才刚触发
+      // 冷却，业务却已耗尽重试降级空列表。这里立即换同族健康镜像重发，不占业务 retry。
+      const failedHost = hostOf(picked)
+      const tried = triedHosts.includes(failedHost) ? triedHosts : [...triedHosts, failedHost]
+      const next = failoverLeft > 0 ? gwFailover(picked, tried) : null
+      if (next && !signal?.aborted) {
+        const nextHost = hostOf(next)
+        // 【关键】换 host 后必须重算同源头：Referer 仍是旧域名 → 新域名一样被判
+        // invalid referrer → 换 N 个域名白撞 N 次（2026-11-25 javsee 问题的一半）。
+        const nextHeaders = rebaseHeadersForHost(pickedHeaders, picked, next)
+        logService.warn('HttpClient', `镜像切换重试：${failedHost} → ${nextHost}（${method} ${next}${next !== url ? `，业务目标 ${url}` : ''}）`)
+        return netFetch(next, method, nextHeaders, body, timeoutMs, redirectsLeft, signal, skipGateway, failoverLeft - 1, tried, netOpts)
+      }
+    }
     throw e
   }
   const code = res.status
@@ -387,7 +533,9 @@ async function netFetch(
     if (loc) {
       const nextMethod = (code === 303 || code === 301 || code === 302) ? 'GET' : method
       const nextBody = nextMethod === 'GET' ? undefined : body
-      return netFetch(absUrl(loc, picked), nextMethod, headers, nextBody, timeoutMs, redirectsLeft - 1, signal, skipGateway)
+      const nextUrl = absUrl(loc, picked)
+      // 重定向同样要把同源头对齐到新 URL，否则跨站 referer 又会被浏览器拦掉。
+      return netFetch(nextUrl, nextMethod, rebaseHeadersForHost(pickedHeaders, picked, nextUrl), nextBody, timeoutMs, redirectsLeft - 1, signal, skipGateway, failoverLeft, triedHosts, netOpts)
     }
   }
   // 拿到最终响应（非重定向）：上报成功。4xx/5xx 也上报——由业务侧判定成败，
@@ -419,23 +567,26 @@ export class HttpClient {
     // 走 net（浏览器栈）：自动复用系统/会话代理、浏览器级 TLS 指纹，解决直连 ECONNRESET
     if (useNet(opts)) {
       if (opts.ignoreCert) ensureCertVerifyDisabled()
-      if (!opts.quiet) logService.info('HttpClient', `GET ${url} | 超时=${timeoutMs}ms 重试=${retries} 传输=net 代理=net(浏览器栈)`)
+      const netOpts: NetRequestOptions = { partition: opts.partition, useSessionCookies: opts.useSessionCookies, quiet: opts.quiet }
+      const identity = opts.partition ? ` 会话=${opts.partition}${opts.useSessionCookies ? '+Cookie' : ''}` : ''
+      if (!opts.quiet) logService.info('HttpClient', `GET ${url} | 超时=${timeoutMs}ms 重试=${retries} 传输=net 代理=net(浏览器栈)${identity}`)
       const t0 = Date.now()
       let lastStatus = -1
       return withRetry(async () => {
-        const r = await netFetch(url, 'GET', netHeaders(opts), undefined, timeoutMs, 5, opts.signal, opts.skipGateway === true)
+        const r = await netFetch(url, 'GET', netHeaders(opts), undefined, timeoutMs, 5, opts.signal, opts.skipGateway === true, 3, [], netOpts)
         lastStatus = r.status
         logService.debug('HttpClient', `GET ${url} → HTTP ${r.status} (${Date.now() - t0}ms, ${r.data.length}B)`)
         return { data: r.data.toString('utf-8'), status: r.status, headers: r.headers }
       }, retries, opts.retryDelay ?? 1000, (e: unknown) => {
-        if (isAbortError(e)) return false
+        if (!shouldRetryNetError(e)) return false
         const msg = e instanceof Error ? e.message : String(e)
-        if (!opts.quiet) logService.warn('HttpClient', `GET ${url} 重试中：${msg}`)
+        if (!opts.quiet) logService.warn('HttpClient', `GET ${url}${routeSuffix(url, e)} 重试中：${msg}`)
         return true
       }).catch((e: any) => {
         const dur = Date.now() - t0
-        if (!opts.quiet) logService.error('HttpClient', `GET 失败 ${url} | 耗时=${dur}ms 最后状态=${lastStatus} 错误=${e?.message || e}`)
-        throw Object.assign(new Error(`请求失败 ${url}（${e?.code || e?.message || e}），耗时 ${dur}ms`), { url, status: lastStatus, durMs: dur, error: e?.message || String(e), code: e?.code })
+        const suffix = routeSuffix(url, e)
+        if (!opts.quiet) logService.error('HttpClient', `GET 失败 ${url}${suffix} | 耗时=${dur}ms 最后状态=${lastStatus} 错误=${e?.message || e}`)
+        throw Object.assign(new Error(`请求失败 ${url}${suffix}（${e?.code || e?.message || e}），耗时 ${dur}ms`), { url, requestUrl: e?.requestUrl || url, status: lastStatus, durMs: dur, error: e?.message || String(e), code: e?.code })
       })
     }
 
@@ -512,7 +663,7 @@ export class HttpClient {
         logService.debug('HttpClient', `POST ${url} → HTTP ${r.status} (${Date.now() - t0}ms, ${r.data.length}B)`)
         return { data: r.data.toString('utf-8'), status: r.status, headers: r.headers }
       }, retries, opts.retryDelay ?? 1000, (e: unknown) => {
-        if (isAbortError(e)) return false
+        if (!shouldRetryNetError(e)) return false
         logService.warn('HttpClient', `POST ${url} 重试中：${e instanceof Error ? e.message : String(e)}`)
         return true
       }).catch((e: any) => {
@@ -566,7 +717,7 @@ export class HttpClient {
         logService.debug('HttpClient', `POST(JSON) ${url} → HTTP ${r.status} (${Date.now() - t0}ms)`)
         return txt ? JSON.parse(txt) as T : (undefined as unknown as T)
       }, retries, opts.retryDelay ?? 1000, (e: unknown) => {
-        if (isAbortError(e)) return false
+        if (!shouldRetryNetError(e)) return false
         logService.warn('HttpClient', `POST(JSON) ${url} 重试中：${e instanceof Error ? e.message : String(e)}`)
         return true
       }).catch((e: any) => {
@@ -627,7 +778,7 @@ export class HttpClient {
         logService.debug('HttpClient', `GET(JSON) ${url} → HTTP ${r.status} (${Date.now() - t0}ms)`)
         return { data: (txt ? JSON.parse(txt) : undefined) as T, status: r.status, headers: r.headers }
       }, retries, opts.retryDelay ?? 1000, (e: unknown) => {
-        if (isAbortError(e)) return false
+        if (!shouldRetryNetError(e)) return false
         logService.warn('HttpClient', `GET(JSON) ${url} 重试中：${e instanceof Error ? e.message : String(e)}`)
         return true
       }).catch((e: any) => {
@@ -693,7 +844,7 @@ export class HttpClient {
         fs.writeFileSync(savePath, r.data)
         return r.data.length > 0
       }, opts.retries ?? 2, opts.retryDelay ?? 1000, (e: unknown) => {
-        if (isAbortError(e)) return false
+        if (!shouldRetryNetError(e)) return false
         // 4xx 客户端错误（404/403 等）无需重试
         const msg = e instanceof Error ? e.message : String(e)
         return !/^HTTP 4\d\d$/.test(msg)

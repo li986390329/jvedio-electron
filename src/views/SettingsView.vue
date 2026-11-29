@@ -73,8 +73,9 @@
         </el-scrollbar>
 
         <div class="side-bottom">
-          <span class="mini-logo">
-            <el-icon :size="16" color="var(--el-color-primary)"><VideoPlay /></el-icon>
+          <!-- 与主页面 SideBar 底部同款：品牌 logo.svg + 名称，样式保持一致 -->
+          <span class="mini-logo" title="Jvedio">
+            <img class="logo-img" src="/logo.svg" alt="Jvedio" draggable="false" />
             <span class="logo-text">Jvedio</span>
           </span>
         </div>
@@ -342,6 +343,7 @@ const windowSettings = reactive<WindowSettingsConfig>({
   ListenEnabled: false, ListenPort: '', VideoPlayerPath: '',
   // true = 用内置（自研）播放器；false = 系统默认 / 指定外部播放器
   UseInternalPlayer: true,
+  PlayerSeekSeconds: 5,
   DefaultDBID: 0, CrawlerSelectedIndex: 0, TabControlSelectedIndex: 0,
   OpenDataBaseDefault: false, SkipExistImage: false, AutoHandleHeader: false
 });
@@ -648,13 +650,19 @@ onBeforeUnmount(() => {
 .nav-item:hover .icon { background: var(--window-bg); }
 .nav-item.active .icon { background: color-mix(in srgb, var(--el-color-primary) 14%, transparent); }
 .nav-item .label { flex: 1; min-width: 0; font-size: var(--fs-base); }
+/* 与主页面 SideBar 的 sidebar-bottom 完全对齐：同高、同款 logo 与字重 */
 .side-bottom {
-  padding: var(--sp-2) var(--sp-3); border-top: 1px solid var(--divider-color); min-height: 56px;
+  padding: 0 var(--sp-3); border-top: 1px solid var(--divider-color); height: 44px;
+  flex-shrink: 0; display: flex; align-items: center;
 }
-.mini-logo { display: flex; align-items: center; }
+.mini-logo { display: flex; align-items: center; gap: var(--sp-2); min-width: 0; }
+.logo-img {
+  width: 24px; height: 24px; border-radius: var(--r-sm);
+  flex-shrink: 0; user-select: none;
+}
 .logo-text {
-  margin-left: var(--sp-1); font-weight: var(--fw-bold);
-  font-size: var(--fs-sm); letter-spacing: var(--ls-snug); color: var(--window-sub-fg);
+  font-weight: var(--fw-bold);
+  font-size: var(--fs-md); letter-spacing: var(--ls-wide); color: var(--window-fg);
 }
 
 /* ===== 右侧内容 ===== */
@@ -667,7 +675,7 @@ onBeforeUnmount(() => {
   display: flex; justify-content: space-between; align-items: center; gap: var(--sp-4);
   padding: var(--sp-3) var(--sp-5);
   border-bottom: 1px solid var(--divider-color);
-  background: linear-gradient(180deg, var(--toolbar-bg), transparent);
+  background: var(--window-bg);
 }
 .head-left { display: flex; align-items: baseline; gap: var(--sp-3); min-width: 0; }
 /* 眉标：分组名在前，建立「组 → 项」两级层级。

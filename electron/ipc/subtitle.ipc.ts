@@ -10,7 +10,7 @@ import { HAS_PATH_SQL } from '../db/video-scope'
 import { generateSubtitle, checkEnv, defaultOutputPath } from '../services/subtitle-service'
 import { modelDir, resolveAsrExe, resolveAsrModel } from '../services/subtitle/subtitle-config'
 import { asrRoot } from '../services/subtitle/engine-locate'
-import { engineDiagnostics } from '../services/subtitle/engine-diagnostics'
+import { engineDiagnosticsAsync } from '../services/subtitle/engine-diagnostics'
 import { installEngineFromZip } from '../services/subtitle/engine-zip'
 import {
   setupOfflineTranslate, setupNllbTranslate, resolveNllbModelDir,
@@ -69,7 +69,8 @@ export function registerSubtitleIpc(ipcMain: IpcMain, getMainWindow: () => Brows
   /** 一次性体检：缺什么、该怎么办，全部给结论 */
   ipcHandle(ipcMain, 'subtitle:diagnose', async () => {
     try {
-      return { ok: true, data: engineDiagnostics() }
+      // 异步体检：同步版会 spawnSync 阻塞主进程几十秒，窗口期间点不动
+      return { ok: true, data: await engineDiagnosticsAsync() }
     } catch (e: any) {
       return { ok: false, error: e?.message || String(e) }
     }

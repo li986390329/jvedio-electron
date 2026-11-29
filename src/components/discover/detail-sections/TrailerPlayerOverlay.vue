@@ -65,6 +65,7 @@
                   @playing="onTrailerPlaying"
                   @timeupdate="onTrailerTimeUpdate"
                   @progress="onTrailerProgress"
+                  @volumechange="onTrailerVolumeChange"
                   @ended="onTrailerEnded"
                   @error="onTrailerError"></video>
                 <div v-if="trailer.loading" class="tp-overlay tp-loading">
@@ -160,6 +161,7 @@ const {
   openTrailer, resetTrailer, forgetTrailerSource, downloadTrailer, copyUrl, onQualityChange, switchTrailerLine,
   shortUrl, lineLabel, sourceStatus, sourceStatusText, isHlsUrl,
   onTrailerLoaded, onTrailerPlaying, onTrailerProgress, onTrailerTimeUpdate, onTrailerEnded, onTrailerError,
+  onTrailerVolumeChange,
 } = useTrailerPlayer({
   getVid: () => props.vid,
   getLinks: () => props.links,

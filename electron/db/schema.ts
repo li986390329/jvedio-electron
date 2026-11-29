@@ -326,6 +326,37 @@ export const APP_DATAS_TABLES: Record<string, string> = {
       Results TEXT NOT NULL,
       UpdateDate INTEGER NOT NULL
     )`,
+
+  // ---- 猜你喜欢（v1.4）：只存显式偏好 / 负反馈 / 曝光，不复制影片资料或训练样本 ----
+  recommend_feature_pref: `
+    CREATE TABLE IF NOT EXISTS recommend_feature_pref (
+      FeatureKey TEXT PRIMARY KEY,
+      GroupName TEXT NOT NULL,
+      FeatureName TEXT NOT NULL,
+      PrefValue INTEGER NOT NULL,
+      UpdateDate INTEGER NOT NULL
+    )`,
+  recommend_dislike: `
+    CREATE TABLE IF NOT EXISTS recommend_dislike (
+      DataID INTEGER PRIMARY KEY,
+      CreateDate INTEGER NOT NULL
+    )`,
+  recommend_exposure: `
+    CREATE TABLE IF NOT EXISTS recommend_exposure (
+      ExposureID INTEGER PRIMARY KEY AUTOINCREMENT,
+      DataID INTEGER NOT NULL,
+      SnapshotID TEXT NOT NULL,
+      ExposureAt INTEGER NOT NULL,
+      UNIQUE(SnapshotID, DataID)
+    )`,
+  /** PRD 14.3：写请求按 opId 幂等；只存本功能操作结果与关联键，不存影片/特征名 */
+  recommend_operation: `
+    CREATE TABLE IF NOT EXISTS recommend_operation (
+      OpId TEXT PRIMARY KEY,
+      Kind TEXT NOT NULL,
+      Result TEXT NOT NULL,
+      CreateDate INTEGER NOT NULL
+    )`,
 }
 
 // ==================== 索引（名称与 Sqlite.cs 完全一致）====================
@@ -387,6 +418,8 @@ export const INDEXES: string[] = [
   "CREATE INDEX IF NOT EXISTS metadata_to_actor_idx_DataID ON metadata_to_actor (DataID,ActorID)",
   // actor_info
   "CREATE INDEX IF NOT EXISTS actor_info_idx_ActorName ON actor_info (ActorName)",
+  // 猜你喜欢：曝光冷却查询按影片 + 时间范围
+  "CREATE INDEX IF NOT EXISTS recommend_exposure_idx_DataID_Time ON recommend_exposure (DataID,ExposureAt)",
 ]
 
 // ==================== 初始化数据（Sqlite.cs:166-167 + Sqlite.SQL:14-15）====================

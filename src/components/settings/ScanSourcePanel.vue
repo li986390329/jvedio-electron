@@ -12,16 +12,8 @@
   目录配置写入库表 app_databases.ScanPath，扫描任务直接读取。
 -->
 <template>
-  <div class="panel">
-    <div class="set-head">
-      <p class="set-head-d">
-        配置该库从哪些目录扫描影片，并可随时对目录或整库发起扫描。
-        目录会写入库表 <code>app_databases.ScanPath</code>，扫描任务直接读取。
-      </p>
-      <el-button :icon="Refresh" :loading="loading" @click="loadDatabases">刷新库列表</el-button>
-    </div>
-
-    <!-- 目标库 + 概要 -->
+  <div class="set-panel">
+    <!-- 目标库 + 概要：刷新按钮就贴在库下拉后面，不再独占一整行 -->
     <div class="db-bar">
       <span class="lbl">目标数据库</span>
       <el-select v-model="dbId" placeholder="选择要管理目录的库" style="width:280px" @change="onDbChange">
@@ -31,6 +23,7 @@
           :label="`${d.Name}（${d.Count || 0} 条）`"
           :value="d.DBId" />
       </el-select>
+      <el-button :icon="Refresh" :loading="loading" @click="loadDatabases">刷新库列表</el-button>
       <span v-if="!databases.length" class="muted">暂无数据库，请先到启动页创建</span>
       <div class="spacer" />
       <div v-if="dbId" class="stats">
@@ -781,12 +774,10 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
-.panel { display: flex; flex-direction: column; gap: var(--sp-1); }
-
 /* 目标库 + 概要：常驻显示，切换分区不影响 */
 .db-bar {
   display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
-  margin-top: 12px; padding: 10px 12px;
+  padding: 10px 12px;
   background: var(--sidebar-bg); border-radius: 8px;
 }
 .db-bar .lbl { font-size: var(--fs-base); color: var(--window-sub-fg); flex-shrink: 0; }

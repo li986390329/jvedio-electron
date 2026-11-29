@@ -306,8 +306,8 @@
                     v-if="detail?.vid || item?.vid"
                     type="button"
                     class="thumb-tile trailer-tile"
-                    title="播放预告片（自动切换可用源）"
-                    @click="trailerRef?.openTrailer()">
+                    title="播放预告片（独立窗口，自动切换可用源）"
+                    @click="openTrailerWindow()">
                     <img
                       v-if="coverSrc"
                       class="ds-img-cover trailer-tile-bg"
@@ -337,7 +337,7 @@
                     @click="openThumbLightbox(i)">
                     <img class="ds-img-cover"
                       v-if="!thumbBroken(i)"
-                      :src="t.thumb"
+                      :src="thumbImgs.srcOf(i)"
                       :alt="`预览图 ${i + 1}`"
                       loading="lazy"
                       referrerpolicy="no-referrer"
@@ -539,7 +539,7 @@
                 @click="lb.index = i">
                 <img class="ds-img-cover"
                   v-if="!stripBroken(i)"
-                  :src="g.thumb"
+                  :src="stripImgs.srcOf(i)"
                   :alt="g.label"
                   loading="lazy"
                   referrerpolicy="no-referrer"
@@ -562,7 +562,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, reactive, ref, watch, type Component } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch, type Component } from 'vue';
 import { ElMessage } from 'element-plus';
 import {
   Refresh, Link, Close, Search, DocumentCopy, ZoomIn, PictureFilled, Download, VideoPlay,
@@ -734,7 +734,18 @@ watch(() => payload.value?.detail, () => {
 });
 
 /* ---------- 预览图 ---------- */
-const thumbImgs = useImageFallbackGroup<number>((i) => [detail.value?.thumbs?.[i]?.thumb || '']);
+// 候选链必须含 full：后端对 thumb/full 分别落盘，常见 thumb 超时仍是裂图远程地址、
+// full 却已改写为 file:// 可用。旧链只有 thumb → 砖块灰底数字、点开大图却有图。
+const thumbImgs = useImageFallbackGroup<number>((i) => {
+  const t = detail.value?.thumbs?.[i];
+  if (!t) return [];
+  if (t.thumb === t.full) return [t.thumb];
+  // full 已落盘（file://）而 thumb 还是远程时先用本地图：远程图床被墙时 onerror
+  // 可能要几十秒才触发（GFW 下甚至不触发），等错误再换链就一直是灰块。
+  return t.full.startsWith('file:') && /^https?:/i.test(t.thumb)
+    ? [t.full, t.thumb]
+    : [t.thumb, t.full];
+});
 
 function thumbBroken(i: number): boolean {
   return thumbImgs.isBroken(i);
@@ -806,8 +817,15 @@ const lbImgs = useImageFallbackGroup<number>((i) => {
   const it = gallery.value[i];
   return it ? [it.full, it.thumb] : [];
 });
-/** 胶片条缩略图降级 */
-const stripImgs = useImageFallbackGroup<number>((i) => [gallery.value[i]?.thumb || '']);
+/** 胶片条缩略图降级：与预览砖块同理，thumb 挂了要能用 full 顶上 */
+const stripImgs = useImageFallbackGroup<number>((i) => {
+  const it = gallery.value[i];
+  if (!it) return [];
+  if (it.thumb === it.full) return [it.thumb];
+  return it.full.startsWith('file:') && /^https?:/i.test(it.thumb)
+    ? [it.full, it.thumb]
+    : [it.thumb, it.full];
+});
 
 const currentItem = computed<GalleryItem | null>(() => gallery.value[lb.index] || null);
 const currentLabel = computed(() => currentItem.value?.label || '预览图');
@@ -1118,8 +1136,32 @@ async function copyVid(): Promise<void> {
    岛内实现见 ./composables/use-streaming-probe.ts 与 ./composables/use-magnet-aggregate.ts，
    模板与样式仍在本组件（第二阶段再拆子组件）。 */
 const onStreamingSectionClose = (): void => { emit('close'); };
-/* 预告片浮层宿主引用：Esc 优先级 / 入口 / 复位（F6-4 迁出后经 expose 交互） */
+/* 预告片浮层宿主引用：仅作为无 IPC 环境（浏览器预览/探针）的回退，Esc 优先级 / 复位 */
 const trailerRef = ref<InstanceType<typeof TrailerPlayerOverlay> | null>(null);
+
+/**
+ * 预览图下的「预告片」入口：脚本 3.1.2 起改为独立播放窗口。
+ * 有 IPC 时交给主进程单实例 BrowserWindow（#/trailer）加载；
+ * 没有 IPC（浏览器预览 / 探针 stub）时退回原内联浮层，保证不炸。
+ */
+async function openTrailerWindow(): Promise<void> {
+  const code = String(detail.value?.vid || props.item?.vid || '').trim();
+  if (!code) return;
+  const winApi: any = api?.window;
+  if (typeof winApi?.openTrailer !== 'function') {
+    void trailerRef.value?.openTrailer();
+    return;
+  }
+  try {
+    const r = await winApi.openTrailer({
+      code,
+      links: (detail.value?.links || []).map(l => ({ url: String(l.url || ''), kind: String(l.kind || '') })),
+    });
+    if (!r?.ok) throw new Error(r?.error || '打开预告片窗口失败');
+  } catch {
+    void trailerRef.value?.openTrailer();
+  }
+}
 /* ---------- T3 下载封面 ---------- */
 const coverDownloading = ref(false);
 async function onDownloadCover(): Promise<void> {
@@ -1266,9 +1308,12 @@ async function load(force = false): Promise<void> {
   const key = `${it.videoId || ''}|${it.detailUrl || ''}|${it.vid || ''}`;
   if (!force && inflightKey === key) return;
   inflightKey = key;
-  loading.value = true;
+  // 【SWR】有缓存时后端秒回缓存（revalidating=true），数据其实已就绪。
+  // 只有真正无数据（首屏）才进 blocking loading 骨架；刷新/命中缓存不闪骨架。
+  loading.value = !payload.value;
   errorText.value = '';
-  if (!payload.value) payload.value = null; // 仅首次无数据时清空；强制刷新时保留旧内容避免闪烁（DISC-2）
+  // 换片瞬间：旧 payload 属于上一部，activeDetailKey 与新 item 不符 → detail 自动回退种子；
+  // 同片刷新/重开：保留旧内容避免闪烁（DISC-2）。
   try {
     const r = await api.discovery.videoDetail({
       videoId: it.videoId || '',
@@ -1279,12 +1324,15 @@ async function load(force = false): Promise<void> {
     });
     if (r?.ok && r.data) {
       payload.value = r.data;
-      activeDetailKey.value = key; // 完整详情到手，从种子切换到真数据
+      // 缓存或实时数据到手即切到真数据；revalidating 时 detail 用缓存填充，不再空壳骨架。
+      activeDetailKey.value = key;
       // 图片降级记录由 watch(() => payload.value?.detail) 统一清，不用在这里逐个 reset
       showAll.value = false;
       if (r.data.stale) {
         errorText.value = `重新获取失败，当前展示上次缓存内容：${r.data.error || '网络错误'}`;
       }
+      // revalidating=true 表示后台仍在抓取，抓完会走 onDetailUpdated 静默替换。
+      // 此处不设 loading，让 StateBlock 直接渲染缓存正文，FetchStateTag 显示「后台更新中」。
     } else {
       errorText.value = r?.error || '获取详情失败';
     }
@@ -1294,6 +1342,33 @@ async function load(force = false): Promise<void> {
     loading.value = false;
     inflightKey = '';
   }
+}
+
+/**
+ * 【SWR】后台刷新完成后，主进程静默推送新 payload。
+ * 只替换「当前正在看且 key 匹配」的详情，避免用户已切到别的片时被旧推送覆盖。
+ * 替换不设 loading —— 有旧数据就地更新，不闪骨架、不清滚动位置。
+ */
+let offDetailUpdated: (() => void) | null = null;
+function subscribeDetailUpdated(): void {
+  if (offDetailUpdated || !api?.discovery?.onDetailUpdated) return;
+  offDetailUpdated = api.discovery.onDetailUpdated(({ payload: fresh, videoId, url }) => {
+    const it = props.item;
+    if (!it || !props.visible || !fresh?.detail) return;
+    // 只替换当前正在看的片：用主进程回显的原始 videoId / url 与 item 比对，
+    // 避免用户已切到别的片时被旧的后台推送覆盖（detail.videoId 可能被 cache key 清洗过）。
+    const itemVid = (it.videoId || '').trim();
+    const itemUrl = (it.detailUrl || '').trim();
+    if (videoId && itemVid && videoId !== itemVid) return;
+    if (url && itemUrl && url !== itemUrl) return;
+    // 同一部片：静默替换，activeDetailKey 保持当前片（不闪骨架、不清滚动位置）
+    payload.value = fresh;
+    activeDetailKey.value = itemKeyOf(it);
+    // 后台刷新失败时主进程回传 stale 缓存 → 显示失败提示（内容仍是缓存，不是骨架）
+    errorText.value = fresh.stale
+      ? `重新获取失败，当前展示上次缓存内容：${fresh.error || '网络错误'}`
+      : '';
+  });
 }
 
 function close(): void {
@@ -1333,8 +1408,11 @@ watch(() => props.item?.videoId || props.item?.vid, () => {
   if (props.visible) void load(false);
 });
 
+onMounted(() => subscribeDetailUpdated());
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKey);
+  offDetailUpdated?.();
+  offDetailUpdated = null;
   cancelPreload();
 });
 

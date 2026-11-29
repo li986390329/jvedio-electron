@@ -15,6 +15,8 @@ let tray: Tray | null = null;
 let detailWin: BrowserWindow | null = null;
 /** 内置播放器窗口全局唯一实例：复用窗口切换片源，避免开一堆播放窗口 */
 let playerWin: BrowserWindow | null = null;
+/** 预告片独立播放窗口全局唯一实例（脚本 3.1.2 的 laosiji-trailer-player 等价物） */
+let trailerWin: BrowserWindow | null = null;
 /**
  * mpv 控制层（透明 overlay 子窗口）：
  * 播放器窗口的客户区被 mpv 的渲染子窗口整体接管（--wid 嵌入，HTML 会被盖住），
@@ -51,6 +53,9 @@ export function setDetailWin(w: BrowserWindow | null): void { detailWin = w; }
 
 export function getPlayerWin(): BrowserWindow | null { return playerWin; }
 export function setPlayerWin(w: BrowserWindow | null): void { playerWin = w; }
+
+export function getTrailerWin(): BrowserWindow | null { return trailerWin; }
+export function setTrailerWin(w: BrowserWindow | null): void { trailerWin = w; }
 
 export function getPlayerOverlayWin(): BrowserWindow | null { return playerOverlayWin; }
 export function setPlayerOverlayWin(w: BrowserWindow | null): void { playerOverlayWin = w; }

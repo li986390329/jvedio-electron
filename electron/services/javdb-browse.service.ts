@@ -13,9 +13,15 @@ import { DBConnection } from '../db/connection'
 import { HttpClient } from '../utils/http-client'
 import { logService } from './log-service'
 import type { VideoDetail } from './discovery-detail-parser'
+// 与发现栏 JavDB 内嵌网页共用同一会话身份（单一真源）：
+// persist:javdb 里有用户配置/站点下发的 over18 与风控 Cookie，UA 也与浏览器一致。
+import { JAVDB_PARTITION, DESKTOP_UA, javDbSessionService } from './javdb-view.service'
 
 const BASE = 'https://javdb580.com'
 const FETCH_TIMEOUT_SEC = 15
+/** 续页单独放宽超时：javdb580 经浏览器代理实测第 2 页需 18~26s（curl 25.7s/18.3s），
+ *  15s 会被误判「站点没有更多」，结果永远停在首屏 40 部（11-26/27 实测）。 */
+const MORE_TIMEOUT_SEC = 45
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000
 /** 缓存版本：解析逻辑/筛选档语义变更时递增，旧版本数据自动失效
  *  v2：筛选(vft)与站点排序(vst)拆成独立维度，新增「含短评」档，缓存键纳入 vst */
@@ -104,11 +110,13 @@ interface JavdbTabResult {
   filter: JavdbFilterKey
   /** 生效的站点排序档（无排序按钮的档为 undefined） */
   vst?: number
-  /** 合并抓取的站点页数 */
+  /** 已成功抓取的站点页数（首屏 1 页，触底逐页 +1） */
   pages: number
   cards: JavdbCard[]
   fromLocal: boolean
   fetchedAt: number
+  /** 是否还有下一页可抓：触底续页的唯一判据 */
+  hasMore: boolean
 }
 
 /** 番号提取（video-title strong 直给；兜底从标题取，对齐 normalizeSubCode 宽松口径） */
@@ -118,15 +126,34 @@ function extractJavdbVid(title: string): string {
   return m ? `${m[1].toUpperCase()}-${m[2]}` : ''
 }
 
-async function fetchPage(url: string): Promise<string | null> {
+async function fetchPage(url: string, timeoutSec = FETCH_TIMEOUT_SEC): Promise<string | null> {
   try {
+    // 即使本次会话没打开过 JavDB 内嵌网页，也要先把 persist:javdb 的代理/UA/Cookie
+    // 注入好（ensure 幂等，与视图共用一次准备）；失败不阻断请求，仍能走原网络栈。
+    await javDbSessionService.ensure().catch(e =>
+      logService.warn('JavdbBrowse', `JavDB 会话准备失败：${String(e?.message || e).slice(0, 120)}`))
     const r = await HttpClient.get(url, {
-      timeout: FETCH_TIMEOUT_SEC, retries: 0, quiet: true,
+      timeout: timeoutSec, retries: 0,
+      // 【2026-11-27】根因对齐：旧代码走默认空 partition、useSessionCookies=false，
+      // 与「网页里能正常访问」的 JavDbView（persist:javdb + over18/风控 Cookie + Chrome UA）
+      // 根本不是同一个请求身份。站点对无 Cookie 请求挂起 → 每页 15s 超时、续页直接停抓。
+      // 现在显式复用内嵌视图的会话与 UA，行为与用户在网页中看到的一致。
+      partition: JAVDB_PARTITION,
+      useSessionCookies: true,
+      userAgent: DESKTOP_UA,
+      // 不再 quiet：列表页请求失败必须在日志里能看到，否则用户只会看到「无影片」
+      // 却查不到任何原因（2026-11-26 排查难点）。单页重试仅 1 次，日志量可控。
       headers: { Accept: 'text/html,application/xhtml+xml' },
     })
-    if (!r || r.status < 200 || r.status >= 400) return null
+    if (!r || r.status < 200 || r.status >= 400) {
+      logService.warn('JavdbBrowse', `页面请求失败 status=${r?.status ?? 'no-response'}：${url}`)
+      return null
+    }
     return String(r.data || '')
-  } catch { return null }
+  } catch (e: any) {
+    logService.warn('JavdbBrowse', `页面请求异常：${url} ${e?.message || e}`)
+    return null
+  }
 }
 
 /** tab 列表解析：遍历全部 a[href^="/v/"]（不绑 .movie-list 类名）。
@@ -192,34 +219,57 @@ function ensureTable(): void {
   `)
 }
 
-/** 解析缓存行：带版本标记（{jdb, data}）返回 data，旧版/坏数据返回 null */
-function parseCachePayload(raw: string): any | null {
+/* -------------------------------------------------------------------------------
+ * 通用浏览缓存：JavDB / JavBus 共用的 KV 表 discovery_javdb_cache（Kind 前缀区分）。
+ * 参数化版本标记，避免为 JavBus 新增一组裸 SQL（check:rawsql 棘轮只许降不许升）。
+ * ------------------------------------------------------------------------------- */
+/** 解析缓存行：带版本标记（{v, data}）返回 data，版本不符/坏数据返回 null。
+ *  兼容旧格式 {jdb: 2, data}：javdb 历史缓存的标记字段是 jdb，别让它一次性失效。 */
+function parseCachePayload(raw: string, version: number): any | null {
   try {
     const parsed = JSON.parse(raw)
-    if (parsed && typeof parsed === 'object' && parsed.jdb === JDB_CACHE_VERSION) return parsed.data
+    if (!parsed || typeof parsed !== 'object') return null
+    const v = parsed.v !== undefined ? parsed.v : parsed.jdb
+    if (v === version) return parsed.data
     return null // 旧版数据自动失效
   } catch { return null }
 }
 
-function readCache(kind: string): { payload: any; updatedAt: number } | null {
+/** 通用读：供 JavDB 自身与 JavBus 列表共用（kind 需带族前缀，如 javbus:censored） */
+export function readBrowseCache(kind: string, version: number): { payload: any; updatedAt: number } | null {
   try {
     ensureTable()
     const row = DBConnection.getDatasDB()
       .prepare('SELECT Payload, UpdateDate FROM discovery_javdb_cache WHERE Kind = ?')
       .get(kind) as { Payload: string; UpdateDate: number } | undefined
     if (!row || Date.now() - row.UpdateDate >= CACHE_TTL_MS) return null
-    const data = parseCachePayload(row.Payload)
+    const data = parseCachePayload(row.Payload, version)
     if (!data) return null
     return { payload: data, updatedAt: row.UpdateDate }
   } catch { return null }
 }
 
-function writeCache(kind: string, payload: any): void {
+/** 通用读（忽略 TTL）：站点不可达时降级用过期缓存。与 readBrowseCache 同表。 */
+export function readBrowseCacheRaw(kind: string, version: number): { payload: any; updatedAt: number } | null {
+  try {
+    ensureTable()
+    const row = DBConnection.getDatasDB()
+      .prepare('SELECT Payload, UpdateDate FROM discovery_javdb_cache WHERE Kind = ?')
+      .get(kind) as { Payload: string; UpdateDate: number } | undefined
+    if (!row) return null
+    const data = parseCachePayload(row.Payload, version)
+    if (!data) return null
+    return { payload: data, updatedAt: row.UpdateDate }
+  } catch { return null }
+}
+
+/** 通用写：与 readBrowseCache 配套，版本标记写入 {v, data} */
+export function writeBrowseCache(kind: string, version: number, payload: any): void {
   try {
     ensureTable()
     DBConnection.getDatasDB()
       .prepare('INSERT OR REPLACE INTO discovery_javdb_cache (Kind, Payload, UpdateDate) VALUES (?, ?, ?)')
-      .run(kind, JSON.stringify({ jdb: JDB_CACHE_VERSION, data: payload }), Date.now())
+      .run(kind, JSON.stringify({ v: version, data: payload }), Date.now())
     // 顺手清 7 天前
     DBConnection.getDatasDB()
       .prepare('DELETE FROM discovery_javdb_cache WHERE UpdateDate < ?')
@@ -229,6 +279,14 @@ function writeCache(kind: string, payload: any): void {
   }
 }
 
+/** JavDB 自身缓存读写（薄封装：保持原 Kind 与版本标记，旧缓存不失效） */
+function readCache(kind: string): { payload: any; updatedAt: number } | null {
+  return readBrowseCache(kind, JDB_CACHE_VERSION)
+}
+function writeCache(kind: string, payload: any): void {
+  writeBrowseCache(kind, JDB_CACHE_VERSION, payload)
+}
+
 /** 固定 tab 列表（24h 本地优先，分页 ?page=N 逐页抓取） */
 /** 筛选档（对齐 javdb 首页 toolbar：含磁链/含字幕/含短评/可播放/中字可播放/全部） */
 const FILTER_LABELS: Record<JavdbFilterKey, string> = {
@@ -236,14 +294,132 @@ const FILTER_LABELS: Record<JavdbFilterKey, string> = {
   playable: '可播放', cnplayable: '中字可播放', all: '全部',
 }
 
-/** 每个筛选档合并抓取的站点页数（每页约 40 部，3 页 ≈ 120 部，客户端再分页/排序） */
-const JAVDB_MAX_PAGES = 3
+/** 首屏只抓 1 页（约 40 部）立即返回，避免第 2 页超时把整个骨架拖到 30s+；
+ *  其余页由前端触底发 more:true 逐页续抓（真正无限滚动）。
+ *  MAX_SITE_PAGES 只是安全阀，防止站点分页异常时无限抓下去。 */
+const INITIAL_PAGES = 1
+const MAX_SITE_PAGES = 100
 
-/** 抓取固定 tab + 筛选档 + 站点排序档的列表：vft/vst 参数原生筛选+排序（准确），
- *  多页合并（page=1..3，每页独立缓存 24h + 单页重试，模式同 netflav 分页合并），
- *  评分/评价排序由渲染层对合并结果客户端执行（站点首页无评分排序接口）。 */
-export async function fetchJavdbTab(
-  tab: string, opts: { force?: boolean; filter?: string; vst?: number } = {},
+/** 会话状态：按 tab+筛选+排序记住已抓页数与去重集合，续页只请求 pages+1。 */
+interface JavdbSession {
+  cards: JavdbCard[]
+  seen: Set<string>
+  pages: number
+  hasMore: boolean
+  fetchedAt: number
+}
+const sessions = new Map<string, JavdbSession>()
+/** 同档并发请求合并为一个 Promise（防连续触底/连点击穿同一页） */
+const inflight = new Map<string, Promise<JavdbTabResult>>()
+
+function kindOf(def: JavdbTabDef, filter: JavdbFilterKey, vst?: number): string {
+  return `tab:${def.key}:${filter}:${vst ? `v${vst}` : 'v0'}`
+}
+function pageKindOf(kind: string, page: number): string {
+  return `${kind}:p${page}`
+}
+
+/** 从缓存恢复会话。缓存只是「已抓到的卡片快照」，不能表达站点是否还有下一页：
+ *  11-27 20:46 续页 15s 超时后把 hasMore=false 写进缓存，11-28 首屏直接读成
+ *  「站点已到末页」，触底再也不发请求——用户永远只看到 40 部。
+ *  因此这里一律允许继续往下翻，只有本次会话真实抓页失败/零新增才关闭 hasMore。
+ *  空数组缓存一律不当有效会话（11-25/26 空壳毒化教训）。 */
+function sessionFromPayload(p: JavdbTabResult | null | undefined): JavdbSession {
+  const cards = (Array.isArray(p?.cards) ? p!.cards : []).filter(c => c && c.videoId) as JavdbCard[]
+  const pages = Number(p?.pages) || (cards.length ? 1 : 0)
+  return {
+    cards: [...cards],
+    seen: new Set(cards.map(c => c.videoId)),
+    pages,
+    hasMore: pages < MAX_SITE_PAGES,
+    fetchedAt: Number(p?.fetchedAt) || 0,
+  }
+}
+
+function toResult(
+  def: JavdbTabDef, filter: JavdbFilterKey, vst: number | undefined,
+  s: JavdbSession, fromLocal: boolean,
+): JavdbTabResult {
+  return {
+    tab: def.key, label: def.label, path: def.path, filter, vst,
+    pages: s.pages, cards: s.cards, fromLocal,
+    fetchedAt: s.fetchedAt || Date.now(),
+    hasMore: s.hasMore && s.pages < MAX_SITE_PAGES,
+  }
+}
+
+/** URL 拼接规则对齐 javdb 真实行为（用户实测 URL）：
+ *  纯全局默认态（含磁链 + 磁链更新排序）→ 全部省略，URL = ?locale=zh-CN；
+ *  含磁链 + 发布日期 → ?vft=1&vst=1（vst≠默认时 vft 必须保留）；
+ *  全部 = ?vft=0；含字幕 = ?vft=2（+发布日期 = &vst=1）；
+ *  含短评 = ?vft=3；可播放 = ?vft=4&vst=3（+发布日期 = &vst=1）；中字可播放 = ?vft=5&vst=3。 */
+function pageUrlOf(def: JavdbTabDef, filter: JavdbFilterKey, vst: number | undefined, n: number): string {
+  const isPureDefault = filter === 'magnet' && (vst === undefined || vst === 2)
+  const parts = ['locale=zh-CN']
+  if (!isPureDefault) parts.push(`vft=${FILTER_VFT[filter]}`)
+  if (vst && vst !== 2) parts.push(`vst=${vst}`)
+  const q = [...parts, ...(n > 1 ? [`page=${n}`] : [])].join('&')
+  return `${BASE}${def.path}${def.path.includes('?') ? '&' : '?'}${q}`
+}
+
+async function fetchWithRetry(url: string, timeoutSec = FETCH_TIMEOUT_SEC): Promise<string | null> {
+  const html = await fetchPage(url, timeoutSec)
+  if (html != null) return html
+  await new Promise(r => setTimeout(r, 600))
+  return fetchPage(url, timeoutSec) // 单页重试 1 次（网络抖动/限流）
+}
+
+/** 抓一页并入会话：每页独立缓存 24h；空缓存、失败、零新增都关闭 hasMore，
+ *  避免每次触底反复撞同一页（这也是 11-26 只显示 40 部的直接原因）。 */
+async function loadOnePage(
+  def: JavdbTabDef, filter: JavdbFilterKey, vst: number | undefined,
+  kind: string, s: JavdbSession, t0: number, force = false,
+): Promise<boolean> {
+  const page = s.pages + 1
+  if (page > MAX_SITE_PAGES) { s.hasMore = false; return false }
+  const url = pageUrlOf(def, filter, vst, page)
+  const pKind = pageKindOf(kind, page)
+  // force 必须真重抓首页：否则点「刷新」仍吃 p1 缓存，用户拿不到新片
+  const cached = force ? null : readCache(pKind)
+  let batch: JavdbCard[] = []
+  if (cached && Array.isArray(cached.payload?.cards) && cached.payload.cards.length) {
+    batch = cached.payload.cards as JavdbCard[]
+  } else {
+    const html = await fetchWithRetry(url, MORE_TIMEOUT_SEC)
+    if (!html) {
+      s.hasMore = false
+      logService.warn('JavdbBrowse', `第 ${page} 页抓取失败（重试后仍失败），停止续页：${def.label}/${FILTER_LABELS[filter]}，已保留 ${s.cards.length} 部`)
+      return false
+    }
+    batch = parseJavdbList(html, url)
+    // 解析 0 部 = 限流/验证页/改版，绝不写空缓存（11-25/26 空壳毒化教训）
+    if (!batch.length) {
+      logService.warn('JavdbBrowse', `第 ${page} 页解析为 0 部（不写缓存）：${def.label}/${FILTER_LABELS[filter]}，html=${html.length}B`)
+      s.hasMore = false
+      return false
+    }
+    writeCache(pKind, { cards: batch })
+  }
+  let fresh = 0
+  for (const c of batch) {
+    if (!c || !c.videoId || s.seen.has(c.videoId)) continue
+    s.seen.add(c.videoId); s.cards.push(c); fresh++
+  }
+  s.pages = page
+  s.fetchedAt = Date.now()
+  s.hasMore = fresh > 0 && page < MAX_SITE_PAGES
+  logService.info('JavdbBrowse',
+    `${def.label}/${FILTER_LABELS[filter]} 页=${page} 解析=${batch.length} 新增=${fresh} 累计=${s.cards.length} ` +
+    `耗时=${Date.now() - t0}ms hasMore=${s.hasMore}`)
+  return fresh > 0
+}
+
+/**
+ * 固定 tab 列表：首屏 1 页秒回 → 前端触底传 more:true 逐页续抓（真正无限滚动）。
+ * 24h 本地优先、force 重抓首页且保留旧缓存尾部（防刷新后 120→40 缩水）、按 videoId 去重。
+ */
+export function fetchJavdbTab(
+  tab: string, opts: { force?: boolean; filter?: string; vst?: number; more?: boolean } = {},
 ): Promise<JavdbTabResult> {
   const def = JAVDB_TABS.find(t => t.key === tab) || JAVDB_TABS[0]
   const rawFilter = String(opts.filter || DEFAULT_JAVDB_FILTER) as JavdbFilterKey
@@ -254,93 +430,81 @@ export async function fetchJavdbTab(
   const vst = allowed.length
     ? (allowed.some(s => s.vst === requested) ? requested : (defaultVstOf(filter) as number))
     : undefined
-  const vstTag = vst ? `v${vst}` : 'v0'
-  const kind = `tab:${def.key}:${filter}:${vstTag}`
-  const local = readCache(kind)
-  if (local && !opts.force && Array.isArray(local.payload?.cards)) {
-    return {
-      tab: def.key, label: def.label, path: def.path, filter, vst,
-      pages: Number(local.payload.pages) || 1, cards: local.payload.cards,
-      fromLocal: true, fetchedAt: local.updatedAt,
-    }
-  }
-  const sep = def.path.includes('?') ? '&' : '?'
-  // 【URL 拼接规则】对齐 javdb 真实行为（用户实测 URL）：
-  //   纯全局默认态（含磁链 + 磁链更新排序）→ 全部省略，URL = ?locale=zh-CN；
-  //   含磁链 + 发布日期 → ?vft=1&vst=1（vst≠默认时 vft 必须保留）；
-  //   全部 = ?vft=0；含字幕 = ?vft=2（+发布日期 = &vst=1）；
-  //   含短评 = ?vft=3；可播放 = ?vft=4&vst=3（+发布日期 = &vst=1）；中字可播放 = ?vft=5&vst=3。
-  const isPureDefault = filter === 'magnet' && (vst === undefined || vst === 2)
-  const parts = ['locale=zh-CN']
-  if (!isPureDefault) parts.push(`vft=${FILTER_VFT[filter]}`)
-  if (vst && vst !== 2) parts.push(`vst=${vst}`)
-  const pageUrl = (n: number): string => {
-    const q = [...parts, ...(n > 1 ? [`page=${n}`] : [])].join('&')
-    return `${BASE}${def.path}${def.path.includes('?') ? '&' : '?'}${q}`
-  }
+  const kind = kindOf(def, filter, vst)
+  const existing = inflight.get(kind)
+  if (existing) return existing
 
-  const fetchWithRetry = async (n: number): Promise<string | null> => {
-    const html = await fetchPage(pageUrl(n))
-    if (html != null) return html
-    await new Promise(r => setTimeout(r, 600))
-    return fetchPage(pageUrl(n)) // 单页重试 1 次（网络抖动/限流）
-  }
+  const task = (async (): Promise<JavdbTabResult> => {
+    const t0 = Date.now()
+    let session = sessions.get(kind)
+    let stale: JavdbTabResult | null = null
+    let staleTail: JavdbCard[] = []
+    let fetchedNow = false
 
-  // 第 1 页（失败降级过期缓存）
-  const html = await fetchWithRetry(1)
-  if (html == null) {
-    try {
-      ensureTable()
-      const row = DBConnection.getDatasDB()
-        .prepare('SELECT Payload, UpdateDate FROM discovery_javdb_cache WHERE Kind = ?')
-        .get(kind) as { Payload: string; UpdateDate: number } | undefined
-      if (row) {
-        const old = parseCachePayload(row.Payload)
+    if (!session || opts.force) {
+      try { stale = readCache(kind)?.payload || null } catch { /* ignore */ }
+      if (opts.force) {
+        // 刷新只重抓首页；旧缓存第 2 页起按 videoId 去重后接回尾部，页数上限也保留。
+        staleTail = Array.isArray(stale?.cards) ? stale!.cards : []
+        session = { cards: [], seen: new Set(), pages: 0, hasMore: true, fetchedAt: 0 }
+      } else if (stale && Array.isArray(stale.cards) && stale.cards.length) {
+        session = sessionFromPayload(stale)
+      } else {
+        // 降级读过期缓存：24h TTL 已过但站点不可达时仍要给旧数据
+        const old = readBrowseCacheRaw(kind, JDB_CACHE_VERSION)?.payload
         if (old && Array.isArray(old.cards) && old.cards.length) {
-          logService.warn('JavdbBrowse', `列表抓取失败，降级过期缓存：${def.label}/${FILTER_LABELS[filter]}`)
-          return { tab: def.key, label: def.label, path: def.path, filter, vst, pages: 1, cards: old.cards, fromLocal: true, fetchedAt: row.UpdateDate }
+          logService.warn('JavdbBrowse', `列表缓存过期，降级旧缓存：${def.label}/${FILTER_LABELS[filter]}`)
+          session = sessionFromPayload(old)
+        } else {
+          session = { cards: [], seen: new Set(), pages: 0, hasMore: true, fetchedAt: 0 }
         }
       }
-    } catch { /* ignore */ }
-    throw new Error(`JavDB 列表抓取失败（站点不可达）：${def.label}/${FILTER_LABELS[filter]}`)
-  }
-  const cards = parseJavdbList(html, pageUrl(1))
-  if (!cards.length && html.includes('/v/')) {
-    logService.warn('JavdbBrowse', `列表解析为空但页面含影片卡（结构可能已变化）：${def.label}/${FILTER_LABELS[filter]}，html=${html.length}B`)
-    throw new Error('列表未解析到影片（站点可能已改版），请稍后重试')
-  }
-  const pageKind = (n: number): string => `tab:${def.key}:${filter}:${vstTag}:p${n}`
-  writeCache(pageKind(1), { cards })
+      sessions.set(kind, session)
 
-  // 多页合并（page=2..N）：零新影片即停；每页独立缓存
-  const seen = new Set(cards.map(c => c.videoId))
-  let pages = 1
-  for (let page = 2; page <= JAVDB_MAX_PAGES; page++) {
-    const pageCached = !opts.force ? readCache(pageKind(page)) : null
-    if (pageCached && Array.isArray(pageCached.payload?.cards)) {
-      for (const c of pageCached.payload.cards as JavdbCard[]) {
-        if (seen.has(c.videoId)) continue
-        seen.add(c.videoId); cards.push(c)
+      if (!session.cards.length) {
+        for (let i = 0; i < INITIAL_PAGES && session.hasMore; i++) {
+          await loadOnePage(def, filter, vst, kind, session, t0, opts.force)
+          fetchedNow = true
+        }
+        if (staleTail.length && session.cards.length) {
+          for (const c of staleTail) {
+            if (!c || !c.videoId || session.seen.has(c.videoId)) continue
+            session.seen.add(c.videoId); session.cards.push(c)
+          }
+          session.pages = Math.max(session.pages, Number(stale?.pages) || 0)
+        }
       }
-      pages = page
-      continue
+    } else if (opts.more && session.hasMore && session.pages < MAX_SITE_PAGES) {
+      await loadOnePage(def, filter, vst, kind, session, t0)
+      fetchedNow = true
     }
-    const nextHtml = await fetchWithRetry(page)
-    if (!nextHtml) {
-      logService.warn('JavdbBrowse', `分页抓取失败（重试后仍失败），停在 ${pages} 页：${def.label}/${filter} page=${page}`)
-      break
-    }
-    const pageCards = parseJavdbList(nextHtml, pageUrl(page))
-    writeCache(pageKind(page), { cards: pageCards })
-    const fresh = pageCards.filter(c => !seen.has(c.videoId))
-    if (!fresh.length) break
-    for (const c of fresh) { seen.add(c.videoId); cards.push(c) }
-    pages = page
-  }
 
-  writeCache(kind, { cards, pages })
-  logService.info('JavdbBrowse', `${def.label}/${FILTER_LABELS[filter]}${vst ? `/vst=${vst}` : ''} 解析完成：${cards.length} 部（${pages} 页）`)
-  return { tab: def.key, label: def.label, path: def.path, filter, vst, pages, cards, fromLocal: false, fetchedAt: Date.now() }
+    if (!session.cards.length) {
+      // 首页抓取失败/解析 0 部：有旧缓存就降级旧数据，否则明确抛错让 UI 显示失败原因。
+      // 绝不返回空数组并写盘（11-25/26 「无影片 + 零日志」空壳毒化教训）。
+      const fallback = stale || readBrowseCacheRaw(kind, JDB_CACHE_VERSION)?.payload || null
+      if (fallback && Array.isArray(fallback.cards) && fallback.cards.length) {
+        logService.warn('JavdbBrowse', `首页抓取失败，降级旧缓存：${def.label}/${FILTER_LABELS[filter]}`)
+        const s = sessionFromPayload(fallback)
+        s.hasMore = false
+        return toResult(def, filter, vst, s, true)
+      }
+      throw new Error('列表未解析到影片（站点可能限流或改版），请稍后重试')
+    }
+    // 写盘只存「已抓卡片快照」，不落 hasMore：它是本次网络尝试的结论，
+    // 不是站点的事实。落盘后下次启动会被误读成「没有下一页」（11-28 bug）。
+    if (fetchedNow) writeCache(kind, {
+      tab: def.key, label: def.label, path: def.path, filter, vst,
+      pages: session.pages, cards: session.cards, fetchedAt: session.fetchedAt,
+    })
+    logService.info('JavdbBrowse',
+      `${def.label}/${FILTER_LABELS[filter]}${vst ? `/vst=${vst}` : ''} ${opts.more ? '续页' : '首屏'}完成：` +
+      `${session.cards.length} 部（${session.pages} 页）hasMore=${session.hasMore} 耗时=${Date.now() - t0}ms`)
+    return toResult(def, filter, vst, session, !fetchedNow)
+  })().finally(() => inflight.delete(kind))
+
+  inflight.set(kind, task)
+  return task
 }
 
 // 筛选标签暴露（渲染层 tab 计数/下拉用）

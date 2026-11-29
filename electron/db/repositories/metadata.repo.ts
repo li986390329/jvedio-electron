@@ -2,6 +2,7 @@
 // 来源：Mapper/Common/VideoMapper.cs + Mapper/Common/MetaDataMapper.cs
 import type Database from 'better-sqlite3'
 import { HAS_PATH_SQL, NOT_OFFLINE_SQL, INCOMPLETE_INFO_SQL, GENRE_EXACT_SQL } from '../video-scope'
+import { RecommendRepo } from './recommend.repo'
 import type { Video, MetaData, MetadataVideo, VideoListQuery, VideoListResult } from '../../../src/types/video'
 
 // 列清单（避免 SELECT *）
@@ -16,7 +17,7 @@ const VIDEO_FIELDS = `v.MVID,v.VID,v.VideoType,v.Series,v.Director,v.Studio,v.Pu
  *   Rating（刮削分，0~10）优先；>5 时折半归到 5 分制；为空/0 才回退 Grade（用户评分，0~5）。
  * 评分筛选与卡片星级展示用同一个表达式，才能避免「筛 4~5 星却出来 3 星片」。
  */
-const EFFECTIVE_GRADE_SQL = `(CASE
+export const EFFECTIVE_GRADE_SQL = `(CASE
   WHEN COALESCE(m.Rating,0) > 0 THEN (CASE WHEN m.Rating > 5 THEN m.Rating / 2.0 ELSE m.Rating END)
   ELSE COALESCE(m.Grade,0) END)`
 // 列表视图专用：网格只用到封面/基本信息，「剧情简介(Plot)/大纲(Outline)/扩展信息(ExtraInfo)」
@@ -385,6 +386,8 @@ export class MetadataRepo {
       this.db.prepare(`DELETE FROM metadata_game WHERE DataID IN (${ph})`).run(...dataIds)
       this.db.prepare(`DELETE FROM common_magnets WHERE DataID IN (${ph})`).run(...dataIds)
       this.db.prepare(`DELETE FROM common_picture_exist WHERE DataID IN (${ph})`).run(...dataIds)
+      // 猜你喜欢：本功能的负反馈/曝光随影片删除清理，避免残留反馈误伤后来复用的 DataID
+      new RecommendRepo(this.db).purgeVideos(dataIds)
       this.db.prepare(`DELETE FROM metadata WHERE DataID IN (${ph})`).run(...dataIds)
     })
     tx()
