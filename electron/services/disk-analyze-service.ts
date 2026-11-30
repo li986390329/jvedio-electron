@@ -33,8 +33,9 @@ function num(v: unknown): number {
   return Number.isFinite(n) ? n : 0
 }
 
-/** 分段影片的 SubSection 用 `|` 连接全部路径；主路径排第一，重复项只统计一次 */
-function expandPaths(primary: string, subSection: string | null | undefined): string[] {
+/** 分段影片的 SubSection 用 `|` 连接全部路径；主路径排第一，重复项只统计一次。
+ *  【导出】归档等任何「动整部片」的场景都必须用它展开，否则只搬 CD1。 */
+export function expandPaths(primary: string, subSection: string | null | undefined): string[] {
   const out: string[] = []
   const seen = new Set<string>()
   const push = (raw: unknown): void => {

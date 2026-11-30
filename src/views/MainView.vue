@@ -165,6 +165,11 @@
               :db-id="appStore.currentDbId"
               @open-detail="onOpenDiskDetail" />
 
+            <!-- 磁盘归档：影片集中搬运（清单 → 计划 → 执行 → 结果） -->
+            <DiskArchivePanel
+              v-else-if="currentTab?.type === 'GeoDiskArchive'"
+              :db-id="appStore.currentDbId" />
+
             <!-- 任务 -->
             <TaskPanel
               v-else-if="currentTab?.type === 'GeoTask'"
@@ -242,6 +247,7 @@ import NetflavPanel from '@/components/discover/NetflavPanel.vue';
 import JavDbListPanel from '@/components/discover/JavDbListPanel.vue';
 import RecommendPanel from '@/components/discover/RecommendPanel.vue';
 import DiskAnalyzePanel from '@/components/disk/DiskAnalyzePanel.vue';
+import DiskArchivePanel from '@/components/disk/DiskArchivePanel.vue';
 import LabelBrowser from '@/components/hints/LabelBrowser.vue';
 import TaskPanel from '@/components/hints/TaskPanel.vue';
 // 扫描新增 / 扫描进度 / 批量同步 三个对话框
@@ -381,7 +387,7 @@ const discoverKind = computed<DiscoverKind>(
 
 /** 视频工具栏只服务视频列表型 Tab（演员/任务/发现/Netflav 都有自己的头部） */
 const showVideoToolbar = computed(() =>
-  !!currentTab.value && !['GeoRecommend', 'GeoActor', 'GeoDiscover', 'GeoTask', 'GeoNetflav', 'GeoJavDbList', 'GeoDiskAnalyze'].includes(currentTab.value.type));
+  !!currentTab.value && !['GeoRecommend', 'GeoActor', 'GeoDiscover', 'GeoTask', 'GeoNetflav', 'GeoJavDbList', 'GeoDiskAnalyze', 'GeoDiskArchive'].includes(currentTab.value.type));
 
 /** 磁盘分析面板的「详情」：与非视频 Tab 一样直接开独立详情窗，不套视频列表的筛选序列 */
 function onOpenDiskDetail(dataId: number): void {
@@ -797,6 +803,8 @@ let infoSavedUnsub: (() => void) | null = null;
 let progressUnsub: (() => void) | null = null;
 /** 已观看状态广播（video:watched）订阅的卸载函数 */
 let watchedUnsub: (() => void) | null = null;
+/** 托盘菜单动作（tray:action）订阅的卸载函数 */
+let trayActionUnsub: (() => void) | null = null;
 /** 外接磁盘上下线订阅的卸载函数 */
 function onSelectClassify(classify: string, value: string): void {
   // 清空会与之冲突的其它筛选，只保留 classify 精确筛选
@@ -950,6 +958,13 @@ onMounted(async () => {
           try { videoStore.applyWatchedUpdate(p); } catch { /* ignore */ }
         });
       }
+      // 【托盘菜单动作】托盘「任务面板」点击 → 打开任务面板 Tab
+      //（窗口由主进程先 showMainWindow 再推动作，这里只管开 Tab；运行中计数已在菜单文案里）
+      if (api.tray?.onAction && typeof api.tray.onAction === 'function') {
+        trayActionUnsub = api.tray.onAction((e) => {
+          if (e?.action === 'open-task-panel') appStore.addTab('GeoTask', '任务面板', {});
+        });
+      }
     } catch (_) { /* 绑定失败静默忽略 */ }
   }
 });
@@ -982,6 +997,11 @@ onBeforeUnmount(() => {
   if (typeof infoSavedUnsub === 'function') {
     try { infoSavedUnsub(); } catch {}
     infoSavedUnsub = null;
+  }
+  // 清理托盘菜单动作订阅
+  if (typeof trayActionUnsub === 'function') {
+    try { trayActionUnsub(); } catch {}
+    trayActionUnsub = null;
   }
 });
 </script>

@@ -6,6 +6,7 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { ElMessage } from 'element-plus';
 import { useDiscoveryList } from '../use-discovery-list';
+import { saveBrowsePos } from '../browse-position';
 
 type Row = { videoId: string };
 
@@ -146,6 +147,142 @@ describe('useDiscoveryList', () => {
   });
 });
 
+describe('useDiscoveryList · 浏览位置记忆（positionSlot / restoreSaved）', () => {
+  beforeEach(() => { lsStub(); });
+
+  it('翻页后位置落盘：page 随加载推进', async () => {
+    const api = setup(async (page: number) => makePayload([{ videoId: 'p' + page }], page, 9), {
+      positionSlot: () => 't:rank',
+    });
+    await api.load(false, 1);
+    await api.load(false, 2);
+    await vi_wait(SAVE_DEBOUNCE);
+    expect(readSlot('t:rank')).toMatchObject({ page: 2 });
+  });
+
+  it('force 刷新清位（含尚在防抖中的保存）', async () => {
+    const api = setup(async (page: number) => makePayload([{ videoId: 'p' + page }], page, 9), {
+      positionSlot: () => 't:force',
+    });
+    await api.load(false, 1);
+    await api.load(false, 2);
+    api.load(true, 1);                       // 不等完成：clear 必须取消 pending 保存
+    await vi_wait(SAVE_DEBOUNCE);
+    expect(readSlot('t:force')).toBeNull();
+  });
+
+  it('restoreSaved：无记忆 / 近顶部 / 单页 → false 不重驱', async () => {
+    let calls = 0;
+    const api = setup(async (page: number) => { calls++; return makePayload([{ videoId: 'p' + page }], page, 9); }, {
+      positionSlot: () => 't:none',
+    });
+    expect(await api.restoreSaved(scrollRefOf())).toBe(false);
+    saveBrowsePos('t:near', { page: 3, scrollTop: 50 });   // < 200px 近顶
+    await vi_wait(SAVE_DEBOUNCE);
+    expect(await api.restoreSaved(scrollRefOf())).toBe(false);
+    expect(calls).toBe(0);
+    saveBrowsePos('t:one', { page: 1, scrollTop: 800 });   // 只有 1 页
+    await vi_wait(SAVE_DEBOUNCE);
+    expect(await api.restoreSaved(scrollRefOf())).toBe(false);
+    expect(calls).toBe(0);
+  });
+
+  it('restoreSaved：顺序重驱到上次页数并恢复 scrollTop（冷启动）', async () => {
+    saveBrowsePos('t:restore', { page: 3, scrollTop: 500 });
+    await vi_wait(SAVE_DEBOUNCE);
+    const calls: number[] = [];
+    const api = setup(async (page: number) => { calls.push(page); return makePayload([{ videoId: 'p' + page }], page, 9); }, {
+      positionSlot: () => 't:restore',
+    });
+    const ok = await api.restoreSaved(scrollRefOf(8000));
+    expect(ok).toBe(true);
+    expect(calls).toEqual([1, 2, 3]);
+    expect(api.items.value.map(x => x.videoId)).toEqual(['p1', 'p2', 'p3']);
+    expect(api.loadedPages.value).toBe(3);
+    expect(scrollTopOf).toBe(500);
+  });
+
+  it('restoreSaved：站点页数变少时停在 hasMore 边界，scrollTop clamp', async () => {
+    saveBrowsePos('t:shrink', { page: 5, scrollTop: 5000 });
+    await vi_wait(SAVE_DEBOUNCE);
+    const api = setup(async (page: number) => makePayload([{ videoId: 'p' + page }], page, 2), {
+      positionSlot: () => 't:shrink',
+    });
+    const ok = await api.restoreSaved(scrollRefOf(1000));
+    expect(ok).toBe(true);
+    expect(api.items.value.map(x => x.videoId)).toEqual(['p1', 'p2']);
+    expect(scrollTopOf).toBe(900);           // clamp 到 scrollHeight(1000) - clientHeight(100)
+  });
+
+  it('restoreSaved：同 slot 内存已有完整数据时快路径复用，不再发请求', async () => {
+    saveBrowsePos('t:fast', { page: 2, scrollTop: 300 });
+    await vi_wait(SAVE_DEBOUNCE);
+    let calls = 0;
+    const api = setup(async (page: number) => { calls++; return makePayload([{ videoId: 'p' + page }], page, 9); }, {
+      positionSlot: () => 't:fast',
+    });
+    await api.load(false, 1);
+    await api.load(false, 2);
+    expect(calls).toBe(2);
+    const ok = await api.restoreSaved(scrollRefOf(3000));
+    expect(ok).toBe(true);
+    expect(calls).toBe(2);                   // 快路径：零新增请求
+    expect(scrollTopOf).toBe(300);
+  });
+
+  it('在途守卫：请求期间 slot 变化 → 旧响应丢弃，不落列表不写位置', async () => {
+    let slot = 't:a';
+    let resolveFetch!: (v: any) => void;
+    const api = setup(async () => new Promise(res => { resolveFetch = res; }), {
+      positionSlot: () => slot,
+    });
+    const pending = api.load(false, 1);
+    slot = 't:b';                            // 请求在途期间用户切了模式/演员
+    resolveFetch(makePayload([{ videoId: 'old' }], 1, 9));
+    await pending;
+    expect(api.items.value.length).toBe(0);  // 旧源数据被丢弃（切模式预存在竞态的回归锁）
+    expect(api.errorText.value).toBe('');
+    expect(api.loading.value).toBe(false);
+    await vi_wait(SAVE_DEBOUNCE);
+    expect(readSlot('t:a')).toBeNull();      // 也不写位置记忆
+  });
+});
+
 /* ---- 小工具 ---- */
 function vi_fly(fn: any) { return fn; }
 function vi_wait(ms = 0) { return new Promise(r => setTimeout(r, ms)); }
+
+/* ---- 位置记忆测试工具 ---- */
+const SAVE_DEBOUNCE = 450;                   // browse-position 防抖 400ms + 余量
+let lsStore: Map<string, string> | null = null;
+/** node 环境没有 localStorage —— 注入内存 stub（browse-position 是惰性读取，随时可装） */
+function lsStub(): Map<string, string> {
+  lsStore = new Map<string, string>();
+  (globalThis as any).localStorage = {
+    getItem: (k: string) => lsStore!.get(k) ?? null,
+    setItem: (k: string, v: string) => void lsStore!.set(k, v),
+    removeItem: (k: string) => void lsStore!.delete(k),
+  };
+  return lsStore;
+}
+function readSlot(slot: string): any {
+  const raw = lsStore?.get('discovery.browsePos.v1');
+  const map = raw ? JSON.parse(raw) : {};
+  return map[slot] ?? null;
+}
+/** 保存防抖是全局的，跨用例会串 slot —— 这里不做清理，各用例用独立 slot 隔离 */
+let scrollTopOf = 0;
+/** 模拟 ElScrollbar Ref 形态（脚本内传 listScrollRef 即 Ref）；记录最后一次赋的 scrollTop */
+function scrollRefOf(scrollHeight = 1000): any {
+  return {
+    value: {
+      wrapRef: {
+        get scrollTop() { return scrollTopOf; },
+        set scrollTop(v: number) { scrollTopOf = v; },
+        clientHeight: 100,
+        scrollHeight,
+      },
+    },
+  };
+}
+

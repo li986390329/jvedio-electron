@@ -25,7 +25,8 @@ export type TabType =
   | 'GeoDiscover'   // 发现（在线榜单：演员排行榜/高评价/新发行）
   | 'GeoNetflav'    // Netflav 浏览（热门女优/推荐/年度精选/分类影片）
   | 'GeoJavDbList'  // JavDB 列表浏览（DB tab：全部/有码/欧美）
-  | 'GeoDiskAnalyze'; // 磁盘分析（本机影片占用/低分大文件）
+  | 'GeoDiskAnalyze' // 磁盘分析（本机影片占用/低分大文件）
+  | 'GeoDiskArchive'; // 磁盘归档（影片集中搬运 + 路径回写 + 进度迁移）
 
 export interface TabItem {
   id: string;            // 唯一id

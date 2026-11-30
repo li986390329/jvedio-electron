@@ -119,8 +119,8 @@
               <template v-if="detail">
               <!-- 概览：横向电影感主视觉
                    构图说明：封面做「模糊铺底 + 前景海报」，海报不再被强制成竖版比例
-                   （站点横版封面居多，强拉 147/200 会压出大片灰边）；右侧用
-                   评分条 + 信息网格 + 数据轨填满横向空间，避免「左边很高、右边很空」。 -->
+                   （站点横版封面居多，强拉 147/200 会压出大片灰边）；评分以封面左下
+                   徽章 + 信息网格行呈现，数据轨填满横向空间，避免「左边很高、右边很空」。 -->
               <section class="vd-hero" :class="{ 'no-cover': !coverSrc }">
                 <div
                   v-if="coverSrc"
@@ -138,24 +138,14 @@
                       referrerpolicy="no-referrer"
                       @error="onCoverError" />
                     <div v-else class="cover-fallback">{{ detail.vid || '—' }}</div>
+                    <!-- 评分徽章：压在封面左下（站内原始 0~10 分值直接展示） -->
+                    <span v-if="detail.rating" class="score-badge ds-num">{{ detail.rating.toFixed(2) }}</span>
                     <span v-if="coverSrc" class="cover-zoom" title="点击看大图">
                       <el-icon><ZoomIn /></el-icon>
                     </span>
                   </figure>
 
                   <div class="hero-info">
-                    <!-- 评分：大数字 + 进度条，成为右侧视觉锚点 -->
-                    <div class="score-line">
-                      <div class="score-num ds-num">{{ detail.rating ? detail.rating.toFixed(2) : '—' }}</div>
-                      <div class="score-side">
-                        <!-- <span class="score-k">站内评分</span> -->
-                        <div class="score-bar" role="presentation">
-                          <i :style="{ width: `${Math.min(100, Math.max(0, (detail.rating || 0) * 10))}%` }"></i>
-                        </div>
-                        <span class="score-sub ds-num">满分 10</span>
-                      </div>
-                    </div>
-
                     <div class="meta-grid">
                       <div class="meta-item"> 
                         <span class="k">识别码</span>
@@ -180,6 +170,10 @@
                       <div class="meta-item">
                         <span class="k">发行商</span>
                         <span class="v">{{ detail.label || '—' }}</span>
+                      </div>
+                      <div class="meta-item">
+                        <span class="k">使用者评价</span>
+                        <span class="v ds-num score">{{ detail.rating ? detail.rating.toFixed(2) : '—' }}</span>
                       </div>
                     </div>
 
@@ -1664,55 +1658,25 @@ html:not(.dark) .hero-bg { opacity: .3; }
   word-break: break-all;
 }
 
-/* 右侧信息区：评分条 → 信息网格 → 数据轨，纵向三段填满，不留大片空白 */
+/* 右侧信息区：信息网格 → 数据轨，填满横向空间，不留大片空白 */
 .hero-info {
   display: flex;
   flex-direction: column;
   gap: var(--sp-3);
   /* min-width: 0; */
 }
-.score-line {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-3);
-}
-.score-num {
-  font-size: 40px;
-  line-height: 1;
+/* 评分徽章：压在封面左下角（恢复重构前的呈现，进度条在低分片上像「坏了的轨道」） */
+.score-badge {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  z-index: 2;
+  padding: 2px 10px;
+  border-radius: 0 var(--r-sm) 0 0;
+  font-size: var(--fs-md);
   font-weight: var(--fw-bold);
-  letter-spacing: -0.02em;
-  color: var(--fg-warning);
-}
-.score-side {
-  flex: 1 1 auto;
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  gap: var(--sp-2);
-}
-.score-k {
-  flex-shrink: 0;
-  font-size: var(--fs-xs);
-  color: var(--window-muted-fg);
-}
-.score-bar {
-  flex: 1 1 auto;
-  height: 6px;
-  border-radius: var(--r-full);
-  overflow: hidden;
-  background: color-mix(in srgb, var(--window-fg) 10%, transparent);
-}
-.score-bar i {
-  display: block;
-  height: 100%;
-  border-radius: inherit;
-  background: linear-gradient(90deg, var(--el-color-warning), var(--el-color-warning-light-3));
-  transition: width var(--dur-slow) var(--ease-decelerate);
-}
-.score-sub {
-  flex-shrink: 0;
-  font-size: var(--fs-2xs);
-  color: var(--window-muted-fg);
+  color: #fff;
+  background: color-mix(in srgb, var(--el-color-primary) 88%, #000);
 }
 
 .stat-rail {
@@ -2347,7 +2311,7 @@ html:not(.dark) .hero-bg { opacity: .3; }
 
 /* ===== 响应式（容器查询：阈值按面板实际宽度定） ===== */
 @container vd (max-width: 820px) {
-  .score-num { font-size: 34px; }
+  .score-badge { font-size: var(--fs-sm); }
   .meta-grid { grid-template-columns: repeat(auto-fit, minmax(132px, 1fr)); }
 }
 @container vd (max-width: 700px) {

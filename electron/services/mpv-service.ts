@@ -59,6 +59,8 @@ let propListener: ((name: string, value: any) => void) | null = null;
 let eventListener: ((ev: any) => void) | null = null;
 /** 进度写入回调（主进程注册 → 转发给主窗口，让卡片进度实时刷新） */
 let progressSavedListener: ((p: ProgressSavedEvent) => void) | null = null;
+/** 播放上下文变化回调（托盘等旁路观察者：换片/停止/退出时触发，取正在播放的片名） */
+let contextListener: ((ctx: { path: string; dataId: number; dbId: number } | null) => void) | null = null;
 
 /** 当前片源上下文（写播放记录/续播进度用） */
 let currentCtx: { path: string; dataId: number; dbId: number } | null = null;
@@ -356,6 +358,7 @@ export async function loadFile(o: LoadOptions): Promise<boolean> {
   try { await setProp('pause', false); } catch { /* ignore */ }
   // 写播放记录（与 <video> 时代一致：加载成功即算看过一次）
   addHistory(p, currentCtx.dataId, currentCtx.dbId, '', '', Number(o.durationSec || 0));
+  notifyContextChange();
   return true;
 }
 
@@ -376,6 +379,7 @@ export async function stop(): Promise<void> {
   try { await command(['stop']); } catch { /* ignore */ }
   currentCtx = null;
   lastPos = 0;
+  notifyContextChange();
 }
 
 /** 加载外挂字幕（srt/vtt/ass；mpv 原生渲染，支持 ASS 特效） */
@@ -392,6 +396,20 @@ export function isRunning(): boolean {
 /** 当前播放位置 / 时长（取自最后一次属性观察，避免频繁 IPC） */
 export function snapshot(): { pos: number; duration: number; ended: boolean } {
   return { pos: lastPos, duration: lastDur, ended };
+}
+
+/** 正在播放的片源上下文（null = 未在播放）；托盘菜单/tooltip 用 */
+export function currentContext(): { path: string; dataId: number; dbId: number } | null {
+  return currentCtx ? { ...currentCtx } : null;
+}
+
+function notifyContextChange(): void {
+  try { contextListener?.(currentCtx ? { ...currentCtx } : null); } catch { /* 观察者异常不影响播放 */ }
+}
+
+/** 注册播放上下文变化回调（换片成功 / 停止 / 退出播放时触发；单槽，托盘使用） */
+export function onContextChange(fn: ((ctx: { path: string; dataId: number; dbId: number } | null) => void) | null): void {
+  contextListener = fn;
 }
 
 /** 注册属性变化回调（主进程转发给控制层窗口） */
@@ -477,4 +495,5 @@ export async function quitMpv(): Promise<void> {
   sock = null;
   proc = null;
   currentCtx = null;
+  notifyContextChange();
 }

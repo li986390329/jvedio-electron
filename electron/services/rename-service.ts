@@ -26,7 +26,7 @@ export const DEFAULT_RENAME_CONFIG: RenameConfig = {
 export const RENAME_VARIABLES = [
   'Title', 'VID', 'Actor', 'VideoType', 'Year', 'Duration',
   'Country', 'Director', 'Tag', 'Genre', 'Label', 'Studio',
-  'Rating', 'ReleaseDate',
+  'Rating', 'ReleaseDate', 'Series',
 ] as const;
 
 export type RenameVariable = typeof RENAME_VARIABLES[number];
@@ -46,6 +46,7 @@ export interface RenameVars {
   Studio?: string;
   Rating?: number | string;
   ReleaseDate?: string;
+  Series?: string;       // 系列（metadata_video.Series）
   Subsection?: string;   // 分段（-cd1 / -cd2）
 }
 

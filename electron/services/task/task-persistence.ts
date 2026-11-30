@@ -14,6 +14,7 @@ import { screenshotManager } from './screenshot-manager'
 import { compressManager } from './compress-manager'
 import { trimManager } from './trim-manager'
 import { scanManager } from './scan-manager'
+import { archiveManager } from './archive-manager'
 import { scrapeManager } from './scrape-manager'
 import { logService } from '../log-service'
 
@@ -31,6 +32,7 @@ function collectState(): PersistedTask[] {
   try { all.push(...trimManager.serializeTasks()) } catch (e) { logService.warn('TaskPersist', `[collect] trim: ${e}`); }
   try { all.push(...scrapeManager.serializeTasks()) } catch (e) { logService.warn('TaskPersist', `[collect] scrape: ${e}`); }
   try { all.push(...scanManager.serializeTasks()) } catch (e) { logService.warn('TaskPersist', `[collect] scan: ${e}`); }
+  try { all.push(...archiveManager.serializeTasks()) } catch (e) { logService.warn('TaskPersist', `[collect] archive: ${e}`); }
   return all
 }
 
@@ -98,6 +100,7 @@ export function restoreTaskState(): void {
       else if (kind === 'trim') trimManager.hydrate(list)
       else if (kind === 'scrape') scrapeManager.hydrate(list)
       else if (kind === 'scan') scanManager.hydrate(list)
+      else if (kind === 'archive') archiveManager.hydrate(list)
     } catch (e) {
       logService.warn('TaskPersist', `[restore] kind=${kind} 失败：${e instanceof Error ? e.message : String(e)}`)
     }

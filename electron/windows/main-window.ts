@@ -9,10 +9,11 @@
  *   · windows/detail-window.ts —— 详情窗口（openDetails/setDetailScope/detail:*）
  *   · windows/player-window.ts —— 播放器窗口（openPlayer/overlay/手动全屏）
  */
-import { BrowserWindow, shell } from 'electron';
+import { app, BrowserWindow, shell } from 'electron';
 import path from 'path';
 import { VITE_DEV_SERVER_URL, resolveAsset, wireRendererDiagnostics, baseWebPreferences } from './helpers';
-import { getIsQuiting, setMainWindow } from './registry';
+import { getIsQuiting, setIsQuiting, setMainWindow } from './registry';
+import { configService } from '../services/config-service';
 import { javDbViewService } from '../services/javdb-view.service';
 import { onlineWatchService } from './online-watch-window';
 
@@ -87,11 +88,22 @@ export function createWindow(): void {
 
   // 【需求④】点击窗口关闭：默认收起到托盘，而非直接退出。
   // 仅当 isQuiting=true（从托盘菜单「退出」触发 app.quit）时才真正关闭。
+  // 「关闭窗口时收起到托盘」可关（CloseToTaskBar 配置，托盘菜单 checkbox / 设置页开关）：
+  // 关掉后点 X = 真正退出应用 —— 走 app.quit() 而不是放行 close，因为
+  // window-all-closed 只清引用不退出，放行会留下「无窗空壳」常驻进程。
   win.on('close', (e) => {
     if (!getIsQuiting()) {
-      e.preventDefault();
-      win?.hide();
-      return;
+      let closeToTray = true;
+      try {
+        closeToTray = configService.read('WindowConfig.Settings')?.CloseToTaskBar !== false;
+      } catch { /* 读取失败按现状收起 */ }
+      if (closeToTray) {
+        e.preventDefault();
+        win?.hide();
+        return;
+      }
+      setIsQuiting(true);
+      app.quit();
     }
   });
 

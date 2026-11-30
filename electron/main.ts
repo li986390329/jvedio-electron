@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, Tray, Menu, nativeImage } from 'electron';
+import { app, BrowserWindow, ipcMain } from 'electron';
 import { autoUpdater } from 'electron-updater';
 import path from 'path';
 
@@ -11,10 +11,11 @@ if (process.env.JVEDIO_NO_GPU === '1') {
 }
 import { createWindow } from './windows/main-window';
 import {
-  getMainWindow, getPlayerOverlayWin, getTray,
-  setIsQuiting, setMainWindow, setTray, showMainWindow,
+  getMainWindow, getPlayerOverlayWin,
+  setIsQuiting, setMainWindow,
 } from './windows/registry';
-import { resolveAsset } from './windows/helpers';
+// 托盘模块（菜单/徽章/tooltip/退出保护/系统通知），自原 main.ts createTray 迁出扩展
+import { initTray, destroyTray, notifyDriveChanged } from './windows/tray';
 import { registerIpcHandlers } from './ipc';
 // 「发现 → JavDB」内嵌网页：主进程持有的 WebContentsView
 import { DBConnection } from './db/connection';
@@ -81,6 +82,10 @@ if (!gotSingleInstanceLock) {
     } catch { /* ignore */ }
   });
 }
+
+// 【托盘通知】Windows 10/11 的系统通知必须绑定 AppUserModelID 才能正常弹出，
+// 且该 ID 需与 electron-builder.yml 的 appId 一致（否则通知归属错乱 / 不显示）。
+try { app.setAppUserModelId('com.jvedio.app'); } catch { /* ignore */ }
 
 // 【站点加速 · HTTP 缓存】用 Chromium 官方开关设置磁盘缓存上限（必须在 app ready 之前）。
 // 注意：Electron 没有 session.setCacheSize() API（43.x 的 d.ts 只有 getCacheSize/clearCache），
@@ -181,47 +186,8 @@ function setupAutoUpdater(): void {
   }
 }
 
-/** 在多个候选路径里寻找托盘图标；vite 构建后 process.env.PUBLIC 不一定可用，
- *  故同时回退到 process.env.DIST、应用根目录 public/dist，避免图标找不到导致托盘静默失败。 */
-function resolveTrayIcon(): string {
-  return resolveAsset('tray-icon.png');
-}
-
-/** 创建右下角系统托盘（仅在有图标时创建；图标缺失则忽略，不影响主流程） */
-function createTray(): void {
-  try {
-    const iconPath = resolveTrayIcon();
-    if (!iconPath) {
-      logService.warn('Main', 'Tray icon not found, skip tray');
-      return;
-    }
-    const icon = nativeImage.createFromPath(iconPath);
-    if (icon.isEmpty()) {
-      logService.warn('Main', 'Tray icon empty, skip tray');
-      return;
-    }
-    const tray = new Tray(icon);
-    setTray(tray);
-    tray.setToolTip('Jvedio');
-    tray.setContextMenu(Menu.buildFromTemplate([
-      { label: '显示 Jvedio', click: () => showMainWindow() },
-      { type: 'separator' },
-        {
-        label: '退出',
-        click: () => {
-          setIsQuiting(true);
-          app.quit();
-        },
-      },
-    ]));
-    // Windows：左键单击/双击均恢复主窗口
-    tray.on('click', () => showMainWindow());
-    tray.on('double-click', () => showMainWindow());
-    logService.info('Main', 'Tray created');
-  } catch (e: any) {
-    logService.warn(`Main`, `Tray create failed: ${e?.message || e}`);
-  }
-}
+/* 托盘创建已迁至 windows/tray.ts（initTray）—— 菜单扩展 / 图标徽章 / 动态 tooltip /
+   退出保护 / 系统通知全部收口在该模块，main.ts 只负责在窗口就绪后调用。 */
 
 // 【单例锁】只有拿到锁的实例才走完整启动流程；未拿锁的实例上面已调用 app.quit()，
 // 这里若不门控，whenReady 会在退出完成前抢先触发并创建第二套窗口/托盘。
@@ -285,6 +251,8 @@ app.whenReady().then(async () => {
           });
         }
       } catch { /* ignore */ }
+      // 窗口隐藏（常驻托盘）时渲染层提示看不见 → 补一条系统通知（可见时双弹，见 tray.ts）
+      try { notifyDriveChanged(e); } catch { /* ignore */ }
     }, 5000);
   } catch (e: any) {
     logService.warn('Main', `磁盘监视启动失败：${e?.message || e}`);
@@ -307,9 +275,9 @@ app.whenReady().then(async () => {
     logService.error('Main', `Media protocol init failed: ${e?.message || e}`);
   }
 
-  // 2.5 创建系统托盘（关闭收起、托盘内退出）；需在窗口就绪后再建，避免图标路径未解析
+  // 2.5 创建系统托盘（菜单扩展/徽章/tooltip/退出保护）；需在窗口就绪后再建，避免图标路径未解析
   try {
-    createTray();
+    initTray();
   } catch (e: any) {
     logService.warn('Main', `Tray init failed: ${e?.message || e}`);
   }
@@ -382,8 +350,7 @@ app.on('before-quit', () => {
   // 标记正在退出：使主窗口 close 事件不再拦截（否则会从托盘再次弹回）
   setIsQuiting(true);
   try {
-    getTray()?.destroy();
-    setTray(null);
+    destroyTray();
   } catch {}
   try {
     // 退出前同步落盘任务状态，保证下次启动可继续未完成任务

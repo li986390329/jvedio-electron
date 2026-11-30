@@ -115,10 +115,13 @@ export interface RecommendProfileDTO {
   sourceCounts: Record<RecommendSignalSource, number>;
   dislikedCount: number;
   exposureCount: number;
-  /** 算法健康度（v1.8）：近 30 天行为计数，只做展示不做归因 */
+  /** 算法健康度（v1.8 计数 / v1.9 转化率归因）：只做展示不做强归因 */
   health?: {
     exposureCount30d: number;
-    browseCount30d: number;
+    /** 曝光后 7 天内详情打开的影片数（近似 CTR 分子） */
+    clickedCount30d: number;
+    /** 曝光→详情打开率（0~1，近似） */
+    browseRate30d: number;
     dislikedCount: number;
   };
 }

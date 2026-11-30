@@ -195,6 +195,7 @@ watch(() => {
   }
   if (t.type === 'GeoJavDbList') return 'JavDbList';
   if (t.type === 'GeoDiskAnalyze') return 'DiskAnalyze';
+  if (t.type === 'GeoDiskArchive') return 'DiskArchive';
   if (t.type === 'GeoRecommend') return 'Recommend';
   return '';
 }, tag => { activeTag.value = (tag as SNItem['tag']) || ''; }, { immediate: true });
@@ -224,6 +225,8 @@ const defaultItems: SNItem[] = [
   { tag: 'Label',       label: '我的标签', icon: 'CollectionTag',countKey: 'AllLabelCount',      group: 'default',  openTab: 'GeoLabel', tabPayload: { classify: 'Label' } },
   // 紧随「我的标签」：本机影片占用分析，和在线发现无关
   { tag: 'DiskAnalyze', label: '磁盘分析', icon: 'PieChart',                                   group: 'default',  openTab: 'GeoDiskAnalyze' },
+  // 磁盘归档：影片集中搬运（分析之后、顺理成章的整理动作）
+  { tag: 'DiskArchive', label: '磁盘归档', icon: 'Box',                                        group: 'default',  openTab: 'GeoDiskArchive' },
 ];
 const classifyItems: SNItem[] = [
   { tag: 'Genre',    label: '类型',   icon: 'Tickets', countKey: 'AllGenreCount',    group: 'classify', openTab: 'GeoLabel', tabPayload: { classify: 'Genre' } },
@@ -247,6 +250,7 @@ const ACCENTS: Record<string, string> = {
   Actor: '#8B5CF6',
   Label: '#0EA5A5',
   DiskAnalyze: '#0EA5A5',
+  DiskArchive: '#0EA5A5',
   // 自动分类：四项同属「元数据维度」，统一用中性 info 灰蓝
   Genre: 'var(--el-color-info)',
   Series: 'var(--el-color-info)',

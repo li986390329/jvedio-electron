@@ -334,7 +334,7 @@ const subCfg = reactive<SubtitleConfigDefaults>({
   OutputSuffix: '.zh',
 });
 const windowSettings = reactive<WindowSettingsConfig>({
-  PicPathMode: 1, AutoGenScreenShot: true, CloseToTaskBar: true, TeenMode: true,
+  PicPathMode: 1, AutoGenScreenShot: true, CloseToTaskBar: true, TrayNotifications: true, TeenMode: true,
   AutoAddPrefix: true, Prefix: '', AutoBackupPeriodIndex: 1, AutoBackup: true,
   DetailShowBg: true, CurrentLanguage: 'zh-CN', DownloadWhenTitleNull: true,
   IgnoreCertVal: true, HotKeyEnable: false, HotKeyModifiers: 0, HotKeyVK: 0,

@@ -25,6 +25,7 @@ import { registerPlayerIpc } from './player.ipc';
 import { registerResourceIpc } from './resource.ipc';
 import { registerRecommendIpc } from './recommend.ipc';
 import { registerDiskIpc } from './disk.ipc';
+import { registerDiskArchiveIpc } from './disk-archive.ipc';
 // P0-3 自 main.ts createWindow 迁出的窗口体系：通用控制 / 应用级 / 详情窗 / 播放窗
 import { registerWindowControlIpc } from './window.ipc';
 import { registerAppIpc } from './app.ipc';
@@ -64,6 +65,8 @@ export function registerIpcHandlers(ipcMain: IpcMain, getMainWindow: () => Brows
   registerRecommendIpc(ipcMain);
   // 磁盘分析：影片占用/低分大文件统计；删除只删源文件并保留库内刮削信息
   registerDiskIpc(ipcMain);
+  // 磁盘归档：影片集中搬运（视频/字幕/nfo/图片目录）+ 路径回写 + 进度迁移
+  registerDiskArchiveIpc(ipcMain, getMainWindow);
   // 窗口体系（P0-3 自 main.ts createWindow 迁出，注册一次/进程）
   registerWindowControlIpc(ipcMain);
   registerAppIpc(ipcMain);

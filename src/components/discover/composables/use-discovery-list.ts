@@ -18,10 +18,15 @@
  *   onFirstPage()             —— 第 1 页到手钩子（封面降级链 reset 等）
  *   reportForceFetch          —— force 时是否弹「已联网重新获取 · 耗时」提示
  *                                 （榜单类 true，演员作品页 false——与原实现一致）
+ *   positionSlot              —— 浏览位置记忆 slot（如 `rank:bestRated:month`）；
+ *                                 返回 null 表示禁用。翻页/滚动时把 {page, scrollTop}
+ *                                 存 localStorage（browse-position），挂载时先走
+ *                                 restoreSaved() 重驱到上次位置，false 才常规拉首屏
  */
-import { computed, ref, type Ref } from 'vue';
+import { computed, nextTick, ref, type Ref } from 'vue';
 import { ElMessage } from 'element-plus';
 import { formatFetchAt } from '@/utils/format';
+import { clearBrowsePos, loadBrowsePos, saveBrowsePos, type BrowsePosition } from './browse-position';
 
 /** DiscoveryPayload / ActorWorksPayload 的公共形状（两面板的 IPC 返回一致） */
 interface DiscoveryPayloadLike<T> {
@@ -48,6 +53,8 @@ export interface DiscoveryListOptions<T, P extends DiscoveryPayloadLike<T> = Dis
   dedupKey?: (item: T) => string;
   onFirstPage?: () => void;
   reportForceFetch?: boolean;
+  /** 浏览位置记忆 slot；返回 null/undefined = 该状态不记忆（如演员未定） */
+  positionSlot?: () => string | null | undefined;
 }
 
 export function useDiscoveryList<T, P extends DiscoveryPayloadLike<T> = DiscoveryPayloadLike<T>>(opts: DiscoveryListOptions<T, P>) {
@@ -56,6 +63,8 @@ export function useDiscoveryList<T, P extends DiscoveryPayloadLike<T> = Discover
   const errorText = ref('');
   const items = ref<T[]>([]) as Ref<T[]>;
   const payload = ref<P | null>(null) as Ref<P | null>;
+  /** 当前 items/payload 所属的位置记忆 slot（restoreSaved 判断内存数据可否直接复用） */
+  let loadedSlot: string | null = null;
   /** 还有下一页（解析器从站点分页栏提取的总页数） */
   const hasMore = computed(() => (payload.value?.page || 1) < (payload.value?.pageCount || 1));
   /** 头部展示：当前已加载到第几页 / 站点总页数（无限滚动时随翻页递增） */
@@ -71,8 +80,13 @@ export function useDiscoveryList<T, P extends DiscoveryPayloadLike<T> = Discover
     if (page > 1) loadingMore.value = true; else loading.value = true;
     errorText.value = '';
     const t0 = Date.now();
+    // 在途守卫：请求期间 slot 变了（切模式/换演员/换栏目）→ 响应作废直接丢弃。
+    // 否则旧源数据会晚到覆盖新源列表 —— 这是切模式的预存在竞态，restoreSaved
+    // 的多页顺序重驱把窗口放大成「两个演员的列表串在一页」的污染，必须卡死。
+    const slotAtStart = opts.positionSlot?.() || null;
     try {
       const r = await opts.fetcher(page, force);
+      if ((opts.positionSlot?.() || null) !== slotAtStart) return;
       if (r?.ok && r.data) {
         payload.value = r.data;
         const list = (r.data.list || []) as T[];
@@ -84,6 +98,13 @@ export function useDiscoveryList<T, P extends DiscoveryPayloadLike<T> = Discover
         } else {
           items.value = list;
           opts.onFirstPage?.();
+        }
+        // 浏览位置记忆：force=明确从头读 → 清位；常规翻页 → 记下已到页码
+        const slot = opts.positionSlot?.() || null;
+        if (slot) {
+          loadedSlot = slot;
+          if (force) clearBrowsePos(slot);
+          else saveBrowsePos(slot, { page: r.data.page || page });
         }
         if (r.data.stale) {
           errorText.value = `重新获取失败，当前展示上次缓存内容：${r.data.error || '网络错误'}`;
@@ -125,15 +146,53 @@ export function useDiscoveryList<T, P extends DiscoveryPayloadLike<T> = Discover
     const inst = (scrollbar as any)?.value ?? scrollbar;
     const wrap = inst?.wrapRef as HTMLElement | undefined;
     if (!wrap) return;
+    // 位置记忆：滚动时防抖记下 scrollTop（browse-position 内置每 slot 防抖）
+    const slot = opts.positionSlot?.() || null;
+    if (slot) saveBrowsePos(slot, { scrollTop: wrap.scrollTop });
     if (loading.value || loadingMore.value || !hasMore.value) return;
     if (wrap.scrollTop + wrap.clientHeight >= wrap.scrollHeight - 400) {
       void load(false, (payload.value?.page || 1) + 1);
     }
   }
 
+  /** 恢复上次浏览位置（打开/挂载时调用）：把列表重驱到上次页数后恢复 scrollTop。
+   *  返回 false = 无可恢复记忆，调用方照旧常规拉首屏。
+   *  【wrap 必须最后再取】StateBlock 在 skeleton/empty 态时 el-scrollbar 根本没挂载
+   *  （scrollRef 为 null），只有数据渲染切回 content 后 ref 才指向真实滚动容器。 */
+  async function restoreSaved(scrollbar: Ref<any> | any): Promise<boolean> {
+    const slot = opts.positionSlot?.() || null;
+    if (!slot) return false;
+    const saved: BrowsePosition | null = loadBrowsePos(slot);
+    // 近顶部（<200px）不值得重驱多页，常规首屏即可覆盖
+    if (!saved?.page || saved.page <= 1 || (saved.scrollTop ?? 0) < 200) return false;
+    const targetPage = Math.min(saved.page, 100); // 防脏数据病态值
+    if (!(loadedSlot === slot && (payload.value?.page || 0) >= targetPage && items.value.length)) {
+      // 内存数据不属于这个 slot（换演员后回来 / 冷启动）→ 清掉再从第 1 页重驱。
+      // 不清直接从第 2 页追加会把上一源的列表串进来（演员作品抽屉真实边界）。
+      items.value = [];
+      payload.value = null;
+      loadedSlot = null;
+      for (let p = 1; p <= targetPage; p++) {
+        // hasMore 由 payload 派生，首帧（payload 空）必为 false —— 第 1 页须无条件驱动
+        if (p > 1 && !hasMore.value) break;      // 站点页数比上次少（榜单滚动）
+        await load(false, p);
+        if (errorText.value) break;              // 失败/降级：停在已得页数
+      }
+      if (!items.value.length) return false;
+    }
+    await nextTick();
+    const inst = (scrollbar as any)?.value ?? scrollbar;
+    const wrap = inst?.wrapRef as HTMLElement | undefined;
+    if (!wrap) return true;
+    // clamp 到当前可滚范围：恢复的列表可能比上次短（缓存过期重抓后榜单移动）
+    const maxTop = Math.max(0, wrap.scrollHeight - wrap.clientHeight);
+    wrap.scrollTop = Math.min(saved.scrollTop ?? 0, maxTop);
+    return true;
+  }
+
   return {
     loading, loadingMore, errorText, items, payload,
     hasMore, loadedPages, totalPages,
-    load, reloadFromFirstPage, onListScroll,
+    load, reloadFromFirstPage, onListScroll, restoreSaved,
   };
 }

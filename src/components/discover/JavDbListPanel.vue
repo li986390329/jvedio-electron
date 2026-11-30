@@ -26,7 +26,7 @@
           <span class="fetch-time ds-num">获取于 {{ localTip }}</span>
         </template>
         <span v-if="!loading && cards.length" class="head-meta-sep" aria-hidden="true">·</span>
-        <span v-if="!loading && cards.length" class="head-stat ds-num">已加载 {{ cards.length }} 部</span>
+        <span v-if="!loading && cards.length" class="head-stat ds-num">已加载 {{ loadedPages }} 页 · {{ cards.length }} 部</span>
         <template v-if="!loading && inLibraryCount">
           <span class="head-meta-sep" aria-hidden="true">·</span>
           <span class="head-stat ds-num">本地已收录 {{ inLibraryCount }} 部</span>
@@ -168,17 +168,20 @@
       @close="detailVisible = false"
       @search-vid="vid => emit('searchVid', vid)" />
 
-    <!-- 真分页提示：触底会发 IPC，所以「加载中」是真实状态；站点无新片/连续失败才置 hasMore=false -->
+    <!-- 真分页提示：触底会发 IPC，所以「加载中」是真实状态；主进程连续失败过多/达上限才置 hasMore=false -->
     <div v-if="loadingMore" class="load-more-hint">
       <el-icon class="load-more-arrow is-loading"><ArrowDown /></el-icon>
-      正在加载下一页… · 已加载 {{ totalCount }} 部
+      正在加载第 {{ loadedPages + 1 }} 页… · 已加载 {{ totalCount }} 部
+    </div>
+    <div v-else-if="loadMoreFailed && hasMore" class="load-more-hint is-failed">
+      上一页加载失败 · 继续向下滚动自动重试 · 已加载 {{ totalCount }} 部
     </div>
     <div v-else-if="hasMore" class="load-more-hint">
       <el-icon class="load-more-arrow"><ArrowDown /></el-icon>
-      向下滚动加载更多 · 已加载 {{ totalCount }} 部
+      向下滚动加载更多 · 已加载 {{ loadedPages }} 页 · {{ totalCount }} 部
     </div>
     <div v-else-if="!loading && cards.length" class="load-end-hint ds-num">
-      — 已全部加载 {{ totalCount }} 部 —
+      — 已加载 {{ loadedPages }} 页 · {{ totalCount }} 部 —
     </div>
   </div>
 </template>
@@ -193,7 +196,7 @@ export interface JdbCard {
   wished?: boolean; inLibrary?: boolean; dataId?: number; localCoverPath?: string;
 }
 /** 已加载列表缓存：`${tab}:${filter}:${vst}` → 全量卡片（本次会话内有效，续页后整体更新） */
-const modulePages = new Map<string, { cards: JdbCard[]; fetchedAt: number; hasMore?: boolean }>();
+const modulePages = new Map<string, { cards: JdbCard[]; fetchedAt: number; hasMore?: boolean; pages?: number }>();
 /** 图片代理结果（file://）：磁盘持久化在主进程，内存映射跨挂载保留 */
 const moduleImageSrc = reactive<Record<string, string>>({});
 const moduleImageLoading = reactive<Record<string, boolean>>({});
@@ -212,7 +215,7 @@ function markImageFailed(key: string): void {
 </script>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue';
 import { ElMessage } from 'element-plus';
 import { ArrowDown, DocumentCopy, Film, Refresh, View } from '@element-plus/icons-vue';
 import StateBlock from '@/components/common/StateBlock.vue';
@@ -221,6 +224,7 @@ import VideoDetailPanel from '@/components/discover/VideoDetailPanel.vue';
 import { useApi } from '@/composables/use-api';
 import { runAction } from '@/composables/use-async-action';
 import { formatFetchAt } from '@/utils/format';
+import { loadBrowsePos, saveBrowsePos, clearBrowsePos } from '@/components/discover/composables/browse-position';
 import type { VideoRankItem } from '@/types';
 
 const props = withDefaults(defineProps<{
@@ -262,6 +266,13 @@ const fetchState = computed(() => {
 /** 无限滚动：主进程是否还有下一页 / 续页请求在途（真分页，触底发 IPC） */
 const hasMore = ref(true);
 const loadingMore = ref(false);
+/** 已加载的站点页数（主进程会话累积，头部「已加载 N 页」指示） */
+const loadedPages = ref(0);
+/** 续页失败后的重试冷却：失败 3s 内不再发下一页请求（防触底连撞同一页） */
+let loadMoreRetryAt = 0;
+/** 续页失败标记：底部提示「继续滚动自动重试」，任一次成功即清除。
+ *  主进程已做连续失败容忍（瞬时失败不再永久关 hasMore），这里配合不再永久杀续页。 */
+const loadMoreFailed = ref(false);
 const listScrollRef = ref<any>(null);
 
 /* ---------- 筛选 / 排序 ----------
@@ -329,9 +340,12 @@ const inLibraryCount = computed(() => cards.value.filter(c => c.inLibrary).lengt
 
 /** 触底（余量 200px）→ 向主进程请求下一页；同一时刻只允许一个续页请求 */
 function onListScroll(): void {
-  if (loading.value || loadingMore.value || !hasMore.value) return;
   const wrap = (listScrollRef.value as any)?.wrapRef as HTMLElement | undefined;
   if (!wrap) return;
+  // 浏览位置记忆：滚动时防抖记下 scrollTop（切 tab 回来 / 重启应用恢复）
+  saveBrowsePos(`javdbList:${cacheKey(activeTab.value, filterKey.value, siteSortKey.value)}`, { scrollTop: wrap.scrollTop });
+  if (loading.value || loadingMore.value || !hasMore.value) return;
+  if (Date.now() < loadMoreRetryAt) return;
   if (wrap.scrollTop + wrap.clientHeight >= wrap.scrollHeight - 200) {
     void loadMore();
   }
@@ -350,16 +364,21 @@ async function loadMore(): Promise<void> {
   });
   loadingMore.value = false;
   if (!r.ok || !r.data) {
-    // 失败即停，避免触底反复撞同一页；点「刷新」可重新尝试
-    hasMore.value = false;
+    // 【失败容忍】不再永久杀 hasMore（主进程同款语义）：短暂失败很常见
+    // （javdb580 限流敏感 + 封面代理并发抢带宽），3s 冷却后触底自动重试同一页
+    loadMoreRetryAt = Date.now() + 3000;
+    loadMoreFailed.value = true;
     return;
   }
   error.value = '';
+  loadMoreFailed.value = false;
+  loadMoreRetryAt = 0;
   const list = (r.data.cards || []) as JdbCard[];
   cards.value = list;
   hasMore.value = r.data.hasMore !== false;
+  loadedPages.value = Number(r.data.pages) || loadedPages.value;
   const key = cacheKey(activeTab.value, filterKey.value, siteSortKey.value);
-  if (list.length) modulePages.set(key, { cards: list, fetchedAt: r.data.fetchedAt || Date.now(), hasMore: hasMore.value });
+  if (list.length) modulePages.set(key, { cards: list, fetchedAt: r.data.fetchedAt || Date.now(), hasMore: hasMore.value, pages: loadedPages.value });
   const items = list.map(c => ({ key: c.videoId, url: c.cover }));
   void precheckImages(items);
   queueImages(items);
@@ -369,6 +388,30 @@ async function loadMore(): Promise<void> {
 function resetScroll(): void {
   const wrap = (listScrollRef.value as any)?.wrapRef as HTMLElement | undefined;
   if (wrap) wrap.scrollTop = 0;
+}
+
+/* ---------- 浏览位置记忆（跨 tab 切换 / 应用重启恢复） ---------- */
+/** 仅挂载后首次 load 生效：切 tab/筛选/排序与强制刷新都从顶部开始 */
+let restorePending = true;
+
+/** 按保存值恢复 scrollTop。主进程 24h 缓存本就回传全部累积卡片，恢复纯客户端；
+ *  近顶部（<200px）不值得恢复，常规首屏即可。 */
+function restoreBrowsePosition(): void {
+  const saved = loadBrowsePos(`javdbList:${cacheKey(activeTab.value, filterKey.value, siteSortKey.value)}`);
+  if (!saved || (saved.scrollTop ?? 0) < 200) return;
+  void nextTick(() => {
+    const wrap = (listScrollRef.value as any)?.wrapRef as HTMLElement | undefined;
+    if (!wrap) return;
+    const maxTop = Math.max(0, wrap.scrollHeight - wrap.clientHeight);
+    wrap.scrollTop = Math.min(saved.scrollTop ?? 0, maxTop);
+  });
+}
+
+/** 挂载后首次 load 成功时恢复上次浏览位置，此后切 tab/筛选/刷新不再恢复 */
+function tryRestoreOnMount(): void {
+  if (!restorePending) return;
+  restorePending = false;
+  restoreBrowsePosition();
 }
 
 /* ---------- 图片代理：并发队列 + 批量预检 + 失败负缓存（同 NetflavPanel） ---------- */
@@ -442,18 +485,24 @@ async function load(tab: TabKey, filter: FilterKey, vst?: number, force = false)
     return;
   }
   const key = cacheKey(tab, filter, vst);
+  // 强制刷新 = 明确从头读，清掉位置记忆
+  if (force) clearBrowsePos(`javdbList:${key}`);
   // 模块缓存命中：秒开（零 IPC）。空数组缓存视为未命中——0 部往往是上次抓取失败的
   // 空壳，命中它会「无影片 + 零请求日志」（2026-11-26 实测），必须重新走 IPC。
   if (!force && modulePages.has(key)) {
     const cached = modulePages.get(key)!;
     if (cached.cards && cached.cards.length) {
       cards.value = cached.cards;
+      loadedPages.value = cached.pages || 1;
       localTip.value = localTipOf(cached.fetchedAt);
       fetchMeta.value = { fromLocal: true, fetchedAt: cached.fetchedAt };
       // 模块缓存只存卡片，hasMore 由主进程会话负责；缓存里的旧标记可能是
       // 上次超时留下的 false，信它会导致切回 tab 后再也不请求下一页。
       hasMore.value = true;
+      loadMoreFailed.value = false;
+      loadMoreRetryAt = 0;
       resetScroll();
+      tryRestoreOnMount();
       return;
     }
     modulePages.delete(key);
@@ -465,18 +514,24 @@ async function load(tab: TabKey, filter: FilterKey, vst?: number, force = false)
     onError: msg => { error.value = msg; },
   });
   loading.value = false;
+  // 在途守卫：请求期间切了 tab/筛选/排序，旧档位的响应作废
+  if (tab !== activeTab.value || filter !== filterKey.value || vst !== siteSortKey.value) return;
   if (!r.ok || !r.data) return;
   error.value = '';
+  loadMoreFailed.value = false;
+  loadMoreRetryAt = 0;
   const list = (r.data.cards || []) as JdbCard[];
   cards.value = list;
   const fetchedAt = r.data.fetchedAt || Date.now();
   hasMore.value = r.data.hasMore !== false;
+  loadedPages.value = Number(r.data.pages) || (list.length ? 1 : 0);
   // 空结果不进模块缓存：下次点击要能重新请求，而不是一直空着
-  if (list.length) modulePages.set(key, { cards: list, fetchedAt, hasMore: hasMore.value });
+  if (list.length) modulePages.set(key, { cards: list, fetchedAt, hasMore: hasMore.value, pages: loadedPages.value });
   else modulePages.delete(key);
   localTip.value = r.data.fetchedAt ? localTipOf(r.data.fetchedAt) : '';
   fetchMeta.value = { fromLocal: !!r.data.fromLocal, fetchedAt };
   resetScroll();
+  tryRestoreOnMount();
   // 已缓存封面批量预检（重启后秒铺），miss 的进下载队列
   const items = list.map(c => ({ key: c.videoId, url: c.cover }));
   await precheckImages(items);
@@ -485,8 +540,11 @@ async function load(tab: TabKey, filter: FilterKey, vst?: number, force = false)
 
 /** 统一「切换后重新拉取」入口：清空旧数据 + 复位滚动 + 拉新档 */
 function reload(): void {
+  restorePending = false;
   resetScroll();
   hasMore.value = true;
+  loadMoreFailed.value = false;
+  loadMoreRetryAt = 0;
   cards.value = [];
   error.value = '';
   void load(activeTab.value, filterKey.value, siteSortKey.value);
@@ -515,6 +573,7 @@ function onSiteSortChange(vst: number): void {
 }
 
 function refresh(): void {
+  restorePending = false;
   clearImageFailures();
   void load(activeTab.value, filterKey.value, siteSortKey.value, true);
 }
@@ -782,6 +841,8 @@ watch([cards, activeTab], () => {
   border-top: 1px solid var(--divider-color);
   font-size: var(--fs-xs); color: var(--window-muted-fg);
 }
+/* 续页失败提示：warning 语义色，与「继续滚动自动重试」的可恢复语气一致 */
+.load-more-hint.is-failed { color: var(--el-color-warning); }
 /* 静态下箭头：客户端切片瞬时完成，没有真实的「加载中」过程，
    常驻转圈只会误导用户以为卡住；用静态提示表达「还能往下滚」 */
 .load-more-arrow {

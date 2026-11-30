@@ -408,7 +408,9 @@ export class RecommendService {
       exposureCount: Object.keys(data.exposures).length,
       health: {
         exposureCount30d: health.exposure30d,
-        browseCount30d: health.browse30d,
+        clickedCount30d: health.clicked30d,
+        /** 曝光后详情打开率（近似 CTR，0~1；无曝光时为 0） */
+        browseRate30d: health.exposure30d > 0 ? health.clicked30d / health.exposure30d : 0,
         dislikedCount: data.dislikedIds.length,
       },
     };

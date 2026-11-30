@@ -688,6 +688,62 @@ describe('负向共现推断（v1.8 P2）', () => {
   });
 });
 
+describe('重看信号（v1.9 P3a）', () => {
+  it('ViewCount≥2 且无有效进度 → 重看正信号（无时间戳不衰减），3 次封顶 0.5', () => {
+    expect(deriveMovieSignal(signal({ dataId: 1, viewCount: 2 }), NOW))
+      .toMatchObject({ s: 1, q: 0.375, qEffective: 0.375, source: 'watch' });
+    expect(deriveMovieSignal(signal({ dataId: 2, viewCount: 5 }), NOW)?.q).toBe(0.5);
+    expect(deriveMovieSignal(signal({ dataId: 3, viewCount: 1 }), NOW)).toBeNull();   // 单次无进度无信号
+  });
+
+  it('完成/停滞形态下重看次数抬升档位；中性评分折扣不作用于重看', () => {
+    // 完成 + 重看 2 次：0.375 而非 0.25
+    expect(deriveMovieSignal(signal({
+      dataId: 1, viewCount: 2, progressSec: 100, durationSec: 100, lastWatchAtMs: NOW,
+    }), NOW)?.q).toBe(0.375);
+    // 中性评分 + 完成 + 重看：行为证据优先，不打 0.15 折
+    expect(deriveMovieSignal(signal({
+      dataId: 2, grade: 2.5, viewCount: 2, progressSec: 100, durationSec: 100, lastWatchAtMs: NOW,
+    }), NOW)?.q).toBe(0.375);
+    // 中性评分 + 完成 + 单次：保持 0.15 折扣
+    expect(deriveMovieSignal(signal({
+      dataId: 3, grade: 2.5, progressSec: 100, durationSec: 100, lastWatchAtMs: NOW,
+    }), NOW)?.q).toBe(0.15);
+    // 停滞 + 重看：0.375 而非 0.1
+    expect(deriveMovieSignal(signal({
+      dataId: 4, viewCount: 2, progressSec: 50, durationSec: 100, lastWatchAtMs: NOW - 10 * DAY_MS,
+    }), NOW)?.q).toBe(0.375);
+    // 单次完成保持 0.25
+    expect(deriveMovieSignal(signal({
+      dataId: 5, progressSec: 100, durationSec: 100, lastWatchAtMs: NOW,
+    }), NOW)?.q).toBe(0.25);
+  });
+
+  it('矛盾数据保守处理：放弃形态优先于重看；静默期重看也不下结论', () => {
+    // 反复重看开头（<35% 且停滞 ≥7 天）→ 仍然负证据
+    expect(deriveMovieSignal(signal({
+      dataId: 1, viewCount: 3, progressSec: 5, durationSec: 100, lastWatchAtMs: NOW - 10 * DAY_MS,
+    }), NOW)).toMatchObject({ s: -1, source: 'watch' });
+    // 7 天内仍在观看（静默期）→ 不下结论
+    expect(deriveMovieSignal(signal({
+      dataId: 2, viewCount: 2, progressSec: 50, durationSec: 100, lastWatchAtMs: NOW - 3 * DAY_MS,
+    }), NOW)).toBeNull();
+  });
+
+  it('重看信号优先于浏览兜底；浏览信号影片照旧被排除出候选但喂画像', () => {
+    expect(deriveMovieSignal(signal({ dataId: 1, viewCount: 2, browseCount14d: 1 }), NOW)?.q).toBe(0.375);
+    const g = feat('genre', '重看类型');
+    const r = computeRecommendations({
+      movies: [candidate(1, [g]), candidate(3, [g])],
+      signals: [signal({ dataId: 1, viewCount: 2 })],
+      explicitPreferences: [], includeWatched: false, showRecent: false, nowMs: NOW,
+    });
+    expect(r.sourceCounts.watch).toBe(1);
+    expect(r.coldStart).toBe(false);
+    expect(r.candidates.map(c => c.dataId)).toEqual([3]);   // 重看影片是信号源被排除，同类候选获得更强画像
+  });
+});
+
 describe('探索位（v1.8 P2）', () => {
   const gLoved = feat('genre', '爱看类型');
   const gFresh = feat('genre', '全新领域');

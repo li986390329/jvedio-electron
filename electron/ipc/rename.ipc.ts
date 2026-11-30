@@ -9,6 +9,7 @@ import type { RenameConfig, RenameVars } from '../services/rename-service';
 import * as path from 'path';
 import * as fs from 'fs';
 import { DBConnection } from '../db/connection';
+import { splitMultiValue } from '../db/video-scope';
 import { ipcHandle } from '../utils/ipc-utils'
 
 export function registerRenameIpc(ipcMain: IpcMain): void {
@@ -56,7 +57,7 @@ export function registerRenameIpc(ipcMain: IpcMain): void {
           SELECT m.DataID, m.Path, m.Title, m.Country, m.Rating, m.ReleaseDate,
                  m.ReleaseYear AS Year,
                  mv.VID AS VID, mv.Duration AS Runtime,
-                 mv.Director AS Director, mv.Studio AS Studio,
+                 mv.Director AS Director, mv.Studio AS Studio, mv.Series AS Series,
                  mv.WebType AS VideoType
           FROM metadata m LEFT JOIN metadata_video mv ON mv.DataID=m.DataID
           WHERE m.DataID IN (${placeholders})
@@ -72,15 +73,22 @@ export function registerRenameIpc(ipcMain: IpcMain): void {
             if (!oldPath || !fs.existsSync(oldPath)) {
               error = '文件不存在';
             } else {
+              // 【修历史坑】actor/actor_relation/genre_relation 是本库不存在的表（与 nfo.ipc 同款问题），
+              // 此前 {Actor}/{Genre} 模板变量从未真正生效 —— 改用真实 schema：
+              // metadata_to_actor + actor_info（入库序第一位=主女优）、metadata.Genre 打包串
               const actors = (db.prepare(`
-                SELECT a.Name FROM actor a JOIN actor_relation ar ON ar.ActorID=a.ActorID
-                WHERE ar.DataID=? ORDER BY ar.SortNo
+                SELECT ai.ActorName AS Name FROM metadata_to_actor ma
+                JOIN actor_info ai ON ai.ActorID = ma.ActorID
+                WHERE ma.DataID=? AND ai.ActorName IS NOT NULL AND ai.ActorName <> ''
+                ORDER BY ma.ID ASC
               `).all(id) as any[]).map((a: any) => a.Name);
-              const genres = (db.prepare('SELECT GenreName FROM genre_relation WHERE DataID=?').all(id) as any[])
-                .map((g: any) => g.GenreName);
-              const tags = (db.prepare('SELECT TagName FROM tag_relation WHERE DataID=?').all(id) as any[])
-                .map((t: any) => t.TagName);
-              const labels = (db.prepare('SELECT LabelName FROM label_relation WHERE DataID=?').all(id) as any[])
+              const genres = splitMultiValue((db.prepare('SELECT Genre FROM metadata WHERE DataID=?').get(id) as any)?.Genre);
+              const tags = (db.prepare(`
+                SELECT t.TagName AS TagName FROM metadata_to_tagstamp mt
+                JOIN common_tagstamp t ON t.TagID = mt.TagID
+                WHERE mt.DataID=? ORDER BY mt.id ASC
+              `).all(id) as any[]).map((t: any) => t.TagName);
+              const labels = (db.prepare('SELECT LabelName FROM metadata_to_label WHERE DataID=? ORDER BY id ASC').all(id) as any[])
                 .map((l: any) => l.LabelName);
               const ext = path.extname(oldPath);
               const fileNameNoExt = path.basename(oldPath, ext);
@@ -97,6 +105,7 @@ export function registerRenameIpc(ipcMain: IpcMain): void {
                 Genre: genres,
                 Label: labels,
                 Studio: row.Studio,
+                Series: row.Series || undefined,
                 Rating: row.Rating,
                 ReleaseDate: row.ReleaseDate,
                 Subsection: RenameService.detectSubsection(fileNameNoExt) || undefined,

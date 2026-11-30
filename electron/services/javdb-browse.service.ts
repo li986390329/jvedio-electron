@@ -310,6 +310,12 @@ interface JavdbSession {
   pages: number
   hasMore: boolean
   fetchedAt: number
+  /** 连续抓取失败/解析 0 部次数：javdb580 限流敏感，滚动拉页时封面代理并发抢带宽
+   *  常有单页超时 ——【2026-11-29】此前失败 1 次就永久关 hasMore（实测滚 3 页停在 119 部），
+   *  现在容忍连续 2 次失败，第 3 次才关；失败页不推进 pages，下次重试同页 */
+  consecFail: number
+  /** 连续零新增次数：真末页信号，但站点内容漂移偶发重叠一页 —— 连续 2 次才关 */
+  consecDup: number
 }
 const sessions = new Map<string, JavdbSession>()
 /** 同档并发请求合并为一个 Promise（防连续触底/连点击穿同一页） */
@@ -336,6 +342,8 @@ function sessionFromPayload(p: JavdbTabResult | null | undefined): JavdbSession 
     pages,
     hasMore: pages < MAX_SITE_PAGES,
     fetchedAt: Number(p?.fetchedAt) || 0,
+    consecFail: 0,
+    consecDup: 0,
   }
 }
 
@@ -372,8 +380,11 @@ async function fetchWithRetry(url: string, timeoutSec = FETCH_TIMEOUT_SEC): Prom
   return fetchPage(url, timeoutSec) // 单页重试 1 次（网络抖动/限流）
 }
 
-/** 抓一页并入会话：每页独立缓存 24h；空缓存、失败、零新增都关闭 hasMore，
- *  避免每次触底反复撞同一页（这也是 11-26 只显示 40 部的直接原因）。 */
+/** 抓一页并入会话：每页独立缓存 24h。
+ *  【失败容忍】瞬时失败（超时/限流/验证页抖动）不再一次就永久关 hasMore——
+ *  连续 3 次失败才关，失败页不推进 pages 下次重试同页；连续 2 次零新增才视为真末页。
+ *  任一页成功即清零计数。（11-26 的「只显示 40 部」与 11-29 的「停在 119 部」同根因：
+ *  单次失败被当成末页。） */
 async function loadOnePage(
   def: JavdbTabDef, filter: JavdbFilterKey, vst: number | undefined,
   kind: string, s: JavdbSession, t0: number, force = false,
@@ -390,15 +401,18 @@ async function loadOnePage(
   } else {
     const html = await fetchWithRetry(url, MORE_TIMEOUT_SEC)
     if (!html) {
-      s.hasMore = false
-      logService.warn('JavdbBrowse', `第 ${page} 页抓取失败（重试后仍失败），停止续页：${def.label}/${FILTER_LABELS[filter]}，已保留 ${s.cards.length} 部`)
+      s.consecFail++
+      s.hasMore = s.consecFail < 3
+      logService.warn('JavdbBrowse', `第 ${page} 页抓取失败（连续第 ${s.consecFail} 次）：${def.label}/${FILTER_LABELS[filter]}` +
+        `${s.hasMore ? `，保留续页资格，已保留 ${s.cards.length} 部` : `，停止续页（已保留 ${s.cards.length} 部）`}`)
       return false
     }
     batch = parseJavdbList(html, url)
     // 解析 0 部 = 限流/验证页/改版，绝不写空缓存（11-25/26 空壳毒化教训）
     if (!batch.length) {
-      logService.warn('JavdbBrowse', `第 ${page} 页解析为 0 部（不写缓存）：${def.label}/${FILTER_LABELS[filter]}，html=${html.length}B`)
-      s.hasMore = false
+      s.consecFail++
+      s.hasMore = s.consecFail < 3
+      logService.warn('JavdbBrowse', `第 ${page} 页解析为 0 部（不写缓存，连续第 ${s.consecFail} 次）：${def.label}/${FILTER_LABELS[filter]}，html=${html.length}B`)
       return false
     }
     writeCache(pKind, { cards: batch })
@@ -410,7 +424,14 @@ async function loadOnePage(
   }
   s.pages = page
   s.fetchedAt = Date.now()
-  s.hasMore = fresh > 0 && page < MAX_SITE_PAGES
+  if (fresh > 0) {
+    s.consecFail = 0
+    s.consecDup = 0
+    s.hasMore = page < MAX_SITE_PAGES
+  } else {
+    s.consecDup++
+    s.hasMore = s.consecDup < 2
+  }
   logService.info('JavdbBrowse',
     `${def.label}/${FILTER_LABELS[filter]} 页=${page} 解析=${batch.length} 新增=${fresh} 累计=${s.cards.length} ` +
     `耗时=${Date.now() - t0}ms hasMore=${s.hasMore}`)
@@ -449,7 +470,7 @@ export function fetchJavdbTab(
       if (opts.force) {
         // 刷新只重抓首页；旧缓存第 2 页起按 videoId 去重后接回尾部，页数上限也保留。
         staleTail = Array.isArray(stale?.cards) ? stale!.cards : []
-        session = { cards: [], seen: new Set(), pages: 0, hasMore: true, fetchedAt: 0 }
+        session = { cards: [], seen: new Set(), pages: 0, hasMore: true, fetchedAt: 0, consecFail: 0, consecDup: 0 }
       } else if (stale && Array.isArray(stale.cards) && stale.cards.length) {
         session = sessionFromPayload(stale)
       } else {
@@ -459,7 +480,7 @@ export function fetchJavdbTab(
           logService.warn('JavdbBrowse', `列表缓存过期，降级旧缓存：${def.label}/${FILTER_LABELS[filter]}`)
           session = sessionFromPayload(old)
         } else {
-          session = { cards: [], seen: new Set(), pages: 0, hasMore: true, fetchedAt: 0 }
+          session = { cards: [], seen: new Set(), pages: 0, hasMore: true, fetchedAt: 0, consecFail: 0, consecDup: 0 }
         }
       }
       sessions.set(kind, session)

@@ -38,13 +38,25 @@ export interface PersistedTask {
 
 /** 任务变更钩子：任意任务 addTask / 进入历史 / 取消 / 重启用后触发，用于触发状态落盘 */
 let taskChangeHook: (() => void) | null = null
+/** 任务变更的额外监听者（多播）：托盘菜单/徽章等旁路观察者，不参与落盘。
+ *  与单槽的 taskChangeHook 分开 —— setTaskChangeHook 语义是「覆盖持久化钩子」，
+ *  旁路监听走 addTaskChangeListener，谁也别覆盖谁。 */
+const taskChangeListeners = new Set<() => void>()
 /** 持久化的日志条数上限：超出只保留末尾，避免 task-state.json 随任务量膨胀 */
 const PERSIST_LOG_LIMIT = 200
 export function setTaskChangeHook(fn: (() => void) | null): void {
   taskChangeHook = fn
 }
+/** 注册任务变更监听（返回退订函数）。监听异常互不影响（各自 try/catch）。 */
+export function addTaskChangeListener(fn: () => void): () => void {
+  taskChangeListeners.add(fn)
+  return () => taskChangeListeners.delete(fn)
+}
 function notifyTaskChange(): void {
   try { taskChangeHook?.() } catch { /* 钩子异常不影响任务流转 */ }
+  for (const fn of taskChangeListeners) {
+    try { fn() } catch { /* 旁路监听异常不影响任务流转 */ }
+  }
 }
 /** 供非 BaseManager 派生的管理器（如 ScanManager）复用同一套「变更→落盘」钩子 */
 export function triggerTaskPersist(): void { notifyTaskChange() }

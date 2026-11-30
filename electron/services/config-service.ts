@@ -174,6 +174,8 @@ export interface WindowSettingsConfig {
   PicPathMode: number
   AutoGenScreenShot: boolean
   CloseToTaskBar: boolean
+  /** 托盘气泡通知（任务全部完成 / 外接盘插拔提醒）；false 时托盘保持静默 */
+  TrayNotifications: boolean
   TeenMode: boolean
   AutoAddPrefix: boolean
   Prefix: string
@@ -557,7 +559,7 @@ export const CONFIG_DEFAULTS: AllConfigKeys = {
     ExpandSeries: false, ExpandDirector: false, ExpandStudio: false
   },
   'WindowConfig.Settings': {
-    PicPathMode: 1, AutoGenScreenShot: true, CloseToTaskBar: true, TeenMode: true,
+    PicPathMode: 1, AutoGenScreenShot: true, CloseToTaskBar: true, TrayNotifications: true, TeenMode: true,
     AutoAddPrefix: true, Prefix: '', AutoBackupPeriodIndex: 1, AutoBackup: true,
     DetailShowBg: true, CurrentLanguage: 'zh-CN', DownloadWhenTitleNull: true,
     IgnoreCertVal: true, HotKeyEnable: false, HotKeyModifiers: 0, HotKeyVK: 0,

@@ -89,6 +89,22 @@ export const CO_INFERENCE_AFFINITY_SCALE = 0.5;
 export const CO_INFERENCE_MAX_LIKED = 60;   // 参与推断的正向特征上限，防热门标签撑爆计算量
 
 /**
+ * 重看信号（v1.9 P3a）：metadata.ViewCount 是真实观看次数（mpv realPos>0 才计、
+ * 每会话防重，watch-state.service 明载）——重看是隐式信号里最强的一档，比
+ * 单次完成观看更能代表真实偏好，此前完全闲置。
+ *   - ViewCount ≥2 且非放弃形态 → s=+1，q = 0.25 + 0.125×(min(次数,3)-1)，
+ *     即重看 2 次=0.375、3 次及以上=0.5（封顶不越过评分正向最低档）。
+ *   - 放弃形态（<35% 且停滞 ≥7 天）优先：反复重看开头 ≠ 喜欢全片，保守取负。
+ *   - 静默期（7 天内仍在中途观看）不下结论，重看也不例外。
+ *   - 无有效进度（看完重置/进度被清）只要有重看次数照样给信号。
+ *   - 仍归入 watch 来源（同为观看证据）；中性评分折扣只作用于单次完成档，
+ *     不打折重看（行为证据优先于态度暧昧的评分）。
+ */
+export const REWATCH_MIN_PLAYS = 2;
+export const REWATCH_BONUS_STEP = 0.125;
+export const REWATCH_MAX_Q = 0.5;
+
+/**
  * 详情浏览信号（v1.8 P2）：14 天内打开过影片详情且无更强信号（收藏/评分/观看）
  * → 弱正证据 q=0.08。影片本身进信号源排除集（刚看过详情不必再推），
  * 价值在特征层画像学习；进度表静止期（<7 天仍在中途观看）期间不叠加浏览信号。
@@ -221,6 +237,8 @@ export interface SignalMovie {
   durationSec: number | null;
   /** UTC epoch 毫秒；未来时间视为未知 */
   lastWatchAtMs: number | null;
+  /** metadata.ViewCount：真实观看次数（mpv realPos>0 每会话 +1）；≥2 触发重看信号（v1.9） */
+  viewCount?: number;
   /** 14 天窗口内的详情浏览次数（recommend_event）；0/缺省 = 无 */
   browseCount14d?: number;
 }
@@ -413,6 +431,11 @@ export function deriveMovieSignal(
   const dur = movie.durationSec;
   const last = movie.lastWatchAtMs;
   const browseCount = finite(movie.browseCount14d) ? (movie.browseCount14d as number) : 0;
+  const plays = finite(movie.viewCount) ? Math.max(0, Math.floor(movie.viewCount)) : 0;
+  // 重看信号（v1.9）：真实观看 ≥2 次的行为证据强于单次观看
+  const rewatchQ = plays >= REWATCH_MIN_PLAYS
+    ? Math.min(REWATCH_MAX_Q, WATCH_COMPLETE_Q + REWATCH_BONUS_STEP * (Math.min(plays, 3) - 1))
+    : null;
   // 详情浏览兜底（v1.8 P2）：无更强信号时 14 天内浏览过详情 → 弱正证据
   const browseFallback = (): DerivedSignal | null => browseCount >= 1
     ? { dataId: movie.dataId, s: 1, q: BROWSE_Q, qEffective: BROWSE_Q, source: 'browse' }
@@ -424,7 +447,13 @@ export function deriveMovieSignal(
   // 从没看过的影片会拿到 q=0.3 的满额负分，把它的演员/片商/标签全部拉黑。
   const hasProgress = finite(pos) && finite(dur) && finite(last)
     && dur > 0 && pos > 0 && pos <= dur && last > 0 && last <= nowMs;
-  if (!hasProgress) return browseFallback();
+  if (!hasProgress) {
+    // 无有效进度（看完重置/进度被清）：重看次数照样给信号（无时间戳，不衰减），其次浏览兜底
+    if (rewatchQ !== null) {
+      return { dataId: movie.dataId, s: 1, q: rewatchQ, qEffective: rewatchQ, source: 'watch' };
+    }
+    return browseFallback();
+  }
 
   const ratio = pos / dur;
   const daysSince = (nowMs - last) / DAY_MS;
@@ -432,25 +461,27 @@ export function deriveMovieSignal(
   if (!finite(decay) || decay < 0) return browseFallback();
 
   if (ratio >= WATCH_COMPLETE_RATIO) {
-    const q = neutralRated ? WATCH_NEUTRAL_COMPLETE_Q : WATCH_COMPLETE_Q;
+    // 完成：重看次数抬升档位；中性评分折扣只作用于单次完成档
+    const q = rewatchQ ?? (neutralRated ? WATCH_NEUTRAL_COMPLETE_Q : WATCH_COMPLETE_Q);
     const qEffective = q * decay;
     if (!finite(qEffective) || qEffective < 0) return null;
     return { dataId: movie.dataId, s: 1, q, qEffective, source: 'watch', lastWatchAtMs: last };
   }
 
-  // 未完成：7 天内还在观看 → 静默期（正在追，不下结论，也不叠加浏览信号）
+  // 未完成：7 天内还在观看 → 静默期（正在追，不下结论，重看也不例外，也不叠加浏览信号）
   if (!finite(daysSince) || daysSince < WATCH_STALL_DAYS) return null;
 
   if (ratio < WATCH_ABANDON_RATIO) {
-    // 早期放弃 = 负证据：越早弃负得越强，同样随时间衰减（用户口味会变）
+    // 早期放弃 = 负证据：越早弃负得越强；放弃形态优先于重看次数（反复重看开头 ≠ 喜欢全片），
+    // 同样随时间衰减（用户口味会变）
     const q = WATCH_ABANDON_Q * (1 - ratio);
     const qEffective = q * decay;
     if (!finite(qEffective) || qEffective < 0) return null;
     return { dataId: movie.dataId, s: -1, q, qEffective, source: 'watch', lastWatchAtMs: last };
   }
 
-  // 中途停滞（35%~80%）：看过一些但没看完，弱正证据
-  const q = WATCH_STALLED_Q;
+  // 中途停滞（35%~80%）：重看次数抬升档位（看过一些还重看 = 兴趣明确），否则弱正证据
+  const q = rewatchQ ?? WATCH_STALLED_Q;
   const qEffective = q * decay;
   return { dataId: movie.dataId, s: 1, q, qEffective, source: 'watch', lastWatchAtMs: last };
 }

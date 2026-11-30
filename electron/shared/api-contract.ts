@@ -20,6 +20,8 @@ import type {
   RecommendDislikeParams, RecommendExposureParams, RecommendLoadParams, RecommendPrefParams,
   RecommendProfileDTO, RecommendSnapshotDTO,
   DiskAnalyzeDTO, DiskAnalyzeParams, DiskDeleteParams, DiskDeleteResult,
+  ArchiveListDTO, ArchivePlanDTO, ArchivePlanParams, ArchiveExecuteParams,
+  ArchiveExecuteAccepted, ArchiveExecuteResult, ArchiveProgress,
   WishInput, WishItem,
 } from '../../src/types';
 
@@ -235,6 +237,10 @@ export interface ApiContract {
     /** 运行时开关：开启/关闭「外接磁盘自动隐藏」 */
     setAutoHide: (val: boolean) => Promise<IpcResult<boolean>>;
     onDriveChanged: (callback: (e: { root: string; online: boolean; count: number; allRestored?: boolean }) => void) => () => void;
+  };
+  // ========== 托盘动作（托盘菜单点击 → 渲染层执行；主进程 windows/tray.ts 推送）==========
+  tray: {
+    onAction: (callback: (e: { action: 'open-task-panel' }) => void) => () => void;
   };
   // ========== 窗口控制 ==========
   window: {
@@ -1150,6 +1156,20 @@ export interface ApiContract {
     analyze: (p: DiskAnalyzeParams) => Promise<IpcResult<DiskAnalyzeDTO>>;
     /** 批量删除源文件；仅全部文件成功后清空 Path/PathExist，库内刮削信息保留 */
     delete: (p: DiskDeleteParams) => Promise<IpcResult<DiskDeleteResult>>;
+  };
+
+  // ========== 磁盘归档：影片集中搬运（视频/字幕/nfo/图片目录）+ 路径回写 + 进度迁移 ==========
+  archive: {
+    /** 当前库可归档影片清单（渲染层按源目录分组） */
+    list: (p: { dbId: number }) => Promise<IpcResult<ArchiveListDTO>>;
+    /** 生成归档计划（只读探测），计划 30 分钟内有效 */
+    plan: (p: ArchivePlanParams) => Promise<IpcResult<ArchivePlanDTO>>;
+    /** 执行归档（后台任务，进度走 onProgress / 完成走 onComplete） */
+    execute: (p: ArchiveExecuteParams) => Promise<IpcResult<ArchiveExecuteAccepted>>;
+    /** 归档进度推送；phase='done' 且 progress=100 表示全部结束 */
+    onProgress: (cb: (p: ArchiveProgress) => void) => () => void;
+    /** 归档结束推送（含完整结果或失败原因） */
+    onComplete: (cb: (r: { ok: boolean; result?: ArchiveExecuteResult; error?: string }) => void) => () => void;
   };
 
   // ========== 关键资源目录（旧契约漏掉的一块）==========

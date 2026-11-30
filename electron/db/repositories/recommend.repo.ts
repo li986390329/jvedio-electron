@@ -277,6 +277,7 @@ export class RecommendRepo {
         progressSec: p ? p.pos : null,
         durationSec: p && p.dur > 0 ? p.dur : null,
         lastWatchAtMs: p ? p.lastMs : null,
+        viewCount: Number(c.ViewCount) || 0,
         browseCount14d: browses[c.DataID] || 0,
       };
     });
@@ -365,22 +366,40 @@ export class RecommendRepo {
     return tx();
   }
 
-  /** 健康度计数（v1.8）：近 30 天曝光影片数 / 详情打开影片数 */
-  healthCounts(nowMs: number): { exposure30d: number; browse30d: number } {
+  /**
+   * 健康度计数（v1.8 计数 / v1.9 升级转化率归因）：
+   * 曝光30d = 近 30 天曝光过的影片数；
+   * 点击30d = 其中「曝光后 7 天内打开过详情」的影片数（近似 CTR，
+   * 归因是近似的——用户也可能从别的入口浏览）。
+   */
+  healthCounts(nowMs: number): { exposure30d: number; clicked30d: number; browse30d: number } {
     const from = nowMs - 30 * DAY_MS;
+    const winMs = 7 * DAY_MS;
     const e = this.datas.prepare(
       'SELECT COUNT(DISTINCT DataID) AS C FROM recommend_exposure WHERE ExposureAt>=@from',
     ).get({ from }) as { C: number } | undefined;
+    let clicked30d = 0;
     let browse30d = 0;
     try {
+      const clicked = this.datas.prepare(`
+        SELECT COUNT(DISTINCT e.DataID) AS C
+          FROM recommend_exposure e
+         WHERE e.ExposureAt>=@from
+           AND EXISTS (
+             SELECT 1 FROM recommend_event v
+              WHERE v.DataID=e.DataID AND v.Kind='detail-open'
+                AND v.EventAt>=e.ExposureAt AND v.EventAt<=e.ExposureAt+@win
+           )
+      `).get({ from, win: winMs }) as { C: number } | undefined;
+      clicked30d = Number(clicked?.C) || 0;
       const b = this.datas.prepare(
         "SELECT COUNT(DISTINCT DataID) AS C FROM recommend_event WHERE Kind='detail-open' AND EventAt>=@from",
       ).get({ from }) as { C: number } | undefined;
       browse30d = Number(b?.C) || 0;
     } catch {
-      // 旧库无 recommend_event 表：浏览计数按 0
+      // 旧库无 recommend_event 表：点击归因按 0
     }
-    return { exposure30d: Number(e?.C) || 0, browse30d };
+    return { exposure30d: Number(e?.C) || 0, clicked30d, browse30d };
   }
 
   /** 读取显式偏好现值（撤销恢复原值用）；无记录返回 0 */

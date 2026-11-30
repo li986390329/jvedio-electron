@@ -1,0 +1,958 @@
+<!--
+  磁盘归档：把散落各处的影片按「系列 / 女优 / 类型」实体归类到统一目录。
+  【交互范式】主从双栏实体目录：左栏是「实体清单」（苍井空 25 部 / XX系列 12 部…），
+  用户根本不需要知道影片现在散落在哪个路径 —— 点一个实体就归它，程序自动定位全部文件。
+  右栏是所选实体的影片明细（源路径仅作参考信息展示）。
+  四态流转：清单（实体选片）→ 计划（只读预览）→ 执行（任务面板可查/可取消）→ 结果。
+-->
+<template>
+  <div class="archive-panel ds-view-root">
+    <div class="panel-head">
+      <div class="head-left">
+        <template v-if="mode === 'list'">
+          <span class="head-stat" :title="store.targetDir">
+            目标目录：{{ store.targetDir || '未设置（先在右侧选择）' }}
+          </span>
+          <span class="head-stat ds-num">共 {{ store.films.length }} 部 · {{ entities.length }} 组</span>
+        </template>
+        <template v-else-if="mode === 'plan' && store.plan">
+          <span class="head-stat ds-num">
+            计划：{{ planSummary.ok }} 部可归档<template v-if="planSummary.conflict"> · {{ planSummary.conflict }} 部有重名</template><template v-if="planSummary.warn"> · {{ planSummary.warn }} 部有警告</template><template v-if="planSummary.error"> · {{ planSummary.error }} 部不可归档</template>
+          </span>
+          <span class="head-stat ds-num">{{ planSummary.fileCount }} 个文件 · {{ formatBytes(planSummary.totalBytes) }}</span>
+        </template>
+        <template v-else-if="mode === 'running'">
+          <span class="head-stat">{{ store.progress?.message || '正在执行归档…' }}</span>
+        </template>
+        <template v-else-if="mode === 'done' && store.lastResult">
+          <span class="head-stat ds-num">
+            归档完成：成功 {{ store.lastResult.moved }} 部<template v-if="store.lastResult.failed.length"> · 失败 {{ store.lastResult.failed.length }} 部</template>
+            · {{ store.lastResult.fileCount }} 个文件 · 耗时 {{ (store.lastResult.durationMs / 1000).toFixed(1) }}s
+          </span>
+          <span v-if="store.lastResult.migratedPlayback" class="head-stat ds-num">迁移播放记录 {{ store.lastResult.migratedPlayback }} 条</span>
+          <span v-if="store.lastResult.cleanedDirs" class="head-stat ds-num">清理空目录 {{ store.lastResult.cleanedDirs }} 个</span>
+        </template>
+      </div>
+      <div class="head-right">
+        <el-input
+          v-if="mode === 'list'"
+          v-model="keyword" size="small" clearable placeholder="番号 / 标题 / 路径"
+          class="head-search" />
+        <el-button
+          v-if="mode === 'list'"
+          size="small" :icon="FolderOpened" @click="pickTarget">
+          {{ store.targetDir ? '更换目标目录' : '选择目标目录' }}
+        </el-button>
+        <el-button
+          v-if="mode === 'list'"
+          size="small" text :icon="Setting" @click="showOptions = !showOptions">
+          归档设置
+        </el-button>
+        <el-button size="small" :icon="Refresh" :loading="store.loading" @click="refreshList">
+          刷新清单
+        </el-button>
+      </div>
+    </div>
+
+    <!-- 归档设置：方案预设（目标结构）+ 结构/文件名模板 + 实时示例 -->
+    <div v-if="showOptions && mode === 'list'" class="options-bar">
+      <div class="opt-row">
+        <span class="opt-label">归档方案</span>
+        <div class="preset-chips">
+          <button
+            v-for="p in ARCHIVE_PRESETS" :key="p.key"
+            type="button" class="preset-chip"
+            :class="{ active: activePreset === p.key }"
+            :title="p.desc"
+            @click="store.patchOptions({ dirTemplate: p.template })">
+            {{ p.label }}
+          </button>
+          <span v-if="activePreset === 'custom'" class="preset-note">自定义</span>
+        </div>
+        <el-input v-model="optTemplate" size="small" class="opt-template" placeholder="{Actor}/{VID}">
+          <template #prepend>结构</template>
+        </el-input>
+        <el-input v-model="optNameTemplate" size="small" class="opt-template" placeholder="{VID}">
+          <template #prepend>文件名</template>
+        </el-input>
+      </div>
+      <div class="opt-row">
+        <span class="opt-label">随迁</span>
+        <el-checkbox v-model="optSubtitles" size="small">字幕</el-checkbox>
+        <el-checkbox v-model="optNfo" size="small">NFO</el-checkbox>
+        <el-checkbox v-model="optImageDirs" size="small">随片图片目录</el-checkbox>
+        <el-checkbox v-model="optMigrate" size="small">播放进度</el-checkbox>
+        <el-checkbox v-model="optCleanDirs" size="small">清理源空目录</el-checkbox>
+        <span class="opt-hint">变量段无值时（如未刮削无女优）归入「未分类」</span>
+      </div>
+      <div v-if="examplePath" class="opt-row example-row">
+        <span class="opt-label">示例</span>
+        <span class="example-path ds-num" :title="examplePath">{{ examplePath }}</span>
+      </div>
+    </div>
+
+    <!-- 执行中 -->
+    <div v-if="mode === 'running'" class="running-block">
+      <el-progress
+        :percentage="store.progress?.progress ?? 0"
+        :stroke-width="10"
+        :status="store.progress?.failed ? 'warning' : undefined" />
+      <p class="running-msg">
+        {{ store.progress?.message || '正在执行归档…' }}
+        <span class="ds-num" v-if="store.progress?.current">（{{ store.progress.current }}/{{ store.progress.total }}）</span>
+        —— 可在「任务面板」查看详情或取消；已完成的影片保留，未开始的不会动。
+      </p>
+    </div>
+
+    <!-- 完成 -->
+    <div v-else-if="mode === 'done' && store.lastResult" class="done-block">
+      <div class="result-cards">
+        <div class="result-card ok">
+          <span class="rc-label">成功归档</span>
+          <strong class="ds-num">{{ store.lastResult.moved }} 部</strong>
+        </div>
+        <div class="result-card" :class="{ bad: store.lastResult.failed.length }">
+          <span class="rc-label">失败</span>
+          <strong class="ds-num">{{ store.lastResult.failed.length }} 部</strong>
+        </div>
+        <div class="result-card">
+          <span class="rc-label">移动文件</span>
+          <strong class="ds-num">{{ store.lastResult.fileCount }}</strong>
+        </div>
+        <div class="result-card">
+          <span class="rc-label">播放记录迁移</span>
+          <strong class="ds-num">{{ store.lastResult.migratedPlayback }}</strong>
+        </div>
+      </div>
+      <ul v-if="store.lastResult.failed.length" class="failed-list">
+        <li v-for="f in store.lastResult.failed" :key="f.dataId" :title="f.error">
+          <span class="ds-num">{{ f.vid || f.dataId }}</span>
+          <span class="failed-why">{{ f.error }}</span>
+        </li>
+      </ul>
+      <div class="done-actions">
+        <el-button size="small" type="primary" :icon="ArrowLeft" @click="backToList">返回清单</el-button>
+        <span class="done-hint">库内路径已同步更新，播放进度{{ store.lastResult.migratedPlayback ? '已迁移' : '未开启迁移' }}。</span>
+      </div>
+    </div>
+
+    <StateBlock
+      v-else
+      :loading="mode === 'list' ? store.loading : store.planning"
+      :error="mode === 'list' ? store.error : store.planError"
+      :has-data="mode === 'list' ? entities.length > 0 : planRows.length > 0"
+      :blocking="false"
+      fill
+      :loading-text="mode === 'list' ? '正在获取影片清单…' : '正在探测归档计划…'"
+      empty-text="当前库没有可归档的影片">
+      <template #empty-icon><el-icon :size="36"><Box /></el-icon></template>
+      <template #empty-action>
+        <el-button size="small" type="primary" @click="refreshList">刷新清单</el-button>
+      </template>
+      <template #skeleton>
+        <div class="skeleton-list">
+          <div v-for="n in 8" :key="n" class="skeleton-row ds-skeleton"></div>
+        </div>
+      </template>
+
+      <!-- ============ 清单：主从双栏实体目录 ============ -->
+      <div v-if="mode === 'list'" class="catalog-split">
+        <!-- 左：实体目录（系列/女优/类型/年份/首字母），勾选 = 批量归档 -->
+        <div class="catalog-left">
+          <div class="dim-tabs">
+            <button
+              v-for="d in DIMENSIONS" :key="d.key"
+              type="button" class="dim-tab"
+              :class="{ active: store.groupBy === d.key }"
+              :title="d.desc"
+              @click="store.setGroupBy(d.key)">
+              {{ d.label }}
+            </button>
+          </div>
+          <div class="cat-colhead entity-colhead">
+            <el-checkbox
+              :model-value="allEntitiesChecked" :indeterminate="someEntitiesChecked"
+              size="small" @change="onSelectAllEntities" />
+            <span>名称</span><span class="col-count">数量</span><span class="col-size">体积</span>
+          </div>
+          <div class="cat-viewport" ref="entityViewport" @scroll.passive="entityV.onScroll">
+            <div class="list-virtual" :style="{ height: entityTotal + 'px' }">
+              <div class="list-window" :style="{ transform: `translateY(${entityOffsetY}px)` }">
+                <div
+                  v-for="e in visibleEntities" :key="e.key"
+                  class="entity-row"
+                  :class="{ active: activeEntity?.key === e.key }"
+                  @click="selectEntity(e.key)">
+                  <el-checkbox
+                    :model-value="entitySel.has(e.key)"
+                    size="small" @click.stop
+                    @change="(v: unknown) => toggleEntity(e.key, !!v)" />
+                  <div class="entity-name" :title="e.label">{{ e.label }}</div>
+                  <span class="entity-count ds-num">{{ e.count }} 部</span>
+                  <span class="entity-size ds-num">{{ formatBytes(e.bytes) }}</span>
+                </div>
+              </div>
+            </div>
+          </div>
+          <transition name="selbar">
+            <div v-if="entitySel.size" class="selection-bar">
+              <span class="sel-count">已选 <strong class="ds-num">{{ selectedEntityFilms.length }}</strong> 部（{{ entitySel.size }} 组）</span>
+              <el-button type="primary" size="small" :disabled="!store.targetDir" @click="archiveEntities">
+                归档选中组
+              </el-button>
+            </div>
+          </transition>
+        </div>
+
+        <!-- 右：当前实体的影片明细（源路径仅作参考） -->
+        <div class="catalog-right">
+          <div class="cat-head">
+            <span class="cat-title" :title="activeEntity?.label">{{ activeEntity?.label || '左侧选择一个分组' }}</span>
+            <span class="ds-num cat-head-stat" v-if="activeEntity">
+              {{ activeEntityFilms.length }} 部 · {{ formatBytes(activeEntityBytes) }}
+            </span>
+            <el-button
+              size="small" type="primary"
+              :disabled="!activeEntityFilms.length || !store.targetDir"
+              @click="archiveActiveEntity">
+              归档此{{ dimensionLabel }}
+            </el-button>
+          </div>
+          <div class="cat-colhead film-colhead">
+            <el-checkbox
+              :model-value="allFilmsChecked" :indeterminate="someFilmsChecked"
+              size="small" @change="onSelectAllFilms" />
+            <span>影片</span><span class="col-size">占用</span><span class="col-path">当前路径（程序自动定位）</span>
+          </div>
+          <div class="cat-viewport" ref="filmViewport" @scroll.passive="filmV.onScroll">
+            <div class="list-virtual" :style="{ height: filmTotal + 'px' }">
+              <div class="list-window" :style="{ transform: `translateY(${filmOffsetY}px)` }">
+                <div
+                  v-for="f in visibleFilms" :key="f.dataId"
+                  class="film-row"
+                  :class="{ 'is-selected': filmSel.has(f.dataId) }"
+                  @click="toggleFilm(f.dataId, !filmSel.has(f.dataId))">
+                  <el-checkbox
+                    :model-value="filmSel.has(f.dataId)"
+                    size="small" @click.stop
+                    @change="(v: unknown) => toggleFilm(f.dataId, !!v)" />
+                  <div class="title-cell">
+                    <div class="title-line">
+                      <span class="row-title" :title="f.title">{{ f.title || f.vid || f.path }}</span>
+                      <span v-if="f.isSubSection" class="seg-tag">分段</span>
+                    </div>
+                    <div class="row-sub">
+                      <span class="ds-num">{{ f.vid || '无番号' }}</span>
+                      <span class="sub-sep" aria-hidden="true">·</span>
+                      <span class="ds-num">{{ f.releaseDate || '无日期' }}</span>
+                      <span v-if="f.actor" class="sub-sep" aria-hidden="true">·</span>
+                      <span v-if="f.actor">{{ f.actor }}</span>
+                      <span v-if="f.series" class="sub-sep" aria-hidden="true">·</span>
+                      <span v-if="f.series">{{ f.series }}</span>
+                    </div>
+                  </div>
+                  <div class="size-cell">
+                    <strong class="ds-num">{{ formatBytes(f.size) }}</strong>
+                  </div>
+                  <div class="path-cell" :title="f.path">{{ f.path }}</div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <transition name="selbar">
+            <div v-if="filmSel.size" class="selection-bar">
+              <span class="sel-count">已选 <strong class="ds-num">{{ filmSel.size }}</strong> 部 · <span class="ds-num">{{ formatBytes(selectedFilmsBytes) }}</span></span>
+              <el-button type="primary" size="small" :disabled="!store.targetDir" @click="archiveFilmSelection">
+                归档选中影片
+              </el-button>
+            </div>
+          </transition>
+        </div>
+      </div>
+
+      <!-- ============ 计划预览 ============ -->
+      <div v-else-if="mode === 'plan' && store.plan" class="list-wrap plan-wrap">
+        <el-alert
+          v-if="store.lastError"
+          :title="store.lastError"
+          type="warning"
+          :closable="false"
+          class="plan-error" />
+        <div class="list-colhead plan-colhead">
+          <span class="col-status">状态</span>
+          <span>影片</span>
+          <span class="col-size">占用</span>
+          <span class="col-move">源 → 目标</span>
+          <span class="col-files">文件</span>
+          <span class="col-note">备注</span>
+        </div>
+        <div class="cat-viewport" ref="planViewport" @scroll.passive="planV.onScroll">
+          <div class="list-virtual" :style="{ height: planTotal + 'px' }">
+            <div class="list-window" :style="{ transform: `translateY(${planOffsetY}px)` }">
+              <div
+                v-for="row in visiblePlanRows" :key="row.dataId"
+                class="film-row plan-row"
+                :class="{ 'is-error': row.status === 'error', 'is-conflict': row.status === 'conflict', 'is-warn': row.status === 'warn' }">
+                <span class="status-badge" :title="statusText(row.status)">{{ statusText(row.status) }}</span>
+                <div class="title-cell">
+                  <div class="title-line">
+                    <span class="row-title ds-num">{{ row.vid || row.originalName }}</span>
+                    <span class="row-title-plain" :title="row.title">{{ row.title }}</span>
+                  </div>
+                  <div class="row-sub"><span :title="row.sourceDir">{{ row.sourceDir }}</span></div>
+                </div>
+                <div class="size-cell"><strong class="ds-num">{{ formatBytes(row.size) }}</strong></div>
+                <div class="move-cell" :title="`${row.sourceDir} → ${row.targetFilmDir}`">
+                  <span class="move-name">{{ relDirOf(row) }}</span>
+                  <span v-if="row.crossDrive" class="move-flag" title="跨盘移动（复制+删除，较慢）">跨盘</span>
+                  <span v-if="row.readOnlyCount" class="move-flag ro" title="只读文件将在执行前放开写权限">只读×{{ row.readOnlyCount }}</span>
+                </div>
+                <div class="files-cell ds-num">{{ row.files.length }}</div>
+                <div class="note-cell" :title="notesOf(row)">{{ notesOf(row) || '—' }}</div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <transition name="selbar">
+          <div class="selection-bar">
+            <span class="sel-count">
+              {{ planSummary.ok + planSummary.conflict + planSummary.warn }} 部待归档 ·
+              {{ planSummary.fileCount }} 个文件 · {{ formatBytes(planSummary.totalBytes) }}
+            </span>
+            <el-button size="small" :icon="ArrowLeft" @click="store.resetPlan">返回清单</el-button>
+            <el-button
+              type="primary" size="small"
+              :disabled="planSummary.ok + planSummary.conflict + planSummary.warn === 0 || store.executing"
+              @click="confirmExecute">
+              执行归档
+            </el-button>
+          </div>
+        </transition>
+      </div>
+    </StateBlock>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { ArrowLeft, Box, FolderOpened, Refresh, Setting } from '@element-plus/icons-vue';
+import { ElMessage, ElMessageBox } from 'element-plus';
+import StateBlock from '@/components/common/StateBlock.vue';
+import { useDiskArchiveStore } from '@/stores/disk-archive.store';
+import { formatBytes } from '@/utils/format';
+import type { ArchiveFilmRow, ArchivePlanItem } from '@/types';
+
+const props = defineProps<{ dbId: number }>();
+
+const store = useDiskArchiveStore();
+const showOptions = ref(false);
+const keyword = ref('');
+
+/* ---------- 四态视图 ---------- */
+const mode = computed<'list' | 'plan' | 'running' | 'done'>(() => {
+  if (store.lastResult) return 'done';
+  if (store.executing || (store.progress && store.progress.progress > 0 && store.progress.progress < 100)) return 'running';
+  if (store.plan) return 'plan';
+  return 'list';
+});
+const planSummary = computed(() => store.plan?.summary || {
+  total: 0, ok: 0, conflict: 0, warn: 0, error: 0, fileCount: 0, totalBytes: 0,
+});
+
+/* ---------- 归档设置（方案预设 / 模板 / 随迁） ---------- */
+/** 与主进程 plan-core.ARCHIVE_PRESETS 同源（渲染层不可 import 主进程模块，此处镜像） */
+const ARCHIVE_PRESETS = [
+  { key: 'actor',  label: '按女优',   desc: '主女优（第一位）分文件夹：女优/番号/', template: '{Actor}/{VID}' },
+  { key: 'series', label: '按系列',   desc: '系列分文件夹：系列/番号/', template: '{Series}/{VID}' },
+  { key: 'genre',  label: '按类型',   desc: '首个类型分文件夹：类型/番号/', template: '{Genre}/{VID}' },
+  { key: 'year',   label: '按年份',   desc: '发行年份分文件夹：年份/番号/', template: '{Year}/{VID}' },
+  { key: 'letter', label: '按首字母', desc: '番号首字母分文件夹（数字归 #）：A/番号/', template: '{FirstLetter}/{VID}' },
+  { key: 'film',   label: '每片一夹', desc: '不分大类，每部影片一个番号文件夹：番号/', template: '{VID}' },
+  { key: 'flat',   label: '全部平铺', desc: '不建子文件夹，全部堆在目标根目录（靠番号文件名区分）', template: '' },
+] as const;
+
+const activePreset = computed(() =>
+  ARCHIVE_PRESETS.find(p => p.template === (store.options.dirTemplate ?? ''))?.key || 'custom');
+
+const optTemplate = computed({
+  get: () => store.options.dirTemplate ?? '',
+  set: (v: string) => store.patchOptions({ dirTemplate: v }),
+});
+const optNameTemplate = computed({
+  get: () => store.options.nameTemplate || '{VID}',
+  set: (v: string) => store.patchOptions({ nameTemplate: v }),
+});
+const optSubtitles = computed({
+  get: () => store.options.includeSubtitles,
+  set: (v: unknown) => store.patchOptions({ includeSubtitles: !!v }),
+});
+const optNfo = computed({
+  get: () => store.options.includeNfo,
+  set: (v: unknown) => store.patchOptions({ includeNfo: !!v }),
+});
+const optImageDirs = computed({
+  get: () => store.options.includeImageDirs,
+  set: (v: unknown) => store.patchOptions({ includeImageDirs: !!v }),
+});
+const optMigrate = computed({
+  get: () => store.options.migratePlayback,
+  set: (v: unknown) => store.patchOptions({ migratePlayback: !!v }),
+});
+const optCleanDirs = computed({
+  get: () => store.options.cleanEmptySourceDirs,
+  set: (v: unknown) => store.patchOptions({ cleanEmptySourceDirs: !!v }),
+});
+
+function fileNameOf(p: string): string {
+  const i = Math.max(p.lastIndexOf('\\'), p.lastIndexOf('/'));
+  return i >= 0 ? p.slice(i + 1) : p;
+}
+
+/** 实时示例：与 plan-core.renderArchiveDir 同规则的轻量渲染 */
+function previewRender(tpl: string, f: ArchiveFilmRow): string {
+  const vid = f.vid || '';
+  const first = vid.trim().charAt(0).toUpperCase();
+  const firstLetter = /[0-9]/.test(first) ? '#' : (first || '#');
+  const vars: Record<string, string> = {
+    VID: vid, Title: f.title || '', Actor: f.actor || '', Series: f.series || '',
+    Genre: f.genre || '', Year: f.releaseDate?.slice(0, 4) || '', ReleaseDate: f.releaseDate || '',
+    FirstLetter: firstLetter,
+  };
+  return String(tpl || '').trim().split('/')
+    .map(seg => {
+      let s = seg.replace(/\{FirstLetter\}/g, firstLetter)
+        .replace(/\{(\w+)\}/g, (_, k) => vars[k] ?? '');
+      s = s.replace(/[\\/:*?"<>|\r\n\t]/g, '_').trim();
+      return s || '未分类';
+    })
+    .filter(Boolean)
+    .join('\\');
+}
+const examplePath = computed(() => {
+  const f = store.films[0];
+  if (!f || !store.targetDir) return '';
+  const base = (f.vid || fileNameOf(f.path).replace(/\.[^.]+$/, '')).replace(/[\\/:*?"<>|]/g, '_');
+  const rel = previewRender(store.options.dirTemplate || '', f);
+  const dir = rel ? `${store.targetDir}\\${rel}` : store.targetDir;
+  return `${dir}\\${base}\\${base}.mp4`;
+});
+
+/* ---------- 实体目录（左栏）：按女优/系列/类型/年份/首字母组织 ---------- */
+const DIMENSIONS = [
+  { key: 'actor',  label: '女优',   desc: '按主女优分组：点一位女优，把她所有影片归到一起' },
+  { key: 'series', label: '系列',   desc: '按系列分组：点一个系列，把该系列全部影片归到一起' },
+  { key: 'genre',  label: '类型',   desc: '按首个类型分组' },
+  { key: 'year',   label: '年份',   desc: '按发行年份分组' },
+  { key: 'letter', label: '首字母', desc: '按番号首字母分组（数字归 #）' },
+] as const;
+const dimensionLabel = computed(() =>
+  DIMENSIONS.find(d => d.key === store.groupBy)?.label || '分组');
+
+function entityValueOf(f: ArchiveFilmRow, dim: string): string {
+  switch (dim) {
+    case 'actor': return f.actor || '未刮削';
+    case 'series': return f.series || '未分类';
+    case 'genre': return f.genre || '未分类';
+    case 'year': return (f.releaseDate || '').slice(0, 4) || '未知年份';
+    default: {
+      const first = (f.vid || '').trim().charAt(0).toUpperCase();
+      return first ? (/[0-9]/.test(first) ? '#' : first) : '未识别';
+    }
+  }
+}
+
+interface EntityRow {
+  key: string; label: string; count: number; bytes: number; films: ArchiveFilmRow[];
+}
+
+const filteredFilms = computed(() => {
+  const kw = keyword.value.trim().toLowerCase();
+  if (!kw) return store.films;
+  return store.films.filter(f => `${f.title} ${f.vid} ${f.path}`.toLowerCase().includes(kw));
+});
+
+/** 实体清单：首位固定「全部影片」，其余按当前维度分组（大组在前） */
+const entities = computed<EntityRow[]>(() => {
+  const dim = store.groupBy;
+  const groups = new Map<string, ArchiveFilmRow[]>();
+  for (const f of filteredFilms.value) {
+    const key = entityValueOf(f, dim);
+    const list = groups.get(key) || [];
+    list.push(f);
+    groups.set(key, list);
+  }
+  const out: EntityRow[] = [];
+  for (const [key, list] of [...groups.entries()].sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]))) {
+    out.push({
+      key: `dim:${key}`, label: key, count: list.length,
+      bytes: list.reduce((s, f) => s + f.size, 0), films: list,
+    });
+  }
+  if (filteredFilms.value.length) {
+    out.unshift({
+      key: '__all__', label: '全部影片', count: filteredFilms.value.length,
+      bytes: filteredFilms.value.reduce((s, f) => s + f.size, 0),
+      films: filteredFilms.value,
+    });
+  }
+  return out;
+});
+
+const selectedEntityFilms = computed(() => {
+  const ids: ArchiveFilmRow[] = [];
+  for (const e of entities.value) {
+    if (entitySel.value.has(e.key)) ids.push(...e.films);
+  }
+  return ids;
+});
+
+/* 右栏：当前实体的影片 */
+const activeEntity = computed(() =>
+  entities.value.find(e => e.key === activeEntityKey.value)
+  ?? (entities.value.length > 1 ? entities.value[1] : entities.value[0])
+  ?? null);
+const activeEntityFilms = computed(() => activeEntity.value?.films || []);
+const activeEntityBytes = computed(() => activeEntity.value?.bytes || 0);
+
+const entitySel = ref<Set<string>>(new Set());
+const filmSel = ref<Set<number>>(new Set());
+const activeEntityKey = ref('');
+
+function selectEntity(key: string): void {
+  if (activeEntityKey.value === key) return;
+  activeEntityKey.value = key;
+  filmSel.value = new Set();
+}
+function toggleEntity(key: string, checked: boolean): void {
+  const next = new Set(entitySel.value);
+  if (checked) next.add(key); else next.delete(key);
+  entitySel.value = next;
+}
+function toggleFilm(dataId: number, checked: boolean): void {
+  const next = new Set(filmSel.value);
+  if (checked) next.add(dataId); else next.delete(dataId);
+  filmSel.value = next;
+}
+const allEntitiesChecked = computed(() =>
+  entities.value.length > 0 && entities.value.every(e => entitySel.value.has(e.key)));
+const someEntitiesChecked = computed(() => entities.value.some(e => entitySel.value.has(e.key)));
+function onSelectAllEntities(v: unknown): void {
+  const checked = !!v;
+  const next = new Set(entitySel.value);
+  for (const e of entities.value) { if (checked) next.add(e.key); else next.delete(e.key); }
+  entitySel.value = next;
+}
+const allFilmsChecked = computed(() =>
+  activeEntityFilms.value.length > 0 && activeEntityFilms.value.every(f => filmSel.value.has(f.dataId)));
+const someFilmsChecked = computed(() => activeEntityFilms.value.some(f => filmSel.value.has(f.dataId)));
+function onSelectAllFilms(v: unknown): void {
+  const checked = !!v;
+  const next = new Set(filmSel.value);
+  for (const f of activeEntityFilms.value) { if (checked) next.add(f.dataId); else next.delete(f.dataId); }
+  filmSel.value = next;
+}
+const selectedFilmsBytes = computed(() =>
+  activeEntityFilms.value.filter(f => filmSel.value.has(f.dataId)).reduce((s, f) => s + f.size, 0));
+
+/* ---------- 虚拟滚动（三处视口共用一套逻辑） ---------- */
+const ENTITY_ROW_H = 40;
+const FILM_ROW_H = 52;
+const PLAN_ROW_H = 56;
+const BUFFER = 6;
+
+function makeVScroll() {
+  const viewport = ref<HTMLElement | null>(null);
+  const scrollTop = ref(0);
+  const viewH = ref(480);
+  let raf = 0;
+  const onScroll = (): void => {
+    if (raf) return;
+    raf = requestAnimationFrame(() => {
+      raf = 0;
+      const el = viewport.value;
+      if (el) scrollTop.value = el.scrollTop;
+    });
+  };
+  let obs: ResizeObserver | null = null;
+  watch(viewport, (el) => {
+    obs?.disconnect(); obs = null;
+    if (!el) return;
+    viewH.value = el.clientHeight || viewH.value;
+    obs = new ResizeObserver(() => { if (el.clientHeight) viewH.value = el.clientHeight; });
+    obs.observe(el);
+  });
+  onBeforeUnmount(() => { obs?.disconnect(); obs = null; });
+  return { viewport, scrollTop, viewH, onScroll };
+}
+
+const entityV = makeVScroll();
+const filmV = makeVScroll();
+const planV = makeVScroll();
+
+const entityTotal = computed(() => entities.value.length * ENTITY_ROW_H);
+const entityStart = computed(() => Math.max(0, Math.floor(entityV.scrollTop.value / ENTITY_ROW_H) - BUFFER));
+const entityEnd = computed(() => Math.min(entities.value.length, Math.ceil((entityV.scrollTop.value + entityV.viewH.value) / ENTITY_ROW_H) + BUFFER));
+const entityOffsetY = computed(() => entityStart.value * ENTITY_ROW_H);
+const visibleEntities = computed(() => entities.value.slice(entityStart.value, entityEnd.value));
+
+const filmTotal = computed(() => activeEntityFilms.value.length * FILM_ROW_H);
+const filmStart = computed(() => Math.max(0, Math.floor(filmV.scrollTop.value / FILM_ROW_H) - BUFFER));
+const filmEnd = computed(() => Math.min(activeEntityFilms.value.length, Math.ceil((filmV.scrollTop.value + filmV.viewH.value) / FILM_ROW_H) + BUFFER));
+const filmOffsetY = computed(() => filmStart.value * FILM_ROW_H);
+const visibleFilms = computed(() => activeEntityFilms.value.slice(filmStart.value, filmEnd.value));
+
+const planRows = computed<ArchivePlanItem[]>(() => store.plan?.items || []);
+const planTotal = computed(() => planRows.value.length * PLAN_ROW_H);
+const planStart = computed(() => Math.max(0, Math.floor(planV.scrollTop.value / PLAN_ROW_H) - BUFFER));
+const planEnd = computed(() => Math.min(planRows.value.length, Math.ceil((planV.scrollTop.value + planV.viewH.value) / PLAN_ROW_H) + BUFFER));
+const planOffsetY = computed(() => planStart.value * PLAN_ROW_H);
+const visiblePlanRows = computed(() => planRows.value.slice(planStart.value, planEnd.value));
+
+/* ---------- 计划 / 执行 ---------- */
+function statusText(s: ArchivePlanItem['status']): string {
+  if (s === 'ok') return '可归档';
+  if (s === 'conflict') return '有重名';
+  if (s === 'warn') return '有警告';
+  return '不可归档';
+}
+function notesOf(row: ArchivePlanItem): string {
+  const parts: string[] = [];
+  if (row.conflicts.length) parts.push(`重名 ${row.conflicts.length} 个（执行时自动加 _1 后缀）`);
+  parts.push(...row.warnings);
+  return parts.join('；');
+}
+function relDirOf(row: ArchivePlanItem): string {
+  const t = store.plan?.targetDir || '';
+  if (t && row.targetFilmDir.toLowerCase().startsWith(t.toLowerCase())) {
+    const rel = row.targetFilmDir.slice(t.length).replace(/^[\\/]+/, '');
+    return rel ? `${rel}\\${row.newBaseName}` : row.newBaseName;
+  }
+  return row.targetFilmDir;
+}
+
+/** 统一计划入口：任何选片动作最终都汇聚到这里 */
+async function makePlan(dataIds: number[]): Promise<void> {
+  if (!store.targetDir) { ElMessage.warning('请先选择归档目标目录'); return; }
+  const ok = await store.makePlan(props.dbId, dataIds);
+  if (ok) {
+    planV.scrollTop.value = 0;
+    entitySel.value = new Set();
+    filmSel.value = new Set();
+  }
+}
+function archiveActiveEntity(): void {
+  if (!activeEntity.value) return;
+  void makePlan(activeEntity.value.films.map(f => f.dataId));
+}
+function archiveEntities(): void {
+  void makePlan(selectedEntityFilms.value.map(f => f.dataId));
+}
+function archiveFilmSelection(): void {
+  void makePlan(activeEntityFilms.value.filter(f => filmSel.value.has(f.dataId)).map(f => f.dataId));
+}
+
+async function confirmExecute(): Promise<void> {
+  const plan = store.plan;
+  if (!plan || store.executing) return;
+  const n = planSummary.value.ok + planSummary.value.conflict + planSummary.value.warn;
+  const message = [
+    `将把 ${n} 部影片（${planSummary.value.fileCount} 个文件，${formatBytes(planSummary.value.totalBytes)}）移动到：`,
+    plan.targetDir,
+    '',
+    '· 分段视频/同名字幕/NFO/随片图片目录一并随迁，按模板规范命名',
+    '· 若目标存在同名文件自动加 _1 后缀；只读文件执行前放开写权限',
+    '· 正在播放的影片会自动停止播放以释放文件',
+    store.options.migratePlayback ? '· 播放进度与观看历史将同步迁移到新路径' : '',
+    '· 库内路径同步更新；中途取消已完成部分保留',
+  ].filter(Boolean).join('\n');
+  try {
+    await ElMessageBox.confirm(message, '确认执行归档', {
+      confirmButtonText: '开始归档',
+      cancelButtonText: '取消',
+      type: 'warning',
+    });
+  } catch { return; }
+  await store.execute(plan.planId);
+}
+
+function backToList(): void {
+  store.resetPlan();
+  entitySel.value = new Set();
+  filmSel.value = new Set();
+  void store.load(props.dbId, true);
+}
+
+async function refreshList(): Promise<void> {
+  entitySel.value = new Set();
+  filmSel.value = new Set();
+  await store.load(props.dbId, true);
+}
+
+async function pickTarget(): Promise<void> {
+  const r = await window.api.resource.pickDir({ title: '选择归档目标目录', defaultPath: store.targetDir || undefined });
+  if (r.ok && r.data) {
+    store.setTargetDir(r.data);
+    ElMessage.success(`归档目标目录：${r.data}`);
+  }
+}
+
+onMounted(() => { void store.load(props.dbId); });
+watch(() => store.groupBy, () => {
+  // 维度切换：实体清单换了一批，选中态全部作废，右栏自动落到第一组
+  entitySel.value = new Set();
+  filmSel.value = new Set();
+  activeEntityKey.value = '';
+});
+watch(keyword, () => {
+  entitySel.value = new Set();
+  filmSel.value = new Set();
+  activeEntityKey.value = '';
+});
+watch(() => props.dbId, (id) => {
+  // 换库后 DataID 会复用：勾选与计划必须一起清，防止误归档新库同名 ID
+  entitySel.value = new Set();
+  filmSel.value = new Set();
+  activeEntityKey.value = '';
+  store.resetPlan();
+  void store.load(id);
+});
+// 选项变化影响计划结果：留在计划页时给出提示
+watch(() => store.options, () => {
+  if (mode.value === 'plan') ElMessage.info('归档设置已变更，建议返回清单重新生成计划');
+}, { deep: true });
+</script>
+
+<style scoped>
+.archive-panel { container-type: inline-size; }
+
+.panel-head {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: var(--sp-3); flex-wrap: wrap;
+  padding: var(--sp-2) var(--sp-4);
+  border-bottom: 1px solid var(--divider-color);
+  background: linear-gradient(180deg, var(--toolbar-bg), transparent);
+  flex-shrink: 0;
+}
+.head-left { display: flex; align-items: center; gap: var(--sp-2); min-width: 0; flex-wrap: wrap; }
+.head-right { display: flex; align-items: center; gap: var(--sp-2); flex-shrink: 0; }
+.head-stat { font-size: var(--fs-xs); color: var(--window-muted-fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 46ch; }
+.head-search { width: 200px; }
+
+/* 设置栏 */
+.options-bar {
+  display: flex; flex-direction: column; gap: 6px;
+  padding: var(--sp-2) var(--sp-4);
+  border-bottom: 1px solid color-mix(in srgb, var(--divider-color) 60%, transparent);
+  flex-shrink: 0;
+}
+.opt-row { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; min-width: 0; }
+.opt-label {
+  font-size: var(--fs-2xs); font-weight: var(--fw-semibold);
+  letter-spacing: var(--ls-wide); color: var(--window-muted-fg);
+  user-select: none; flex-shrink: 0;
+}
+.preset-chips { display: inline-flex; gap: 6px; flex-wrap: wrap; min-width: 0; }
+.preset-chip {
+  padding: 3px 12px; border: 1px solid var(--divider-color); border-radius: var(--r-full);
+  background: transparent; color: var(--window-muted-fg);
+  font-size: var(--fs-xs); cursor: pointer; user-select: none;
+  transition: color var(--dur-fast) var(--ease-standard),
+              border-color var(--dur-fast) var(--ease-standard),
+              background var(--dur-fast) var(--ease-standard);
+}
+.preset-chip:hover { color: var(--window-fg); border-color: color-mix(in srgb, var(--el-color-primary) 40%, var(--divider-color)); }
+.preset-chip.active {
+  color: var(--el-color-primary);
+  border-color: color-mix(in srgb, var(--el-color-primary) 55%, transparent);
+  background: color-mix(in srgb, var(--el-color-primary) 10%, transparent);
+  font-weight: var(--fw-semibold);
+}
+.preset-note { font-size: var(--fs-2xs); color: var(--fg-warning); }
+.opt-template { width: 170px; }
+.opt-hint { font-size: var(--fs-2xs); color: var(--window-muted-fg); }
+.example-row { border-top: 1px dashed color-mix(in srgb, var(--divider-color) 70%, transparent); padding-top: 6px; }
+.example-path {
+  font-size: var(--fs-xs); color: var(--el-color-primary);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;
+}
+
+/* 执行中 */
+.running-block { padding: var(--sp-6) var(--sp-6) var(--sp-4); flex-shrink: 0; }
+.running-msg { margin: var(--sp-3) 0 0; font-size: var(--fs-sm); color: var(--window-muted-fg); }
+
+/* 完成 */
+.done-block { padding: var(--sp-4) var(--sp-6); overflow-y: auto; }
+.result-cards { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--sp-2); }
+.result-card {
+  display: flex; flex-direction: column; gap: 2px;
+  padding: var(--sp-3) var(--sp-3);
+  border: 1px solid var(--divider-color); border-radius: var(--r-md);
+  background: color-mix(in srgb, var(--toolbar-bg) 55%, transparent);
+}
+.result-card .rc-label { font-size: var(--fs-xs); color: var(--window-muted-fg); }
+.result-card strong { font-size: var(--fs-xl); color: var(--window-fg); }
+.result-card.ok strong { color: var(--fg-success); }
+.result-card.bad strong { color: var(--fg-danger); }
+.failed-list { margin: var(--sp-3) 0 0; padding: 0; list-style: none; display: grid; gap: 4px; max-height: 220px; overflow-y: auto; }
+.failed-list li {
+  display: flex; gap: var(--sp-2); align-items: baseline; min-width: 0;
+  font-size: var(--fs-xs); color: var(--fg-danger);
+}
+.failed-list .failed-why { color: var(--window-muted-fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.done-actions { display: flex; align-items: center; gap: var(--sp-3); margin-top: var(--sp-4); }
+.done-hint { font-size: var(--fs-xs); color: var(--window-muted-fg); }
+
+.skeleton-list { display: flex; flex-direction: column; gap: var(--sp-2); padding: var(--sp-4); }
+.skeleton-row { height: 46px; border-radius: var(--r-sm); }
+
+/* ===== 主从双栏实体目录 ===== */
+.catalog-split {
+  display: flex; gap: var(--sp-3);
+  flex: 1 1 auto; min-height: 0;
+  padding: var(--sp-3) var(--sp-4) var(--sp-4);
+}
+.catalog-left, .catalog-right {
+  position: relative;
+  display: flex; flex-direction: column; min-height: 0;
+  border: 1px solid var(--divider-color); border-radius: var(--r-md);
+  background: color-mix(in srgb, var(--toolbar-bg) 40%, transparent);
+  overflow: hidden;
+}
+.catalog-left { width: 320px; flex-shrink: 0; }
+.catalog-right { flex: 1 1 auto; min-width: 0; }
+
+/* 维度页签 */
+.dim-tabs { display: flex; border-bottom: 1px solid var(--divider-color); flex-shrink: 0; }
+.dim-tab {
+  flex: 1; padding: 7px 0; border: none; background: transparent;
+  font-size: var(--fs-xs); color: var(--window-muted-fg); cursor: pointer; user-select: none;
+  border-bottom: 2px solid transparent;
+  transition: color var(--dur-fast) var(--ease-standard), border-color var(--dur-fast) var(--ease-standard);
+}
+.dim-tab:hover { color: var(--window-fg); }
+.dim-tab.active {
+  color: var(--el-color-primary); font-weight: var(--fw-semibold);
+  border-bottom-color: var(--el-color-primary);
+}
+
+.cat-colhead {
+  display: grid; align-items: center; gap: var(--sp-2);
+  padding: var(--sp-1) var(--sp-2);
+  border-bottom: 1px solid var(--divider-color);
+  font-size: var(--fs-2xs); font-weight: var(--fw-semibold);
+  letter-spacing: var(--ls-wide); color: var(--window-muted-fg);
+  flex-shrink: 0;
+}
+.entity-colhead { grid-template-columns: 24px minmax(0, 1fr) 52px 72px; }
+.film-colhead { grid-template-columns: 24px minmax(180px, 2fr) 96px minmax(140px, 1.4fr); }
+.cat-colhead .el-checkbox { height: 16px; }
+
+.cat-viewport { flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; }
+.list-virtual { position: relative; width: 100%; }
+.list-window { position: absolute; top: 0; left: 0; right: 0; will-change: transform; }
+
+.entity-row {
+  display: grid; grid-template-columns: 24px minmax(0, 1fr) 52px 72px;
+  align-items: center; gap: var(--sp-2);
+  height: 40px; box-sizing: border-box; padding: 0 var(--sp-2);
+  cursor: pointer;
+  border-bottom: 1px solid color-mix(in srgb, var(--divider-color) 55%, transparent);
+  transition: background var(--dur-fast) var(--ease-standard);
+}
+.entity-row:hover { background: color-mix(in srgb, var(--el-color-primary) 6%, transparent); }
+.entity-row.active { background: color-mix(in srgb, var(--el-color-primary) 12%, transparent); }
+.entity-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-sm); color: var(--window-fg); }
+.entity-row.active .entity-name { font-weight: var(--fw-semibold); }
+.entity-count, .entity-size { text-align: right; font-size: var(--fs-2xs); color: var(--window-muted-fg); }
+
+.cat-head {
+  display: flex; align-items: center; gap: var(--sp-3);
+  padding: var(--sp-2) var(--sp-3);
+  border-bottom: 1px solid var(--divider-color);
+  flex-shrink: 0;
+}
+.cat-title {
+  font-size: var(--fs-base); font-weight: var(--fw-semibold); color: var(--window-fg);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1 1 auto;
+}
+.cat-head-stat { font-size: var(--fs-xs); color: var(--window-muted-fg); flex-shrink: 0; }
+
+.film-row {
+  display: grid; grid-template-columns: 24px minmax(180px, 2fr) 96px minmax(140px, 1.4fr);
+  align-items: center; gap: var(--sp-2);
+  height: 52px; box-sizing: border-box; padding: var(--sp-2) var(--sp-2);
+  cursor: pointer;
+  border-bottom: 1px solid color-mix(in srgb, var(--divider-color) 55%, transparent);
+  transition: background var(--dur-fast) var(--ease-standard);
+}
+.film-row:hover { background: color-mix(in srgb, var(--el-color-primary) 6%, transparent); }
+.film-row.is-selected { background: color-mix(in srgb, var(--el-color-primary) 11%, transparent); }
+.title-cell { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.title-line { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.row-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-sm); color: var(--window-fg); }
+.row-title-plain { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-2xs); color: var(--window-muted-fg); flex: 1 1 auto; min-width: 0; }
+.seg-tag {
+  flex: 0 0 auto; padding: 0 5px; border-radius: var(--r-xs);
+  font-size: var(--fs-2xs); color: var(--fg-warning);
+  background: color-mix(in srgb, var(--el-color-warning) 12%, transparent);
+}
+.row-sub { display: flex; align-items: center; gap: 4px; overflow: hidden; white-space: nowrap; font-size: var(--fs-2xs); color: var(--window-muted-fg); }
+.row-sub span { overflow: hidden; text-overflow: ellipsis; }
+.sub-sep { color: var(--divider-color); }
+.size-cell strong { font-size: var(--fs-sm); font-weight: var(--fw-semibold); color: var(--window-fg); }
+.path-cell { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-2xs); color: var(--window-muted-fg); }
+
+/* 计划视图 */
+.plan-wrap { position: relative; display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; padding: 0 var(--sp-4) var(--sp-4); }
+.plan-wrap .cat-viewport { border: none; }
+.plan-colhead { grid-template-columns: 72px minmax(200px, 1.6fr) 96px minmax(160px, 1.4fr) 56px minmax(140px, 1fr); }
+.plan-row { grid-template-columns: 72px minmax(200px, 1.6fr) 96px minmax(160px, 1.4fr) 56px minmax(140px, 1fr); cursor: default; }
+.plan-row.is-error { opacity: .55; }
+.status-badge {
+  display: inline-flex; justify-content: center; align-items: center;
+  padding: 2px 6px; border-radius: var(--r-xs); font-size: var(--fs-2xs);
+  color: var(--fg-success); background: color-mix(in srgb, var(--el-color-success) 12%, transparent);
+  white-space: nowrap;
+}
+.film-row.is-conflict .status-badge { color: var(--fg-warning); background: color-mix(in srgb, var(--el-color-warning) 14%, transparent); }
+.film-row.is-warn .status-badge { color: var(--fg-warning); background: color-mix(in srgb, var(--el-color-warning) 10%, transparent); }
+.film-row.is-error .status-badge { color: var(--fg-danger); background: color-mix(in srgb, var(--el-color-danger) 12%, transparent); }
+.move-cell { display: flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; }
+.move-name { font-size: var(--fs-sm); color: var(--window-fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.move-flag {
+  flex: 0 0 auto; padding: 0 5px; border-radius: var(--r-xs);
+  font-size: var(--fs-2xs); color: var(--fg-warning);
+  background: color-mix(in srgb, var(--el-color-warning) 12%, transparent);
+}
+.move-flag.ro { color: var(--window-muted-fg); background: color-mix(in srgb, var(--window-muted-fg) 12%, transparent); }
+.files-cell { text-align: right; font-size: var(--fs-sm); color: var(--window-fg); }
+.note-cell { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-2xs); color: var(--window-muted-fg); }
+.plan-error { margin: var(--sp-2) 0 0; flex-shrink: 0; }
+
+/* 浮层选择条（三处共用） */
+.selection-bar {
+  position: absolute; left: 0; right: 0; bottom: var(--sp-3);
+  width: max-content; max-width: calc(100% - 24px); margin: 0 auto;
+  display: flex; align-items: center; gap: var(--sp-3);
+  padding: 6px var(--sp-3);
+  border: 1px solid color-mix(in srgb, var(--el-color-primary) 32%, var(--divider-color));
+  border-radius: var(--r-full);
+  background: color-mix(in srgb, var(--toolbar-bg) 94%, transparent);
+  backdrop-filter: blur(8px);
+  box-shadow: 0 6px 20px color-mix(in srgb, var(--el-color-primary) 14%, transparent);
+  z-index: 4;
+}
+.sel-count { font-size: var(--fs-xs); color: var(--window-muted-fg); white-space: nowrap; }
+.sel-count strong { color: var(--el-color-primary); font-weight: var(--fw-semibold); }
+.selbar-enter-active, .selbar-leave-active {
+  transition: opacity var(--dur-fast) var(--ease-standard), transform var(--dur-fast) var(--ease-standard);
+}
+.selbar-enter-from, .selbar-leave-to { opacity: 0; transform: translateY(8px); }
+
+@container (max-width: 960px) {
+  .catalog-split { flex-direction: column; }
+  .catalog-left { width: auto; max-height: 40%; }
+  .film-colhead, .film-row { grid-template-columns: 24px minmax(140px, 2fr) 84px minmax(110px, 1.2fr); }
+  .col-path, .path-cell { display: none; }
+}
+</style>

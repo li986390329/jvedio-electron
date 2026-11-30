@@ -214,9 +214,16 @@ interface JavbusSession {
   seen: Set<string>
   /** 已成功抓取的站点页数 */
   pages: number
-  /** 站点是否还有下一页（抓取失败/零新增/达上限时置 false） */
+  /** 站点是否还有下一页（连续失败过多/连续零新增/达上限时置 false） */
   hasMore: boolean
   fetchedAt: number
+  /** 连续抓取失败次数（超时/限流/镜像抖动——滚动时封面代理并发抢带宽很常见，
+   *  【2026-11-29】此前失败 1 次就永久关 hasMore，用户滚到 5 页就「已全部加载」；
+   *  现在容忍连续 2 次失败，第 3 次才关，成功即清零。失败页不推进 pages，下次重试同页 */
+  consecFail: number
+  /** 连续零新增次数（整页内容都已在 seen 里）：真末页信号，但站点内容漂移也可能
+   *  偶发重叠一页 —— 连续 2 次才关；每次有新增即清零 */
+  consecDup: number
 }
 
 const sessions = new Map<string, JavbusSession>()
@@ -236,6 +243,8 @@ function sessionFromPayload(p: JavbusTabResult | null | undefined): JavbusSessio
     // 旧缓存没有 hasMore 字段（当时写死 3 页）→ 视为还有，允许继续往下翻
     hasMore: p?.hasMore !== false,
     fetchedAt: Number(p?.fetchedAt) || 0,
+    consecFail: 0,
+    consecDup: 0,
   }
 }
 
@@ -254,15 +263,21 @@ function toResult(def: JavbusTabDef, s: JavbusSession, fromLocal: boolean): Javb
   }
 }
 
-/** 抓一页并入会话；返回是否有新片。失败/零新增即关闭 hasMore，避免反复撞同一页。 */
+/** 抓一页并入会话；返回是否有新片。
+ *  【失败容忍】瞬时失败（超时/限流/镜像抖动——滚动时封面代理并发抢带宽很常见）
+ *  不再一次就永久关 hasMore：连续 3 次失败才关，失败页不推进 pages 下次重试同页。
+ *  零新增（整页内容都见过）是更可靠的末页信号，但内容漂移偶发重叠一页也存在，
+ *  连续 2 次零新增才关。任一成功即清零计数。 */
 async function loadOnePage(def: JavbusTabDef, s: JavbusSession, t0: number): Promise<boolean> {
   const page = s.pages + 1
   // 每页都取当前最快域名：预热完成前后可能不同，且网关 failover 也会按域名族处理
   const url = `${baseUrl()}${def.pagePath(page)}`
   const html = await fetchPage(url)
   if (!html) {
-    s.hasMore = false
-    logService.warn('JavbusBrowse', `分类=${def.label} 第 ${page} 页抓取失败，停止续页（已保留 ${s.cards.length} 部）`)
+    s.consecFail++
+    s.hasMore = s.consecFail < 3
+    logService.warn('JavbusBrowse', `分类=${def.label} 第 ${page} 页抓取失败（连续第 ${s.consecFail} 次）` +
+      `${s.hasMore ? `，保留续页资格，已保留 ${s.cards.length} 部` : `，停止续页（已保留 ${s.cards.length} 部）`}`)
     return false
   }
   const batch = parseJavbusList(html)
@@ -273,7 +288,14 @@ async function loadOnePage(def: JavbusTabDef, s: JavbusSession, t0: number): Pro
   }
   s.pages = page
   s.fetchedAt = Date.now()
-  s.hasMore = fresh > 0 && page < MAX_SITE_PAGES
+  if (fresh > 0) {
+    s.consecFail = 0
+    s.consecDup = 0
+    s.hasMore = page < MAX_SITE_PAGES
+  } else {
+    s.consecDup++
+    s.hasMore = s.consecDup < 2
+  }
   logService.info('JavbusBrowse',
     `分类=${def.label} 页=${page} 解析=${batch.length} 新增=${fresh} 累计=${s.cards.length} ` +
     `耗时=${Date.now() - t0}ms hasMore=${s.hasMore}`)
@@ -310,12 +332,12 @@ export function fetchJavbusTab(
         // 用户表现为「刷新一次缓存就没了，每次都重新请求」。现在首页重抓，
         // 旧缓存第 2 页起的卡片按 vid 去重后作为尾部接回，页数上限也保留。
         staleTail = Array.isArray(stale?.cards) ? stale!.cards : []
-        session = { cards: [], seen: new Set(), pages: 0, hasMore: true, fetchedAt: 0 }
+        session = { cards: [], seen: new Set(), pages: 0, hasMore: true, fetchedAt: 0, consecFail: 0, consecDup: 0 }
       } else {
         // 首次加载：24h 缓存命中则恢复会话，零网络秒开，续页仍从 pages+1 开始
         const cached = readCache(key)
         session = cached ? sessionFromPayload(cached.payload)
-          : { cards: [], seen: new Set(), pages: 0, hasMore: true, fetchedAt: 0 }
+          : { cards: [], seen: new Set(), pages: 0, hasMore: true, fetchedAt: 0, consecFail: 0, consecDup: 0 }
       }
       sessions.set(key, session)
 

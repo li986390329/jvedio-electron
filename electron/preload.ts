@@ -88,6 +88,15 @@ const api = {
       return () => ipcRenderer.removeListener('drive:changed', handler);
     },
   },
+  // ========== 托盘动作（托盘菜单点击 → 渲染层执行）==========
+  tray: {
+    /** 订阅托盘菜单动作：open-task-panel = 打开任务面板 Tab（含运行中计数在菜单文案里） */
+    onAction: (callback: (e: { action: 'open-task-panel' }) => void) => {
+      const handler = (_e: any, data: any) => callback(data);
+      ipcRenderer.on('tray:action', handler);
+      return () => ipcRenderer.removeListener('tray:action', handler);
+    },
+  },
   // ========== 窗口控制 ==========
   window: {
     minimize: () => ipcRenderer.invoke('window:minimize'),
@@ -858,6 +867,26 @@ const api = {
   disk: {
     analyze: (p: DiskAnalyzeParams) => invokeSafe('disk:analyze', p),
     delete: (p: DiskDeleteParams) => invokeSafe('disk:delete', p),
+  },
+
+  // ========== 磁盘归档：影片集中搬运 + 路径回写 + 进度迁移 ==========
+  archive: {
+    /** 当前库可归档影片清单（渲染层按源目录分组） */
+    list: (p: { dbId: number }) => invokeSafe('archive:list', p),
+    /** 生成归档计划（只读探测：命名/冲突/跨盘/只读标记），30 分钟内可执行 */
+    plan: (p: { dbId: number; dataIds: number[]; options: any }) => invokeSafe('archive:plan', p),
+    /** 执行归档（后台任务）：进度走 archive:progress，完成走 archive:complete */
+    execute: (p: { planId: string }) => invokeSafe('archive:execute', p),
+    onProgress: (callback: (p: any) => void) => {
+      const handler = (_e: any, data: any) => callback(data);
+      ipcRenderer.on('archive:progress', handler);
+      return () => ipcRenderer.removeListener('archive:progress', handler);
+    },
+    onComplete: (callback: (r: { ok: boolean; result?: any; error?: string }) => void) => {
+      const handler = (_e: any, data: any) => callback(data);
+      ipcRenderer.on('archive:complete', handler);
+      return () => ipcRenderer.removeListener('archive:complete', handler);
+    },
   },
 
   /**

@@ -174,6 +174,7 @@ const filters = [
   { key: 'all',        label: '全部' },
   { key: 'scrape',     label: '补全' },
   { key: 'scan',       label: '扫描' },
+  { key: 'archive',    label: '归档' },
   { key: 'download',   label: '下载' },
   { key: 'screenshot', label: '截图' },
   { key: 'actor',      label: '演员' },
@@ -305,7 +306,7 @@ function clearSelection(): void {
 
 /* ---------- 文案/样式映射 ---------- */
 const LABELS: Record<string, string> = {
-  screenshot: '截图', scan: '扫描', download: '下载',
+  screenshot: '截图', scan: '扫描', archive: '归档', download: '下载',
   scrape: '补全', actor: '演员', compress: '压缩', trim: '截断', subtitle: '字幕',
 };
 function kindLabel(k: string): string { return LABELS[k] || k; }

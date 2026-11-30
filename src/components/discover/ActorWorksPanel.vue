@@ -254,7 +254,7 @@ function onPick(item: VideoRankItem): void {
 /* ---------- 加载机（P1-2 已收口到 useDiscoveryList，与 BestRatedPanel 共用） ---------- */
 const {
   loading, errorText, items, payload,
-  load, reloadFromFirstPage, onListScroll,
+  load, reloadFromFirstPage, onListScroll, restoreSaved,
 } = useDiscoveryList<VideoRankItem, ActorWorksPayload>({
   fetcher: (page, force) => api.discovery.actorWorks({
     starId: props.actor?.starId || '',
@@ -272,6 +272,8 @@ const {
   // 无限滚动追加：按 videoId 去重 —— dedupKey 默认即 videoId
   onFirstPage: () => covers.reset(),
   // 原实现 force 时不弹「已联网重新获取」提示，保持一致
+  // 浏览位置记忆：抽屉关掉再打开同一演员时回到上次滚动处（slot 按演员+模式隔离）
+  positionSlot: () => (props.actor?.starId ? `actorWorks:${props.actor.starId}:${mode.value}` : null),
 });
 
 const actorName = computed(() => payload.value?.actorName || props.actor?.name || '');
@@ -315,7 +317,11 @@ function onKey(e: KeyboardEvent): void {
 watch(() => props.visible, v => {
   if (v) {
     window.addEventListener('keydown', onKey);
-    void load(false);
+    // 打开先尝试恢复上次浏览位置（同演员同模式且内存还有数据时直接滚动复用，
+    // 冷启动/换过演员则从第 1 页重驱）；无可恢复记忆才常规拉首屏
+    void (async () => {
+      if (!await restoreSaved(awScrollRef)) void load(false);
+    })();
   } else {
     window.removeEventListener('keydown', onKey);
     detailVisible.value = false;

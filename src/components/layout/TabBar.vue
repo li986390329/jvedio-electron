@@ -122,6 +122,7 @@ function iconFor(tab: TabItem): any {
     GeoNetflav: ICONS.Compass, GeoDiscover: ICONS.Compass,
     GeoJavDbList: ICONS.DataAnalysis,
     GeoDiskAnalyze: ICONS.PieChart,
+    GeoDiskArchive: ICONS.Box,
   };
   return m[tab.type] || ICONS.Grid;
 }

@@ -175,7 +175,7 @@ const covers = useImageFallbackGroup<VideoRankItem>((item) => [
 const {
   loading, loadingMore, errorText, items, payload,
   hasMore, loadedPages, totalPages,
-  load, reloadFromFirstPage, onListScroll,
+  load, reloadFromFirstPage, onListScroll, restoreSaved,
 } = useDiscoveryList<VideoRankItem, DiscoveryPayload<VideoRankItem>>({
   fetcher: (page, force) => api.discovery.videoRanking({
     kind: props.kind || 'bestRated',
@@ -189,6 +189,8 @@ const {
   // 无限滚动追加：按 videoId 去重（站点偶发重复条目）—— dedupKey 默认即 videoId
   onFirstPage: () => covers.reset(),
   reportForceFetch: true,
+  // 浏览位置记忆：跨 tab 切换 / 应用重启恢复到上次滚动处（slot 按栏目+模式隔离）
+  positionSlot: () => `rank:${props.kind || 'bestRated'}:${mode.value}`,
 });
 
 /** 详情面板：点击卡片后在应用内打开（此前是跳外部浏览器） */
@@ -251,7 +253,11 @@ function rankClass(rank: number): string {
   return '';
 }
 
-onMounted(() => void load(false, 1));
+// 挂载先尝试恢复上次浏览位置（跨 tab 切换 / 应用重启），无可恢复记忆才常规拉首屏。
+// 恢复是顺序重驱 2..N 页（每页各自走磁盘缓存），loadingMore 指示全程可见。
+onMounted(async () => {
+  if (!await restoreSaved(listScrollRef)) void load(false, 1);
+});
 
 // 切换栏目（高评价 ↔ 新发行）时 kind 变化，但组件被复用，onMounted 不会重跑，
 // 需在此监听 kind 变化并重新拉取对应榜单，否则下方内容不随标题切换。

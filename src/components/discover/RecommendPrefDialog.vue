@@ -24,9 +24,11 @@
           <h4 class="pref-h4">当前画像</h4>
           <span class="pref-counter">按影响排序 · {{ profile?.features.length || 0 }} 项</span>
         </div>
-        <!-- 算法健康度（v1.8）：只做计数展示不做归因，让「越用越好」可感知 -->
+        <!-- 算法健康度（v1.9 转化率归因）：让「越用越好」可感知可度量 -->
         <div v-if="profile?.health" class="pref-health" role="status">
-          近 30 天：曝光 {{ profile.health.exposureCount30d }} 部 · 详情打开 {{ profile.health.browseCount30d }} 部 · 负反馈 {{ profile.health.dislikedCount }} 条
+          近 30 天：曝光 {{ profile.health.exposureCount30d }} 部 · 曝光后打开
+          {{ profile.health.clickedCount30d }} 部<template v-if="profile.health.exposureCount30d > 0">（约
+          {{ Math.round(profile.health.browseRate30d * 100) }}%）</template> · 负反馈 {{ profile.health.dislikedCount }} 条
         </div>
         <div v-if="profile?.features.length" class="pref-list">
           <div v-for="f in profile.features" :key="f.key" class="pref-row">
