@@ -107,3 +107,19 @@ export const INCOMPLETE_INFO_SQL = (mAlias = 'm', vAlias = 'v'): string => {
     OR ${imageUrls} IS NULL OR ${imageUrls} = ''
   )`
 }
+
+/**
+ * 「今天是否仍应跳过刮削」判定 —— HideSync 只在当天有效，跨天自动恢复请求。
+ *
+ * 语义：当天失败累计 3 次后置 HideSync=1 + SyncFailDate=今天，当天不再入队；
+ *      到了次日 COALESCE(SyncFailDate,'') <> date('now','localtime')，条件不成立，
+ *      影片自然重新进入扫描新增 / 批量刮削队列，不需要用户手动「重试已放弃」。
+ * 老库 SyncFailDate 为空（NULL/''）→ 同样视为已跨天，立即恢复请求。
+ *
+ * @param alias metadata 表别名
+ */
+export const EFFECTIVE_HIDE_SQL = (alias = 'm'): string => {
+  const hide = col(alias, 'HideSync')
+  const date = col(alias, 'SyncFailDate')
+  return `NOT (COALESCE(${hide},0)=1 AND COALESCE(${date},'')=date('now','localtime'))`
+}

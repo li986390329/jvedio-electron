@@ -2,7 +2,8 @@
 // ----------------------------------------------------------------------------
 // 职责：托盘菜单（显示/任务面板/播放控制/检查更新/收起开关/退出保护）、
 //       图标徽章（任务运行中换 busy 变体）、动态 tooltip、系统气泡通知
-//       （任务全部完成 / 外接盘插拔）。纯文案与状态判定在 tray-state.ts（可单测）。
+//       （仅外接盘插拔；任务完成不再弹，进度统一看任务面板）。
+//       纯文案与状态判定在 tray-state.ts（可单测）。
 // 事件驱动，零轮询：任务变更走 addTaskChangeListener（BaseManager 与
 // Scan/Archive 的 triggerTaskPersist 同一路径），播放上下文走 Mpv.onContextChange。
 import { app, Tray, Menu, dialog, Notification, nativeImage } from 'electron';
@@ -14,9 +15,9 @@ import { configService } from '../services/config-service';
 import { logService } from '../services/log-service';
 import * as Mpv from '../services/mpv-service';
 import { addTaskChangeListener } from '../services/task/base-manager';
-import { collectTaskStats, listAllTaskSnapshots } from '../services/task/task-stats';
+import { collectTaskStats } from '../services/task/task-stats';
 import {
-  buildAllFinishedNotice, buildDriveNotice, buildExitConfirm, buildTaskPanelLabel,
+  buildDriveNotice, buildExitConfirm, buildTaskPanelLabel,
   buildTrayTooltip, isTrayBusy, playbackTitle,
 } from './tray-state';
 
@@ -28,8 +29,6 @@ let busyImage: Electron.NativeImage | null = null;
 /** 上次徽章态：null = 尚未设置过（避免多余的 setImage 重绘） */
 let lastBusy: boolean | null = null;
 let rebuildTimer: NodeJS.Timeout | null = null;
-/** 上一轮「运行中」的任务 id 集：用于识别「全部跑完」并给出完成/失败计数 */
-let prevRunningIds: Set<string> = new Set();
 
 /* ============ 配置读取 ============ */
 
@@ -179,31 +178,12 @@ function rebuildMenu(): void {
   }
 }
 
-/** 任务变更回调：识别「全部跑完」→ 通知；然后防抖重建菜单 */
+/** 任务变更回调：只防抖重建菜单（徽章 / 任务面板文案），不再弹完成通知。
+ *  刮削队列是串行的，每完成一条都会出现「运行中→0」，旧逻辑据此判定
+ *  「全部跑完」并弹系统通知，导致成功/失败交替时右下角一直弹。 */
 function handleTasksChanged(): void {
   try {
-    const all = listAllTaskSnapshots();
-    const curRunning = new Set<string>();
-    let finishedOk = 0;
-    let finishedFail = 0;
-    for (const t of all) {
-      const id = String(t?.id || '');
-      if (!id) continue;
-      const status = Number(t?.status);
-      if (status === 1) {
-        curRunning.add(id);
-      } else if (prevRunningIds.has(id)) {
-        // 上一轮还在跑、这轮已出结果的任务
-        if (status === 2) finishedOk++;
-        else if (status === 3) finishedFail++;
-      }
-    }
-    const allJustFinished = prevRunningIds.size > 0 && curRunning.size === 0;
-    prevRunningIds = curRunning;
     rebuildMenu();
-    if (allJustFinished && finishedOk + finishedFail > 0) {
-      showNotification(buildAllFinishedNotice(finishedOk, finishedFail));
-    }
   } catch (e: any) {
     logService.warn('Tray', `任务状态刷新失败：${e?.message || e}`);
     rebuildMenu();

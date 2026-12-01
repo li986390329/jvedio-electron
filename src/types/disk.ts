@@ -209,10 +209,14 @@ export interface ArchiveFilmRow {
   duration: number;
   releaseDate: string;
   isSubSection: boolean;
-  /** 主女优（actor_relation SortNo 第一位），归档方案预览/展示用 */
+  /** 主女优（入库序第一位），归档方案预览/展示用 */
   actor: string;
-  /** 首个类型（genre_relation 首条） */
+  /** 首个类型，归档模板 {Genre} 用（一部影片只能落一个物理目录） */
   genre: string;
+  /** 全部女优：左侧「女优」实体分组用，多女优影片会出现在多个组 */
+  actors: string[];
+  /** 全部类型：左侧「类型」实体分组用，与侧栏 AllGenreCount 同口径（splitMultiValue） */
+  genres: string[];
 }
 
 export interface ArchiveListDTO {

@@ -4,6 +4,7 @@ import { ipcHandle } from '../utils/ipc-utils'
 import { DBConnection } from '../db/connection'
 import { ArchiveRepo } from '../db/repositories/archive.repo'
 import { planArchive, peekPlan } from '../services/disk-archive-service'
+import { expandPaths } from '../services/disk-analyze-service'
 import { archiveManager } from '../services/task/archive-manager'
 import { logService } from '../services/log-service'
 import type { ArchiveFilmRow } from '../../src/types/disk'
@@ -32,21 +33,28 @@ export function registerDiskArchiveIpc(ipcMain: IpcMain, getMainWindow: () => Br
     const repo = new ArchiveRepo(DBConnection.getDatasDB())
     const rows = repo.listForArchive(dbId, 20_000)
     const classifyVars = repo.listClassifyVars(rows.map(r => r.DataID))
-    const films: ArchiveFilmRow[] = rows.map(r => ({
-      dataId: r.DataID,
-      title: r.Title || '',
-      vid: r.VID || '',
-      series: r.Series || '',
-      path: r.Path,
-      paths: [r.Path, ...String(r.SubSection || '').split('|')].filter(Boolean),
-      size: Number(r.Size) || 0,
-      rating: Number(r.EffectiveGrade) || 0,
-      duration: Number(r.Duration) || 0,
-      releaseDate: r.ReleaseDate || '',
-      isSubSection: Boolean(r.SubSection),
-      actor: classifyVars.get(r.DataID)?.actor || '',
-      genre: classifyVars.get(r.DataID)?.genre || '',
-    }))
+    const films: ArchiveFilmRow[] = rows.map(r => {
+      // 与磁盘分析/归档同一套分段展开（老库 SubSection="-2" 这类标记不算路径）
+      const paths = expandPaths(r.Path, r.SubSection)
+      const cv = classifyVars.get(r.DataID)
+      return {
+        dataId: r.DataID,
+        title: r.Title || '',
+        vid: r.VID || '',
+        series: r.Series || '',
+        path: r.Path,
+        paths,
+        size: Number(r.Size) || 0,
+        rating: Number(r.EffectiveGrade) || 0,
+        duration: Number(r.Duration) || 0,
+        releaseDate: r.ReleaseDate || '',
+        isSubSection: paths.length > 1,
+        actor: cv?.actor || '',
+        genre: cv?.genre || '',
+        actors: cv?.actors || [],
+        genres: cv?.genres || [],
+      }
+    })
     return { ok: true, data: { dbId, films } }
   })
 

@@ -6,6 +6,7 @@ import { calcFileHash } from '../utils/hash'
 import { parseVID, SUBSECTION_RE, normalizeVID } from '../utils/vid-parser'
 import { handleSubSection, SUBSECTION_FEATURE, SUBSECTION_SEP } from '../utils/subsection'
 import { DBConnection } from '../db/connection'
+import { logService } from './log-service'
 import type { MetadataRepo } from '../db/repositories/metadata.repo'
 import { MetadataRepo as _MetadataRepoCls } from '../db/repositories/metadata.repo'
 import type { MetadataVideoRepo } from '../db/repositories/metadata-video.repo'
@@ -14,7 +15,8 @@ import type { ActorRepo } from '../db/repositories/actor.repo'
 import { ActorRepo as _ActorRepoCls } from '../db/repositories/actor.repo'
 import type { TagstampRepo } from '../db/repositories/tagstamp.repo'
 import { TagstampRepo as _TagstampRepoCls } from '../db/repositories/tagstamp.repo'
-import { VALID_VIDEO_SQL, HAS_VID_SQL, INCOMPLETE_INFO_SQL } from '../db/video-scope'
+import { VALID_VIDEO_SQL, HAS_VID_SQL, INCOMPLETE_INFO_SQL, EFFECTIVE_HIDE_SQL } from '../db/video-scope'
+import { VidBackfillRepo } from '../db/repositories/vid-backfill.repo'
 import { walkFilesSync, walkFilesAsync } from '../utils/dir-walk'
 import * as FolderStore from './scan-folder-store'
 import * as DupStore from './scan-duplicate-store'
@@ -334,11 +336,53 @@ export class ScanService {
   }
 
   /**
+   * 回填「已入库但 VID 为空」的番号（扫描时解析失败留下的坑）。
+   *
+   * 旧 parseVID 的分隔符只容忍一个字符，`MIAB- 142- C.mp4` 这类
+   * 「连字符 + 空格」文件名解析为空 → 以无 VID 入库 →
+   * filterUnsynced 的 HAS_VID_SQL 永远排除它，重扫时 writer 也只更新路径/大小，
+   * VID 依旧是空的。这里在取待刮削列表前按文件名重新解析并写回。
+   *
+   * 只处理真正的空 VID；已在别的 DataID 占用的番号跳过，避免制造重复记录。
+   * @returns 回填条数
+   */
+  backfillVIDs(dbId: number): number {
+    if (!dbId || dbId <= 0) return 0
+    const db = DBConnection.getDatasDB()
+    try {
+      const repo = new VidBackfillRepo(db)
+      const rows = repo.listCandidates(dbId)
+      if (!rows.length) return 0
+
+      let filled = 0
+      db.transaction(() => {
+        for (const r of rows) {
+          const parsed = parseVID(path.basename(String(r.Path || '')))
+          if (!parsed.vid) continue
+          if (repo.hasVid(r.DataID, parsed.vid) || repo.takenByOther(r.DataID, parsed.vid)) continue
+          const blank = repo.findBlankRow(r.DataID)
+          if (blank) repo.setVid(blank.MVID, parsed.vid, parsed.videoType)
+          else repo.insertVid(r.DataID, parsed.vid, parsed.videoType)
+          filled++
+        }
+      })()
+      if (filled > 0) logService.info('ScanService', `[backfill-vid] 回填 ${filled} 条历史无 VID 记录`)
+      return filled
+    } catch (e: any) {
+      logService.warn('ScanService', `[backfill-vid] 失败：${e?.message || e}`)
+      return 0
+    }
+  }
+
+  /**
    * 筛选出「信息未同步 / 信息残缺」的影片（DataID + VID + 失败次数）
    *
    * 口径统一使用 INCOMPLETE_INFO_SQL：
    * 有番号（VID 非空）且 —— 标题为空、标题仍是番号、没有发行日期、缺 WebUrl 或缺预览图地址。
    * （旧口径只判 Title/WebUrl/ImageUrls 是否为空，会漏掉「标题被填成番号」和「没有日期」的影片）
+   *
+   * 【当天失败上限】当天失败 3 次的影片当天不再入队（HideSync=1 + SyncFailDate=今天），
+   * 次日自动恢复请求，不是永久跳过。
    *
    * 【优先级】失败次数越多，优先级越低：按 SyncFailCount 升序排，失败的排在队尾。
    * 于是按 limit 截断时反复失败的条目不占名额 —— 100 部里 10 部曾失败，取前 50
@@ -353,6 +397,9 @@ export class ScanService {
    */
   filterUnsynced(dbId: number, dataIds?: number[]): { dataId: number; vid: string; fails: number }[] {
     const db = DBConnection.getDatasDB()
+    // 旧解析器漏掉的分隔符组合（如 `MIAB- 142- C`）先按新规则回填，
+    // 否则这些「有番号但 VID 为空」的记录会被 HAS_VID_SQL 永久排除。
+    this.backfillVIDs(dbId)
     const where = [
       'm.DBId=@dbId',
       // 【有效影片口径】只在「有本地路径」的有效影片里挑待同步项：
@@ -361,8 +408,8 @@ export class ScanService {
       // 没有识别出番号的影片不刮削：没有 VID 无法定位数据源，必然失败
       HAS_VID_SQL('v'),
       INCOMPLETE_INFO_SQL('m', 'v'),
-      // 【新增】已标记为「不需要同步」的影片（片名在各数据源查不到）不再纳入扫描新增
-      '(m.HideSync IS NULL OR m.HideSync=0)',
+      // 当天失败 3 次的影片当天不再入队；跨天由 EFFECTIVE_HIDE_SQL 自动恢复请求
+      EFFECTIVE_HIDE_SQL('m'),
     ]
     if (Array.isArray(dataIds) && dataIds.length) {
       where.push(`m.DataID IN (${dataIds.map(n => Number(n)).filter(n => n > 0).join(',')})`)
@@ -395,9 +442,9 @@ export class ScanService {
   /**
    * 把「已放弃同步」但信息仍然残缺的影片重新放回刮削队列
    *
-   * 背景：番号连续 3 次未找到会被标记 HideSync=1 以杜绝无谓请求，
-   *       但刮削站点有临时性抽风 / 番号后来才被收录的情况，
-   *       用户显式要求重试时应当给它们一次机会。
+   * 背景：当天失败 3 次会被标记 HideSync=1，跨天本会自动恢复；
+   *       但对刮削站点临时抽风 / 番号后来才被收录的情况，
+   *       用户显式要求当天立即重试时应当给它们一次机会。
    *
    * 只解封「信息确实还残缺」的影片：已经补全的一律不动，避免重新拉一遍已有内容。
    * @returns 被解封的 DataID 数量
@@ -420,7 +467,7 @@ export class ScanService {
     try {
       const ids = (db.prepare(sql).all({ dbId }) as { DataID: number }[]).map(r => Number(r.DataID))
       if (!ids.length) return 0
-      const upd = db.prepare('UPDATE metadata SET HideSync=0, SyncFailCount=0 WHERE DataID=?')
+      const upd = db.prepare("UPDATE metadata SET HideSync=0, SyncFailCount=0, SyncFailDate='' WHERE DataID=?")
       const tx = db.transaction((list: number[]) => { for (const id of list) upd.run(id) })
       tx(ids)
       return ids.length

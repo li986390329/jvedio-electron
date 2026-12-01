@@ -34,7 +34,9 @@ function num(v: unknown): number {
 }
 
 /** 分段影片的 SubSection 用 `|` 连接全部路径；主路径排第一，重复项只统计一次。
- *  【导出】归档等任何「动整部片」的场景都必须用它展开，否则只搬 CD1。 */
+ *  【导出】归档等任何「动整部片」的场景都必须用它展开，否则只搬 CD1。
+ *  【老库兼容】C# 原版导入的老库里 SubSection 存的是分段标记（`-1` / `_2` / `cd3`），
+ *  不是路径；这类值必须忽略，否则会被当成文件展开 → 虚假「分段缺失」且回写脏数据。 */
 export function expandPaths(primary: string, subSection: string | null | undefined): string[] {
   const out: string[] = []
   const seen = new Set<string>()
@@ -47,7 +49,11 @@ export function expandPaths(primary: string, subSection: string | null | undefin
     out.push(p)
   }
   push(primary)
-  for (const part of String(subSection ?? '').split(SUBSECTION_SEP)) push(part)
+  const looksLikePath = (s: string): boolean =>
+    /[\\/]/.test(s) || /\.[a-z0-9]{1,8}$/i.test(s)   // 含分隔符或带扩展名才算路径
+  for (const part of String(subSection ?? '').split(SUBSECTION_SEP)) {
+    if (looksLikePath(part)) push(part)
+  }
   return out
 }
 

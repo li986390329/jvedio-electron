@@ -72,7 +72,7 @@
           <el-form-item label="关闭到任务栏"><el-switch v-model="win.CloseToTaskBar" /></el-form-item>
           <el-form-item label="托盘通知">
             <el-switch v-model="win.TrayNotifications" />
-            <span class="set-hint-inline">任务全部完成 / 外接盘插拔时弹出系统通知（仅窗口隐藏时提醒盘变化）</span>
+            <span class="set-hint-inline">外接盘插拔时弹出系统通知（仅窗口隐藏时提醒）；任务进度请查看任务面板</span>
           </el-form-item>
           <el-form-item label="图片缓存"><el-switch v-model="win.ImageCache" /></el-form-item>
           <el-form-item label="调试模式"><el-switch v-model="win.Debug" /></el-form-item>

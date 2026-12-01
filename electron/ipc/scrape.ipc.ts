@@ -7,7 +7,7 @@ import type { WebType } from '../services/crawler-service'
 import { DBConnection } from '../db/connection'
 import { logService } from '../services/log-service'
 import { configService } from '../services/config-service'
-import { HAS_VID_SQL, INCOMPLETE_INFO_SQL } from '../db/video-scope'
+import { HAS_VID_SQL, INCOMPLETE_INFO_SQL, EFFECTIVE_HIDE_SQL } from '../db/video-scope'
 import { ipcHandle } from '../utils/ipc-utils'
 
 // 前端可能传站点显示名（如 'JavBus'），归一化为 webType
@@ -197,8 +197,8 @@ function pickScrapeTargets(dbId: number, onlyMissing: boolean, limit?: number): 
     'm.DBId=@dbId',
     "m.DataType=0",
     HAS_VID_SQL('v'),
-    // 【新增】已标记为「不需要同步」的影片不再纳入批量刮削
-    '(m.HideSync IS NULL OR m.HideSync=0)',
+    // 当天已失败 3 次的影片当天不再请求；跨天自动恢复（与扫描新增同口径）
+    EFFECTIVE_HIDE_SQL('m'),
   ]
   if (onlyMissing) {
     where.push(INCOMPLETE_INFO_SQL('m', 'v'))

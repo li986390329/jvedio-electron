@@ -16,13 +16,16 @@ export interface VIDParseResult {
  * 🔍 真实算法在 JvedioLib.dll，异常去重时再反编译保底
  */
 export function parseVID(fileName: string): VIDParseResult {
-  const name = fileName.replace(/\.[^.]+$/, '') // 去扩展名
+  // 去扩展名；全角连字符统一成半角（中文文件名里很常见，如 MIAB－142）
+  const name = fileName.replace(/\.[^.]+$/, '').replace(/－/g, '-')
   let confidence = 0
   let vid = ''
   let videoType = 0
 
+  // 分隔符统一用 [-_\s]*：真实文件名常出现「- 」「_ 」「-  -」等组合，
+  // 旧写法 [-_ ]? 只容忍**一个**分隔符，`MIAB- 142- C.mp4` 连字符+空格直接解析失败。
   // 1) FC2-PPV 优先（无码）
-  let m = name.match(/fc2[-_ ]?(ppv)?[-_ ]?(\d{4,8})/i)
+  let m = name.match(/fc2[-_\s]*(ppv)?[-_\s]*(\d{4,8})/i)
   if (m) {
     vid = `FC2-PPV-${m[2]}`
     videoType = 1  // UnCensored
@@ -31,7 +34,7 @@ export function parseVID(fileName: string): VIDParseResult {
 
   // 2) 日系标准：ABC-123（2~5字母 + 分隔符 + 3~6数字）
   if (!vid) {
-    m = name.match(/([A-Za-z]{2,6})[-_ ]?(\d{3,6})/)
+    m = name.match(/([A-Za-z]{2,6})[-_\s]*(\d{3,6})/)
     if (m && m[2].length >= 3) {
       vid = `${m[1].toUpperCase()}-${m[2]}`
       videoType = 0  // Normal，由 getVideoType 进一步细化
@@ -41,7 +44,7 @@ export function parseVID(fileName: string): VIDParseResult {
 
   // 3) HEYZO / 1000giri / muramura 等无码站
   if (!vid) {
-    m = name.match(/(HEYZO|1000giri|muramura|carib|1pondo)[-_ ]?(\d{3,6})/i)
+    m = name.match(/(HEYZO|1000giri|muramura|carib|1pondo)[-_\s]*(\d{3,6})/i)
     if (m) {
       vid = `${m[1].toUpperCase()}-${m[2]}`
       videoType = 1
@@ -51,7 +54,7 @@ export function parseVID(fileName: string): VIDParseResult {
 
   // 4) 数字番号 123456-789 等启发式
   if (!vid) {
-    m = name.match(/(\d{5,8})[-_](\d{2,4})/)
+    m = name.match(/(\d{5,8})[-_\s]+(\d{2,4})/)
     if (m) {
       vid = `${m[1]}-${m[2]}`
       confidence = 0.6

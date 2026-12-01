@@ -334,7 +334,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch, type Ref } from 'vue';
 import { ArrowLeft, Box, FolderOpened, Refresh, Setting } from '@element-plus/icons-vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import StateBlock from '@/components/common/StateBlock.vue';
@@ -439,24 +439,25 @@ const examplePath = computed(() => {
 
 /* ---------- 实体目录（左栏）：按女优/系列/类型/年份/首字母组织 ---------- */
 const DIMENSIONS = [
-  { key: 'actor',  label: '女优',   desc: '按主女优分组：点一位女优，把她所有影片归到一起' },
+  { key: 'actor',  label: '女优',   desc: '按女优分组：多女优影片会同时出现在每位女优组里' },
   { key: 'series', label: '系列',   desc: '按系列分组：点一个系列，把该系列全部影片归到一起' },
-  { key: 'genre',  label: '类型',   desc: '按首个类型分组' },
+  { key: 'genre',  label: '类型',   desc: '按全部类型分组：多类型影片同时出现在每个类型组（与侧栏类型计数同口径）' },
   { key: 'year',   label: '年份',   desc: '按发行年份分组' },
   { key: 'letter', label: '首字母', desc: '按番号首字母分组（数字归 #）' },
 ] as const;
 const dimensionLabel = computed(() =>
   DIMENSIONS.find(d => d.key === store.groupBy)?.label || '分组');
 
-function entityValueOf(f: ArchiveFilmRow, dim: string): string {
+/** 一部影片可属于多个实体（多女优 / 多类型）；归档模板仍只用首位，互不冲突 */
+function entityKeysOf(f: ArchiveFilmRow, dim: string): string[] {
   switch (dim) {
-    case 'actor': return f.actor || '未刮削';
-    case 'series': return f.series || '未分类';
-    case 'genre': return f.genre || '未分类';
-    case 'year': return (f.releaseDate || '').slice(0, 4) || '未知年份';
+    case 'actor': return f.actors?.length ? f.actors : ['未刮削'];
+    case 'series': return [f.series || '未分类'];
+    case 'genre': return f.genres?.length ? f.genres : ['未分类'];
+    case 'year': return [(f.releaseDate || '').slice(0, 4) || '未知年份'];
     default: {
       const first = (f.vid || '').trim().charAt(0).toUpperCase();
-      return first ? (/[0-9]/.test(first) ? '#' : first) : '未识别';
+      return [first ? (/[0-9]/.test(first) ? '#' : first) : '未识别'];
     }
   }
 }
@@ -476,10 +477,12 @@ const entities = computed<EntityRow[]>(() => {
   const dim = store.groupBy;
   const groups = new Map<string, ArchiveFilmRow[]>();
   for (const f of filteredFilms.value) {
-    const key = entityValueOf(f, dim);
-    const list = groups.get(key) || [];
-    list.push(f);
-    groups.set(key, list);
+    // 多值维度：同一部影片进多个组（类型/女优），每组各自完整展示该实体全部影片
+    for (const key of entityKeysOf(f, dim)) {
+      const list = groups.get(key) || [];
+      list.push(f);
+      groups.set(key, list);
+    }
   }
   const out: EntityRow[] = [];
   for (const [key, list] of [...groups.entries()].sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]))) {
@@ -499,11 +502,14 @@ const entities = computed<EntityRow[]>(() => {
 });
 
 const selectedEntityFilms = computed(() => {
-  const ids: ArchiveFilmRow[] = [];
+  // 多值分组下同一部影片可能同时属于多个被选中的组；提交计划前按 DataID 去重，
+  // 否则 planArchive 会把同一部影片搬两次（第二次目标已存在 → _1 副本）。
+  const byId = new Map<number, ArchiveFilmRow>();
   for (const e of entities.value) {
-    if (entitySel.value.has(e.key)) ids.push(...e.films);
+    if (!entitySel.value.has(e.key)) continue;
+    for (const f of e.films) if (!byId.has(f.dataId)) byId.set(f.dataId, f);
   }
-  return ids;
+  return [...byId.values()];
 });
 
 /* 右栏：当前实体的影片 */
@@ -560,8 +566,10 @@ const FILM_ROW_H = 52;
 const PLAN_ROW_H = 56;
 const BUFFER = 6;
 
-function makeVScroll() {
-  const viewport = ref<HTMLElement | null>(null);
+// viewport 由模板字符串 ref 注入（见模板 ref="entityViewport" / filmViewport / planViewport）。
+// 【必须同名】此前 makeVScroll 内部自建 ref，模板却绑定另一个名字 → scrollTop 永远 0，
+// 虚拟列表只渲染首屏约 10 行，滚动到底也没有后续内容（"列表展示不全"的直接原因）。
+function makeVScroll(viewport: Ref<HTMLElement | null>) {
   const scrollTop = ref(0);
   const viewH = ref(480);
   let raf = 0;
@@ -585,9 +593,13 @@ function makeVScroll() {
   return { viewport, scrollTop, viewH, onScroll };
 }
 
-const entityV = makeVScroll();
-const filmV = makeVScroll();
-const planV = makeVScroll();
+/** 三个滚动容器：与模板字符串 ref 严格同名，Vue 会在挂载时写入 DOM 元素 */
+const entityViewport = ref<HTMLElement | null>(null);
+const filmViewport = ref<HTMLElement | null>(null);
+const planViewport = ref<HTMLElement | null>(null);
+const entityV = makeVScroll(entityViewport);
+const filmV = makeVScroll(filmViewport);
+const planV = makeVScroll(planViewport);
 
 const entityTotal = computed(() => entities.value.length * ENTITY_ROW_H);
 const entityStart = computed(() => Math.max(0, Math.floor(entityV.scrollTop.value / ENTITY_ROW_H) - BUFFER));
@@ -633,7 +645,7 @@ function relDirOf(row: ArchivePlanItem): string {
 /** 统一计划入口：任何选片动作最终都汇聚到这里 */
 async function makePlan(dataIds: number[]): Promise<void> {
   if (!store.targetDir) { ElMessage.warning('请先选择归档目标目录'); return; }
-  const ok = await store.makePlan(props.dbId, dataIds);
+  const ok = await store.makePlan(props.dbId, [...new Set(dataIds)]);
   if (ok) {
     planV.scrollTop.value = 0;
     entitySel.value = new Set();

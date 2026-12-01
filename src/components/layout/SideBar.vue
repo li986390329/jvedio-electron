@@ -365,7 +365,7 @@ const discoverItems: SNItem[] = [
   { tag: 'BestRated',  label: '高评价',     icon: 'StarFilled', group: 'discover', openTab: 'GeoDiscover', tabPayload: { kind: 'bestRated' } },
   { tag: 'NewRelease', label: '新发行',     icon: 'Promotion',  group: 'discover', openTab: 'GeoDiscover', tabPayload: { kind: 'newRelease' } },
   { tag: 'Wishlist',   label: '意向收藏',   icon: 'Star',       group: 'discover', openTab: 'GeoDiscover', tabPayload: { kind: 'wishlist' } },
-  { tag: 'JavDb',      label: 'JavDB',      icon: 'ChromeFilled', group: 'discover', openTab: 'GeoDiscover', tabPayload: { kind: 'javdb' } },
+  // { tag: 'JavDb',      label: 'JavDB',      icon: 'ChromeFilled', group: 'discover', openTab: 'GeoDiscover', tabPayload: { kind: 'javdb' } },
   { tag: 'JavBus',     label: 'JavBus',     icon: 'Camera',       group: 'discover', openTab: 'GeoDiscover', tabPayload: { kind: 'javbus' } },
   { tag: 'JavDbList',  label: '新片速递',   icon: 'DataAnalysis', group: 'discover', openTab: 'GeoJavDbList', tabPayload: { tab: 'all' } },
 ];

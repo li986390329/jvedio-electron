@@ -200,7 +200,8 @@ export const APP_DATAS_TABLES: Record<string, string> = {
       UpdateDate VARCHAR(30) DEFAULT(STRFTIME('%Y-%m-%d %H:%M:%S','NOW','localtime')),
       PathExist INT DEFAULT 0,
       HideSync INT DEFAULT 0,
-      SyncFailCount INT DEFAULT 0
+      SyncFailCount INT DEFAULT 0,
+      SyncFailDate TEXT DEFAULT ''
     )`,
 
   metadata_video: `
@@ -463,13 +464,14 @@ export const EXTRA_COLUMNS: Record<string, Record<string, string>> = {
     ImagePath: 'TEXT',
   },
   metadata: {
-    // 标记「不需要同步」：扫描新增 / 批量刮削会跳过 HideSync=1 的影片，
-    // 避免反复查询那些在各数据源都查不到信息的番号。
-    // 注意：HideSync=1 只在「累计失败达 MAX_SCRAPE_FAILS(3) 次」后才置位，
-    // 早期实现是首次「未找到」就永久标记，导致大量影片被误永久跳过。
+    // 「当天不同步」标记：当天失败达 MAX_SCRAPE_FAILS(3) 次后置 1，
+    // 扫描新增 / 批量刮削当天不再请求；跨天自动失效，后续仍可重试。
+    // 生效条件见 EFFECTIVE_HIDE_SQL（HideSync=1 且 SyncFailDate=今天）。
     HideSync: 'INTEGER DEFAULT 0',
-    // 刮削连续失败次数：达到阈值后才置 HideSync=1；成功刮削会清零
+    // 当天的刮削失败次数（跨天首次失败重置为 1）；成功刮削会清零
     SyncFailCount: 'INTEGER DEFAULT 0',
+    // HideSync 置位当天的本地日期 YYYY-MM-DD。老数据该列为空 → 视为跨天，立即恢复请求。
+    SyncFailDate: "TEXT DEFAULT ''",
     // 【外接磁盘】所在盘符/挂载点当前不可用（U 盘拔出、移动硬盘断电）。
     // 由 drive-watcher 在检测到盘符消失时批量置 1，重新插入时置 0。
     // 与 PathExist 的区别：PathExist 是「文件是否存在」（扫描时回填，老库可能全为 0，

@@ -31,7 +31,7 @@ const ROOT = path.resolve(__dirname, '..')
  *  下沉 repo（clearTemp → AppDatabasesRepo.list、detail:showActor → ActorRepo.getByName）→ 总量 168。 */
 const BASELINE = {
   ipcPrepare: 33,    // electron/ipc/** 的 .prepare( 总数（终态 0）
-  totalPrepare: 165, // ipc + services + main.ts 的总数（防「层间搬家」绕过）
+  totalPrepare: 164, // ipc + services + main.ts 的总数（防「层间搬家」绕过；2026-11-30 VID 回填 SQL 下沉 repo 后 -1）
 }
 
 const TARGETS = [

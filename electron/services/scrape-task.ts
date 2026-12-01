@@ -41,13 +41,14 @@ function toDownload(v: ScrapeVideoRow, downloadWhenTitleNull: boolean): boolean 
 }
 
 /**
- * 判断抓取失败是否属于「该番号在各数据源都查不到」——此类影片无需再被「扫描新增」反复查询，
- * 命中后由 bumpSyncFail 累加失败次数，累计 3 次才置 HideSync=1（后续扫描/批量刮削跳过）。
- * 注意：网络错误、超时、403 等应继续重试，不能计入失败次数。
+ * 判断这次失败是否应计入「当天 3 次上限」。
+ * 计入：番号查不到，以及站点/插件不支持（如 FC2 用 library 刮削）——都属当天无需再试的请求；
+ * 不计入：网络错误、超时、403 等临时故障，仍可继续重试。
+ * 当天累计 3 次后置 HideSync=1，次日自动恢复请求。
  */
-function isNotFoundFailure(msg: string): boolean {
+function isDailyFailure(msg: string): boolean {
   const m = (msg || '').toLowerCase()
-  return /未找到|不存在|not found|404|no (result|match)|无匹配|无结果|invalid vid|无效(的)?vid|未检索到/.test(m)
+  return /未找到|不存在|not found|404|no (result|match)|无匹配|无结果|invalid vid|无效(的)?vid|未检索到|not supported|不支持|not implemented|不可用/.test(m)
 }
 
 /** 从 URL 取扩展名（C# Path.GetExtension(imageUrl)） */
@@ -156,40 +157,50 @@ export class ScrapeTask extends AbstractTask {
     this.checkStatus()
   }
 
-  /** 连续失败达到该次数后，才把影片标记为「不需要同步」（后续扫描/批量刮削跳过） */
+  /** 当天失败达到该次数后，当天不再请求（次日自动恢复） */
   private static readonly MAX_SCRAPE_FAILS = 3
 
   /**
-   * 记录一次刮削失败：累加 SyncFailCount，只有累计达到 MAX_SCRAPE_FAILS 才置 HideSync=1。
+   * 记录一次刮削失败：按「当天」累加 SyncFailCount，当天达到 MAX_SCRAPE_FAILS 才置 HideSync=1。
    *
-   * 【修复】旧实现在「首次未找到」时立刻 markHideSync()，导致偶发查不到的影片
-   * 被永久排除在扫描新增之外（表现为库里大量影片没补全，但扫描新增只筛出十几部）。
-   * 现在改为「三次都失败才不再请求」，与需求一致。
+   * 【语义】HideSync=1 表示「今天不再请求」，不是永久不同步：
+   *  - 跨天首次失败时 SyncFailCount 重置为 1，HideSync 清零；
+   *  - 扫描新增 / 批量刮削用 EFFECTIVE_HIDE_SQL 过滤，跨天自动重新入队；
+   *  - 用户手动「重试已放弃」可在当天立即解封。
+   * 失败日期用 SQLite 的 date('now','localtime')，与筛选 SQL 同一时钟，避免 UTC 跨日偏差。
    */
   private bumpSyncFail(): void {
     try {
       const db = DBConnection.getDatasDB()
-      const row = db.prepare('SELECT COALESCE(SyncFailCount,0) AS c FROM metadata WHERE DataID=?').get(this.dataId) as { c: number } | undefined
-      const next = Number(row?.c || 0) + 1
-      if (next >= ScrapeTask.MAX_SCRAPE_FAILS) {
-        db.prepare('UPDATE metadata SET SyncFailCount=?, HideSync=1, UpdateDate=STRFTIME(\'%Y-%m-%d %H:%M:%S\',\'NOW\',\'localtime\') WHERE DataID=?')
-          .run(next, this.dataId)
-        logService.info('ScrapeTask', `[HideSync] DataID=${this.dataId} VID=${this.vid} 累计失败 ${next} 次，已标记为不需要同步`)
+      const row = db.prepare(`
+        SELECT COALESCE(SyncFailCount,0) AS c, COALESCE(SyncFailDate,'') AS d,
+               date('now','localtime') AS today
+        FROM metadata WHERE DataID=?
+      `).get(this.dataId) as { c: number; d: string; today: string } | undefined
+      // 昨天（或老库无日期）的失败计数不算进今天
+      const next = row?.d === row?.today ? Number(row?.c || 0) + 1 : 1
+      const hide = next >= ScrapeTask.MAX_SCRAPE_FAILS ? 1 : 0
+      db.prepare(`
+        UPDATE metadata
+           SET SyncFailCount=?, HideSync=?, SyncFailDate=date('now','localtime'),
+               UpdateDate=STRFTIME('%Y-%m-%d %H:%M:%S','NOW','localtime')
+         WHERE DataID=?
+      `).run(next, hide, this.dataId)
+      if (hide) {
+        logService.info('ScrapeTask', `[HideSync] DataID=${this.dataId} VID=${this.vid} 当天失败 ${next} 次，今天不再请求（次日自动恢复）`)
       } else {
-        db.prepare('UPDATE metadata SET SyncFailCount=?, UpdateDate=STRFTIME(\'%Y-%m-%d %H:%M:%S\',\'NOW\',\'localtime\') WHERE DataID=?')
-          .run(next, this.dataId)
-        this.log(`刮削失败，累计失败 ${next}/${ScrapeTask.MAX_SCRAPE_FAILS} 次（达到上限后将不再自动同步）`)
+        this.log(`刮削失败，今日累计失败 ${next}/${ScrapeTask.MAX_SCRAPE_FAILS} 次（达到上限后今天不再自动同步）`)
       }
     } catch (e: any) {
       this.log('记录刮削失败次数失败：' + (e?.message || e))
     }
   }
 
-  /** 刮削成功：清零失败计数，并解除「不需要同步」标记（便于信息被覆盖更新） */
+  /** 刮削成功：清零当天失败计数与「今天不再请求」标记 */
   private clearSyncFail(): void {
     try {
       const db = DBConnection.getDatasDB()
-      db.prepare('UPDATE metadata SET SyncFailCount=0, HideSync=0 WHERE DataID=?').run(this.dataId)
+      db.prepare("UPDATE metadata SET SyncFailCount=0, HideSync=0, SyncFailDate='' WHERE DataID=?").run(this.dataId)
     } catch (e: any) {
       this.log('清零刮削失败计数失败：' + (e?.message || e))
     }
@@ -425,12 +436,12 @@ export class ScrapeTask extends AbstractTask {
         }
         for (const l of r.logs || []) this.log(l)
       } catch (err: any) {
-        // 该番号在各数据源均未找到匹配结果：累加失败次数，
-        // 累计达 3 次后才标记为「不需要同步」，避免偶发失败就被永久跳过
+        // 查不到 / 站点不支持：累加当天失败次数，达 3 次后今天不再请求（次日自动恢复）。
+        // 网络错误、超时等不计入，避免临时故障把影片挡在队列外。
         const msg = String(err?.message || err || '')
-        if (isNotFoundFailure(msg)) {
+        if (isDailyFailure(msg)) {
           this.bumpSyncFail()
-          this.log('各数据源均未找到匹配结果，已记录失败次数')
+          this.log('已记录当天失败次数（达到 3 次后今天不再请求，次日自动恢复）')
         }
         throw err
       }

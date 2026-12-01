@@ -74,14 +74,14 @@ export class ArchiveRepo {
   }
 
   /**
-   * 归档结构模板变量（批量）：主女优 = metadata_to_actor 的第一条（入库序，刮削时
-   * 主女优先写），类型 = metadata.Genre 打包串的首个值。
+   * 归档结构模板变量（批量）：actor/genre = 主女优与首个类型（模板 {Actor}/{Genre} 用）；
+   * actors/genres = 全部值（左侧实体目录分组用，多值影片可出现在多个组）。
    * 【用真实 schema】actor/actor_relation/genre_relation 是本库不存在的表
    * （nfo.ipc 修过一次的同款历史坑）—— 真源是 metadata_to_actor + actor_info
    * 与 metadata.Genre（splitMultiValue 同源分隔符）。
    */
-  listClassifyVars(dataIds: number[]): Map<number, { actor: string; genre: string }> {
-    const out = new Map<number, { actor: string; genre: string }>()
+  listClassifyVars(dataIds: number[]): Map<number, { actor: string; genre: string; actors: string[]; genres: string[] }> {
+    const out = new Map<number, { actor: string; genre: string; actors: string[]; genres: string[] }>()
     if (!dataIds.length) return out
     const marks = dataIds.map((_, i) => `@id${i}`).join(',')
     const args: Record<string, number> = {}
@@ -93,24 +93,26 @@ export class ArchiveRepo {
       ORDER BY ma.DataID ASC, ma.ID ASC
     `).all(args) as Array<{ DataID: number; Name: string }>
     for (const r of actors) {
-      if (!out.has(r.DataID)) out.set(r.DataID, { actor: String(r.Name || ''), genre: '' })
-      else {
-        const cur = out.get(r.DataID)!
-        if (!cur.actor) cur.actor = String(r.Name || '')
-      }
+      if (!out.has(r.DataID)) out.set(r.DataID, { actor: '', genre: '', actors: [], genres: [] })
+      const cur = out.get(r.DataID)!
+      const name = String(r.Name || '').trim()
+      if (name && !cur.actors.includes(name)) cur.actors.push(name)
+      if (!cur.actor) cur.actor = name
     }
     const genres = this.db.prepare(`
       SELECT DataID, Genre FROM metadata
       WHERE DataID IN (${marks}) AND Genre IS NOT NULL AND Genre <> ''
     `).all(args) as Array<{ DataID: number; Genre: string }>
     for (const r of genres) {
-      const first = splitMultiValue(r.Genre)[0] || ''
-      if (!first) continue
-      if (!out.has(r.DataID)) out.set(r.DataID, { actor: '', genre: first })
-      else {
-        const cur = out.get(r.DataID)!
-        if (!cur.genre) cur.genre = first
-      }
+      // 左侧实体目录按「全部类型」分组：只取首个会让 223 种类型只剩 39 种，
+      // 184 种类型永远无法在归档面板里被选中（真实库 1473/1476 部是多类型片）。
+      // 归档模板 {Genre} 仍用首位（一部影片只能落一个物理目录）。
+      const all = splitMultiValue(r.Genre)
+      if (!all.length) continue
+      if (!out.has(r.DataID)) out.set(r.DataID, { actor: '', genre: '', actors: [], genres: [] })
+      const cur = out.get(r.DataID)!
+      for (const g of all) if (!cur.genres.includes(g)) cur.genres.push(g)
+      if (!cur.genre) cur.genre = all[0]
     }
     return out
   }
