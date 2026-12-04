@@ -477,6 +477,10 @@ export const EXTRA_COLUMNS: Record<string, Record<string, string>> = {
     // 与 PathExist 的区别：PathExist 是「文件是否存在」（扫描时回填，老库可能全为 0，
     // 不能直接拿它做显示过滤），DriveOffline 只表示「整块盘当前不在」。
     DriveOffline: 'INTEGER DEFAULT 0',
+    // 【磁盘归档】该片最近一次成功归档到本地的日期（YYYY-MM-DD HH:mm:ss）。
+    // 非空即「已归档」：归档清单据此显示标签、区分已归档/未归档；
+    // 换方案重组会覆盖为最新时间。重新刮削/扫描不碰这一列。
+    ArchiveDate: "TEXT DEFAULT ''",
   },
   // 已扫描目录：自动扫描相关列（老库升级补列）
   common_scan_folders: {

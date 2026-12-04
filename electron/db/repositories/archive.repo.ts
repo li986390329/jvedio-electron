@@ -24,14 +24,21 @@ export interface ArchiveRow {
   Director: string | null
   Studio: string | null
   Series: string | null
+  /** 最近一次成功归档的本地时间；空串/空值 = 从未归档 */
+  ArchiveDate: string | null
 }
 
 const FIELDS = `m.DataID,m.DBId,m.Title,m.Size,m.Path,m.Rating,m.Grade,m.ReleaseDate,m.ReleaseYear,
-  v.VID,v.SubSection,v.ImageUrls,v.Duration,v.Director,v.Studio,v.Series,
+  v.VID,v.SubSection,v.ImageUrls,v.Duration,v.Director,v.Studio,v.Series,m.ArchiveDate,
   ${EFFECTIVE_GRADE_SQL} AS EffectiveGrade`
 
 export class ArchiveRepo {
   constructor(private db: Database.Database) {}
+
+  /** 归档标记时间：与库内其它日期同口径用 SQLite 本地时钟（不用 JS Date，避免时区漂移） */
+  private nowLocal(): string {
+    return String((this.db.prepare("SELECT STRFTIME('%Y-%m-%d %H:%M:%S','NOW','localtime') AS t").get() as { t: string }).t)
+  }
 
   /** 当前库全部可归档影片（有效视频作用域；番号缺失的也能列出，归档时按原名） */
   listForArchive(dbId: number, limit: number): ArchiveRow[] {
@@ -62,12 +69,14 @@ export class ArchiveRepo {
   /**
    * 归档回写：Path/SubSection/ImageUrls 一次事务（复用 MetadataRepo.update 的
    * metadata/metadata_video 分表 + UpdateDate 触碰），PathExist 置 1（文件刚搬过去，必然存在）。
+   * ArchiveDate 写入本地时间作为「已归档」标记：列表据此显示标签、区分已归档。
    */
-  applyMove(dataId: number, patch: { Path: string; SubSection: string; ImageUrls?: string }): void {
+  applyMove(dataId: number, patch: { Path: string; SubSection: string; ImageUrls?: string; ArchiveDate?: string }): void {
     const fields: Record<string, any> = {
       Path: patch.Path,
       PathExist: 1,
       SubSection: patch.SubSection,
+      ArchiveDate: patch.ArchiveDate ?? this.nowLocal(),
     }
     if (patch.ImageUrls != null) fields.ImageUrls = patch.ImageUrls
     new MetadataRepo(this.db).update(dataId, fields)

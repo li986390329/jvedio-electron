@@ -21,8 +21,21 @@ const DEFAULT_OPTIONS: ArchiveOptions = {
   migratePlayback: true,
 };
 
+/** 持久化键白名单：savePref 会把 groupBy 一起写进同一根键，读回时必须剔除，
+ *  否则 options.value 混入 groupBy → archive:plan 的 ALLOWED_OPTIONS 白名单拒绝。 */
+const OPTION_KEYS = [
+  'targetDir', 'dirTemplate', 'nameTemplate', 'subFolderPerFilm',
+  'includeSubtitles', 'includeNfo', 'includeImageDirs',
+  'cleanEmptySourceDirs', 'migratePlayback',
+] as const;
+
 function loadPref(): Partial<ArchiveOptions> {
-  try { return JSON.parse(localStorage.getItem(PREF_KEY) || '{}') || {}; } catch { return {}; }
+  try {
+    const raw = JSON.parse(localStorage.getItem(PREF_KEY) || '{}') || {};
+    const out: Record<string, any> = {};
+    for (const k of OPTION_KEYS) if (raw[k] !== undefined) out[k] = raw[k];
+    return out as Partial<ArchiveOptions>;
+  } catch { return {}; }
 }
 
 /** 旧配置迁移：只有 subFolderPerFilm 没有 dirTemplate 时 → 等价模板（行为不变） */
@@ -112,7 +125,18 @@ export const useDiskArchiveStore = defineStore('disk-archive', () => {
     if (!hasApi() || !options.value.targetDir) return false;
     planning.value = true;
     planError.value = '';
-    const r = await window.api.archive.plan({ dbId, dataIds, options: { ...options.value, targetDir: targetDir.value } });
+    const o = options.value;
+    // 显式构造白名单字段，杜绝任何非 ArchiveOptions 的键（如 groupBy）漏进 IPC 参数
+    const r = await window.api.archive.plan({
+      dbId, dataIds,
+      options: {
+        targetDir: targetDir.value,
+        dirTemplate: o.dirTemplate, nameTemplate: o.nameTemplate,
+        includeSubtitles: o.includeSubtitles, includeNfo: o.includeNfo,
+        includeImageDirs: o.includeImageDirs, cleanEmptySourceDirs: o.cleanEmptySourceDirs,
+        migratePlayback: o.migratePlayback,
+      },
+    });
     planning.value = false;
     if (!r.ok || !r.data) { planError.value = r.error || '生成归档计划失败'; return false; }
     plan.value = r.data;
@@ -155,8 +179,10 @@ export const useDiskArchiveStore = defineStore('disk-archive', () => {
       progress.value = null;
       if (r.ok && r.result) {
         lastResult.value = r.result;
-        // 归档改变了影片路径：清单强制刷新（调用方在面板里触发重载）
-        films.value = [];
+        // 归档改变了影片路径，但【绝不能在这里清空 films】：
+        // 「返回清单」切回 list 时若 films 为空，StateBlock 先渲染空态；
+        // 一旦重载稍慢或失败，用户就看到「左侧类别列表没有任何内容」。
+        // 保留旧清单兜底，由面板 backToList() 强制 reload 覆盖为最新路径。
       } else {
         lastError.value = r.error || '归档任务异常结束';
       }

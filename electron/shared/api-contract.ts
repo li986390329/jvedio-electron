@@ -844,6 +844,18 @@ export interface ApiContract {
     probeStreaming: (p: { vid: string; disabled?: string[]; hideFailed?: boolean; multipleNavi?: boolean; force?: boolean; retrySites?: string[]; onlyNew?: boolean }) => Promise<IpcResult<Array<{ name: string; url: string; found: boolean; status?: 'ok' | 'miss' | 'error' | 'skipped'; resultLink?: string; tags?: string; error?: string; multipleRes?: boolean }>>>;
     /** 探测进度实时推送（start 带站点名单，之后每站开始/完成一条），UI 卡片逐个点亮 */
     onStreamingProgress: (callback: (ev: { vid: string; name?: string; status: 'start' | 'probing' | 'ok' | 'miss' | 'error' | 'skipped'; sites?: string[]; error?: string; done: number; total: number }) => void) => () => void;
+    /** Netflav 主页 SWR 后台刷新完成推送（新 payload 或旧缓存+stale/error）——渲染层静默替换，不闪骨架 */
+    onNetflavHomeUpdated: (callback: (p: {
+      recommended: Array<{ videoId: string; title: string; date: string; cover: string; desc?: string; code?: string }>;
+      actresses: Array<{ name: string; listPath: string; avatar?: string; videoCount?: number }>;
+      censored: Array<{ videoId: string; title: string; date: string; cover: string; missav?: boolean; code?: string }>;
+      uncensored: Array<{ videoId: string; title: string; date: string; cover: string; missav?: boolean; code?: string }>;
+      chineseSub: Array<{ videoId: string; title: string; date: string; cover: string; missav?: boolean; code?: string }>;
+      years: string[];
+      fetchedAt: number;
+      stale?: boolean;
+      error?: string;
+    }) => void) => () => void;
     /** Netflav 年度页封面后台补全完成推送（{year}）——渲染层静默重拉拿完整封面数据 */
     onNetflavYearCovers: (callback: (p: { year: string }) => void) => () => void;
     /** Netflav 列表（女优/片单/分类）后台分页合并+封面补全完成推送（{path}）——静默重拉拿全量 */
@@ -887,6 +899,11 @@ export interface ApiContract {
       chineseSub: Array<{ videoId: string; title: string; date: string; cover: string; missav?: boolean; code?: string }>;
       years: string[];
       fetchedAt: number;
+      /** 缓存先回 + 后台刷新中；界面显示「后台更新中」标签 */
+      revalidating?: boolean;
+      /** 后台抓取失败，数据仍是旧缓存 */
+      stale?: boolean;
+      error?: string;
     }>>;
     /** Netflav 图片代理（影片封面 / 女优头像）：主进程二进制拉取 → imgcache 本地持久化 → 本地文件路径。
      *  videoId 传 'actress:{listPath}' 时主进程会哈希成安全文件名。 */

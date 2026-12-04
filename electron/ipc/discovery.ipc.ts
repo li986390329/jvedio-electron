@@ -380,10 +380,13 @@ export function registerDiscoveryIpc(
     }
   })
 
-  // Netflav 浏览（发现栏同级）：主页聚合/列表/年度，7 天本地优先
+  // Netflav 浏览（发现栏同级）：主页聚合/列表/年度，7 天本地优先 + 24h SWR
   ipcHandle(ipcMain, 'discovery:netflavHome', async (_e, params?: { force?: boolean }) => {
     try {
-      const r = await fetchNetflavHome({ force: !!params?.force })
+      // 缓存先回 + 后台重抓；抓完推送新 payload，渲染层静默替换（不闪骨架）。
+      const r = await fetchNetflavHome({ force: !!params?.force }, undefined, home => {
+        emit('discovery:netflavHomeUpdated', home)
+      })
       return { ok: true, data: r }
     } catch (e: any) {
       return { ok: false, error: e?.message || String(e) }

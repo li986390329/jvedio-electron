@@ -53,6 +53,7 @@ export function registerDiskArchiveIpc(ipcMain: IpcMain, getMainWindow: () => Br
         genre: cv?.genre || '',
         actors: cv?.actors || [],
         genres: cv?.genres || [],
+        archivedAt: r.ArchiveDate || '',
       }
     })
     return { ok: true, data: { dbId, films } }

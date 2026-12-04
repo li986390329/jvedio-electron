@@ -26,6 +26,11 @@ const FETCH_TIMEOUT_SEC = 15
 /** 缓存保留 7 天（用户要求）：7 天内任何本地命中都直接用，只有主动「刷新」才重新抓取。
  *  旧值 24h 导致隔天就重抓年度页（120 个详情页补封面）非常慢。 */
 const CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000
+/** 【SWR】缓存超过 1 天视为「旧但可用」：先秒回给 UI，后台静默重抓。
+ *  与 CACHE_TTL_MS 的区别：TTL 决定「缓存是否完全失效（阻塞首抓）」，
+ *  STALE_AFTER_MS 决定「是否后台刷新」。保留 7 天硬 TTL 是用户要求（年度页 120 部
+ *  补封面很慢），但不能让 2 天前的推荐永远停在旧内容——改为后台刷新，不阻塞秒开。 */
+const STALE_AFTER_MS = 24 * 60 * 60 * 1000
 /** /actress 专页分页：每页 50 位，第 1 页是熱門女優（与主页 swiper 前 30 位重合）。
  *  主页 actorSwiper 只有 30 位，用户反馈「女优太少」；并发取前 3 页 ≈ 150 位。 */
 const ACTRESS_PAGES = 3
@@ -72,6 +77,11 @@ export interface NetflavHome {
   /** 年份列表（footer 年度精選按钮 + 卡片日期归纳） */
   years: string[]
   fetchedAt: number
+  /** SWR 元信息（瞬时，不写进缓存）：缓存先回、后台正在重抓 */
+  revalidating?: boolean
+  /** 后台重抓失败，返回的是旧缓存；error 给出原因 */
+  stale?: boolean
+  error?: string
 }
 
 export interface NetflavListResult {
@@ -746,8 +756,45 @@ function isBlankPayload(p: any): boolean {
   return arrs.every(a => !Array.isArray(a) || a.length === 0)
 }
 
-/** 主页（推荐/女優/三分类一次抓取，7 天本地优先） */
-export async function fetchNetflavHome(opts: { force?: boolean } = {}, onProgress?: (ev: { phase: string }) => void): Promise<NetflavHome> {
+/** 主页后台刷新的在途标记：同 key 已有刷新时不叠加第二条网络请求
+ *  （用户连点多个 Netflav tab / 连点刷新都会命中这里）。 */
+let homeRevalidating = false
+
+/** 主页 SWR 调度：缓存已够旧（>1 天）或用户 force 时，把旧缓存先吐给 UI，
+ *  真正抓取放后台；抓完写缓存 + 推送新 payload，失败也推送旧缓存（带 error），
+ *  否则 UI 的「后台更新中」标签永远不会消失。 */
+function scheduleHomeRevalidate(
+  fallback: NetflavHome,
+  opts: { force?: boolean },
+  onProgress?: (ev: { phase: string }) => void,
+  onHomeUpdated?: (home: NetflavHome) => void,
+): void {
+  if (homeRevalidating) {
+    logService.info('NetflavBrowse', '主页后台刷新已在途，跳过重复请求')
+    return
+  }
+  homeRevalidating = true
+  logService.info('NetflavBrowse', `主页命中缓存，先出缓存 + 后台刷新（fetchedAt=${fallback.fetchedAt}）`)
+  void Promise.resolve()
+    .then(() => doFetchNetflavHome(onProgress))
+    .then(home => {
+      onHomeUpdated?.(home)
+      logService.info('NetflavBrowse', `主页后台刷新完成，已推送更新（fetchedAt=${home.fetchedAt}）`)
+    })
+    .catch((e: any) => {
+      const msg = e?.message || String(e)
+      logService.warn('NetflavBrowse', `主页后台刷新失败，保留旧缓存：${msg}`)
+      onHomeUpdated?.({ ...fallback, stale: true, error: msg })
+    })
+    .finally(() => { homeRevalidating = false })
+}
+
+/** 主页（推荐/女優/三分类一次抓取，7 天本地优先 + 24h SWR 后台刷新） */
+export async function fetchNetflavHome(
+  opts: { force?: boolean } = {},
+  onProgress?: (ev: { phase: string }) => void,
+  onHomeUpdated?: (home: NetflavHome) => void,
+): Promise<NetflavHome> {
   const local = readCache('home')
   // 【2026-11-27 脏缓存自愈】站点改版后用旧解析器缓存的 home 里 recommended=[]、
   // actresses 只剩 1 条菜单项，但三分类各 20 条 → isBlankPayload() 判为非空，
@@ -755,9 +802,24 @@ export async function fetchNetflavHome(opts: { force?: boolean } = {}, onProgres
   const localHome = local?.payload as NetflavHome | undefined
   const localUsable = !!local && !isBlankPayload(local.payload)
     && Array.isArray(localHome?.recommended) && localHome.recommended.length > 0
-  if (localUsable && !opts.force) {
-    return { ...localHome!, fetchedAt: local!.updatedAt }
+  if (localUsable) {
+    const cached: NetflavHome = { ...localHome!, fetchedAt: local!.updatedAt }
+    const stale = Date.now() - local!.updatedAt >= STALE_AFTER_MS
+    // 24h 内且非 force：缓存够新，直接出（与发现页详情口径一致，不做无谓网络请求）
+    if (!opts.force && !stale) return cached
+    // 【2026-12-01】旧缓存先秒回，后台重抓；抓完通过事件静默替换。
+    // 这与发现页详情的 SWR 完全一致：用户点开「推荐给你」不再空等 40~90s，
+    // 也不再因为 7 天 TTL 停在 29 号的旧数据上。
+    scheduleHomeRevalidate(cached, opts, onProgress, onHomeUpdated)
+    return { ...cached, revalidating: true }
   }
+  return doFetchNetflavHome(onProgress)
+}
+
+/** 真正的主页抓取实体（首屏无缓存 / 后台 SWR 共用）；写缓存后才把 payload 交给调用方 */
+async function doFetchNetflavHome(
+  onProgress?: (ev: { phase: string }) => void,
+): Promise<NetflavHome> {
   onProgress?.({ phase: 'fetch' })
   const html = await fetchPage(BASE + '/')
   if (html == null) {
@@ -771,7 +833,7 @@ export async function fetchNetflavHome(opts: { force?: boolean } = {}, onProgres
         const old = parseCachePayload(row.Payload)
         if (old && !isBlankPayload(old)) {
           logService.warn('NetflavBrowse', '主页抓取失败，降级返回过期缓存')
-          return { ...old, fetchedAt: row.UpdateDate }
+          return { ...old, fetchedAt: row.UpdateDate, stale: true, error: '主页抓取失败，已保留旧缓存' }
         }
       }
     } catch { /* ignore */ }

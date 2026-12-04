@@ -14,6 +14,17 @@
             目标目录：{{ store.targetDir || '未设置（先在右侧选择）' }}
           </span>
           <span class="head-stat ds-num">共 {{ store.films.length }} 部 · {{ entities.length }} 组</span>
+          <span class="head-stat ds-num" v-if="archivedCount" title="最近一次归档完成的影片（ArchiveDate 非空）">
+            已归档 {{ archivedCount }} 部
+          </span>
+          <el-select
+            v-if="mode === 'list'"
+            v-model="archiveFilter" size="small" class="head-filter"
+            aria-label="归档状态筛选">
+            <el-option label="全部影片" value="all" />
+            <el-option label="未归档" value="unarchived" />
+            <el-option label="已归档" value="archived" />
+          </el-select>
         </template>
         <template v-else-if="mode === 'plan' && store.plan">
           <span class="head-stat ds-num">
@@ -165,7 +176,7 @@
               type="button" class="dim-tab"
               :class="{ active: store.groupBy === d.key }"
               :title="d.desc"
-              @click="store.setGroupBy(d.key)">
+              @click="switchGroupBy(d.key)">
               {{ d.label }}
             </button>
           </div>
@@ -173,7 +184,7 @@
             <el-checkbox
               :model-value="allEntitiesChecked" :indeterminate="someEntitiesChecked"
               size="small" @change="onSelectAllEntities" />
-            <span>名称</span><span class="col-count">数量</span><span class="col-size">体积</span>
+            <span>名称</span><span class="col-count">部数</span><span class="col-size">大小</span>
           </div>
           <div class="cat-viewport" ref="entityViewport" @scroll.passive="entityV.onScroll">
             <div class="list-virtual" :style="{ height: entityTotal + 'px' }">
@@ -182,7 +193,7 @@
                   v-for="e in visibleEntities" :key="e.key"
                   class="entity-row"
                   :class="{ active: activeEntity?.key === e.key }"
-                  @click="selectEntity(e.key)">
+                  @click="onEntityRowClick(e.key)">
                   <el-checkbox
                     :model-value="entitySel.has(e.key)"
                     size="small" @click.stop
@@ -196,8 +207,8 @@
           </div>
           <transition name="selbar">
             <div v-if="entitySel.size" class="selection-bar">
-              <span class="sel-count">已选 <strong class="ds-num">{{ selectedEntityFilms.length }}</strong> 部（{{ entitySel.size }} 组）</span>
-              <el-button type="primary" size="small" :disabled="!store.targetDir" @click="archiveEntities">
+              <span class="sel-count">已选 <strong class="ds-num">{{ selectedEntityFilms.length }}</strong> 部影片（{{ entitySel.size }} 个分组）</span>
+              <el-button type="primary" size="small" @click="archiveEntities">
                 归档选中组
               </el-button>
             </div>
@@ -211,18 +222,13 @@
             <span class="ds-num cat-head-stat" v-if="activeEntity">
               {{ activeEntityFilms.length }} 部 · {{ formatBytes(activeEntityBytes) }}
             </span>
-            <el-button
-              size="small" type="primary"
-              :disabled="!activeEntityFilms.length || !store.targetDir"
-              @click="archiveActiveEntity">
-              归档此{{ dimensionLabel }}
-            </el-button>
+            <!-- 归档入口统一在下方选中条：选中类别后右栏默认全选，这里的按钮与之重复，已移除 -->
           </div>
           <div class="cat-colhead film-colhead">
             <el-checkbox
               :model-value="allFilmsChecked" :indeterminate="someFilmsChecked"
               size="small" @change="onSelectAllFilms" />
-            <span>影片</span><span class="col-size">占用</span><span class="col-path">当前路径（程序自动定位）</span>
+            <span>番号</span><span>影片 / 女优 / 日期</span><span class="col-size">大小</span><span class="col-path">所在位置</span>
           </div>
           <div class="cat-viewport" ref="filmViewport" @scroll.passive="filmV.onScroll">
             <div class="list-virtual" :style="{ height: filmTotal + 'px' }">
@@ -236,19 +242,20 @@
                     :model-value="filmSel.has(f.dataId)"
                     size="small" @click.stop
                     @change="(v: unknown) => toggleFilm(f.dataId, !!v)" />
+                  <!-- 番号独立成列且固定宽度：此前藏在次行小字里被长标题挤掉，用户根本看不到 -->
+                  <span class="row-vid ds-num" :title="f.vid || '无番号'">{{ f.vid || '无番号' }}</span>
                   <div class="title-cell">
                     <div class="title-line">
-                      <span class="row-title" :title="f.title">{{ f.title || f.vid || f.path }}</span>
-                      <span v-if="f.isSubSection" class="seg-tag">分段</span>
+                      <span v-if="f.archivedAt" class="archived-tag" :title="`已归档：${f.archivedAt}（再次归档属于换方案重组）`">已归档</span>
+                      <span class="row-title" :title="f.title || f.path">{{ f.title || f.path }}</span>
+                      <span v-if="f.isSubSection" class="seg-tag" title="分段影片：所有分段文件会一起归档">分段</span>
                     </div>
                     <div class="row-sub">
-                      <span class="ds-num">{{ f.vid || '无番号' }}</span>
-                      <span class="sub-sep" aria-hidden="true">·</span>
-                      <span class="ds-num">{{ f.releaseDate || '无日期' }}</span>
-                      <span v-if="f.actor" class="sub-sep" aria-hidden="true">·</span>
-                      <span v-if="f.actor">{{ f.actor }}</span>
-                      <span v-if="f.series" class="sub-sep" aria-hidden="true">·</span>
-                      <span v-if="f.series">{{ f.series }}</span>
+                      <span v-if="f.actor" :title="`女优：${f.actor}`">{{ f.actor }}</span>
+                      <span v-if="f.actor && f.releaseDate" class="sub-sep" aria-hidden="true">|</span>
+                      <span v-if="f.releaseDate" class="ds-num" :title="`发行日期：${f.releaseDate}`">{{ f.releaseDate }}</span>
+                      <span v-if="f.series" class="sub-sep" aria-hidden="true">|</span>
+                      <span v-if="f.series" :title="`系列：${f.series}`">{{ f.series }}</span>
                     </div>
                   </div>
                   <div class="size-cell">
@@ -261,10 +268,10 @@
           </div>
           <transition name="selbar">
             <div v-if="filmSel.size" class="selection-bar">
-              <span class="sel-count">已选 <strong class="ds-num">{{ filmSel.size }}</strong> 部 · <span class="ds-num">{{ formatBytes(selectedFilmsBytes) }}</span></span>
-              <el-button type="primary" size="small" :disabled="!store.targetDir" @click="archiveFilmSelection">
-                归档选中影片
-              </el-button>
+              <span class="sel-count">已选 <strong class="ds-num">{{ filmSel.size }}</strong> 部影片，共 <span class="ds-num">{{ formatBytes(selectedFilmsBytes) }}</span></span>
+            <el-button type="primary" size="small" @click="archiveFilmSelection">
+              归档选中影片
+            </el-button>
             </div>
           </transition>
         </div>
@@ -280,9 +287,10 @@
           class="plan-error" />
         <div class="list-colhead plan-colhead">
           <span class="col-status">状态</span>
-          <span>影片</span>
-          <span class="col-size">占用</span>
-          <span class="col-move">源 → 目标</span>
+          <span class="col-vid">番号</span>
+          <span class="col-film">影片 / 当前位置</span>
+          <span class="col-size">大小</span>
+          <span class="col-move" title="目标目录中的相对位置；跨盘/只读会额外标注">归档位置</span>
           <span class="col-files">文件</span>
           <span class="col-note">备注</span>
         </div>
@@ -294,10 +302,11 @@
                 class="film-row plan-row"
                 :class="{ 'is-error': row.status === 'error', 'is-conflict': row.status === 'conflict', 'is-warn': row.status === 'warn' }">
                 <span class="status-badge" :title="statusText(row.status)">{{ statusText(row.status) }}</span>
+                <!-- 番号独立成列：与清单页同一套 .row-vid，避免和长标题挤在一格里看不清 -->
+                <span class="row-vid ds-num" :title="row.vid || row.originalName">{{ row.vid || row.originalName }}</span>
                 <div class="title-cell">
                   <div class="title-line">
-                    <span class="row-title ds-num">{{ row.vid || row.originalName }}</span>
-                    <span class="row-title-plain" :title="row.title">{{ row.title }}</span>
+                    <span class="row-title" :title="row.title || row.originalName">{{ row.title || row.originalName }}</span>
                   </div>
                   <div class="row-sub"><span :title="row.sourceDir">{{ row.sourceDir }}</span></div>
                 </div>
@@ -319,7 +328,7 @@
               {{ planSummary.ok + planSummary.conflict + planSummary.warn }} 部待归档 ·
               {{ planSummary.fileCount }} 个文件 · {{ formatBytes(planSummary.totalBytes) }}
             </span>
-            <el-button size="small" :icon="ArrowLeft" @click="store.resetPlan">返回清单</el-button>
+            <el-button size="small" :icon="ArrowLeft" @click="backToList">返回清单</el-button>
             <el-button
               type="primary" size="small"
               :disabled="planSummary.ok + planSummary.conflict + planSummary.warn === 0 || store.executing"
@@ -347,6 +356,10 @@ const props = defineProps<{ dbId: number }>();
 const store = useDiskArchiveStore();
 const showOptions = ref(false);
 const keyword = ref('');
+/** 归档状态筛选：all=全部 / unarchived=从未归档 / archived=归档过（ArchiveDate 非空） */
+const archiveFilter = ref<'all' | 'unarchived' | 'archived'>('all');
+/** 全库已归档影片数（不受筛选影响，给顶部统计用） */
+const archivedCount = computed(() => store.films.filter(f => !!f.archivedAt).length);
 
 /* ---------- 四态视图 ---------- */
 const mode = computed<'list' | 'plan' | 'running' | 'done'>(() => {
@@ -468,8 +481,12 @@ interface EntityRow {
 
 const filteredFilms = computed(() => {
   const kw = keyword.value.trim().toLowerCase();
-  if (!kw) return store.films;
-  return store.films.filter(f => `${f.title} ${f.vid} ${f.path}`.toLowerCase().includes(kw));
+  const af = archiveFilter.value;
+  return store.films.filter(f => {
+    if (af === 'archived' && !f.archivedAt) return false;
+    if (af === 'unarchived' && f.archivedAt) return false;
+    return !kw || `${f.title} ${f.vid} ${f.path}`.toLowerCase().includes(kw);
+  });
 });
 
 /** 实体清单：首位固定「全部影片」，其余按当前维度分组（大组在前） */
@@ -524,15 +541,39 @@ const entitySel = ref<Set<string>>(new Set());
 const filmSel = ref<Set<number>>(new Set());
 const activeEntityKey = ref('');
 
+/** 右栏默认全选当前实体影片：选中左侧类别即可直接「归档选中影片」，个别不需要的再手动取消 */
+function selectAllActiveFilms(): void {
+  filmSel.value = new Set(activeEntityFilms.value.map(f => f.dataId));
+}
 function selectEntity(key: string): void {
-  if (activeEntityKey.value === key) return;
   activeEntityKey.value = key;
-  filmSel.value = new Set();
+  selectAllActiveFilms();
+  // 切换实体后右栏从第一条看起。旧 scrollTop 若大于新实体列表高度，
+  // 虚拟窗口会算出空范围（filmStart > filmEnd），表现为「右侧没切换/空白」。
+  filmV.reset();
 }
 function toggleEntity(key: string, checked: boolean): void {
   const next = new Set(entitySel.value);
   if (checked) next.add(key); else next.delete(key);
   entitySel.value = next;
+  // 复选框原本只改批量勾选、@click.stop 又挡住了整行的 selectEntity：
+  // 用户点了勾选框后右侧不跟着切，必须再点一次名字。勾选即视为选中该组。
+  if (checked) selectEntity(key);
+}
+/** 整行点击 = 勾选/取消该组（此前仅切换右栏显示，必须精准点到复选框才算选中）。
+ *  复选框的 @click.stop 保证点框时只走 change，不会在这里重复 toggle。 */
+function onEntityRowClick(key: string): void {
+  toggleEntity(key, !entitySel.value.has(key));
+}
+/** 切换选片维度：清单整体重建，旧的滚动位置/勾选状态全部作废 */
+function switchGroupBy(key: (typeof DIMENSIONS)[number]['key']): void {
+  if (store.groupBy === key) return;
+  store.setGroupBy(key);
+  activeEntityKey.value = '__all__';
+  entitySel.value = new Set();
+  selectAllActiveFilms();
+  entityV.reset();
+  filmV.reset();
 }
 function toggleFilm(dataId: number, checked: boolean): void {
   const next = new Set(filmSel.value);
@@ -586,11 +627,26 @@ function makeVScroll(viewport: Ref<HTMLElement | null>) {
     obs?.disconnect(); obs = null;
     if (!el) return;
     viewH.value = el.clientHeight || viewH.value;
+    // 视图切回（v-if 重建 DOM）时把保留的计算偏移写回 DOM：
+    // 否则 DOM scrollTop=0，下一次 onScroll 会用 0 覆盖计算值 → 跳回顶部。
+    if (el.scrollTop !== scrollTop.value) el.scrollTop = scrollTop.value;
     obs = new ResizeObserver(() => { if (el.clientHeight) viewH.value = el.clientHeight; });
     obs.observe(el);
   });
   onBeforeUnmount(() => { obs?.disconnect(); obs = null; });
-  return { viewport, scrollTop, viewH, onScroll };
+  /**
+   * 滚动位置必须同时写两处：scrollTop 是虚拟窗口的计算值，viewport.scrollTop 是 DOM 真实位置。
+   * 只改前者的话，下一次用户滚动时 onScroll 会把 DOM 旧位置读回来，出现「跳回」。
+   */
+  const reset = (): void => { scrollTop.value = 0; const el = viewport.value; if (el) el.scrollTop = 0; };
+  /** 恢复到指定偏移：DOM 可能刚重建、还可能没布局完，用 rAF 再写一次确保生效 */
+  const restore = (top: number): void => {
+    scrollTop.value = Math.max(0, top);
+    const apply = () => { const el = viewport.value; if (el && el.scrollTop !== scrollTop.value) el.scrollTop = scrollTop.value; };
+    apply();
+    requestAnimationFrame(apply);
+  };
+  return { viewport, scrollTop, viewH, onScroll, reset, restore };
 }
 
 /** 三个滚动容器：与模板字符串 ref 严格同名，Vue 会在挂载时写入 DOM 元素 */
@@ -601,22 +657,40 @@ const entityV = makeVScroll(entityViewport);
 const filmV = makeVScroll(filmViewport);
 const planV = makeVScroll(planViewport);
 
+/**
+ * 虚拟窗口边界：视图切换（plan ↔ list）期间 DOM 会销毁重建，scrollTop 若残留旧值，
+ * 可能远超新列表总高度 → start > end → slice 返回空 → 左栏「滚动条高度正确但没内容」。
+ * 夹紧到合法范围并保证至少渲染一行，作为 UI reset 之外的最后防线。
+ */
+function windowRange(scrollTop: number, viewH: number, rowH: number, count: number): [number, number] {
+  if (!count) return [0, 0];
+  const start = Math.min(Math.max(0, Math.floor(scrollTop / rowH) - BUFFER), count - 1);
+  const end = Math.max(Math.min(count, Math.ceil((scrollTop + viewH) / rowH) + BUFFER), start + 1);
+  return [start, end];
+}
+
+// 搜索词/归档筛选变化才回顶（清单整体 reload 不在此复位：归档返回时要恢复用户原来的滚动位置）
+watch([keyword, archiveFilter], () => { entityV.reset(); filmV.reset(); });
+
+const entityWindow = computed(() => windowRange(entityV.scrollTop.value, entityV.viewH.value, ENTITY_ROW_H, entities.value.length));
 const entityTotal = computed(() => entities.value.length * ENTITY_ROW_H);
-const entityStart = computed(() => Math.max(0, Math.floor(entityV.scrollTop.value / ENTITY_ROW_H) - BUFFER));
-const entityEnd = computed(() => Math.min(entities.value.length, Math.ceil((entityV.scrollTop.value + entityV.viewH.value) / ENTITY_ROW_H) + BUFFER));
+const entityStart = computed(() => entityWindow.value[0]);
+const entityEnd = computed(() => entityWindow.value[1]);
 const entityOffsetY = computed(() => entityStart.value * ENTITY_ROW_H);
 const visibleEntities = computed(() => entities.value.slice(entityStart.value, entityEnd.value));
 
+const filmWindow = computed(() => windowRange(filmV.scrollTop.value, filmV.viewH.value, FILM_ROW_H, activeEntityFilms.value.length));
 const filmTotal = computed(() => activeEntityFilms.value.length * FILM_ROW_H);
-const filmStart = computed(() => Math.max(0, Math.floor(filmV.scrollTop.value / FILM_ROW_H) - BUFFER));
-const filmEnd = computed(() => Math.min(activeEntityFilms.value.length, Math.ceil((filmV.scrollTop.value + filmV.viewH.value) / FILM_ROW_H) + BUFFER));
+const filmStart = computed(() => filmWindow.value[0]);
+const filmEnd = computed(() => filmWindow.value[1]);
 const filmOffsetY = computed(() => filmStart.value * FILM_ROW_H);
 const visibleFilms = computed(() => activeEntityFilms.value.slice(filmStart.value, filmEnd.value));
 
 const planRows = computed<ArchivePlanItem[]>(() => store.plan?.items || []);
+const planWindow = computed(() => windowRange(planV.scrollTop.value, planV.viewH.value, PLAN_ROW_H, planRows.value.length));
 const planTotal = computed(() => planRows.value.length * PLAN_ROW_H);
-const planStart = computed(() => Math.max(0, Math.floor(planV.scrollTop.value / PLAN_ROW_H) - BUFFER));
-const planEnd = computed(() => Math.min(planRows.value.length, Math.ceil((planV.scrollTop.value + planV.viewH.value) / PLAN_ROW_H) + BUFFER));
+const planStart = computed(() => planWindow.value[0]);
+const planEnd = computed(() => planWindow.value[1]);
 const planOffsetY = computed(() => planStart.value * PLAN_ROW_H);
 const visiblePlanRows = computed(() => planRows.value.slice(planStart.value, planEnd.value));
 
@@ -642,25 +716,65 @@ function relDirOf(row: ArchivePlanItem): string {
   return row.targetFilmDir;
 }
 
-/** 统一计划入口：任何选片动作最终都汇聚到这里 */
-async function makePlan(dataIds: number[]): Promise<void> {
-  if (!store.targetDir) { ElMessage.warning('请先选择归档目标目录'); return; }
+/** 统一计划入口：任何选片动作最终都汇聚到这里。
+ *  不用 disabled 静默挡住按钮 —— 点击后明确告知缺什么，用户不必猜。 */
+async function makePlan(dataIds: number[], source: 'group' | 'film' = 'film'): Promise<void> {
+  if (!store.targetDir) {
+    ElMessage.warning('请先点右上角「选择目标目录」设置归档位置');
+    return;
+  }
+  if (!dataIds.length) {
+    ElMessage.warning(source === 'group' ? '请先在左侧勾选要归档的分组' : '请先在右侧勾选要归档的影片');
+    return;
+  }
+  // 进入计划前保存清单视图快照：返回时用户应回到原来的选片位置和勾选内容，
+  // 而不是被打回「全部影片 + 顶部 + 重新全选」。
+  saveListViewSnapshot();
   const ok = await store.makePlan(props.dbId, [...new Set(dataIds)]);
   if (ok) {
     planV.scrollTop.value = 0;
+    // 清空只是为了计划页不残留选中条；快照已存，返回时原样恢复
     entitySel.value = new Set();
     filmSel.value = new Set();
   }
 }
-function archiveActiveEntity(): void {
-  if (!activeEntity.value) return;
-  void makePlan(activeEntity.value.films.map(f => f.dataId));
+
+/* ---------- 清单视图快照：计划/执行期间保留用户的选片现场 ---------- */
+interface ListViewSnapshot {
+  entityKey: string;
+  entitySel: Set<string>;
+  filmSel: Set<number>;
+  entityScroll: number;
+  filmScroll: number;
+}
+let listSnapshot: ListViewSnapshot | null = null;
+
+function saveListViewSnapshot(): void {
+  listSnapshot = {
+    entityKey: activeEntityKey.value,
+    entitySel: new Set(entitySel.value),
+    filmSel: new Set(filmSel.value),
+    entityScroll: entityV.scrollTop.value,
+    filmScroll: filmV.scrollTop.value,
+  };
+}
+
+function restoreListViewSnapshot(): void {
+  if (!listSnapshot) return;
+  const s = listSnapshot;
+  activeEntityKey.value = s.entityKey;
+  entitySel.value = s.entitySel;
+  filmSel.value = s.filmSel;
+  // DOM 在 mode 切回 list 时重建，restore 同时写计算值与 DOM（含 rAF 兜底）
+  entityV.restore(s.entityScroll);
+  filmV.restore(s.filmScroll);
+  listSnapshot = null;
 }
 function archiveEntities(): void {
-  void makePlan(selectedEntityFilms.value.map(f => f.dataId));
+  void makePlan(selectedEntityFilms.value.map(f => f.dataId), 'group');
 }
 function archiveFilmSelection(): void {
-  void makePlan(activeEntityFilms.value.filter(f => filmSel.value.has(f.dataId)).map(f => f.dataId));
+  void makePlan(activeEntityFilms.value.filter(f => filmSel.value.has(f.dataId)).map(f => f.dataId), 'film');
 }
 
 async function confirmExecute(): Promise<void> {
@@ -687,17 +801,31 @@ async function confirmExecute(): Promise<void> {
   await store.execute(plan.planId);
 }
 
-function backToList(): void {
+async function backToList(): Promise<void> {
+  // 执行完成后 lastResult 有值、路径已变，必须刷新清单；
+  // 仅生成计划未执行时数据没变，直接回原现场即可（省一次 IPC，也避免无谓重载）。
+  const needReload = !!store.lastResult;
   store.resetPlan();
-  entitySel.value = new Set();
-  filmSel.value = new Set();
-  void store.load(props.dbId, true);
+  try {
+    if (needReload) await store.load(props.dbId, true);
+  } finally {
+    // 无论刷新成败都恢复用户原来的选中实体、勾选与滚动位置。
+    restoreListViewSnapshot();
+  }
 }
 
 async function refreshList(): Promise<void> {
   entitySel.value = new Set();
-  filmSel.value = new Set();
-  await store.load(props.dbId, true);
+  activeEntityKey.value = '__all__';
+  entityV.reset();
+  filmV.reset();
+  try {
+    await store.load(props.dbId, true);
+    selectAllActiveFilms();
+  } finally {
+    entityV.reset();
+    filmV.reset();
+  }
 }
 
 async function pickTarget(): Promise<void> {
@@ -709,22 +837,21 @@ async function pickTarget(): Promise<void> {
 }
 
 onMounted(() => { void store.load(props.dbId); });
-watch(() => store.groupBy, () => {
-  // 维度切换：实体清单换了一批，选中态全部作废，右栏自动落到第一组
-  entitySel.value = new Set();
-  filmSel.value = new Set();
-  activeEntityKey.value = '';
-});
+// 维度切换清理统一在 switchGroupBy() 内完成（含置顶与默认全选），
+// 这里不再重复清空 activeEntityKey，否则会覆盖「全部影片 + 右栏全选」的默认态。
 watch(keyword, () => {
+  // 搜索过滤后实体集合变了，旧勾选/当前实体可能已不存在
   entitySel.value = new Set();
-  filmSel.value = new Set();
   activeEntityKey.value = '';
+  // 右栏全选交给实体重新选中时的 selectAllActiveFilms()
+  filmSel.value = new Set();
 });
 watch(() => props.dbId, (id) => {
-  // 换库后 DataID 会复用：勾选与计划必须一起清，防止误归档新库同名 ID
+  // 换库后 DataID 会复用：勾选与计划、快照必须一起清，防止把旧库现场恢复到新库
   entitySel.value = new Set();
   filmSel.value = new Set();
   activeEntityKey.value = '';
+  listSnapshot = null;
   store.resetPlan();
   void store.load(id);
 });
@@ -749,6 +876,7 @@ watch(() => store.options, () => {
 .head-right { display: flex; align-items: center; gap: var(--sp-2); flex-shrink: 0; }
 .head-stat { font-size: var(--fs-xs); color: var(--window-muted-fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 46ch; }
 .head-search { width: 200px; }
+.head-filter { width: 108px; }
 
 /* 设置栏 */
 .options-bar {
@@ -856,7 +984,8 @@ watch(() => store.options, () => {
   flex-shrink: 0;
 }
 .entity-colhead { grid-template-columns: 24px minmax(0, 1fr) 52px 72px; }
-.film-colhead { grid-template-columns: 24px minmax(180px, 2fr) 96px minmax(140px, 1.4fr); }
+/* 番号固定成列（不再塞在标题里被截断）；标题自适应；位置列让出宽度给可读信息 */
+.film-colhead { grid-template-columns: 24px 112px minmax(0, 1fr) 88px minmax(0, 0.9fr); }
 .cat-colhead .el-checkbox { height: 16px; }
 
 .cat-viewport { flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; }
@@ -890,7 +1019,7 @@ watch(() => store.options, () => {
 .cat-head-stat { font-size: var(--fs-xs); color: var(--window-muted-fg); flex-shrink: 0; }
 
 .film-row {
-  display: grid; grid-template-columns: 24px minmax(180px, 2fr) 96px minmax(140px, 1.4fr);
+  display: grid; grid-template-columns: 24px 112px minmax(0, 1fr) 88px minmax(0, 0.9fr);
   align-items: center; gap: var(--sp-2);
   height: 52px; box-sizing: border-box; padding: var(--sp-2) var(--sp-2);
   cursor: pointer;
@@ -899,6 +1028,12 @@ watch(() => store.options, () => {
 }
 .film-row:hover { background: color-mix(in srgb, var(--el-color-primary) 6%, transparent); }
 .film-row.is-selected { background: color-mix(in srgb, var(--el-color-primary) 11%, transparent); }
+/* 番号：主标识，等宽字体 + 主题色，固定列宽，永不随标题伸缩 */
+.row-vid {
+  font-size: var(--fs-xs); font-weight: var(--fw-semibold);
+  color: var(--el-color-primary); letter-spacing: var(--ls-wide);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
 .title-cell { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .title-line { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .row-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-sm); color: var(--window-fg); }
@@ -908,17 +1043,29 @@ watch(() => store.options, () => {
   font-size: var(--fs-2xs); color: var(--fg-warning);
   background: color-mix(in srgb, var(--el-color-warning) 12%, transparent);
 }
-.row-sub { display: flex; align-items: center; gap: 4px; overflow: hidden; white-space: nowrap; font-size: var(--fs-2xs); color: var(--window-muted-fg); }
+/* 已归档标识：绿色描边小标签，与「分段」告警标签区分 */
+.archived-tag {
+  flex: 0 0 auto; padding: 0 5px; border-radius: var(--r-xs);
+  font-size: var(--fs-2xs); font-weight: var(--fw-semibold); color: var(--fg-success);
+  border: 1px solid color-mix(in srgb, var(--el-color-success) 45%, transparent);
+  background: color-mix(in srgb, var(--el-color-success) 10%, transparent);
+}
+.row-sub { display: flex; align-items: center; gap: 5px; overflow: hidden; white-space: nowrap; font-size: var(--fs-2xs); color: var(--window-muted-fg); }
 .row-sub span { overflow: hidden; text-overflow: ellipsis; }
-.sub-sep { color: var(--divider-color); }
+/* 用竖线 + 明确前景色，此前用 divider-color 的「·」细点在窄列里像「1-」难以理解 */
+.sub-sep { flex: 0 0 auto; color: var(--window-muted-fg); opacity: .7; }
 .size-cell strong { font-size: var(--fs-sm); font-weight: var(--fw-semibold); color: var(--window-fg); }
 .path-cell { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-2xs); color: var(--window-muted-fg); }
 
 /* 计划视图 */
 .plan-wrap { position: relative; display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; padding: 0 var(--sp-4) var(--sp-4); }
 .plan-wrap .cat-viewport { border: none; }
-.plan-colhead { grid-template-columns: 72px minmax(200px, 1.6fr) 96px minmax(160px, 1.4fr) 56px minmax(140px, 1fr); }
-.plan-row { grid-template-columns: 72px minmax(200px, 1.6fr) 96px minmax(160px, 1.4fr) 56px minmax(140px, 1fr); cursor: default; }
+/* 7 列：状态 / 番号 / 影片+当前位置 / 大小 / 归档位置 / 文件 / 备注。
+   番号独立成列（与清单页一致），列头与行必须严格同列数同顺序。 */
+.plan-colhead, .plan-row {
+  grid-template-columns: 72px 112px minmax(0, 1.3fr) 88px minmax(0, 1.5fr) 48px minmax(0, 1fr);
+}
+.plan-row { cursor: default; }
 .plan-row.is-error { opacity: .55; }
 .status-badge {
   display: inline-flex; justify-content: center; align-items: center;
@@ -964,7 +1111,25 @@ watch(() => store.options, () => {
 @container (max-width: 960px) {
   .catalog-split { flex-direction: column; }
   .catalog-left { width: auto; max-height: 40%; }
-  .film-colhead, .film-row { grid-template-columns: 24px minmax(140px, 2fr) 84px minmax(110px, 1.2fr); }
-  .col-path, .path-cell { display: none; }
+  /* 仅清单页右栏：隐藏位置列。必须限定 .catalog-right —— 计划页的行也带
+     .film-row，泛选会把计划页 6 列压成 4 列，列头与内容错位、看不清信息。 */
+  .film-colhead, .catalog-right .film-row { grid-template-columns: 24px 104px minmax(0, 1fr) 80px; }
+  .catalog-right .col-path, .catalog-right .path-cell { display: none; }
+  /* 计划页：保持 7 列，按比例收窄（列头与行同步） */
+  .plan-colhead, .plan-row {
+    grid-template-columns: 64px 100px minmax(0, 1.2fr) 76px minmax(0, 1.3fr) 40px minmax(0, 0.9fr);
+  }
+}
+@container (max-width: 620px) {
+  /* 极窄窗口再让出大小列，番号 + 标题始终可见（同样只作用于清单页） */
+  .film-colhead, .catalog-right .film-row { grid-template-columns: 24px 96px minmax(0, 1fr); }
+  .catalog-right .col-size, .catalog-right .size-cell { display: none; }
+  /* 计划页：隐藏大小/文件/备注，保留 状态 / 番号 / 影片 / 归档位置 4 列 */
+  .plan-colhead, .plan-row {
+    grid-template-columns: 60px 92px minmax(0, 1fr) minmax(0, 1.2fr);
+  }
+  .plan-colhead .col-size, .plan-row .size-cell,
+  .plan-colhead .col-files, .plan-row .files-cell,
+  .plan-colhead .col-note, .plan-row .note-cell { display: none; }
 }
 </style>

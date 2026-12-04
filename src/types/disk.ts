@@ -217,6 +217,8 @@ export interface ArchiveFilmRow {
   actors: string[];
   /** 全部类型：左侧「类型」实体分组用，与侧栏 AllGenreCount 同口径（splitMultiValue） */
   genres: string[];
+  /** 最近一次成功归档的本地时间；空串 = 从未归档（用于列表「已归档」标识） */
+  archivedAt: string;
 }
 
 export interface ArchiveListDTO {

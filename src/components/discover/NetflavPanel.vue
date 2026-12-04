@@ -21,6 +21,8 @@
           @click="showingPlaylistFilms ? backToYear() : backToActress()">返回</el-button>
         <span class="panel-title">{{ panelTitle }}</span>
         <span v-if="localTip" class="fetch-time">获取于 {{ localTip }}</span>
+        <span v-if="homeRevalidating" class="nf-revalidating ds-num">后台更新中…</span>
+        <span v-else-if="homeStaleError" class="nf-stale ds-num" :title="homeStaleError">更新失败 · 显示旧数据</span>
         <span v-if="!loading && displayCount" class="head-stat ds-num">共 {{ displayCount }} 条</span>
         <span v-if="showingActresses && avatarProgress.total" class="avatar-progress">
           <span class="ds-num">头像 {{ avatarProgress.done }}/{{ avatarProgress.total }}</span>
@@ -55,6 +57,8 @@
         <div class="nf-bar-spacer" />
         <span v-if="localTip" class="fetch-time ds-num">获取于 {{ localTip }}</span>
         <span v-if="loading" class="nf-bar-loading ds-num">加载中…</span>
+        <span v-else-if="homeRevalidating" class="nf-bar-loading ds-num">后台更新中…</span>
+        <span v-else-if="homeStaleError" class="nf-bar-loading ds-num" :title="homeStaleError">更新失败 · 显示旧数据</span>
         <el-button size="small" :icon="Refresh" circle :loading="loading" title="刷新" @click="refreshCurrent" />
       </div>
 
@@ -303,6 +307,10 @@ export interface NfHome {
   chineseSub: NfCard[];
   years: string[];
   fetchedAt: number;
+  /** SWR 瞬时状态（主进程不写进缓存）：后台刷新中 / 失败保留旧缓存 */
+  revalidating?: boolean;
+  stale?: boolean;
+  error?: string;
 }
 
 export interface NfYearPlaylist {
@@ -431,6 +439,10 @@ const actressScrollRef = ref<any>(null);
 type YearView = 'playlist' | 'censored' | 'chinese';
 const yearView = ref<YearView>('playlist');
 const localTip = ref('');
+/** 主页 SWR：缓存先回后后台正在重抓 / 重抓失败但旧缓存仍可用。
+ *  与 loading 分开——后台刷新绝不闪骨架、不抢错误提示条。 */
+const homeRevalidating = ref(false);
+const homeStaleError = ref('');
 const yearData = ref<NfYearPage | null>(null);
 const actressFilms = ref<NfCard[]>([]);
 const playlistFilms = ref<NfCard[]>([]);
@@ -945,6 +957,8 @@ async function reload(force: boolean): Promise<void> {
   if (!force && moduleHomeUsable(needRecommended)) {
     home.value = moduleHome;
     localTip.value = moduleHome!.fetchedAt ? localTipOf(moduleHome!.fetchedAt) : '';
+    homeRevalidating.value = !!moduleHome!.revalidating;
+    homeStaleError.value = moduleHome!.error || '';
     if (activeTab.value === 'year' && !yearSel.value && years.value.length) yearSel.value = years.value[0];
     if (activeTab.value === 'others') ensureCat(false);
     return;
@@ -972,6 +986,8 @@ async function reload(force: boolean): Promise<void> {
   // 并发 reload（切 tab + 刷新）时它已被更晚的请求换掉，「推荐给你」就会拿到空壳。
   home.value = r.data as NfHome;
   localTip.value = r.data.fetchedAt ? localTipOf(r.data.fetchedAt) : '';
+  homeRevalidating.value = !!r.data.revalidating;
+  homeStaleError.value = r.data.error || '';
   if (activeTab.value === 'year' && !yearSel.value && years.value.length) yearSel.value = years.value[0];
   // 从侧栏直接打开「其他影片」时没有经过 onTab，主页若没带该分类数据要补一次
   if (activeTab.value === 'others') ensureCat(false);
@@ -1044,7 +1060,11 @@ watch(() => props.kind, (k?: string) => {
     // 【2026-11-27】组件无 :key、切 tab 复用实例，onMounted 不再跑；后台完成的
     // 数据已落模块缓存，但当前视图的 ref 可能被切走时的 seq 守卫挡住没写入。
     // 切回时必须从缓存回填，否则命中不了缓存又不会重新取 → 空白页。
-    if (!home.value && moduleHome) home.value = moduleHome;
+    if (!home.value && moduleHome) {
+      home.value = moduleHome;
+      homeRevalidating.value = !!moduleHome.revalidating;
+      homeStaleError.value = moduleHome.error || '';
+    }
     if (k === 'recommended') {
       // 【2026-11-27 二次修复】「推荐给你」解析成功却空白的直接原因：
       // 后台刷新已把新数据写进 moduleHome，但切走时的 seq 守卫挡住了 home 赋值，
@@ -1053,6 +1073,8 @@ watch(() => props.kind, (k?: string) => {
       if (moduleHome?.recommended?.length
           && (!home.value || (moduleHome.fetchedAt || 0) >= (home.value.fetchedAt || 0))) {
         home.value = moduleHome;
+        homeRevalidating.value = !!moduleHome.revalidating;
+        homeStaleError.value = moduleHome.error || '';
       } else if (!moduleHome?.recommended?.length && !home.value?.recommended?.length) {
         // 缓存与视图都没有推荐数据：主动取一次（主进程 7 天缓存命中为零网络秒回）
         void reload(false);
@@ -1084,9 +1106,32 @@ watch(() => props.kind, (k?: string) => {
 /** 后台补全推送的取消订阅（组件卸载时清理） */
 let unsubYearCovers: (() => void) | null = null;
 let unsubListUpdated: (() => void) | null = null;
+let unsubHomeUpdated: (() => void) | null = null;
 
 onMounted(() => {
   void reload(false);
+  // 【SWR】主页缓存超过 24h / 点刷新时，主进程先回旧缓存、后台重抓后推送这里。
+  // 只替换数据与元信息：不置 loading、不动 error，用户正在看的页面不会闪骨架；
+  // 后台失败时保留已展示的旧数据，仅把「后台更新中」换成「更新失败 · 显示旧数据」。
+  if (hasApi && api?.discovery?.onNetflavHomeUpdated) {
+    unsubHomeUpdated = api.discovery.onNetflavHomeUpdated((payload: NfHome) => {
+      if (!payload || !Array.isArray(payload.recommended)) return;
+      homeRevalidating.value = false;
+      homeStaleError.value = payload.error || '';
+      if (payload.stale || !payload.recommended.length) return;
+      // 缓存写入不受 seq 守卫影响：切走期间完成的刷新也要让下次进入秒开。
+      if (!moduleHome || (payload.fetchedAt || 0) >= (moduleHome.fetchedAt || 0)) {
+        moduleHome = payload;
+      }
+      if (!home.value || (payload.fetchedAt || 0) >= (home.value.fetchedAt || 0)) {
+        home.value = payload;
+        localTip.value = payload.fetchedAt ? localTipOf(payload.fetchedAt) : '';
+        if (activeTab.value === 'year' && !yearSel.value && years.value.length) {
+          yearSel.value = years.value[0];
+        }
+      }
+    });
+  }
   // 年度封面后台补全完成 → 静默重拉该年度（主进程已覆写缓存，IPC 直出带封面的数据）。
   // 不清 loading 不动错误态；用户已切走时只更新模块缓存，不抢当前视图。
   if (hasApi && api?.discovery?.onNetflavYearCovers) {
@@ -1121,6 +1166,8 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
+  try { unsubHomeUpdated?.(); } catch { /* ignore */ }
+  unsubHomeUpdated = null;
   try { unsubYearCovers?.(); } catch { /* ignore */ }
   unsubYearCovers = null;
   try { unsubListUpdated?.(); } catch { /* ignore */ }
@@ -1174,6 +1221,15 @@ watch([pagedCards, visibleActresses, actressVisibleCount, yearPlaylists, visible
   letter-spacing: var(--ls-snug); color: var(--window-fg);
 }
 .fetch-time, .head-stat { font-size: var(--fs-xs); color: var(--window-muted-fg); }
+.nf-revalidating {
+  font-size: var(--fs-xs); color: var(--el-color-primary);
+  padding: 1px 8px; border-radius: var(--r-full);
+  background: color-mix(in srgb, var(--el-color-primary) 12%, transparent);
+}
+.nf-stale {
+  font-size: var(--fs-xs);
+  color: color-mix(in srgb, var(--el-color-warning) 85%, var(--window-fg));
+}
 .avatar-progress {
   display: inline-flex; align-items: center; gap: var(--sp-2);
   font-size: var(--fs-xs); color: var(--window-muted-fg);

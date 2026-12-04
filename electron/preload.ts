@@ -447,6 +447,12 @@ const api = {
       ipcRenderer.on('discovery:streamingProgress', handler);
       return () => ipcRenderer.removeListener('discovery:streamingProgress', handler);
     },
+    /** Netflav 主页 SWR 后台刷新完成推送（payload: NetflavHome）——渲染层静默替换 */
+    onNetflavHomeUpdated: (callback: (p: any) => void) => {
+      const handler = (_e: any, data: any) => callback(data);
+      ipcRenderer.on('discovery:netflavHomeUpdated', handler);
+      return () => ipcRenderer.removeListener('discovery:netflavHomeUpdated', handler);
+    },
     /** Netflav 年度页封面后台补全完成推送（payload: {year}）——渲染层静默重拉拿完整封面 */
     onNetflavYearCovers: (callback: (p: { year: string }) => void) => {
       const handler = (_e: any, data: any) => callback(data);

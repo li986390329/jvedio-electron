@@ -51,6 +51,7 @@ async function main() {
     "export { planArchive, executeArchive, peekPlan } from '../../../electron/services/disk-archive-service'",
     "export { initializeAll } from '../../../electron/db/schema'",
     "export { DBConnection } from '../../../electron/db/connection'",
+    "export { ArchiveRepo } from '../../../electron/db/repositories/archive.repo'",
     '',
   ].join('\n'))
 
@@ -173,6 +174,14 @@ async function main() {
   const v1 = db.prepare('SELECT ImageUrls FROM metadata_video WHERE DataID=1').get()
   // ImageUrls 是 JSON 字符串，路径分隔符为转义双反斜杠 —— 断言用同形态
   ok(String(v1.ImageUrls).includes(path.join(DST, 'ABC-123', 'fanart').replace(/\\/g, '\\\\')), 'ImageUrls 本地路径前缀已重写到新目录') || console.log('    实际 ImageUrls =', v1.ImageUrls)
+  // 归档标记：成功归档的两部写入 ArchiveDate（供列表显示「已归档」）
+  const stamp = db.prepare('SELECT ArchiveDate FROM metadata WHERE DataID IN (1,2)').all()
+  ok(stamp.length === 2 && stamp.every(r => /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(String(r.ArchiveDate || ''))),
+    `成功归档写入 ArchiveDate（${stamp.map(r => r.ArchiveDate).join(' / ')}）`)
+  // 清单查询必须带出标记，否则渲染层拿不到「已归档」
+  const listed = new B.ArchiveRepo(db).listForArchive(1, 100)
+  ok(listed.length >= 2 && listed.filter(r => !!r.ArchiveDate).length >= 2,
+    `listForArchive 带出 ArchiveDate（${listed.filter(r => !!r.ArchiveDate).length} 部已归档）`)
 
   // 播放进度迁移
   const prog = cfg.prepare('SELECT Path FROM common_playback_progress WHERE DataID=2').all()
@@ -264,6 +273,9 @@ async function main() {
     `按系列目标 = 系列/番号（${plan7.items[0].targetFilmDir}）`)
   const plan8 = await B.planArchive({ dbId: 1, dataIds: [4], options: { ...opts, dirTemplate: '{Series}/{VID}' } })
   ok(plan8.items[0].status === 'error', '无系列且源缺失的影片仍不可归档')
+  // 从未成功归档的影片标记必须为空（列表据此区分「未归档」）
+  const never = db.prepare("SELECT ArchiveDate FROM metadata WHERE DataID = 4").get()
+  ok(!never?.ArchiveDate, '未归档影片 ArchiveDate 保持空')
 
   console.log(`\n结果：${pass} 通过 / ${fail} 失败`)
   process.exit(fail ? 1 : 0)
