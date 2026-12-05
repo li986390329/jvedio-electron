@@ -16,8 +16,8 @@ import type { VideoDetail } from './discovery-detail-parser'
 // 与发现栏 JavDB 内嵌网页共用同一会话身份（单一真源）：
 // persist:javdb 里有用户配置/站点下发的 over18 与风控 Cookie，UA 也与浏览器一致。
 import { JAVDB_PARTITION, DESKTOP_UA, javDbSessionService } from './javdb-view.service'
-
-const BASE = 'https://javdb580.com'
+// 最新域名由独立发现模块维护；未预热完成时恒为 javdb580，行为与改动前一致。
+import { javdbPreferredBase } from './javdb-address.service'
 const FETCH_TIMEOUT_SEC = 15
 /** 续页单独放宽超时：javdb580 经浏览器代理实测第 2 页需 18~26s（curl 25.7s/18.3s），
  *  15s 会被误判「站点没有更多」，结果永远停在首屏 40 部（11-26/27 实测）。 */
@@ -370,7 +370,7 @@ function pageUrlOf(def: JavdbTabDef, filter: JavdbFilterKey, vst: number | undef
   if (!isPureDefault) parts.push(`vft=${FILTER_VFT[filter]}`)
   if (vst && vst !== 2) parts.push(`vst=${vst}`)
   const q = [...parts, ...(n > 1 ? [`page=${n}`] : [])].join('&')
-  return `${BASE}${def.path}${def.path.includes('?') ? '&' : '?'}${q}`
+  return `${javdbPreferredBase()}${def.path}${def.path.includes('?') ? '&' : '?'}${q}`
 }
 
 async function fetchWithRetry(url: string, timeoutSec = FETCH_TIMEOUT_SEC): Promise<string | null> {

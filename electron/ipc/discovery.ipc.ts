@@ -587,6 +587,20 @@ export function registerDiscoveryIpc(
     catch (e: any) { return { ok: false, error: e?.message || String(e) } }
   })
 
+  // 地址配置页跟随站点加速：写回最快地址（保留 Cookie/启用/默认），返回变更供 UI 提示
+  ipcHandle(ipcMain, 'discovery:serverBaseSync', async () => {
+    try {
+      const result = siteGateway.syncServerBases()
+      return { ok: true, data: result }
+    } catch (e: any) { return { ok: false, error: e?.message || String(e) } }
+  })
+
+  // 只读推荐值（不写库）：设置页打开时展示各族当前最快地址
+  ipcHandle(ipcMain, 'discovery:serverBaseRecommend', async () => {
+    try { return { ok: true, data: siteGateway.serverBaseRecommend() } }
+    catch (e: any) { return { ok: false, error: e?.message || String(e) } }
+  })
+
   // ========== 直连 IP 自动收集 ==========
   // 读自动池：{ host: { ip: { hits, at } } }，供 UI 展示收集到的 IP 与命中次数
   ipcHandle(ipcMain, 'discovery:autoIpPool', async () => {

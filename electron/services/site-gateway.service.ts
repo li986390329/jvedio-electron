@@ -19,6 +19,12 @@ import { logService } from './log-service'
 import { siteAccelConfig } from './site-accel-config.service'
 // JavDB 探测要与业务用同一会话身份；该模块不反向依赖网关，静态 import 无循环。
 import { JAVDB_PARTITION, DESKTOP_UA } from './javdb-view.service'
+// JavLibrary 独立地址发现：网关只消费结果（入池/预热/排序），发现模块不反向依赖网关。
+import { discoverJavlibAddresses, isJavlibPage, setJavlibFastOrder, javlibPreferredBase, javlibHasFastOrder } from './javlib-address.service'
+// JavDB 独立最新域名发现：公告栏解析由独立模块负责，网关只消费结果。
+import { discoverJavdbAddresses, isJavdbPage, setJavdbFastOrder, javdbPreferredBase, javdbHasFastOrder } from './javdb-address.service'
+// 地址配置同步：把预热选出的最快地址写回 Servers（只改 url，保留 Cookie/启用/默认）。
+import { syncPreferredServerBases, peekPreferredBases, syncPreferredActorBase, type PreferredBases } from './server-address-sync.service'
 
 export type SiteFamily = 'javlib' | 'javdb' | 'netflav' | 'javbus'
 
@@ -233,6 +239,10 @@ const EWMA_ALPHA = 0.3
 const REPROBE_INTERVAL_MS = 15 * 60 * 1000
 /** 周期重探覆盖的族：javbus 不重探（其预热含防屏蔽地址发现逻辑，运行期由 EWMA 覆盖） */
 const REPROBE_FAMILIES: SiteFamily[] = ['javlib', 'javdb', 'netflav']
+/** JavLibrary 独立地址刷新间隔：与发现缓存 6h 对齐，长驻应用也能跟上最新防屏蔽地址 */
+const JAVLIB_REFRESH_MS = 6 * 60 * 60 * 1000
+/** JavDB 独立最新域名刷新间隔：与发现缓存 6h 对齐 */
+const JAVDB_REFRESH_MS = 6 * 60 * 60 * 1000
 /** 健康持久化文件：failures / EWMA / 最近错误跨启动保留（冷却与连续计数不恢复，新会话给容错机会） */
 const HEALTH_FILE = 'site-health.json'
 /** 恢复保鲜窗口：EWMA 超 7 天不再参与排序（过期死域不该排在从未探测的镜像前），
@@ -268,6 +278,10 @@ class SiteGateway {
   private familyIndexAt = 0
   /** 「冷却但无镜像可切」提示去重：同一 host 每个冷却周期只记一次，避免刷屏 */
   private noMirrorWarned = new Set<string>()
+  /** JavLibrary 地址发现/预热在途标记：启动与 6h 周期刷新不叠加 */
+  private javlibWarmupRunning = false
+  /** JavDB 最新域名发现/预热在途标记 */
+  private javdbWarmupRunning = false
 
   /** 构建/刷新域名索引；镜像配置变更最多 30s 后生效，期间零 DB 读取 */
   private index(): Map<string, SiteFamily> {
@@ -432,20 +446,69 @@ class SiteGateway {
     return null
   }
 
+  /**
+   * 各族当前实际使用的业务根地址：与列表/详情/刮削取址同源。
+   * 设置页用它标注「当前首选」，避免出现「日志里首选 h103n、面板却只显示 f101w」的口径错位。
+   * Netflav 无独立发现模块，退回该族延迟排序第一项。
+   */
+  /**
+   * 组装三族「最快地址 + 就绪状态」并同步到地址配置页（Sets `Servers`）：
+   * 只在预热探测出有效域名后才写；未就绪族带 ready=false，同步服务会跳过。
+   * 对外单独暴露，供 IPC 主动触发（设置页打开时）与三处 warmup 完成后调用。
+   */
+  syncServerBases(): ReturnType<typeof syncPreferredServerBases> {
+    const inputs = this.preferredBaseInputs()
+    const result = syncPreferredServerBases(inputs)
+    // 【2026-12-05】演员数据源的 javdb 行跟随同一份最快地址（ActorSources 配置，
+    // 只改 baseUrl、手动锁定行不覆盖；详见 server-address-sync.syncPreferredActorBase）。
+    // 变更明细随 IPC 一起回传，设置页可据此提示「演员源已更新」，也便于探针验证。
+    result.actorUpdated = syncPreferredActorBase(inputs).updated
+    return result
+  }
+
+  /** 只读：各族当前最快地址（含未就绪时的 fallback），供设置页展示「加速推荐」 */
+  serverBaseRecommend(): Record<string, string> {
+    const inputs = this.preferredBaseInputs()
+    return peekPreferredBases(inputs)
+  }
+
+  /** 各族最快地址 + 是否完成有效探测（未就绪不得写回配置） */
+  private preferredBaseInputs(): PreferredBases {
+    return {
+      bus: { base: javbusPreferredBase(), ready: javbusFastOrder.length > 0 },
+      db: { base: javdbPreferredBase(), ready: javdbHasFastOrder() },
+      library: { base: javlibPreferredBase(), ready: javlibHasFastOrder() },
+    }
+  }
+
+  private preferredBaseOf(family: SiteFamily): string {
+    switch (family) {
+      case 'javlib': return javlibPreferredBase()
+      case 'javdb': return javdbPreferredBase()
+      case 'javbus': return javbusPreferredBase()
+      default: {
+        const def = FAMILIES.find(f => f.id === family)
+        return def ? mirrorsOf(def)[0] || def.primary : ''
+      }
+    }
+  }
+
   /** 供设置页展示：各域名健康快照（failures 含跨启动恢复的历史，不再被成功清零）；
    *  ewmaMs 为业务请求延迟滑动平均（0=尚无样本）；noMirror=true 表示该族镜像全部冷却
-   *  ——「该加备用域名了」的最强信号（2026-11-29 ⑩）。 */
+   *  ——「该加备用域名了」的最强信号（2026-11-29 ⑩）；preferred=true 为业务当前实际取址的域名。
+   *  mirrorsOf(def) 已枚举内置 + 用户配置 + 自动发现的完整生效池，展示同源即取此列表。 */
   snapshot(): Array<{
     family: SiteFamily; host: string; failures: number; coolingMs: number; latencyMs: number; ewmaMs: number
-    noMirror: boolean; lastFailureAt: number; lastError: string
+    noMirror: boolean; preferred: boolean; lastFailureAt: number; lastError: string
   }> {
     const out: Array<{
       family: SiteFamily; host: string; failures: number; coolingMs: number; latencyMs: number; ewmaMs: number
-      noMirror: boolean; lastFailureAt: number; lastError: string
+      noMirror: boolean; preferred: boolean; lastFailureAt: number; lastError: string
     }> = []
     const now = Date.now()
     for (const def of FAMILIES) {
       const mirrors = mirrorsOf(def)
+      const preferred = this.preferredBaseOf(def.id)
       for (const host of mirrors) {
         const s = this.stateOf(host)
         const cooling = s.cooldownUntil > now
@@ -458,6 +521,7 @@ class SiteGateway {
           latencyMs: s.lastLatencyMs,
           ewmaMs: typeof ewma === 'number' ? Math.round(ewma) : 0,
           noMirror: cooling && !otherUsable,
+          preferred: !!preferred && hostKey(host) === hostKey(preferred),
           lastFailureAt: s.lastFailureAt,
           lastError: s.lastError,
         })
@@ -728,6 +792,225 @@ class SiteGateway {
       logService.info('SiteGateway', `站点预热完成：${FAMILIES.length} 族 / ${domainCount} 个域名 + JavBus 独立发现`)
       this.scheduleReprobe()
     })
+    // 【2026-12-04】JavLibrary 独立地址发现（主题页 + 图片 OCR）：
+    // 故意放在既有预热任务之外 fire-and-forget —— 境外主题页最多 15s×2 次、图片 15s×1 次，
+    // 绝不能拖慢「站点预热完成」与 15min 周期重探的注册时机。失败只记日志。
+    this.runJavlibWarmup(false)
+    // 长驻应用（合上盖子不退出）也能跟上新地址：6h 强制刷新一次，timer unref 不阻塞退出。
+    const javlibTimer = setInterval(() => this.runJavlibWarmup(true), JAVLIB_REFRESH_MS)
+    ;(javlibTimer as unknown as { unref?: () => void }).unref?.()
+    // 【2026-12-04】JavDB 公告栏最新域名发现：同样在既有预热之外，失败只记日志。
+    this.runJavdbWarmup(false)
+    const javdbTimer = setInterval(() => this.runJavdbWarmup(true), JAVDB_REFRESH_MS)
+    ;(javdbTimer as unknown as { unref?: () => void }).unref?.()
+  }
+
+  /** 统一兜底：发现/预热失败只记日志；force=true 跳过发现缓存（周期刷新用） */
+  private runJavlibWarmup(force: boolean): void {
+    if (this.javlibWarmupRunning) return
+    void this.warmupJavlib(force).catch(e => logService.debug('SiteGateway', `Javlib 地址发现跳过：${e?.message || e}`))
+  }
+
+  /** 在途守卫：启动预热与周期刷新互不重叠 */
+  private async warmupJavlib(force: boolean): Promise<void> {
+    if (this.javlibWarmupRunning) return
+    this.javlibWarmupRunning = true
+    try { await this.doWarmupJavlib(force) } finally { this.javlibWarmupRunning = false }
+  }
+
+  /**
+   * JavLibrary 独立预热（对标 warmupJavbus，但数据源完全不同）：
+   *   1. 从 c99i 置顶帖「目前可以使用」与 zlibz 图片 OCR 取现行地址；
+   *   2. 将内置/用户镜像 + 新发现地址一起做轻量页面探测（/cn/，skipGateway）；
+   *   3. 只有「导航锚点 + JavLibrary 品牌」双校验通过才算有效，按耗时排序；
+   *   4. 最快有效域名写入 javlibPreferredBase()（业务根地址），新域名补入镜像池；
+   *   5. 全程不污染健康状态、不冷却域名、不影响既有四族预热与选路。
+   */
+  private async doWarmupJavlib(force: boolean): Promise<void> {
+    const t0 = Date.now()
+    const def = FAMILIES.find(f => f.id === 'javlib')
+    if (!def) return
+    const found = await discoverJavlibAddresses({ force })
+    if (!found.addresses.length) {
+      logService.info('SiteGateway', `Javlib 地址发现：未获得候选${found.errors.length ? `（${found.errors.join(' | ')}）` : ''}，沿用现有镜像`)
+      return
+    }
+    logService.info('SiteGateway',
+      `Javlib 地址发现：${found.fromCache ? '缓存 ' : ''}${found.addresses.length} 个候选 → ${found.addresses.map(a => this.keyOf(a)).join(', ')}`)
+
+    // 内置 + 用户配置镜像在发现前取快照：后面写池时据此判断「真正新增」的域名
+    const baseHosts = new Set(mirrorsOf(def).map(h => this.keyOf(h)))
+    const candidates: string[] = []
+    const seen = new Set<string>()
+    for (const h of [...mirrorsOf(def), ...found.addresses]) {
+      const k = this.keyOf(h)
+      if (seen.has(k)) continue
+      seen.add(k)
+      candidates.push(h)
+    }
+    const results = await Promise.all(candidates.map(host => this.probeJavlibCandidate(def, host)))
+    // 有效优先，其次按耗时升序；与 javbus 完全一致的排序语义
+    const ranked = results.slice().sort((a, b) => (a.valid === b.valid ? a.ms - b.ms : (a.valid ? -1 : 1)))
+    const valid = ranked.filter(r => r.valid)
+    setJavlibFastOrder(valid.map(r => String(r.host).replace(/\/+$/, '')))
+    for (const r of results) {
+      if (!r.valid) continue
+      this.reportSuccess(def.id, r.host, r.ms)
+      probeLatency.set(this.keyOf(r.host), r.ms)
+    }
+    logService.info('SiteGateway',
+      `Javlib 预热探测：${ranked.map(r => `${this.keyOf(r.host)} ${r.valid ? 'OK' : 'FAIL'}(${r.ms}ms)`).join(' > ')}`)
+    logService.info('SiteGateway',
+      `Javlib 首选域名：${valid.length ? this.keyOf(valid[0].host) : '无（沿用永久域名）'} → 列表/详情/刮削统一使用 ${valid.length ? String(valid[0].host).replace(/\/+$/, '') : 'https://www.c99i.com'}`)
+    // 地址配置页跟随：把该族最快地址写回 Servers（只改 url，保留 Cookie/启用/默认）
+    this.syncServerBases()
+
+    // 只把「新发现 + 页面校验通过」的域名写进镜像池，坏域名/抢注域名绝不入池
+    const additions = found.addresses.filter(a =>
+      !baseHosts.has(this.keyOf(a)) && valid.some(r => this.keyOf(r.host) === this.keyOf(a)))
+    if (!additions.length) {
+      logService.info('SiteGateway', `Javlib 镜像池无需补充（耗时 ${Date.now() - t0}ms）`)
+      return
+    }
+    try {
+      const cfg = siteAccelConfig.read()
+      const prev = Array.isArray(cfg.mirrors?.javlib) ? cfg.mirrors.javlib : []
+      const merged = [...prev]
+      const configured = new Set(merged.map(h => this.keyOf(h)))
+      for (const a of additions) {
+        const k = this.keyOf(a)
+        if (configured.has(k)) continue
+        configured.add(k)
+        merged.push(a)
+      }
+      siteAccelConfig.write({ mirrors: { ...(cfg.mirrors || {}), javlib: merged } })
+      this.familyIndex = null
+      mirrorsCache.delete(def.id)
+      logService.info('SiteGateway',
+        `Javlib 镜像池补充 ${merged.length - prev.length} 个 → ${additions.map(a => this.keyOf(a)).join(', ')}（永久域名保持原样，耗时 ${Date.now() - t0}ms）`)
+    } catch (e: any) {
+      logService.warn('SiteGateway', `Javlib 镜像池补充失败：${e?.message || e}`)
+    }
+  }
+
+  /** 单域名探测：与通用 probe() 同样 skipGateway，额外校验真实 JavLibrary 页面结构 */
+  private async probeJavlibCandidate(def: FamilyDef, host: string): Promise<{ host: string; ms: number; valid: boolean; status: number }> {
+    const s = Date.now()
+    let status = -1
+    let html = ''
+    try {
+      const url = `${host.replace(/\/+$/, '')}${def.probePath}`
+      const res = await HttpClient.get(url, {
+        timeout: PROBE_TIMEOUT_SEC, retries: 0, quiet: true, ignoreCert: true, skipGateway: true,
+        headers: { Accept: 'text/html,*/*;q=0.8', 'User-Agent': DESKTOP_UA },
+      })
+      status = res?.status ?? -1
+      html = status >= 200 && status < 400 ? String(res?.data || '') : ''
+    } catch { /* 探测失败属常态 */ }
+    return { host, ms: Date.now() - s, valid: status >= 200 && status < 400 && isJavlibPage(html), status }
+  }
+
+  /** JavDB 发现/预热统一兜底：失败只记日志；force=true 跳过发现缓存 */
+  private runJavdbWarmup(force: boolean): void {
+    if (this.javdbWarmupRunning) return
+    void this.warmupJavdb(force).catch(e => logService.debug('SiteGateway', `JavDB 最新域名发现跳过：${e?.message || e}`))
+  }
+
+  /** 在途守卫：启动预热与周期刷新互不重叠 */
+  private async warmupJavdb(force: boolean): Promise<void> {
+    if (this.javdbWarmupRunning) return
+    this.javdbWarmupRunning = true
+    try { await this.doWarmupJavdb(force) } finally { this.javdbWarmupRunning = false }
+  }
+
+  /**
+   * JavDB 独立预热（对标 warmupJavlib，数据源换成公告栏）：
+   *   1. 从 javdb580 首页 nav.sub-header 的「最新域名:」段取现行域名；
+   *   2. 内置/用户镜像 + 新发现域名一起探测首页（persist:javdb 会话 + 桌面 UA）；
+   *   3. 只有「/v/ 影片入口 + JavDB 品牌」双校验通过才按耗时排序；
+   *   4. 最快有效域名写入 javdbPreferredBase()，新域名补入镜像池；
+   *   5. 全程 skipGateway/quiet，不冷却、不改路、不影响既有四族预热与递增号自救。
+   */
+  private async doWarmupJavdb(force: boolean): Promise<void> {
+    const t0 = Date.now()
+    const def = FAMILIES.find(f => f.id === 'javdb')
+    if (!def) return
+    const found = await discoverJavdbAddresses({ force })
+    if (!found.addresses.length) {
+      logService.info('SiteGateway', `JavDB 最新域名发现：未获得候选${found.errors.length ? `（${found.errors.join(' | ')}）` : ''}，沿用现有镜像`)
+      return
+    }
+    logService.info('SiteGateway',
+      `JavDB 最新域名发现：${found.fromCache ? '缓存 ' : ''}${found.addresses.length} 个 → ${found.addresses.map(a => this.keyOf(a)).join(', ')}`)
+
+    const baseHosts = new Set(mirrorsOf(def).map(h => this.keyOf(h)))
+    const candidates: string[] = []
+    const seen = new Set<string>()
+    for (const h of [...mirrorsOf(def), ...found.addresses]) {
+      const k = this.keyOf(h)
+      if (seen.has(k)) continue
+      seen.add(k)
+      candidates.push(h)
+    }
+    const results = await Promise.all(candidates.map(host => this.probeJavdbCandidate(def, host)))
+    const ranked = results.slice().sort((a, b) => (a.valid === b.valid ? a.ms - b.ms : (a.valid ? -1 : 1)))
+    const valid = ranked.filter(r => r.valid)
+    setJavdbFastOrder(valid.map(r => String(r.host).replace(/\/+$/, '')))
+    for (const r of results) {
+      if (!r.valid) continue
+      this.reportSuccess(def.id, r.host, r.ms)
+      probeLatency.set(this.keyOf(r.host), r.ms)
+    }
+    logService.info('SiteGateway',
+      `JavDB 预热探测：${ranked.map(r => `${this.keyOf(r.host)} ${r.valid ? 'OK' : 'FAIL'}(${r.ms}ms)`).join(' > ')}`)
+    logService.info('SiteGateway',
+      `JavDB 首选域名：${valid.length ? this.keyOf(valid[0].host) : '无（沿用内置 primary）'}`)
+    // 地址配置页跟随：把该族最快地址写回 Servers（只改 url，保留 Cookie/启用/默认）
+    this.syncServerBases()
+
+    const additions = found.addresses.filter(a =>
+      !baseHosts.has(this.keyOf(a)) && valid.some(r => this.keyOf(r.host) === this.keyOf(a)))
+    if (!additions.length) {
+      logService.info('SiteGateway', `JavDB 镜像池无需补充（耗时 ${Date.now() - t0}ms）`)
+      return
+    }
+    try {
+      const cfg = siteAccelConfig.read()
+      const prev = Array.isArray(cfg.mirrors?.javdb) ? cfg.mirrors.javdb : []
+      const merged = [...prev]
+      const configured = new Set(merged.map(h => this.keyOf(h)))
+      for (const a of additions) {
+        const k = this.keyOf(a)
+        if (configured.has(k)) continue
+        configured.add(k)
+        merged.push(a)
+      }
+      siteAccelConfig.write({ mirrors: { ...(cfg.mirrors || {}), javdb: merged } })
+      this.familyIndex = null
+      mirrorsCache.delete(def.id)
+      logService.info('SiteGateway',
+        `JavDB 镜像池补充 ${merged.length - prev.length} 个 → ${additions.map(a => this.keyOf(a)).join(', ')}（永久域名保持原样，耗时 ${Date.now() - t0}ms）`)
+    } catch (e: any) {
+      logService.warn('SiteGateway', `JavDB 镜像池补充失败：${e?.message || e}`)
+    }
+  }
+
+  /** 单域名探测：skipGateway + JavDB 会话身份，额外校验真实 JavDB 首页结构 */
+  private async probeJavdbCandidate(def: FamilyDef, host: string): Promise<{ host: string; ms: number; valid: boolean; status: number }> {
+    const s = Date.now()
+    let status = -1
+    let html = ''
+    try {
+      const url = `${host.replace(/\/+$/, '')}${def.probePath}`
+      const res = await HttpClient.get(url, {
+        timeout: PROBE_TIMEOUT_SEC, retries: 0, quiet: true, ignoreCert: true, skipGateway: true,
+        partition: JAVDB_PARTITION, useSessionCookies: true, userAgent: DESKTOP_UA,
+        headers: { Accept: 'text/html,*/*;q=0.8' },
+      })
+      status = res?.status ?? -1
+      html = status >= 200 && status < 400 ? String(res?.data || '') : ''
+    } catch { /* 探测失败属常态 */ }
+    return { host, ms: Date.now() - s, valid: status >= 200 && status < 400 && isJavdbPage(html), status }
   }
 
   /**
@@ -776,6 +1059,8 @@ class SiteGateway {
       `JavBus 预热探测：${ranked.map(r => `${this.keyOf(r.host)} ${r.valid ? 'OK' : 'FAIL'}(${r.ms}ms)`).join(' > ')}`)
     logService.info('SiteGateway',
       `JavBus 最快域名：${best ? this.keyOf(best.host) : '无（沿用永久域名）'}(${best?.ms ?? '-'}ms) → 列表/详情/图片统一使用 ${javbusPreferredBase()}`)
+    // 地址配置页跟随：把该族最快地址写回 Servers（只改 url，保留 Cookie/启用/默认）
+    this.syncServerBases()
 
     // 从最快页面开始解析「防屏蔽地址」，合并所有有效页面取并集
     const found: string[] = []

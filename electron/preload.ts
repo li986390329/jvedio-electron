@@ -506,6 +506,8 @@ const api = {
     autoIpPool: () => invokeSafe('discovery:autoIpPool'),
     clearAutoIp: () => invokeSafe('discovery:clearAutoIp'),
     applyAutoIp: () => invokeSafe('discovery:applyAutoIp'),
+    serverBaseSync: () => invokeSafe('discovery:serverBaseSync'),
+    serverBaseRecommend: () => invokeSafe('discovery:serverBaseRecommend'),
   },
 
   // ========== 发现 → JavDB 内嵌网页（主进程 WebContentsView 渲染）==========

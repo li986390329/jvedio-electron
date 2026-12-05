@@ -7,9 +7,8 @@ import * as cheerio from 'cheerio'
 import type { CrawlerPlugin, CrawlerResult, CrawlerHeader, WebType, ActorCrawlResult } from './contract'
 import { HttpClient } from '../utils/http-client'
 import { logService } from '../services/log-service'
-
-
-const webTempUrl = 'https://www.c99i.com';// || 'https://www.javlibrary.com';
+// JavLibrary 防屏蔽地址由独立发现模块维护；未预热完成时返回永久域名，行为与改动前一致。
+import { javlibPreferredBase } from '../services/javlib-address.service'
 
 /** 归一化识别码：去掉所有非字母数字，用于比较 "IPZZ-882" / "ipzz882" / "IPZZ 882" */
 function normalizeId(s: string): string {
@@ -23,7 +22,20 @@ export class JavLibraryPlugin implements CrawlerPlugin {
   name: string = 'JavLibrary'
   version: string = '1.0.0'
 
-  constructor(baseUrl = webTempUrl) { this.baseUrl = (baseUrl || webTempUrl).replace(/\/+$/, '') }
+  /** 用户在设置页显式指定的地址；为空则跟随独立发现模块的最新结果 */
+  private readonly explicitBase: string
+
+  constructor(baseUrl?: string) {
+    this.explicitBase = (baseUrl || '').replace(/\/+$/, '')
+    this.baseUrl = this.currentBase()
+  }
+
+  /** 每次请求都重新取一次：预热在后台完成也能立刻生效，不必重启/重建插件实例 */
+  private currentBase(): string {
+    const base = this.explicitBase || javlibPreferredBase()
+    if (this.baseUrl !== base) this.baseUrl = base
+    return base
+  }
 
   isAvailable(dataInfo: { vid: string }): string | null {
     if (!dataInfo.vid) return 'VID is empty'
@@ -32,7 +44,7 @@ export class JavLibraryPlugin implements CrawlerPlugin {
   }
 
   private searchUrl(vid: string): string {
-    return `${this.baseUrl}/cn/vl_searchbyid.php?keyword=${encodeURIComponent(vid.toUpperCase())}`
+    return `${this.currentBase()}/cn/vl_searchbyid.php?keyword=${encodeURIComponent(vid.toUpperCase())}`
   }
 
   /** 相对链接 → 绝对链接（JavLibrary 列表项 href 形如 "./?v=javme3tr4i"） */
@@ -42,7 +54,7 @@ export class JavLibraryPlugin implements CrawlerPlugin {
     try {
       return new URL(href, base).toString()
     } catch {
-      return /^\//.test(href) ? this.baseUrl + href : href
+      return /^\//.test(href) ? this.currentBase() + href : href
     }
   }
 
@@ -51,7 +63,7 @@ export class JavLibraryPlugin implements CrawlerPlugin {
     const h: Record<string, string> = {
       'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
       'Accept-Language': 'zh-CN,zh;q=0.9,ja;q=0.8,en;q=0.7',
-      'Referer': `${this.baseUrl}/cn/`,
+      'Referer': `${this.currentBase()}/cn/`,
       ...(header.headers || {})
     }
     if (header.cookies) h['Cookie'] = header.cookies
@@ -197,7 +209,7 @@ export class JavLibraryPlugin implements CrawlerPlugin {
     const t0 = Date.now()
     const requestHeaders = this.buildHeaders(header)
 
-    push(`[开始] 刮削 VID=${vid} 站点=${this.baseUrl}`)
+    push(`[开始] 刮削 VID=${vid} 站点=${this.currentBase()}`)
     push(`[请求配置] 超时=${header.timeout ?? 10}s 代理=${header.proxy?.enabled ? `${header.proxy.type}://${header.proxy.host}:${header.proxy.port}` : '未配置'}`)
 
     try {
@@ -281,7 +293,7 @@ export class JavLibraryPlugin implements CrawlerPlugin {
 
   // ========== 演员资料抓取（同步演员信息功能，对标 C# ActorInfo 字段）==========
   private starSearchUrl(name: string): string {
-    return `${this.baseUrl}/cn/vl_searchbyid.php?keyword=${encodeURIComponent(name)}`
+    return `${this.currentBase()}/cn/vl_searchbyid.php?keyword=${encodeURIComponent(name)}`
   }
 
   /** 解析 vl_star.php 演员详情页：头像 + 生平字段（.person_info 表格） */
@@ -317,7 +329,7 @@ export class JavLibraryPlugin implements CrawlerPlugin {
     const requestHeaders = this.buildHeaders(header)
 
     if (!name) return { success: false, error: '演员名为空', logs, webType: this.webType }
-    push(`[演员] 开始抓取 name=${name} 站点=${this.baseUrl}`)
+    push(`[演员] 开始抓取 name=${name} 站点=${this.currentBase()}`)
 
     try {
       // 第一步：搜索，尝试从结果里定位该演员的 star 链接

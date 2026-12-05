@@ -11,6 +11,12 @@
       <el-button :icon="Plus" type="primary" @click="openCreate">新增地址</el-button>
     </div>
 
+    <!-- 【2026-12-05】加速推荐值不再横幅长句展示：并入表格行（跟随加速标签 + 地址悬停提示） -->
+    <div v-if="hasAccelRecommend" class="accel-hint">
+      <el-icon class="accel-hint-icon"><Connection /></el-icon>
+      bus / db / library 跟随站点加速自动更新，手动编辑地址后锁定
+    </div>
+
     <el-alert
       v-if="!rows.length"
       class="set-alert" type="info" show-icon :closable="false"
@@ -26,9 +32,20 @@
           <span class="mono">{{ row.pluginID || '-' }}</span>
         </template>
       </el-table-column>
-      <el-table-column label="站点地址" min-width="320">
+      <el-table-column label="站点地址" min-width="340">
         <template #default="{ row }">
-          <span class="mono path-text" :title="row.url">{{ row.url || '-' }}</span>
+          <div class="url-cell">
+            <span class="mono path-text" :title="urlTitle(row)">{{ row.url || '-' }}</span>
+            <el-tooltip
+              v-if="isAccelPlugin(row)"
+              :content="tagTip(row)"
+              placement="top"
+              :show-after="300">
+              <el-tag :type="row.baseSource === 'manual' ? 'info' : 'success'" size="small" effect="plain">
+                {{ row.baseSource === 'manual' ? '手动锁定' : '跟随加速' }}
+              </el-tag>
+            </el-tooltip>
+          </div>
         </template>
       </el-table-column>
       <el-table-column label="Cookie / 鉴权" min-width="180">
@@ -131,6 +148,27 @@ const loading = ref(false);
 const saving = ref(false);
 const dirty = ref(false);
 const builtinSites = ref<{ site: string; name: string; baseUrl: string }[]>([]);
+/** 站点加速推荐的最快地址（只读展示，实际值在打开设置页时已同步进 Servers） */
+const accelPreferred = ref<Record<string, string>>({});
+const hasAccelRecommend = computed(() =>
+  !!(accelPreferred.value.bus || accelPreferred.value.db || accelPreferred.value.library));
+
+/** 【2026-12-05】加速推荐值并入表格行：地址悬停显示「当前 + 加速选出」（手动锁定的旧镜像最有价值） */
+function accelRecOf(row: CrawlerServerConfig): string {
+  return accelPreferred.value[String(row.pluginID || '').trim().toLowerCase()] || '';
+}
+function urlTitle(row: CrawlerServerConfig): string {
+  const cur = String(row.url || '');
+  if (!isAccelPlugin(row)) return cur;
+  const rec = accelRecOf(row);
+  return rec && rec !== cur ? `${cur}\n加速选出：${rec}` : cur;
+}
+function tagTip(row: CrawlerServerConfig): string {
+  const rec = accelRecOf(row);
+  return row.baseSource === 'manual'
+    ? (rec ? `手动锁定，加速推荐值 ${rec}（不会被覆盖）` : '手动锁定，站点加速不会覆盖此地址')
+    : (rec ? `站点加速已选出最快地址 ${rec}，自动更新` : '跟随站点加速自动更新（探测中）');
+}
 /** 正在测试的行的索引；-1 表示「测试全部」进行中 */
 const testingIndex = ref<number>(-2);
 
@@ -141,6 +179,12 @@ const form = ref<{ pluginID: string; url: string; cookies: string; enabled: bool
 });
 
 const hasBusOrLibrary = computed(() => rows.value.some(r => r.enabled && r.url));
+
+/** 参与「跟随站点加速」的三个站点标识 */
+const ACCEL_PLUGINS = ['bus', 'db', 'library'];
+function isAccelPlugin(row: CrawlerServerConfig): boolean {
+  return ACCEL_PLUGINS.includes(String(row.pluginID || '').trim().toLowerCase());
+}
 
 function markDirty(): void { dirty.value = true; }
 
@@ -223,6 +267,8 @@ function normalize(list: any): CrawlerServerConfig[] {
     available: typeof s?.available === 'number' ? s.available : (s?.available ? 1 : 0),
     isDefault: s?.isDefault === true,
     lastRefreshDate: s?.lastRefreshDate || '',
+    baseSource: s?.baseSource === 'manual' ? 'manual' : 'accel',
+    autoSyncedAt: s?.autoSyncedAt || '',
   }))
     // 非 http(s) 的地址（如 r18 的 postgres:// 占位）不属于「地址配置」范畴，
     // 其连通性由 R18Panel 单独检测，这里直接剔除避免无意义探测/误报不可用。
@@ -275,6 +321,13 @@ function confirmDialog(): void {
   const url = form.value.url.trim();
   if (!pluginID) { ElMessage.warning('请填写站点标识'); return; }
   if (!url) { ElMessage.warning('请填写站点地址'); return; }
+  // 参与加速的站点：地址被用户改动 → 锁定为 manual，后续预热不再覆盖；
+  // 其它站点（fc2/r18 等）不涉及加速，直接沿用既有字段。
+  const existing = editingIndex.value === null ? null : rows.value[editingIndex.value];
+  const urlChanged = !existing || existing.url !== url;
+  const locked = isAccelPlugin(form.value as CrawlerServerConfig) && urlChanged
+    ? 'manual' as const
+    : (existing?.baseSource === 'manual' ? 'manual' as const : 'accel' as const);
   const payload: CrawlerServerConfig = {
     pluginID,
     url,
@@ -283,7 +336,9 @@ function confirmDialog(): void {
     headers: {},
     available: typeof form.value.available === 'number' ? form.value.available : 0,
     isDefault: form.value.enabled && form.value.isDefault === true,
-    lastRefreshDate: '',
+    lastRefreshDate: existing?.lastRefreshDate || '',
+    baseSource: locked,
+    autoSyncedAt: locked === 'accel' ? (existing?.autoSyncedAt || '') : '',
   };
   const i = editingIndex.value;
   if (i === null) {
@@ -319,6 +374,7 @@ function fillBuiltin(): void {
     rows.value.push({
       pluginID: s.site, url: s.baseUrl, cookies: '',
       enabled: true, headers: {}, available: 0,
+      baseSource: 'accel',
     });
     added++;
   }
@@ -339,6 +395,8 @@ async function save(): Promise<void> {
       available: typeof r.available === 'number' ? r.available : 0,
       isDefault: r.isDefault === true,
       lastRefreshDate: r.lastRefreshDate || '',
+      baseSource: r.baseSource === 'manual' ? 'manual' : 'accel',
+      autoSyncedAt: r.autoSyncedAt || '',
     }));
   const r = await runAction(() => api.config.set('Servers', plain), {
     loading: saving, label: '保存', success: '地址配置已保存',
@@ -346,7 +404,22 @@ async function save(): Promise<void> {
   if (r.ok) dirty.value = false;
 }
 
+/**
+ * 打开地址配置页时先触发一次同步：把站点加速已选出的最快地址写回 Servers，
+ * 再读取配置展示。预热若尚未完成（fastOrder 为空）则同步服务跳过，不会用 fallback 覆盖手配地址。
+ */
+async function syncAccelBases(): Promise<void> {
+  if (!hasApi || !api?.discovery?.serverBaseSync) return;
+  await runAction(() => api.discovery.serverBaseSync(), { silent: true, label: '同步最快地址' });
+  if (api?.discovery?.serverBaseRecommend) {
+    accelPreferred.value = (await runActionData<Record<string, string>>(
+      () => api.discovery.serverBaseRecommend(), { silent: true },
+    )) || {};
+  }
+}
+
 onMounted(async () => {
+  await syncAccelBases();
   await loadBuiltin();
   await load();
 });
@@ -355,6 +428,10 @@ onMounted(async () => {
 <style scoped>
 .mono { font-family: Consolas, Menlo, monospace; font-size: var(--fs-sm); }
 .path-text { word-break: break-all; }
+.accel-hint { display: flex; align-items: center; gap: 6px; margin: 0 0 10px; font-size: 12px; color: var(--fg-muted); }
+.accel-hint-icon { font-size: 13px; color: var(--fg-success); }
+.url-cell { display: flex; align-items: center; gap: var(--sp-2); }
+.url-cell .el-tag { flex: 0 0 auto; }
 .muted { font-size: var(--fs-sm); color: var(--window-muted-fg); }
 .conn-cell { display: flex; align-items: center; gap: var(--sp-2); }
 .hint { margin-left: 8px; font-size: var(--fs-sm); color: var(--window-muted-fg); }

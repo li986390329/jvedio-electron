@@ -21,6 +21,7 @@ import { imagePathService } from '../services/image-path-service'
 import { logService } from '../services/log-service'
 import { configService, type ActorSourceSetting } from '../services/config-service'
 import { actorSourceSettings } from '../services/actor'
+import { setActorSourcesReloader } from '../services/server-address-sync.service'
 import { httpPing } from '../utils/net-ping'
 import { getR18Config, testR18Connection } from '../services/r18'
 import { ipcHandle } from '../utils/ipc-utils'
@@ -66,6 +67,13 @@ function actorCacheDir(): string {
 export function registerActorIpc(ipcMain: IpcMain, getMainWindow: () => BrowserWindow | null = () => null): void {
   // 启动时先载入演员数据源配置，保证用户配的镜像地址 / 启用状态立即生效
   try { actorSourceSettings.load(configService.get('ActorSources') as ActorSourceSetting[] | undefined) } catch { /* ignore */ }
+  // 【2026-12-05】站点加速把 javdb 行最快地址写回 ActorSources 后，让内存 store 立即
+  // 重载（回调由 server-address-sync 注入调用，本模块负责提供重载实现，保持依赖解耦）
+  try {
+    setActorSourcesReloader(() => {
+      try { actorSourceSettings.load(configService.get('ActorSources') as ActorSourceSetting[] | undefined) } catch { /* ignore */ }
+    })
+  } catch { /* ignore */ }
 
   /**
    * 演员信息数据源配置（设置页「演员信息数据源」增删改查）
@@ -102,6 +110,10 @@ export function registerActorIpc(ipcMain: IpcMain, getMainWindow: () => BrowserW
           // 连通性结果与默认标记需要随配置持久化，供主页面读取
           available: typeof s.available === 'number' ? s.available : 0,
           isDefault: s.isDefault === true,
+          // 【2026-12-05】加速跟随标记必须透传：面板保存若丢掉 baseSource，
+          // 「手动锁定」会被重置为跟随，站点加速下次同步就覆盖用户手改的地址
+          baseSource: s.baseSource === 'manual' ? 'manual' : 'accel',
+          autoSyncedAt: typeof s.autoSyncedAt === 'string' ? s.autoSyncedAt : '',
         }))
       configService.set('ActorSources', clean)
       actorSourceSettings.load(clean)

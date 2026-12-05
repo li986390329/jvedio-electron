@@ -22,7 +22,14 @@
       </el-table-column>
       <el-table-column label="地址（可换镜像）" min-width="300">
         <template #default="{ row }">
-          <span class="mono path-text" :title="row.baseUrl">{{ row.baseUrl || '-' }}</span>
+          <div class="url-cell">
+            <span class="mono path-text" :title="rowTitle(row)">{{ row.baseUrl || '-' }}</span>
+            <el-tooltip v-if="isAccelSource(row)" :content="tagTip(row)" placement="top" :show-after="300">
+              <el-tag :type="row.baseSource === 'manual' ? 'info' : 'success'" size="small" effect="plain">
+                {{ row.baseSource === 'manual' ? '手动锁定' : '跟随加速' }}
+              </el-tag>
+            </el-tooltip>
+          </div>
         </template>
       </el-table-column>
       <el-table-column label="能力" width="130">
@@ -138,6 +145,38 @@ const dirty = ref(false);
 /** 正在测试的行的索引；-1 表示「测试全部」进行中 */
 const testingIndex = ref<number>(-2);
 
+/** 站点加速同步回包（只需要演员源变更明细） */
+type ServerBaseSyncData = { actorUpdated?: Array<{ name: string; from: string; to: string }> };
+
+/** 【2026-12-05】参与站点加速跟随的演员源（javdb ← db 族最快地址，与地址配置页同一套规则） */
+const ACCEL_ACTOR_SOURCES = ['javdb'];
+function isAccelSource(row: ActorSourceSetting): boolean {
+  return ACCEL_ACTOR_SOURCES.includes(String(row.name || '').trim().toLowerCase());
+}
+/** 站点加速推荐的最快地址（只读展示：加速选出值放在行内悬停提示里） */
+const accelPreferred = ref<Record<string, string>>({});
+/** 演员源标识 → 站点加速族标识（javdb ← db，与地址配置页同一份推荐值） */
+const ACTOR_TO_ACCEL_ID: Record<string, string> = { javdb: 'db' };
+function accelRecOf(row: ActorSourceSetting): string {
+  const name = String(row.name || '').trim().toLowerCase();
+  return accelPreferred.value[ACTOR_TO_ACCEL_ID[name] || name] || '';
+}
+/** 行悬停提示：当前地址 + 加速推荐值（两者不同时最有价值，如手动锁定的旧镜像） */
+function rowTitle(row: ActorSourceSetting): string {
+  const cur = String(row.baseUrl || '');
+  if (!isAccelSource(row)) return cur;
+  const rec = accelRecOf(row);
+  return rec && rec !== cur ? `${cur}\n加速选出：${rec}` : cur;
+}
+/** 状态标签提示：说清是自动更新还是手动锁定，以及最近同步时间 */
+function tagTip(row: ActorSourceSetting): string {
+  const rec = accelRecOf(row);
+  const synced = row.autoSyncedAt ? `，最近同步 ${row.autoSyncedAt.replace('T', ' ').slice(0, 19)}` : '';
+  return row.baseSource === 'manual'
+    ? (rec ? `手动锁定，加速推荐值 ${rec}（不会被覆盖）` : '手动锁定，站点加速不会覆盖此地址')
+    : (rec ? `跟随站点加速最快地址 ${rec}${synced}` : `跟随站点加速自动更新${synced}`);
+}
+
 const dialogVisible = ref(false);
 const editingIndex = ref<number | null>(null);
 const form = ref<{
@@ -228,6 +267,9 @@ function normalize(list: any): ActorSourceSetting[] {
       note: String(s?.note ?? ''),
       available: typeof s?.available === 'number' ? s.available : 0,
       isDefault: s?.isDefault === true,
+      // 加速跟随标记（缺省视为跟随，与地址配置页同义）
+      baseSource: s?.baseSource === 'manual' ? 'manual' : 'accel',
+      autoSyncedAt: String(s?.autoSyncedAt ?? ''),
     }))
     .filter((s: ActorSourceSetting) => s.name);
 }
@@ -279,6 +321,14 @@ function confirmDialog(): void {
     available: typeof form.value.available === 'number' ? form.value.available : 0,
     isDefault: form.value.enabled && form.value.isDefault === true,
   };
+  const existing = editingIndex.value === null ? null : rows.value[editingIndex.value];
+  // 参与加速的源：地址被用户改动 → 锁定为 manual，站点加速不再覆盖（与地址配置页同一套规则）
+  const urlChanged = !existing || existing.baseUrl !== payload.baseUrl;
+  const locked = isAccelSource(payload) && urlChanged
+    ? 'manual' as const
+    : (existing?.baseSource === 'manual' ? 'manual' as const : 'accel' as const);
+  payload.baseSource = locked;
+  payload.autoSyncedAt = locked === 'accel' ? (existing?.autoSyncedAt || '') : '';
   const i = editingIndex.value;
   if (i === null) {
     if (rows.value.some(r => r.name === name)) {
@@ -322,6 +372,9 @@ async function save(): Promise<void> {
     note: r.note || '',
     available: typeof r.available === 'number' ? r.available : 0,
     isDefault: r.isDefault === true,
+    // 加速跟随标记透传（主进程 actor:sources:set 也会保留，双保险）
+    baseSource: r.baseSource === 'manual' ? 'manual' : 'accel',
+    autoSyncedAt: r.autoSyncedAt || '',
   }));
   const r = await runAction(() => api.actor.setSources(plain), {
     loading: saving, label: '保存', success: '演员数据源已保存，下次同步即生效',
@@ -332,12 +385,39 @@ async function save(): Promise<void> {
   dirty.value = false;
 }
 
-onMounted(() => void load());
+/**
+ * 【2026-12-05】打开页时触发一次同步：站点加速选出的最快地址写回 ActorSources 的
+ * javdb 行（只改 baseUrl，手动锁定行不覆盖；变了才写库），再读取配置展示。
+ * 与地址配置页 syncAccelBases 同款：预热未就绪时同步服务会跳过，不会用 fallback 覆盖。
+ */
+async function syncAccelBases(): Promise<void> {
+  if (!hasApi) return;
+  if (api?.discovery?.serverBaseSync) {
+    const synced = await runActionData<ServerBaseSyncData>(
+      () => api.discovery.serverBaseSync(), { silent: true, label: '同步最快地址' },
+    );
+    if (synced?.actorUpdated?.length) {
+      ElMessage.success(`演员数据源 ${synced.actorUpdated.map(u => u.name).join('、')} 已更新为加速最快地址`);
+    }
+  }
+  if (api?.discovery?.serverBaseRecommend) {
+    accelPreferred.value = (await runActionData<Record<string, string>>(
+      () => api.discovery.serverBaseRecommend(), { silent: true },
+    )) || {};
+  }
+}
+
+onMounted(async () => {
+  await syncAccelBases();
+  await load();
+});
 </script>
 
 <style scoped>
 .mono { font-family: Consolas, Menlo, monospace; font-size: var(--fs-sm); }
 .path-text { word-break: break-all; }
+.url-cell { display: flex; align-items: center; gap: var(--sp-2); }
+.url-cell .el-tag { flex: 0 0 auto; }
 .muted { font-size: var(--fs-sm); color: var(--window-muted-fg); }
 .conn-cell { display: flex; align-items: center; gap: var(--sp-2); }
 .hint { margin-left: 8px; font-size: var(--fs-sm); color: var(--window-muted-fg); }

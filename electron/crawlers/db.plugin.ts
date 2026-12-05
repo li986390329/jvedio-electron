@@ -10,6 +10,8 @@ import * as cheerio from 'cheerio'
 import type { CrawlerPlugin, CrawlerResult, CrawlerHeader, WebType } from './contract'
 import { HttpClient } from '../utils/http-client'
 import { logService } from '../services/log-service'
+// JavDB 最新域名由独立发现模块维护；未预热完成时返回内置 primary（javdb580）。
+import { javdbPreferredBase } from '../services/javdb-address.service'
 
 /** 归一化识别码：去掉所有非字母数字，用于比较 "ABC-123" / "abc123" / "ABC 123" */
 function normalizeId(s: string): string {
@@ -23,8 +25,19 @@ export class JavDbPlugin implements CrawlerPlugin {
   name: string = 'JavDB'
   version: string = '1.0.0'
 
-  constructor(baseUrl = 'https://javdb.com') {
-    this.baseUrl = (baseUrl || 'https://javdb.com').replace(/\/+$/, '')
+  /** 用户在设置页显式指定的地址；为空则跟随独立发现模块的最新域名 */
+  private readonly explicitBase: string
+
+  constructor(baseUrl?: string) {
+    this.explicitBase = (baseUrl || '').replace(/\/+$/, '')
+    this.baseUrl = this.currentBase()
+  }
+
+  /** 每次请求都重新取：预热在后台完成也能立刻生效，不必重启/重建插件实例 */
+  private currentBase(): string {
+    const base = this.explicitBase || javdbPreferredBase()
+    if (this.baseUrl !== base) this.baseUrl = base
+    return base
   }
 
   isAvailable(dataInfo: { vid: string }): string | null {
@@ -34,7 +47,7 @@ export class JavDbPlugin implements CrawlerPlugin {
   }
 
   private searchUrl(vid: string): string {
-    return `${this.baseUrl}/search?q=${encodeURIComponent(vid.toUpperCase())}&f=all`
+    return `${this.currentBase()}/search?q=${encodeURIComponent(vid.toUpperCase())}&f=all`
   }
 
   /** 相对链接 → 绝对链接 */
@@ -44,7 +57,7 @@ export class JavDbPlugin implements CrawlerPlugin {
     try {
       return new URL(href, base).toString()
     } catch {
-      return /^\//.test(href) ? this.baseUrl + href : href
+      return /^\//.test(href) ? this.currentBase() + href : href
     }
   }
 
@@ -53,7 +66,7 @@ export class JavDbPlugin implements CrawlerPlugin {
     if (!src) return ''
     if (/^https?:/i.test(src)) return src
     if (/^\/\//.test(src)) return `https:${src}`
-    return /^\//.test(src) ? this.baseUrl + src : src
+    return /^\//.test(src) ? this.currentBase() + src : src
   }
 
   /** 构造请求头：带 Cookie / Referer，避免被当作爬虫直接拒绝 */
@@ -61,7 +74,7 @@ export class JavDbPlugin implements CrawlerPlugin {
     const h: Record<string, string> = {
       'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
       'Accept-Language': 'zh-CN,zh;q=0.9,ja;q=0.8,en;q=0.7',
-      'Referer': `${this.baseUrl}/`,
+      'Referer': `${this.currentBase()}/`,
       ...(header.headers || {})
     }
     if (header.cookies) h['Cookie'] = header.cookies
@@ -296,7 +309,7 @@ export class JavDbPlugin implements CrawlerPlugin {
     const t0 = Date.now()
     const requestHeaders = this.buildHeaders(header)
 
-    push(`[开始] 刮削 VID=${vid} 站点=${this.baseUrl}`)
+    push(`[开始] 刮削 VID=${vid} 站点=${this.currentBase()}`)
     push(`[请求配置] 超时=${header.timeout ?? 10}s 代理=${header.proxy?.enabled ? `${header.proxy.type}://${header.proxy.host}:${header.proxy.port}` : '未配置'}`)
 
     try {

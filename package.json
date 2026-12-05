@@ -32,7 +32,10 @@
     "check:actorcolumns": "node scripts/check-actor-columns.cjs",
     "check:cssdup": "node scripts/check-css-dup.cjs",
     "check:vuecontract": "node scripts/check-vue-contract.cjs",
-    "probe:disk": "node scripts/probe-disk-analyze.cjs"
+    "probe:disk": "node scripts/probe-disk-analyze.cjs",
+    "probe:javlib": "node scripts/probe-javlib-address.cjs",
+    "probe:javdb": "node scripts/probe-javdb-address.cjs",
+    "probe:server-sync": "node scripts/probe-server-address-sync.cjs"
   },
   "dependencies": {
     "@element-plus/icons-vue": "^2.3.1",

@@ -103,6 +103,10 @@ export interface CrawlerServerConfig {
   available: number  // -1 不可用 / 1 可用 / 2 测试中 / 0 未检测（默认）
   isDefault?: boolean  // 是否设为默认影片源（主页面自动选站时优先）
   lastRefreshDate?: string
+  /** 地址来源：accel=跟随站点加速最快节点（可被自动更新）；manual=用户手动指定（不被自动覆盖）。缺省视为 accel */
+  baseSource?: 'accel' | 'manual'
+  /** 最近一次自动同步到最快地址的时间（ISO），仅供设置页展示 */
+  autoSyncedAt?: string
 }
 /**
  * 演员信息数据源配置（设置页「演员信息数据源」增删改查的持久化模型）
@@ -125,6 +129,13 @@ export interface ActorSourceSetting {
   available?: number
   /** 是否设为默认演员源（同步演员信息时优先） */
   isDefault?: boolean
+  /**
+   * 地址来源（仅 javdb 等参与站点加速的源有意义，与 CrawlerServerConfig.baseSource 同义）：
+   * accel=跟随站点加速最快节点（可被自动更新）；manual=用户手动指定（不被自动覆盖）。缺省视为 accel
+   */
+  baseSource?: 'accel' | 'manual'
+  /** 最近一次自动同步到最快地址的时间（ISO），仅供设置页展示 */
+  autoSyncedAt?: string
 }
 export type ActorSourcesDefaults = ActorSourceSetting[]
 

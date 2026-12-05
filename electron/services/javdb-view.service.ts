@@ -25,6 +25,7 @@ import { session, WebContentsView } from 'electron';
 import type { BrowserWindow, Rectangle } from 'electron';
 import { configService } from './config-service';
 import { logService } from './log-service';
+import { javdbPreferredBase } from './javdb-address.service';
 
 /** 配置里没配时的兜底域名 */
 export const DEFAULT_JAVDB_URL = 'https://javdb580.com';
@@ -56,7 +57,8 @@ export function readJavDbConfig(): JavDbConfig {
       cookies = String(hit?.cookies || '').trim();
     }
   } catch { /* 配置不可用时走默认值 */ }
-  if (!/^https?:\/\//i.test(url)) url = DEFAULT_JAVDB_URL;
+  // 用户没配地址时跟随独立发现模块的最新域名（未预热完成前等于 DEFAULT_JAVDB_URL）。
+  if (!/^https?:\/\//i.test(url)) url = javdbPreferredBase();
   return { url: url.replace(/\/+$/, ''), cookies };
 }
 

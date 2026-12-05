@@ -178,6 +178,10 @@ export type ActorSourceSetting = {
   available?: number;
   /** 是否设为默认演员源（同步演员信息时优先） */
   isDefault?: boolean;
+  /** 地址来源：accel=跟随站点加速最快节点（可被自动更新）；manual=用户手改锁定。缺省视为 accel */
+  baseSource?: 'accel' | 'manual';
+  /** 最近一次自动同步到最快地址的时间（ISO），仅供设置页展示 */
+  autoSyncedAt?: string;
 };
 
 /** 外接磁盘在线状态 */
@@ -1073,6 +1077,7 @@ export interface ApiContract {
     /** 域名健康快照（供 UI 展示镜像冷却状态；failures 为本次启动累计，成功不清零） */
     siteHealth: () => Promise<IpcResult<Array<{
       family: string; host: string; failures: number; coolingMs: number; latencyMs: number;
+      ewmaMs?: number; noMirror?: boolean; preferred?: boolean;
       lastFailureAt?: number; lastError?: string;
     }>>>;
     /** 直连下自动收集的 IP 池：{ host: { ip: { hits, at } } } */
@@ -1081,6 +1086,15 @@ export interface ApiContract {
     clearAutoIp: () => Promise<IpcResult<boolean>>;
     /** 把自动池达阈值 IP 合并进手动映射并启用 → 重启生效 */
     applyAutoIp: () => Promise<IpcResult<{ count: number; needsRestart: boolean; applied: number }>>;
+    /** 地址配置页跟随站点加速：把预热选出的最快地址写回 Servers（只读展示用 serverBaseRecommend） */
+    serverBaseSync: () => Promise<IpcResult<{
+      updated: Array<{ pluginID: string; from: string; to: string }>;
+      /** 演员数据源 javdb 行跟随同一份最快地址的变更明细 */
+      actorUpdated: Array<{ name: string; from: string; to: string }>;
+      preferred: Record<string, string>;
+    }>>;
+    /** 只读：三族当前最快地址（含 fallback，未预热时可能为空），供设置页展示「加速推荐」 */
+    serverBaseRecommend: () => Promise<IpcResult<Record<string, string>>>;
   };
   // ========== 发现 → JavDB 内嵌网页 ==========
   javdb: {

@@ -29,6 +29,7 @@ import { fetchNetflavVideoDetail } from './netflav-browse.service'
 import { fetchJavdbVideoDetail } from './javdb-browse.service'
 import { fetchJavbusVideoDetail, isJavbusUrl, rebaseJavbusDetail } from './javbus-browse.service'
 import { siteGateway } from './site-gateway.service'
+import { javlibPreferredBase } from './javlib-address.service'
 import { javbusMirrorImageUrl, withImageSlot } from './image-fetch-core'
 import type { JavdbSeed } from './javdb-browse.service'
 import {
@@ -39,9 +40,6 @@ import { discoveryWishlist } from './discovery-wishlist'
 
 /** 影片榜单筛选模式：month=上个月（mode=1/空） / all=全部（mode=2） */
 export type VideoRankingMode = 'month' | 'all'
-
-/** JavLibrary 默认镜像（library.plugin.ts 中同名常量） */
-const DEFAULT_BASE_URL = 'https://www.c99i.com'
 
 /** 详情缓存最多保留的份数（按写入时间保留最近的） */
 const DETAIL_CACHE_MAX = 200
@@ -1034,9 +1032,10 @@ export class DiscoveryService {
         }
       }
     } catch { /* 配置不可用时用默认值 */ }
-    // 无用户配置：经网关选路。主域名健康时 pick 恒返回 DEFAULT_BASE_URL（零影响），
-    // 仅当 c99i 连续失败进入冷却后，才回退到 h103n 备用镜像。
-    try { return siteGateway.pick('javlib', DEFAULT_BASE_URL); } catch { return DEFAULT_BASE_URL }
+    // 无用户配置：先取 JavLibrary 独立发现/预热出的最快域名（未探测前恒为 c99i，零影响），
+    // 再经网关选路：首选健康时原样返回，冷却后才回退到同族其它镜像。
+    const fallback = javlibPreferredBase()
+    try { return siteGateway.pick('javlib', fallback); } catch { return fallback }
   }
 
   /** 页面基地址：https://www.c99i.com/cn/ */

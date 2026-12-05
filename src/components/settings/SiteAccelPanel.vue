@@ -10,11 +10,14 @@
     <section class="set-card">
       <div class="set-card-hd"><span class="set-card-t">镜像域名池</span><span class="set-card-d">主域名失败后自动切换，30 秒生效</span></div>
       <div class="set-card-bd">
-        <p class="sa-hint">内置域名已列出，可直接修改或在末尾追加备用域名；内置项始终保留，不会被覆盖。</p>
+        <p class="sa-hint">这里显示的是<strong>当前生效的全部域名</strong>（内置 + 自动发现 + 自定义），按实测延迟排序。内置域名始终保留在池内，保存时只记录你新增的域名；删除内置项后保存会自动恢复。</p>
         <div v-for="f in mirrorFamilies" :key="f.id" class="sa-mirror-family">
           <div class="sa-mirror-hd">
-            <span class="sa-mirror-name">{{ f.label }}</span>
-            <button type="button" class="sa-link" @click="resetFamily(f)">恢复默认</button>
+            <div class="sa-mirror-title">
+              <span class="sa-mirror-name">{{ f.label }}</span>
+              <span v-if="preferredHostOf(f.id)" class="sa-preferred" :title="`当前实际使用的根地址：${preferredUrlOf(f.id)}`">首选 {{ preferredHostOf(f.id) }}</span>
+            </div>
+            <button type="button" class="sa-link" title="清空自定义与自动发现域名，只保留内置域名" @click="resetFamily(f)">恢复默认</button>
           </div>
           <el-input v-model="f.text" type="textarea" :rows="2" class="set-w-full"
             placeholder="https://域名（每行一个，第一项为首选）" />
@@ -127,16 +130,16 @@ type AccelConfig = {
 }
 type Health = {
   family: string; host: string; failures: number; coolingMs: number; latencyMs: number
-  ewmaMs?: number; noMirror?: boolean
+  ewmaMs?: number; noMirror?: boolean; preferred?: boolean
   lastFailureAt?: number; lastError?: string
 }
 type AutoIpEntry = { host: string; ip: string; hits: number; at: number }
 type MirrorFamily = {
   id: string
   label: string
-  /** 内置镜像（与 site-gateway.service.ts 的 FAMILIES 同源） */
+  /** 内置镜像（仅作兜底；展示以网关快照为准，避免前后端 FAMILIES 漂移） */
   builtIn: string[]
-  /** 输入框内容：初次加载预填内置，用户可在末尾追加；后端保证内置项不被覆盖 */
+  /** 输入框内容：网关当前生效的完整镜像池（内置 + 自动发现 + 自定义），可直接编辑 */
   text: string
 }
 
@@ -169,24 +172,71 @@ const autoIpCollect = ref(false)
 const health = ref<Health[]>([])
 const autoIpEntries = ref<AutoIpEntry[]>([])
 
-/** 配置里的 mirrors 分配到输入框；没配的用内置预填（内置项始终可见、可改） */
-function setMirrorFamilies(m: Record<string, string[]>): void {
+/** 取 URL 的 hostname（展示/判重统一口径，非法值回落原串） */
+function hostOf(url: string): string {
+  try { return new URL(url).hostname.toLowerCase() } catch { return String(url).toLowerCase() }
+}
+function hostLabel(url: string): string {
+  try { return new URL(url).hostname } catch { return String(url).replace(/^https?:\/\//i, '').replace(/\/.*$/, '') }
+}
+/** 按 hostname 合并多组域名并去重；保留首个出现的完整 origin */
+function mergeMirrorUrls(...groups: string[][]): string[] {
+  const out: string[] = []
+  const seen = new Set<string>()
+  for (const group of groups) {
+    for (const raw of Array.isArray(group) ? group : []) {
+      const v = String(raw || '').trim().replace(/\/+$/, '')
+      if (!/^https?:\/\//i.test(v)) continue
+      const key = hostOf(v)
+      if (seen.has(key)) continue
+      seen.add(key)
+      out.push(v)
+    }
+  }
+  return out
+}
+
+/**
+ * 【2026-12-05 修复】展示必须等于网关实际生效池，不能只读配置里的增量镜像。
+ * 网关 snapshot() 已枚举 mirrorsOf(def)（内置 + 用户配置 + 自动发现，按延迟排序），
+ * 优先用它同源展示；老主进程无快照数据时退回「内置 + 配置」合并，绝不再二选一。
+ */
+function setMirrorFamilies(m: Record<string, string[]>, snapshot: Health[] = []): void {
   for (const f of mirrorFamilies.value) {
     const saved = Array.isArray(m?.[f.id]) ? m[f.id] : []
-    f.text = (saved.length ? saved : f.builtIn).join('\n')
+    const fromGateway = snapshot.filter(h => h.family === f.id).map(h => h.host)
+    f.text = mergeMirrorUrls(fromGateway, f.builtIn, saved).join('\n')
   }
 }
 function resetFamily(f: MirrorFamily): void {
   f.text = f.builtIn.join('\n')
 }
+/** 当前首选域名：以网关标注为准，旧快照按有效延迟第一项兜底 */
+function preferredUrlOf(id: string): string {
+  const marked = health.value.find(h => h.family === id && h.preferred)
+  if (marked) return marked.host
+  return sortedHealth.value.find(h => h.family === id)?.host || ''
+}
+function preferredHostOf(id: string): string {
+  const url = preferredUrlOf(id)
+  return url ? hostLabel(url) : ''
+}
 function resetDoh(): void {
   dohServersText.value = DEFAULT_DOH_SERVERS.join('\n')
 }
-/** 输入框内容合并回 mirrors 配置：每行一个域名，只保留 http(s) 开头 */
+/**
+ * 输入框内容合并回 mirrors 配置：每行一个域名，只保留 http(s) 开头。
+ * 内置域名不写回配置——网关 mergedMirrors 恒定注入内置项，写回只会导致配置固化旧域名、
+ * 将来内置 primary 变更时无法生效。展示是「完整池」，存储仍保持「增量」语义。
+ */
 function mirrorsFromFamilies(): Record<string, string[]> {
   const out: Record<string, string[]> = {}
   for (const f of mirrorFamilies.value) {
-    const list = f.text.split('\n').map(s => s.trim().replace(/\/+$/, '')).filter(s => /^https?:\/\//i.test(s))
+    const builtInKeys = new Set(f.builtIn.map(hostOf))
+    const list = f.text.split('\n')
+      .map(s => s.trim().replace(/\/+$/, ''))
+      .filter(s => /^https?:\/\//i.test(s))
+      .filter(s => !builtInKeys.has(hostOf(s)))
     if (list.length) out[f.id] = list
   }
   return out
@@ -212,14 +262,16 @@ async function loadConfig(): Promise<void> {
   if (!cfg) return
   dohMode.value = cfg.dohMode || 'off'
   dohServersText.value = (cfg.dohServers?.length ? cfg.dohServers : DEFAULT_DOH_SERVERS).join('\n')
-  setMirrorFamilies(cfg.mirrors)
+  // 先取治理快照（内含网关枚举的完整镜像池），再用它填输入框，保证展示与真实生效池同源
+  await loadHealth()
+  setMirrorFamilies(cfg.mirrors, health.value)
   ipMapEnabled.value = !!cfg.ipMapEnabled
   autoIpCollect.value = !!cfg.autoIpCollect
   if (api?.discovery?.siteIpMap) {
     const map = await runActionData<Record<string, string>>(() => api.discovery.siteIpMap(), { silent: true })
     ipMapText.value = ipMapToText(map || {})
   }
-  await Promise.all([loadHealth(), loadAutoIp()])
+  await loadAutoIp()
 }
 
 async function loadAutoIp(): Promise<void> {
@@ -362,7 +414,9 @@ onMounted(() => { void loadConfig() })
 .set-w-full { width: 100%; }
 .sa-mirror-family { margin-bottom: 14px; padding: 10px 12px; border: 1px solid var(--divider-color); border-radius: var(--r-md); }
 .sa-mirror-hd { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+.sa-mirror-title { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .sa-mirror-name { font-size: var(--fs-sm); font-weight: 600; color: var(--fg-base); }
+.sa-preferred { padding: 1px 6px; border: 1px solid color-mix(in srgb, var(--fg-success) 35%, transparent); border-radius: var(--r-sm); color: var(--fg-success); font-size: var(--fs-2xs); white-space: nowrap; }
 .sa-link { border: 0; background: none; padding: 0; font-size: var(--fs-2xs); color: var(--fg-accent); cursor: pointer; }
 .sa-link:hover { text-decoration: underline; }
 .sa-row { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; }
