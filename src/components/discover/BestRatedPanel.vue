@@ -104,6 +104,9 @@
             <!-- 角标竖排挂右上 -->
             <div class="flags">
               <span v-if="item.wished" class="wish-flag" title="已加入意向收藏（发现 → 意向收藏可查看）">已收藏</span>
+              <span v-if="item.disliked" class="dislike-flag" title="已标记不感兴趣（详情面板可撤销）">不感兴趣</span>
+              <span v-if="item.viewed" class="viewed-flag" title="已在应用内打开过在线详情（发现 → 在线查看）">已查看</span>
+              <span v-if="item.cached" class="cached-flag" title="详情已缓存到本地，可在「在线查看」中找到">已缓存</span>
               <span v-if="item.inLibrary" class="owned-flag" title="本地库已收录该番号">已在库</span>
             </div>
             <!-- 策展展签：悬停滑入，说明点进去能看什么 -->
@@ -125,6 +128,7 @@
       :item="detailItem"
       @close="detailVisible = false"
       @search-vid="vid => emit('searchVid', vid)"
+      @dislike-changed="onDislikeChanged"
       @goto-actor="(...a) => emit('gotoActor', ...a)" />
 
     <!-- 无限滚动：到底自动追加下一页（不再需要点页码） -->
@@ -145,6 +149,7 @@ import { useDiscoveryList } from '@/components/discover/composables/use-discover
 import { useImageFallbackGroup } from '@/composables/use-image-fallback';
 import { openInBrowser } from '@/utils/open-external';
 import { toFileUrl } from '@/utils/image.utils';
+import { applyDislikeFlag, type DislikeChange } from '@/utils/dislike-flags';
 import { formatFetchAt } from '@/utils/format';
 import StateBlock from '@/components/common/StateBlock.vue';
 import type { DiscoveryPayload, VideoRankItem } from '@/types';
@@ -237,6 +242,11 @@ function onPick(item: VideoRankItem): void {
   if (!item?.vid && !item?.videoId) return;
   detailItem.value = item;
   detailVisible.value = true;
+}
+
+/** 详情面板标记/撤销后即时同步卡片角标，无需重抓榜单 */
+function onDislikeChanged(change: DislikeChange): void {
+  applyDislikeFlag(items.value, change);
 }
 
 function openSource(): void {
@@ -404,7 +414,10 @@ defineExpose({ load });
   gap: 2px;
 }
 .owned-flag,
-.wish-flag {
+.wish-flag,
+.dislike-flag,
+.viewed-flag,
+.cached-flag {
   padding: 0 5px;
   font-size: var(--fs-2xs);
   line-height: 15px;
@@ -413,6 +426,9 @@ defineExpose({ load });
 }
 .owned-flag { background: rgba(103, 194, 58, .9); }
 .wish-flag { background: rgba(230, 162, 60, .92); }
+.dislike-flag { background: rgba(245, 108, 108, .92); }
+.viewed-flag { background: rgba(64, 158, 255, .92); }
+.cached-flag { background: rgba(120, 130, 150, .9); }
 
 /* 策展展签：悬停滑入，说明「点进去是在应用内看详情，不是跳浏览器」 */
 .cover-hint.ds-caption {

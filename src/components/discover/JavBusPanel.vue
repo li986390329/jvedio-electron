@@ -72,6 +72,9 @@
               <!-- 与高评价同款两枚状态角标：意向收藏 / 本地库已收录 -->
               <div class="flags">
                 <span v-if="m.wished" class="wish-flag" title="已加入意向收藏（发现 → 意向收藏可查看）">已收藏</span>
+                <span v-if="m.disliked" class="dislike-flag" title="已标记不感兴趣（详情面板可撤销）">不感兴趣</span>
+                <span v-if="m.viewed" class="viewed-flag" title="已在应用内打开过在线详情（发现 → 在线查看）">已查看</span>
+                <span v-if="m.cached" class="cached-flag" title="详情已缓存到本地，可在「在线查看」中找到">已缓存</span>
                 <span v-if="m.inLibrary" class="owned-flag" title="本地库已收录该番号">已在库</span>
               </div>
               <span class="cover-hint ds-caption">
@@ -101,7 +104,8 @@
       :visible="detailVisible"
       :item="detailItem"
       @close="detailVisible = false"
-      @search-vid="vid => emit('searchVid', vid)" />
+      @search-vid="vid => emit('searchVid', vid)"
+      @dislike-changed="onDislikeChanged" />
 
     <div v-if="loadingMore" class="load-more-hint">
       <el-icon class="load-more-arrow is-loading"><ArrowDown /></el-icon>
@@ -128,7 +132,7 @@ export interface JbCard {
   /** 该卡片来自哪个 JavBus 镜像；详情 URL 必须沿用（老缓存缺省 → 用当前 base） */
   baseUrl?: string;
   /** 与高评价榜单同口径的本地状态（主进程每次 IPC 实时比对，不落列表缓存） */
-  wished?: boolean; inLibrary?: boolean; dataId?: number; localCoverPath?: string;
+  wished?: boolean; disliked?: boolean; viewed?: boolean; cached?: boolean; inLibrary?: boolean; dataId?: number; localCoverPath?: string;
 }
 /** 已抓页面缓存：tab → 卡片（本次会话内有效） */
 const modulePages = new Map<string, { cards: JbCard[]; fetchedAt: number; hasMore: boolean; baseUrl: string; pages?: number }>();
@@ -160,6 +164,7 @@ import { useApi } from '@/composables/use-api';
 import { runAction } from '@/composables/use-async-action';
 import { formatFetchAt } from '@/utils/format';
 import { loadBrowsePos, saveBrowsePos, clearBrowsePos } from '@/components/discover/composables/browse-position';
+import { applyDislikeFlag, type DislikeChange } from '@/utils/dislike-flags';
 import type { VideoRankItem } from '@/types';
 
 const { api, hasApi } = useApi();
@@ -454,6 +459,11 @@ function openDetail(m: JbCard): void {
   detailVisible.value = true;
 }
 
+/** 详情面板标记/撤销后即时同步卡片角标 */
+function onDislikeChanged(change: DislikeChange): void {
+  applyDislikeFlag(cards.value, change);
+}
+
 async function copyVid(vid: string): Promise<void> {
   try {
     await navigator.clipboard?.writeText(vid);
@@ -545,7 +555,10 @@ onMounted(() => { void load(activeTab.value); });
   display: flex; flex-direction: column; align-items: flex-end; gap: 2px;
 }
 .owned-flag,
-.wish-flag {
+.wish-flag,
+.dislike-flag,
+.viewed-flag,
+.cached-flag {
   padding: 0 5px;
   font-size: var(--fs-2xs);
   line-height: 15px;
@@ -554,6 +567,9 @@ onMounted(() => { void load(activeTab.value); });
 }
 .owned-flag { background: rgba(103, 194, 58, .9); }
 .wish-flag { background: rgba(230, 162, 60, .92); }
+.dislike-flag { background: rgba(245, 108, 108, .92); }
+.viewed-flag { background: rgba(64, 158, 255, .92); }
+.cached-flag { background: rgba(120, 130, 150, .9); }
 .cover-hint.ds-caption { z-index: 3; gap: 4px; letter-spacing: var(--ls-wide); }
 .card:hover .cover-hint.ds-caption { opacity: 1; transform: translateY(0); }
 .card-main { margin-top: var(--sp-3); }

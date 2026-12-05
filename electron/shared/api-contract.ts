@@ -22,7 +22,7 @@ import type {
   DiskAnalyzeDTO, DiskAnalyzeParams, DiskDeleteParams, DiskDeleteResult,
   ArchiveListDTO, ArchivePlanDTO, ArchivePlanParams, ArchiveExecuteParams,
   ArchiveExecuteAccepted, ArchiveExecuteResult, ArchiveProgress,
-  WishInput, WishItem,
+  WishInput, WishItem, UninterestedInput, ViewHistoryList, ViewHistoryListParams,
 } from '../../src/types';
 
 // ============================ 载荷类型 ============================
@@ -838,6 +838,14 @@ export interface ApiContract {
     wishlistNote: (p?: WishInput & { note?: string }) => Promise<IpcResult<{ updated: boolean }>>;
     /** 清空清单，返回清掉的数量 */
     wishlistClear: () => Promise<IpcResult<{ cleared: number }>>;
+    // ---- 在线影片「不感兴趣」（独立清单，不影响收藏与推荐画像） ----
+    /** 查询某部在线影片是否已标记 */
+    uninterestedHas: (p?: UninterestedInput) => Promise<IpcResult<{ has: boolean; key: string }>>;
+    /** 设置 / 撤销标记；value 省略视为 true */
+    uninterestedSet: (p?: UninterestedInput & { value?: boolean }) => Promise<IpcResult<{ has: boolean; changed: boolean }>>;
+    // ---- 在线查看历史（发现 → 在线查看 tab） ----
+    /** 分页列出已在线查看的影片；历史详情缓存会在首次查询时自动回填 */
+    viewedList: (p?: ViewHistoryListParams) => Promise<IpcResult<ViewHistoryList>>;
     // ---- T2 在线片源探测 ----
     /**
      * 给定番号探测各在线片源：{ name, url, found, status, resultLink?, tags?, error? }[]。
@@ -850,11 +858,11 @@ export interface ApiContract {
     onStreamingProgress: (callback: (ev: { vid: string; name?: string; status: 'start' | 'probing' | 'ok' | 'miss' | 'error' | 'skipped'; sites?: string[]; error?: string; done: number; total: number }) => void) => () => void;
     /** Netflav 主页 SWR 后台刷新完成推送（新 payload 或旧缓存+stale/error）——渲染层静默替换，不闪骨架 */
     onNetflavHomeUpdated: (callback: (p: {
-      recommended: Array<{ videoId: string; title: string; date: string; cover: string; desc?: string; code?: string }>;
+      recommended: Array<{ videoId: string; title: string; date: string; cover: string; desc?: string; code?: string; disliked?: boolean; viewed?: boolean; cached?: boolean }>;
       actresses: Array<{ name: string; listPath: string; avatar?: string; videoCount?: number }>;
-      censored: Array<{ videoId: string; title: string; date: string; cover: string; missav?: boolean; code?: string }>;
-      uncensored: Array<{ videoId: string; title: string; date: string; cover: string; missav?: boolean; code?: string }>;
-      chineseSub: Array<{ videoId: string; title: string; date: string; cover: string; missav?: boolean; code?: string }>;
+      censored: Array<{ videoId: string; title: string; date: string; cover: string; missav?: boolean; code?: string; disliked?: boolean; viewed?: boolean; cached?: boolean }>;
+      uncensored: Array<{ videoId: string; title: string; date: string; cover: string; missav?: boolean; code?: string; disliked?: boolean; viewed?: boolean; cached?: boolean }>;
+      chineseSub: Array<{ videoId: string; title: string; date: string; cover: string; missav?: boolean; code?: string; disliked?: boolean; viewed?: boolean; cached?: boolean }>;
       years: string[];
       fetchedAt: number;
       stale?: boolean;
@@ -896,11 +904,11 @@ export interface ApiContract {
      * 入库持久化（discovery_netflav_cache），7 天本地优先（fromLocal=true 零网络）。
      */
     netflavHome: (p: { force?: boolean }) => Promise<IpcResult<{
-      recommended: Array<{ videoId: string; title: string; date: string; cover: string; desc?: string; code?: string }>;
+      recommended: Array<{ videoId: string; title: string; date: string; cover: string; desc?: string; code?: string; disliked?: boolean; viewed?: boolean; cached?: boolean }>;
       actresses: Array<{ name: string; listPath: string; avatar?: string; videoCount?: number }>;
-      censored: Array<{ videoId: string; title: string; date: string; cover: string; missav?: boolean; code?: string }>;
-      uncensored: Array<{ videoId: string; title: string; date: string; cover: string; missav?: boolean; code?: string }>;
-      chineseSub: Array<{ videoId: string; title: string; date: string; cover: string; missav?: boolean; code?: string }>;
+      censored: Array<{ videoId: string; title: string; date: string; cover: string; missav?: boolean; code?: string; disliked?: boolean; viewed?: boolean; cached?: boolean }>;
+      uncensored: Array<{ videoId: string; title: string; date: string; cover: string; missav?: boolean; code?: string; disliked?: boolean; viewed?: boolean; cached?: boolean }>;
+      chineseSub: Array<{ videoId: string; title: string; date: string; cover: string; missav?: boolean; code?: string; disliked?: boolean; viewed?: boolean; cached?: boolean }>;
       years: string[];
       fetchedAt: number;
       /** 缓存先回 + 后台刷新中；界面显示「后台更新中」标签 */
@@ -918,7 +926,7 @@ export interface ApiContract {
     /** Netflav 列表页（分类 / 女優影片页）解析 */
     netflavList: (p: { path: string; title?: string; force?: boolean }) => Promise<IpcResult<{
       path: string; title: string;
-      cards: Array<{ videoId: string; title: string; date: string; cover: string; missav?: boolean; code?: string }>;
+      cards: Array<{ videoId: string; title: string; date: string; cover: string; missav?: boolean; code?: string; disliked?: boolean; viewed?: boolean; cached?: boolean }>;
       fromLocal: boolean; fetchedAt: number;
     }>>;
     /** Netflav 年度精選：抓站点 /{year} 页面（force 绕过 7 天缓存）。
@@ -928,8 +936,8 @@ export interface ApiContract {
       path: string; title: string;
       topActresses: Array<{ name: string; listPath: string; avatar?: string; videoCount?: number }>;
       playlists: Array<{ code: string; href: string; covers: string[] }>;
-      censored: Array<{ videoId: string; title: string; date: string; cover: string; missav?: boolean; code?: string; sources?: string[] }>;
-      chineseSub: Array<{ videoId: string; title: string; date: string; cover: string; missav?: boolean; code?: string; sources?: string[] }>;
+      censored: Array<{ videoId: string; title: string; date: string; cover: string; missav?: boolean; code?: string; sources?: string[]; disliked?: boolean; viewed?: boolean; cached?: boolean }>;
+      chineseSub: Array<{ videoId: string; title: string; date: string; cover: string; missav?: boolean; code?: string; sources?: string[]; disliked?: boolean; viewed?: boolean; cached?: boolean }>;
       fromLocal: boolean; fetchedAt: number;
     }>>;
     // ========== JavDB 列表（发现栏 DB tab / 新片速递，javdb580.com 固定 tab 解析） ==========
@@ -943,7 +951,7 @@ export interface ApiContract {
         score: number; votes: number; date: string;
         canPlay?: boolean; cnSub?: boolean; hasMagnet?: boolean; freshTag?: string;
         /** 与高评价榜单同口径：意向收藏 / 本地库命中（每次 IPC 实时比对，不写进列表缓存） */
-        wished?: boolean; inLibrary?: boolean; dataId?: number; localCoverPath?: string;
+        wished?: boolean; disliked?: boolean; viewed?: boolean; cached?: boolean; inLibrary?: boolean; dataId?: number; localCoverPath?: string;
       }>;
       fromLocal: boolean; fetchedAt: number; hasMore: boolean;
     }>>;
@@ -956,7 +964,7 @@ export interface ApiContract {
         videoId: string; vid: string; title: string; cover: string;
         date: string; freshTag?: string; baseUrl?: string;
         /** 与高评价榜单同口径：意向收藏 / 本地库命中（每次 IPC 实时比对，不写进列表缓存） */
-        wished?: boolean; inLibrary?: boolean; dataId?: number; localCoverPath?: string;
+        wished?: boolean; disliked?: boolean; viewed?: boolean; cached?: boolean; inLibrary?: boolean; dataId?: number; localCoverPath?: string;
       }>;
       fromLocal: boolean; fetchedAt: number; hasMore: boolean; baseUrl?: string;
     }>>;

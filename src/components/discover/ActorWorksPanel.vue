@@ -151,6 +151,7 @@
                     <!-- 角标竖排挂右上：底部要留给悬停提示条，两枚角标横排会撞车 -->
                     <div class="flags">
                       <span v-if="item.wished" class="wish-flag" title="已加入意向收藏（发现 → 意向收藏可查看）">已收藏</span>
+                      <span v-if="item.disliked" class="dislike-flag" title="已标记不感兴趣（详情面板可撤销）">不感兴趣</span>
                       <span v-if="item.inLibrary" class="owned-flag" title="本地库已收录该番号">已在库</span>
                     </div>
                     <span class="cover-hint">查看详情</span>
@@ -171,6 +172,7 @@
           :item="detailItem"
           @close="detailVisible = false"
           @search-vid="vid => emit('searchVid', vid)"
+          @dislike-changed="onDislikeChanged"
           @goto-actor="(...a) => emit('gotoActor', ...a)" />
       </div>
     </Transition>
@@ -189,6 +191,7 @@ import { useDiscoveryList } from '@/components/discover/composables/use-discover
 import { openInBrowser } from '@/utils/open-external';
 import { pickImage } from '@/utils/image.utils';
 import { formatFetchAt } from '@/utils/format';
+import { applyDislikeFlag, type DislikeChange } from '@/utils/dislike-flags';
 import StateBlock from '@/components/common/StateBlock.vue';
 import VideoDetailPanel from './VideoDetailPanel.vue';
 import FetchStateTag from './FetchStateTag.vue';
@@ -249,6 +252,11 @@ function onPick(item: VideoRankItem): void {
   if (!item?.videoId && !item?.detailUrl) return;
   detailItem.value = item;
   detailVisible.value = true;
+}
+
+/** 详情面板标记/撤销后即时同步作品列表角标 */
+function onDislikeChanged(change: DislikeChange): void {
+  applyDislikeFlag(items.value, change);
 }
 
 /* ---------- 加载机（P1-2 已收口到 useDiscoveryList，与 BestRatedPanel 共用） ---------- */
@@ -555,7 +563,8 @@ html:not(.dark) .aw-mask {
   gap: 2px;
 }
 .owned-flag,
-.wish-flag {
+.wish-flag,
+.dislike-flag {
   padding: 0 5px;
   font-size: var(--fs-2xs);
   line-height: 15px;
@@ -564,6 +573,7 @@ html:not(.dark) .aw-mask {
 }
 .owned-flag { background: rgba(103, 194, 58, .92); }
 .wish-flag { background: rgba(230, 162, 60, .92); }
+.dislike-flag { background: rgba(245, 108, 108, .92); }
 .cover-hint {
   position: absolute;
   left: 0;

@@ -132,6 +132,11 @@
                   @error="onImgFail(m.videoId)" />
                 <div v-else class="cover-fallback">{{ m.code || '暂无封面' }}</div>
                 <span v-if="m.missav" class="missav-flag">MissAV</span>
+                <div v-if="m.disliked || m.viewed || m.cached" class="nf-state-flags">
+                  <span v-if="m.disliked" class="nf-dislike-flag" title="已标记不感兴趣（详情面板可撤销）">不感兴趣</span>
+                  <span v-if="m.viewed" class="nf-viewed-flag" title="已在应用内打开过在线详情（发现 → 在线查看）">已查看</span>
+                  <span v-if="m.cached" class="nf-cached-flag" title="详情已缓存到本地，可在「在线查看」中找到">已缓存</span>
+                </div>
               </div>
               <div class="vid text-ellipsis">{{ m.code || 'Netflav' }}</div>
               <div class="title clamp-2">{{ m.title }}</div>
@@ -240,6 +245,11 @@
                 @error="onImgFail(m.videoId)" />
               <div v-else class="cover-fallback">{{ m.code || '暂无封面' }}</div>
               <span v-if="m.missav" class="missav-flag">MissAV</span>
+              <div v-if="m.disliked || m.viewed || m.cached" class="nf-state-flags">
+                <span v-if="m.disliked" class="nf-dislike-flag" title="已标记不感兴趣（详情面板可撤销）">不感兴趣</span>
+                <span v-if="m.viewed" class="nf-viewed-flag" title="已在应用内打开过在线详情（发现 → 在线查看）">已查看</span>
+                <span v-if="m.cached" class="nf-cached-flag" title="详情已缓存到本地，可在「在线查看」中找到">已缓存</span>
+              </div>
               <span class="cover-hint">查看详情</span>
             </div>
             <div class="vid text-ellipsis">{{ m.code || 'Netflav' }}</div>
@@ -272,6 +282,7 @@
       :item="detailItem"
       @close="detailVisible = false"
       @search-vid="vid => emit('searchVid', vid)"
+      @dislike-changed="onDislikeChanged"
       @goto-actor="(...a) => emit('gotoActor', ...a)" />
 
     <!-- 片单封面大图预览：点击单张封面打开灯箱，在该片单的全部封面间左右切换。
@@ -297,6 +308,10 @@
 export interface NfCard {
   videoId: string; title: string; date: string; cover: string;
   desc?: string; missav?: boolean; code?: string;
+  /** 主进程每次 IPC 实时回填的本地状态（Netflav 番号在 code 里） */
+  disliked?: boolean;
+  viewed?: boolean;
+  cached?: boolean;
   sources?: string[];
 }
 export interface NfHome {
@@ -370,6 +385,7 @@ import VideoDetailPanel from '@/components/discover/VideoDetailPanel.vue';
 import { useApi } from '@/composables/use-api';
 import { runAction } from '@/composables/use-async-action';
 import { formatFetchAt } from '@/utils/format';
+import { applyDislikeFlag, type DislikeChange } from '@/utils/dislike-flags';
 import type { VideoRankItem } from '@/types';
 
 const props = withDefaults(defineProps<{
@@ -1038,6 +1054,24 @@ function openDetail(m: NfCard): void {
   detailVisible.value = true;
 }
 
+/** 详情面板标记/撤销后即时同步所有 Netflav 数据源（当前视图 + 会话缓存）。
+ *  Netflav 一处卡片会出现在推荐 / 分类 / 女优作品 / 年度页多处，
+ *  只改当前数组会把别处留在旧状态，切回来标记又"消失"。 */
+function onDislikeChanged(change: DislikeChange): void {
+  for (const list of [
+    home.value?.recommended, home.value?.censored, home.value?.uncensored, home.value?.chineseSub,
+    actressFilms.value, playlistFilms.value,
+    moduleHome?.recommended, moduleHome?.censored, moduleHome?.uncensored, moduleHome?.chineseSub,
+  ]) applyDislikeFlag(list, change);
+  for (const list of [yearData.value?.censored, yearData.value?.chineseSub]) applyDislikeFlag(list, change);
+  for (const page of moduleYearPages.values()) {
+    applyDislikeFlag(page.censored, change);
+    applyDislikeFlag(page.chineseSub, change);
+  }
+  for (const list of moduleActressFilms.values()) applyDislikeFlag(list, change);
+  for (const list of modulePlaylistFilms.values()) applyDislikeFlag(list, change);
+}
+
 async function copyCode(code: string): Promise<void> {
   try {
     await navigator.clipboard?.writeText(code);
@@ -1302,6 +1336,22 @@ watch([pagedCards, visibleActresses, actressVisibleCount, yearPlaylists, visible
   background: color-mix(in srgb, var(--el-color-primary) 14%, var(--card-bg));
   border: 1px solid color-mix(in srgb, var(--el-color-primary) 35%, transparent);
 }
+/* 不感兴趣 / 已查看 / 已缓存：与 MissAV 分列左右，状态之间竖排避免叠角标 */
+.nf-state-flags {
+  position: absolute; top: var(--sp-1); left: var(--sp-1);
+  z-index: 2;
+  display: flex; flex-direction: column; align-items: flex-start; gap: 2px;
+}
+.nf-dislike-flag,
+.nf-viewed-flag,
+.nf-cached-flag {
+  padding: 0 var(--sp-2); border-radius: var(--r-full);
+  font-size: var(--fs-2xs); line-height: 18px;
+  color: #fff;
+}
+.nf-dislike-flag { background: rgba(245, 108, 108, .92); }
+.nf-viewed-flag { background: rgba(64, 158, 255, .92); }
+.nf-cached-flag { background: rgba(120, 130, 150, .9); }
 .cover-hint {
   position: absolute; left: 0; right: 0; bottom: 0;
   padding: 3px 0 4px; text-align: center;

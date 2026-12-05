@@ -320,6 +320,20 @@ export const APP_DATAS_TABLES: Record<string, string> = {
       Payload TEXT NOT NULL,
       FetchedAt INTEGER NOT NULL
     )`,
+  // ---- 发现栏：在线影片「查看过」历史（跨库，按 vid 宽松键 / 缓存键去重）----
+  discovery_view_history: `
+    CREATE TABLE IF NOT EXISTS discovery_view_history (
+      DedupeKey TEXT PRIMARY KEY,
+      CacheKey TEXT,
+      VideoId TEXT,
+      VID TEXT,
+      Title TEXT,
+      CoverUrl TEXT,
+      DetailUrl TEXT,
+      Site TEXT,
+      ViewedAt INTEGER NOT NULL,
+      FirstViewedAt INTEGER NOT NULL
+    )`,
   // ---- 发现栏：在线片源探测结果持久化（本地优先 + 24h 增量更新）----
   discovery_streaming_cache: `
     CREATE TABLE IF NOT EXISTS discovery_streaming_cache (

@@ -45,6 +45,7 @@
                 否则刚点完「收藏」，标记要等到下次重新抓取才跟着变。
               -->
               <el-tag v-if="wished" size="small" type="warning" effect="dark">已收藏</el-tag>
+              <el-tag v-if="disliked" size="small" type="danger" effect="dark">不感兴趣</el-tag>
             </div>
               <h3 class="vd-title">{{ detail?.title || item?.title || '影片详情' }}</h3>
             </div>
@@ -66,6 +67,15 @@
                 :title="wished ? '取消意向收藏' : '加入意向收藏（发现 → 意向收藏可查看清单）'"
                 @click="onToggleWish">
                 {{ wished ? '已收藏' : '收藏' }}
+              </el-button>
+              <el-button
+                size="small"
+                :type="disliked ? 'danger' : 'default'"
+                :icon="CircleClose"
+                :loading="dislikePending"
+                :title="disliked ? '撤销不感兴趣标记' : '标记不感兴趣（各在线列表会显示标签）'"
+                @click="onToggleDislike">
+                {{ disliked ? '已标记' : '不感兴趣' }}
               </el-button>
               <el-button size="small" :icon="Refresh" :loading="loading" @click="() => load(true)">
                 刷新
@@ -560,7 +570,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch, t
 import { ElMessage } from 'element-plus';
 import {
   Refresh, Link, Close, Search, DocumentCopy, ZoomIn, PictureFilled, Download, VideoPlay,
-  ArrowLeft, ArrowRight, Star, StarFilled,
+  ArrowLeft, ArrowRight, Star, StarFilled, CircleClose,
 } from '@element-plus/icons-vue';
 import { useApi } from '@/composables/use-api';
 import { runAction, runActionData } from '@/composables/use-async-action';
@@ -576,7 +586,7 @@ import StreamingSourceSection from './detail-sections/StreamingSourceSection.vue
 import TrailerPlayerOverlay from './detail-sections/TrailerPlayerOverlay.vue';
 import type {
   VideoDetail, VideoDetailCast, VideoDetailComment, VideoDetailCommentSegment,
-  VideoDetailLink, VideoDetailPayload, VideoRankItem, WishInput,
+  VideoDetailLink, VideoDetailPayload, VideoRankItem, WishInput, UninterestedInput,
 } from '@/types';
 
 const props = defineProps<{ visible: boolean; item?: VideoRankItem | null }>();
@@ -584,6 +594,8 @@ const emit = defineEmits<{
   close: [];
   searchVid: [vid: string];
   wishChanged: [];
+  /** 不感兴趣标记变化：父面板据此即时刷新卡片角标，不必重新抓列表 */
+  dislikeChanged: [change: { videoId: string; vid: string; disliked: boolean }];
   /** 点击已收录演员 → 打开演员列表页并选中该演员（actorId + 名字） */
   gotoActor: [actorId: number, name: string];
 }>();
@@ -1299,7 +1311,60 @@ async function onToggleWish(): Promise<void> {
   }
 }
 
-watch(() => payload.value?.detail, () => { void refreshWishState(); });
+/* ---------- 不感兴趣 ----------
+   与收藏互相独立：一部片子可以同时「已收藏」和「已标记不感兴趣」（两种意图不同），
+   标记只影响列表角标与提示，不会自动取消收藏，也不会动「猜你喜欢」的画像数据。 */
+const disliked = ref(false);
+const dislikePending = ref(false);
+
+function dislikeInput(): UninterestedInput {
+  const d = detail.value;
+  const it = props.item;
+  return {
+    videoId: d?.videoId || it?.videoId || '',
+    vid: d?.vid || it?.vid || '',
+    title: d?.title || it?.title || '',
+  };
+}
+
+async function refreshDislikeState(): Promise<void> {
+  if (!hasApi || !api?.discovery?.uninterestedHas) { disliked.value = false; return; }
+  const p = dislikeInput();
+  if (!p.videoId && !p.vid) { disliked.value = false; return; }
+  const r = await runActionData(() => api.discovery.uninterestedHas(p), { silent: true });
+  disliked.value = !!r?.has;
+}
+
+async function onToggleDislike(): Promise<void> {
+  const p = dislikeInput();
+  if (!p.videoId && !p.vid) {
+    ElMessage.warning('这部片子没有番号/影片 ID，无法标记不感兴趣');
+    return;
+  }
+  if (!hasApi || !api?.discovery?.uninterestedSet) {
+    ElMessage.warning('当前环境不支持不感兴趣标记');
+    return;
+  }
+  dislikePending.value = true;
+  try {
+    const r = await runActionData(
+      () => api.discovery.uninterestedSet({ ...p, value: !disliked.value }),
+      { label: disliked.value ? '撤销标记' : '标记不感兴趣' },
+    );
+    if (r) {
+      disliked.value = !!r.has;
+      ElMessage.success(r.has ? '已标记不感兴趣，各在线列表会显示标签（可再次点击撤销）' : '已撤销不感兴趣标记');
+      emit('dislikeChanged', { videoId: p.videoId || '', vid: p.vid || '', disliked: !!r.has });
+    }
+  } finally {
+    dislikePending.value = false;
+  }
+}
+
+watch(() => payload.value?.detail, () => {
+  void refreshWishState();
+  void refreshDislikeState();
+});
 
 function onSearchVid(): void {
   const vid = detail.value?.vid || props.item?.vid;

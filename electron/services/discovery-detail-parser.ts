@@ -146,6 +146,8 @@ export interface VideoDetail {
   localCoverPath?: string
   /** 是否已加入意向收藏（discovery-service 回填；与 inLibrary 互不蕴含，UI 分开标） */
   wished?: boolean
+  /** 是否已标记不感兴趣（discovery-service 回填；与收藏互不排斥，UI 分开标） */
+  disliked?: boolean
 }
 
 /** 明显是广告 / 追踪的域名，直接丢掉 */

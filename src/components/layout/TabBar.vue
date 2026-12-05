@@ -96,6 +96,7 @@ const DISCOVER_ICONS: Record<string, any> = {
   wishlist: ICONS.Star,
   javdb: ICONS.ChromeFilled,
   javbus: ICONS.Camera,
+  onlineViewed: ICONS.Clock,
 };
 const NETFLAV_ICONS: Record<string, any> = {
   recommended: ICONS.VideoPlay,

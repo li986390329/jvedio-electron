@@ -28,8 +28,9 @@ import type { VideoDetail } from './discovery-detail-parser'
 import { fetchNetflavVideoDetail } from './netflav-browse.service'
 import { fetchJavdbVideoDetail } from './javdb-browse.service'
 import { fetchJavbusVideoDetail, isJavbusUrl, rebaseJavbusDetail } from './javbus-browse.service'
-import { siteGateway } from './site-gateway.service'
+import { siteGateway, javbusPreferredBase } from './site-gateway.service'
 import { javlibPreferredBase } from './javlib-address.service'
+import { javdbPreferredBase } from './javdb-address.service'
 import { javbusMirrorImageUrl, withImageSlot } from './image-fetch-core'
 import type { JavdbSeed } from './javdb-browse.service'
 import {
@@ -37,6 +38,8 @@ import {
 } from './discovery-library'
 import { applyLocalDetailImages, detailImageSignature } from '../utils/detail-image-cache'
 import { discoveryWishlist } from './discovery-wishlist'
+import { discoveryUninterested } from './discovery-uninterested'
+import { discoveryViewHistory, type ViewHistorySite } from './discovery-view-history'
 
 /** 影片榜单筛选模式：month=上个月（mode=1/空） / all=全部（mode=2） */
 export type VideoRankingMode = 'month' | 'all'
@@ -568,6 +571,30 @@ export class DiscoveryService {
     return `${this.pageBase(baseUrl)}${videoId}.html`
   }
 
+  /** 缓存里的 sourceUrl 是否属于当前站点（防止 jdb- 缓存里躺着 library 地址） */
+  private sourceUrlMatchesSite(url: string, site: ViewHistorySite): boolean {
+    const u = String(url || '').trim()
+    if (!u) return false
+    if (site === 'javdb') return /javdb\d*\.com/i.test(u)
+    if (site === 'javbus') return isJavbusUrl(u)
+    if (site === 'netflav') return /netflav/i.test(u)
+    return !/javdb\d*\.com/i.test(u) && !isJavbusUrl(u) && !/netflav/i.test(u)
+  }
+
+  /**
+   * 按站点恢复详情地址。只传 videoId（在线查看历史老行 / 刷新回调）时绝不能再
+   * 拼 JavLibrary 地址去刷新 JavDB/JavBus/Netflav 缓存 —— 那会把跨站 404/串台内容
+   * 写回原站点缓存。优先用缓存自带的 sourceUrl，缺失时才按站点与当前最快域名兜底。
+   */
+  private detailUrlOfSite(site: ViewHistorySite, videoId: string, baseUrl: string): string {
+    const id = String(videoId || '').trim()
+    if (!id) return ''
+    if (site === 'javdb') return `${javdbPreferredBase().replace(/\/+$/, '')}/v/${id}?locale=zh-CN`
+    if (site === 'javbus') return `${javbusPreferredBase().replace(/\/+$/, '')}/${id}`
+    if (site === 'netflav') return `https://netflav5.com/video?id=${encodeURIComponent(id)}`
+    return this.videoDetailUrl(baseUrl, id)
+  }
+
   /** 抓取并解析详情页 */
   private async fetchVideoDetail(url: string, baseUrl: string): Promise<VideoDetail> {
     const html = await this.fetchPage(url, baseUrl, '影片详情')
@@ -590,6 +617,7 @@ export class DiscoveryService {
     // 是否已加入意向收藏。与 inLibrary 并列 —— 一个是「本地库里有没有这部片子」，
     // 一个是「我有没有把它收进清单」，两者互不蕴含，UI 要分开标。
     detail.wished = discoveryWishlist.has({ videoId: detail.videoId, vid: detail.vid }).has
+    detail.disliked = discoveryUninterested.has({ videoId: detail.videoId, vid: detail.vid, title: detail.title }).has
     const vid = (detail.vid || '').trim()
     if (vid) {
       const hit = findLibraryHit(this.lookupLibraryByVids([vid]), vid)
@@ -632,8 +660,7 @@ export class DiscoveryService {
     // 【调用方是否自带 url】要在大 url 被默认值填充之前记录 ——
     // nf- 缓存探测只在「调用方没给 url」时才有意义
     const callerUrl = (opts.url || '').trim()
-    const url = callerUrl || (videoId ? this.videoDetailUrl(baseUrl, videoId) : '')
-    if (!url) throw new Error('缺少详情页地址（videoId 与 url 均为空）')
+    if (!callerUrl && !videoId) throw new Error('缺少详情页地址（videoId 与 url 均为空）')
 
     // 【JavBus 详情】2026-11-25 由 seed-only 兜底改为真解析：javsee.bond/{vid} 结构与
     // JavLibrary 不同，走 javbus-browse 的专用解析器（dv=1 + 自身 origin Referer），
@@ -645,25 +672,59 @@ export class DiscoveryService {
     // 点击直接弹发现页的 VideoDetailPanel）；key 加 nf- 前缀防与 javdb videoId 撞缓存。
     // 【键分叉防护】只传 videoId 不传 url 时（历史调用方/刷新路径可能省略 url），
     // 先探测 nf- 缓存行 —— 命中则按 netflav 处理，避免落到 javlib 默认 URL 且缓存键分裂。
-    const isNetflav = /netflav/i.test(callerUrl)
-      || (!!videoId && !callerUrl && !!this.readDetailCacheDb(`nf-${videoId}`))
-    // JavDB 影片页（javdbNNN.com/v/{code}）分支：DB tab 卡片点击弹详情；
-    // 解析按真实页面结构（movie-panel-info 区块）+ 种子兜底。
-    // 【键前缀带解析版本】v1 的 og-guess 解析把空字段/错误预览图缓存了 7 天，
-    // 修解析器后旧缓存仍供数（用户实测「只有识别码」）—— 前缀升级让污染行全部失效。
-    const isJavdb = /javdb\d*\.com/i.test(callerUrl)
-      || (!!videoId && !callerUrl && !!this.readDetailCacheDb(`jdb-v2-${videoId}`))
-    // 【2026-11-26】不能再用 javsee|javbus 字面量：预热发现的 buscdn.casa /
-    // seedmm.casa 根本不含 "javbus"，会被判成 JavLibrary 套 c99i/cn/ 错解析。
-    const isJavbus = isJavbusUrl(callerUrl)
-      || (!!videoId && !callerUrl && !!this.readDetailCacheDb(`jbus-${videoId}`))
+    // 只传 videoId（在线查看历史老行 / SWR 刷新）时，先按缓存键探测站点。
+    // 一次探测结果复用给 site / cached / sourceUrl，避免三次 DB 读取彼此打架。
+    const probeByKey = (k: string) => (!callerUrl && videoId ? this.readDetailCacheDb(k) : null)
+    const nfCached = probeByKey(`nf-${videoId}`)
+    const jdbCached = probeByKey(`jdb-v2-${videoId}`)
+    const jbusCached = probeByKey(`jbus-${videoId}`)
+    const isNetflav = /netflav/i.test(callerUrl) || !!nfCached
+    const isJavdb = /javdb\d*\.com/i.test(callerUrl) || !!jdbCached
+    const isJavbus = isJavbusUrl(callerUrl) || !!jbusCached
+    const site: ViewHistorySite = isNetflav ? 'netflav' : isJavdb ? 'javdb' : isJavbus ? 'javbus' : 'javlib'
+
+    // 兜底地址必须按站点构造。此前这里无条件用 JavLibrary 默认地址，
+    // 导致 jdb-v2-BzQymA 缓存后台刷新去抓 h103n/cn/BzQymA.html → 404。
+    const fallbackUrl = this.detailUrlOfSite(site, videoId, baseUrl)
+    const hashUrl = callerUrl || fallbackUrl
     const key = isNetflav
-      ? `nf-${videoId || this.hashKey(url)}`
+      ? `nf-${videoId || this.hashKey(hashUrl)}`
       : isJavdb
-        ? `jdb-v2-${videoId || this.hashKey(url)}`
+        ? `jdb-v2-${videoId || this.hashKey(hashUrl)}`
         : isJavbus
-          ? `jbus-${videoId || this.hashKey(url)}`
-          : this.detailCacheKey({ videoId, url })
+          ? `jbus-${videoId || this.hashKey(hashUrl)}`
+          : this.detailCacheKey({ videoId, url: hashUrl })
+
+    const cached = (isNetflav ? nfCached : isJavdb ? jdbCached : isJavbus ? jbusCached : null)
+      || this.readDetailCacheDb(key)
+    const cachedSource = String(cached?.detail?.sourceUrl || '')
+    const sourceMismatch = !!cached && !!cachedSource && !this.sourceUrlMatchesSite(cachedSource, site)
+    if (sourceMismatch) {
+      logService.warn('Discovery', `详情(${key}) 缓存 sourceUrl=${cachedSource} 与站点 ${site} 不符，按站点地址重抓`)
+    }
+    // 权威地址：调用方 > 同站缓存 sourceUrl > 按站点兜底。
+    // 绝不能把跨站缓存里的 sourceUrl 当成当前站点地址。
+    const url = callerUrl
+      || (this.sourceUrlMatchesSite(cachedSource, site) ? cachedSource : '')
+      || fallbackUrl
+    if (!url) throw new Error('缺少详情页地址（videoId 与 url 均为空）')
+    /**
+     * 应用内打开在线详情即计入「在线查看」历史。缓存命中 / 实时抓取 / stale 降级
+     * 三条返回路径都要记：用户确实看到了详情，只是内容新旧不同。
+     * 同片重复打开只刷新 ViewedAt，FirstViewedAt 保留（见 discovery-view-history）。
+     */
+    const recordView = (payload?: VideoDetailPayload): void => {
+      const d = payload?.detail as any
+      discoveryViewHistory.markViewed({
+        videoId: String(d?.videoId || videoId),
+        vid: String(d?.vid || opts.seed?.vid || ''),
+        title: String(d?.title || opts.seed?.title || ''),
+        coverUrl: String(d?.coverUrl || opts.seed?.cover || ''),
+        detailUrl: url,
+        site,
+        cacheKey: key,
+      })
+    }
     // 收藏过的片子给更长的缓存期（15 天 vs 7 天）。这里只用 videoId 查：
     // 决定有效期发生在抓取之前，此时还没有番号 vid（要抓到才知道）。
     const wished = videoId ? discoveryWishlist.has({ videoId }).has : false
@@ -676,9 +737,10 @@ export class DiscoveryService {
       applyLocalDetailImages(path.join(app.getPath('userData'), 'imgcache', key), p.detail)
       this.enrichDetail(p.detail)
     }
-    // 真正的实时抓取（抽成局部函数，SWR 后台刷新与首次抓取共用同一套逻辑）
+    // 真正的实时抓取（抽成局部函数，SWR 后台刷新与首次抓取共用同一套逻辑）。
+    // 分站点由 site 决定，不再从 url 二次猜测 —— 否则只有 videoId 时会跑回 library 分支。
     const doFetch = (): Promise<VideoDetailPayload> => this.doFetchDetail({
-      key, url, baseUrl, seed: opts.seed, isJavbus,
+      key, url, baseUrl, seed: opts.seed, site,
       // 后台图片批次完成后若 URL 变成 file://，再推一次静默更新给当前面板。
       // 与 SWR 刷新共用同一回调：渲染层按 videoId/url 比对，切片后旧推送会被丢弃。
       onImagesReady: (k, p) => opts.onRevalidated?.(k, p),
@@ -693,21 +755,25 @@ export class DiscoveryService {
     //   - force=true（用户点刷新）或缓存过期 → 先出缓存 + 后台刷新（revalidating=true）
     //   - 缓存仍在 TTL 内且非 force → 直接出缓存，不刷新（保留原来的节能行为）
     //   - 完全没有缓存 → 走下方阻塞抓取（首屏确实无内容可展示）
-    const cached = this.readDetailCacheDb(key)
-    if (cached) {
-      onHit(cached)
+    // sourceUrl 与站点不符说明旧缓存被跨站刷新污染过：不再拿它冒充当前站点内容，
+    // 直接走首屏抓取覆盖写回。正常缓存仍保持 SWR「先出缓存 + 后台刷新」。
+    const usableCached = sourceMismatch ? null : cached
+    if (usableCached) {
+      onHit(usableCached)
       const ttl = wished ? WISHED_DETAIL_TTL_MS : DETAIL_TTL_MS
-      const withinTtl = Date.now() - (cached.fetchedAt || 0) <= ttl
+      const withinTtl = Date.now() - (usableCached.fetchedAt || 0) <= ttl
       if (opts.force || !withinTtl) {
         this.scheduleRevalidate(key, doFetch, opts.onRevalidated)
-        return { ...cached, fromCache: true, revalidating: true }
+        recordView(usableCached)
+        return { ...usableCached, fromCache: true, revalidating: true }
       }
       // TTL 内、非 force：缓存够新，直接给，不发后台请求。
-      return { ...cached, fromCache: true }
+      recordView(usableCached)
+      return { ...usableCached, fromCache: true }
     }
 
     // 无缓存：首屏阻塞抓取，失败降级走 loadWithCache 的 stale 分支（此时无旧缓存可给）。
-    return this.loadWithCache<VideoDetailPayload>({
+    const result = await this.loadWithCache<VideoDetailPayload>({
       key,
       sub: 'detail',
       force: true, // 上面已确认无缓存，确保 loadWithCache 不做二次命中判定
@@ -719,6 +785,8 @@ export class DiscoveryService {
       onHit,
       fetch: doFetch,
     })
+    recordView(result)
+    return result
   }
 
   /**
@@ -757,20 +825,23 @@ export class DiscoveryService {
 
   /** 实时抓取详情：解析 → 封面本地化 → 预览图后台落盘。SWR 后台刷新与首屏共用。 */
   private async doFetchDetail(o: {
-    key: string; url: string; baseUrl: string; seed?: JavdbSeed; isJavbus: boolean;
+    key: string; url: string; baseUrl: string; seed?: JavdbSeed; site: ViewHistorySite;
     /** 图片批次落盘并改写 URL 后回传；渲染层据此把远程灰块换成 file:// */
     onImagesReady?: (key: string, payload: VideoDetailPayload) => void;
   }): Promise<VideoDetailPayload> {
-    const { key, url, baseUrl, isJavbus } = o
-    // 抓取分支只看 url（键分类在上方，含 videoId-only 的 nf-/jdb- 缓存探测）；
-    // 极端情况（force + 只传 videoId + 缓存命中）会走 javlib 默认 URL 抓取失败，
-    // 降级路径保留旧缓存并标 stale —— 行为安全。
+    const { key, url, baseUrl, site } = o
+    const isJavbus = site === 'javbus'
+    // 抓取分站点必须用 getVideoDetail 已确定的 site，不能再从 url 二次猜测：
+    // 只传 videoId 时 url 是兜底地址，若按 url 猜就会把 jdb-/jbus-/nf- 缓存
+    // 错误地抓成 JavLibrary 页面（实测 jdb-v2-BzQymA → h103n 404）。
     const detail = this.enrichDetail(
-      /netflav/i.test(url) ? await fetchNetflavVideoDetail(url)
-        : /javdb\d*\.com/i.test(url) ? await fetchJavdbVideoDetail(url, o.seed)
-          : isJavbusUrl(url) ? await fetchJavbusVideoDetail(url, o.seed)
+      site === 'netflav' ? await fetchNetflavVideoDetail(url)
+        : site === 'javdb' ? await fetchJavdbVideoDetail(url, o.seed)
+          : isJavbus ? await fetchJavbusVideoDetail(url, o.seed)
             : await this.fetchVideoDetail(url, baseUrl),
     )
+    // 解析器统一以权威请求地址作为来源页；历史缓存里的跨站 sourceUrl 由此被修正。
+    detail.sourceUrl = url
     // 【2026-11-28】新抓到的 JavBus 页面可能内嵌写死的 javsee.bond 图片绝对地址
     // （实测 ATID-712：即使页面从 busjav 镜像抓回，cover/sample 仍是 javsee.bond）。
     // 缓存命中路径已在 onHit rebase，实时抓取必须同样处理，否则 5s 超时 + 全灰。
@@ -1308,8 +1379,10 @@ export class DiscoveryService {
     if (!list || !list.length) return list
     const hits = this.lookupLibraryByVids(list.map(x => x.vid || ''))
     // 收藏状态一次问完整批（榜单 / 作品页一页几十条，逐条查会把同一个 JSON 读几十遍）
-    const wished = discoveryWishlist.hasMany(list.map(x => ({ videoId: x.videoId, vid: x.vid })))
-    list.forEach((it, i) => { it.wished = wished[i] })
+    const inputs = list.map(x => ({ videoId: x.videoId, vid: x.vid, title: x.title }))
+    const wished = discoveryWishlist.hasMany(inputs)
+    const disliked = discoveryUninterested.hasMany(inputs)
+    list.forEach((it, i) => { it.wished = wished[i]; it.disliked = disliked[i] })
     for (const it of list) {
       const hit = findLibraryHit(hits, it.vid || '')
       if (!hit) { it.inLibrary = false; continue }

@@ -50,6 +50,8 @@ export interface VideoRankItem {
   localCoverPath?: string
   /** 是否已加入意向收藏（discovery-service 回填；与 inLibrary 互不蕴含，UI 分开标） */
   wished?: boolean
+  /** 是否已标记不感兴趣（discovery-service 回填，UI 独立角标） */
+  disliked?: boolean
 }
 
 /** 影片榜单解析结果 */

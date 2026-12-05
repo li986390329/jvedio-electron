@@ -187,7 +187,7 @@ watch(() => {
   if (!t) return '';
   if (t.type === 'GeoDiscover') {
     const kind = String(t.payload?.kind || '');
-    return ({ actorRanking: 'ActorRank', bestRated: 'BestRated', newRelease: 'NewRelease', wishlist: 'Wishlist', javdb: 'JavDb', javbus: 'JavBus' } as Record<string, string>)[kind] || '';
+    return ({ actorRanking: 'ActorRank', bestRated: 'BestRated', newRelease: 'NewRelease', wishlist: 'Wishlist', javdb: 'JavDb', javbus: 'JavBus', onlineViewed: 'OnlineViewed' } as Record<string, string>)[kind] || '';
   }
   if (t.type === 'GeoNetflav') {
     const kind = String(t.payload?.kind || 'recommended');
@@ -266,6 +266,8 @@ const ACCENTS: Record<string, string> = {
   JavBus: '#F4803C',
   // DB 列表（javdb580 解析浏览）：品牌蓝，与内嵌浏览的 JavDB 区分
   JavDbList: '#2F80ED',
+  // 在线查看是「我自己看过的」，用中性蓝灰与来源站点区分
+  OnlineViewed: '#64748B',
   // 意向收藏是「我自己留下的」，不是外部数据源 → 用收藏语义色
   Wishlist: 'var(--el-color-warning)',
   // Netflav 组：独立品牌色（Teal 青绿系，与发现组暖橙区分）
@@ -368,6 +370,7 @@ const discoverItems: SNItem[] = [
   // { tag: 'JavDb',      label: 'JavDB',      icon: 'ChromeFilled', group: 'discover', openTab: 'GeoDiscover', tabPayload: { kind: 'javdb' } },
   { tag: 'JavBus',     label: 'JavBus',     icon: 'Camera',       group: 'discover', openTab: 'GeoDiscover', tabPayload: { kind: 'javbus' } },
   { tag: 'JavDbList',  label: '新片速递',   icon: 'DataAnalysis', group: 'discover', openTab: 'GeoJavDbList', tabPayload: { tab: 'all' } },
+  { tag: 'OnlineViewed', label: '在线查看', icon: 'Clock',       group: 'discover', openTab: 'GeoDiscover', tabPayload: { kind: 'onlineViewed' } },
 ];
 
 /** Netflav 组：netflav5.com 浏览（热门女优/推荐/年度精选/分类影片） */

@@ -5,6 +5,11 @@ import { discoveryService } from '../services/discovery-service'
 import { logService } from '../services/log-service'
 import { discoveryWishlist } from '../services/discovery-wishlist'
 import type { WishInput } from '../services/discovery-wishlist'
+import { discoveryUninterested } from '../services/discovery-uninterested'
+import type { UninterestedInput } from '../services/discovery-uninterested'
+import { discoveryViewHistory } from '../services/discovery-view-history'
+import type { ViewHistoryInput, ViewHistorySite } from '../services/discovery-view-history'
+import type { ViewHistoryListParams } from '../../src/types'
 import { lookupLibraryByVids, findLibraryHit } from '../services/discovery-library'
 import { probeStreaming, listStreamingSites } from '../services/streaming-source.service'
 import { searchMagnetAggregate } from '../services/magnet-aggregate.service'
@@ -31,33 +36,96 @@ import {
   resolveNetflavImage, precheckNetflavImages, resolveJavdbImage, precheckJavdbImages,
 } from '../services/image-proxy-service'
 
+/** 在线卡片的统一比对输入：番号宽松键 + 站点 videoId，与收藏清单同口径 */
+function uninterestedInputs(cards: any[]): UninterestedInput[] {
+  return cards.map(c => ({
+    videoId: String(c?.videoId || ''),
+    vid: String(c?.vid || c?.code || ''),
+    title: String(c?.title || ''),
+  }))
+}
+
+/** 在线卡片的「查看过 / 详情已缓存」比对输入：与在线查看历史同一套宽松键 + 站点缓存键 */
+function viewInputs(cards: any[], site: ViewHistorySite): ViewHistoryInput[] {
+  return cards.map(c => ({
+    videoId: String(c?.videoId || ''),
+    vid: String(c?.vid || c?.code || ''),
+    title: String(c?.title || ''),
+    coverUrl: String(c?.coverUrl || c?.cover || ''),
+    detailUrl: String(c?.detailUrl || c?.url || ''),
+    site,
+  }))
+}
+
+/** 批量回填「已在线查看 / 详情已本地缓存」，只改返回副本，不污染任何列表缓存 */
+function markViewedStatus<T extends Record<string, any>>(cards: T[], site: ViewHistorySite): Array<T & { viewed: boolean; cached: boolean }> {
+  if (!Array.isArray(cards) || !cards.length) return []
+  const inputs = viewInputs(cards, site)
+  const viewed = discoveryViewHistory.hasMany(inputs)
+  const cached = discoveryViewHistory.cachedMany(inputs)
+  return cards.map((c, i) => ({ ...c, viewed: !!viewed[i], cached: !!cached[i] }))
+}
+
 /**
- * 在线榜单卡片回填「已收藏 / 已在库」（与高评价榜单同一套口径）。
+ * 在线榜单卡片回填「已收藏 / 已标记不感兴趣 / 已在库」（与高评价榜单同一套口径）。
  * JavBus 与 JavDB（新片速递）共用：两者卡片都是 vid=番号 / videoId=站点视频码，
- * 与 discoveryWishlist / discovery-library 的匹配口径一致。
+ * 与 discoveryWishlist / discoveryUninterested / discovery-library 的匹配口径一致。
  *
  * 必须在 IPC 层实时算、且只改返回给渲染层的副本：
  *  - fetchJavbusTab / fetchJavdbTab 的 session 与 24h 缓存是共享引用，写进去会把
- *    「此刻的收藏状态」冻进缓存（之后取消收藏仍显示已收藏）；
- *  - 每次请求（含缓存命中 / more 续页）都重新比对，切收藏后刷新即可更新。
- * 批量查库 + 批量读收藏清单，N 张卡片固定两次 I/O，不逐条查。
+ *    「此刻的标记状态」冻进缓存（之后取消标记仍显示旧状态）；
+ *  - 每次请求（含缓存命中 / more 续页）都重新比对，切标记后刷新即可更新。
+ * 批量查库 + 批量读两份清单，N 张卡片固定三次 I/O，不逐条查。
  */
-function enrichLocalStatus(cards: any[]): any[] {
+function enrichLocalStatus(cards: any[], site: ViewHistorySite): any[] {
   if (!Array.isArray(cards) || !cards.length) return cards || []
+  const inputs = uninterestedInputs(cards)
+  const viewFlags = viewInputs(cards, site)
   const hits = lookupLibraryByVids(cards.map(c => String(c?.vid || '')))
-  const wished = discoveryWishlist.hasMany(
-    cards.map(c => ({ videoId: String(c?.videoId || ''), vid: String(c?.vid || '') })),
-  )
+  const wished = discoveryWishlist.hasMany(inputs)
+  const disliked = discoveryUninterested.hasMany(inputs)
+  const viewed = discoveryViewHistory.hasMany(viewFlags)
+  const cached = discoveryViewHistory.cachedMany(viewFlags)
   return cards.map((c, i) => {
     const hit = findLibraryHit(hits, String(c?.vid || ''))
     return {
       ...c,
       wished: !!wished[i],
+      disliked: !!disliked[i],
+      viewed: !!viewed[i],
+      cached: !!cached[i],
       inLibrary: !!hit,
       dataId: hit?.dataId || 0,
       localCoverPath: hit?.localCoverPath || '',
     }
   })
+}
+
+/**
+ * Netflav 主页 / 列表 / 年度页的卡片回填「不感兴趣」。
+ * Netflav 卡片没有 vid 字段、番号在 code 里，所以匹配键由 uninterestedInputs 统一取。
+ * 与 enrichLocalStatus 一样只改返回副本：fetchNetflav* 的 7 天缓存必须保持纯净。
+ */
+function markNetflavStatus<T extends Record<string, any>>(payload: T): T {
+  if (!payload || typeof payload !== 'object') return payload
+  const arrays = ['recommended', 'cards', 'censored', 'uncensored', 'chineseSub']
+  const all = arrays.flatMap(k => Array.isArray((payload as any)[k]) ? (payload as any)[k] : [])
+  if (!all.length) return payload
+  const disliked = discoveryUninterested.hasMany(uninterestedInputs(all))
+  const viewFlags = viewInputs(all, 'netflav')
+  const viewed = discoveryViewHistory.hasMany(viewFlags)
+  const cached = discoveryViewHistory.cachedMany(viewFlags)
+  const copy: Record<string, any> = { ...payload }
+  let n = 0
+  for (const k of arrays) {
+    if (!Array.isArray(copy[k])) continue
+    copy[k] = copy[k].map((c: any, i: number) => {
+      const idx = n + i
+      return { ...c, disliked: !!disliked[idx], viewed: !!viewed[idx], cached: !!cached[idx] }
+    })
+    n += copy[k].length
+  }
+  return copy as T
 }
 
 export function registerDiscoveryIpc(
@@ -95,7 +163,9 @@ export function registerDiscoveryIpc(
   }) => {
     try {
       const data = await discoveryService.getVideoRanking(params || {})
-      return { ok: true, data }
+      // 榜单缓存由 discovery-service 维护；状态角标只在返回副本上实时回填，
+      // 不写回缓存，避免「已查看」状态被冻在抓取时刻。
+      return { ok: true, data: { ...data, list: markViewedStatus(data.list || [], 'javlib') } }
     } catch (e: any) {
       return { ok: false, error: e?.message || String(e) }
     }
@@ -262,6 +332,45 @@ export function registerDiscoveryIpc(
     }
   })
 
+  /* ==================== 不感兴趣 ====================
+     发现栏在线影片的负反馈：与收藏清单同键口径，但独立存
+     <userData>/discovery-uninterested.json，不影响「猜你喜欢」画像与收藏。 */
+  ipcHandle(ipcMain, 'discovery:uninterestedHas', async (
+    _e, params?: UninterestedInput,
+  ): Promise<{ ok: boolean; data?: any; error?: string }> => {
+    try {
+      return { ok: true, data: discoveryUninterested.has(params || {}) }
+    } catch (e: any) {
+      return { ok: false, error: e?.message || String(e) }
+    }
+  })
+
+  ipcHandle(ipcMain, 'discovery:uninterestedSet', async (
+    _e, params?: UninterestedInput & { value?: boolean },
+  ): Promise<{ ok: boolean; data?: any; error?: string }> => {
+    try {
+      const p = params || {}
+      return { ok: true, data: discoveryUninterested.set(p, p.value !== false) }
+    } catch (e: any) {
+      logService.warn('DiscoveryIPC', `[uninterestedSet] 失败：${e?.message || e}`)
+      return { ok: false, error: e?.message || String(e) }
+    }
+  })
+
+  /* ==================== 在线查看历史 ====================
+     应用内打开过详情的影片都记在 datas 库 discovery_view_history；
+     老版本已落 discovery_detail_cache 的详情在首次查询时自动回填。 */
+  ipcHandle(ipcMain, 'discovery:viewedList', async (
+    _e, params?: ViewHistoryListParams,
+  ): Promise<{ ok: boolean; data?: any; error?: string }> => {
+    try {
+      return { ok: true, data: discoveryViewHistory.list(params || {}) }
+    } catch (e: any) {
+      logService.warn('DiscoveryIPC', `[viewedList] 失败：${e?.message || e}`)
+      return { ok: false, error: e?.message || String(e) }
+    }
+  })
+
   /** 当前生效的 JavLibrary 站点地址（供 UI 展示来源） */
   ipcHandle(ipcMain, 'discovery:libraryBaseUrl', async () => {
     try {
@@ -336,9 +445,9 @@ export function registerDiscoveryIpc(
         force: !!params?.force, filter: String(params?.filter || 'magnet'),
         vst: params?.vst, more: !!params?.more,
       })
-      // 与高评价 / JavBus 同款：实时回填「已收藏 / 已在库」到返回副本，
+      // 与高评价 / JavBus 同款：实时回填「已收藏 / 已查看 / 详情已缓存 / 已在库」到返回副本，
       // 不写回 fetchJavdbTab 的会话与 24h 缓存（否则状态被冻在抓取时刻）。
-      return { ok: true, data: { ...r, cards: enrichLocalStatus(r.cards) } }
+      return { ok: true, data: { ...r, cards: enrichLocalStatus(r.cards, 'javdb') } }
     } catch (e: any) {
       logService.error('Discovery', `javdbTab 失败：${e?.message || String(e)}`)
       return { ok: false, error: e?.message || String(e) }
@@ -353,7 +462,7 @@ export function registerDiscoveryIpc(
       const r = await fetchJavbusTab(String(params?.tab || 'censored'), {
         force: !!params?.force, more: !!params?.more,
       })
-      return { ok: true, data: { ...r, cards: enrichLocalStatus(r.cards) } }
+      return { ok: true, data: { ...r, cards: enrichLocalStatus(r.cards, 'javbus') } }
     } catch (e: any) {
       return { ok: false, error: e?.message || String(e) }
     }
@@ -385,9 +494,10 @@ export function registerDiscoveryIpc(
     try {
       // 缓存先回 + 后台重抓；抓完推送新 payload，渲染层静默替换（不闪骨架）。
       const r = await fetchNetflavHome({ force: !!params?.force }, undefined, home => {
-        emit('discovery:netflavHomeUpdated', home)
+        // SWR 推送直接替换渲染层数据，也必须带同一份标记（不能把旧卡片标成未标记）
+        emit('discovery:netflavHomeUpdated', markNetflavStatus(home))
       })
-      return { ok: true, data: r }
+      return { ok: true, data: markNetflavStatus(r) }
     } catch (e: any) {
       return { ok: false, error: e?.message || String(e) }
     }
@@ -401,7 +511,7 @@ export function registerDiscoveryIpc(
         force: !!params?.force,
         onListUpdated: (p) => emit('discovery:netflavListUpdated', { path: p }),
       })
-      return { ok: true, data: r }
+      return { ok: true, data: markNetflavStatus(r) }
     } catch (e: any) {
       return { ok: false, error: e?.message || String(e) }
     }
@@ -413,7 +523,7 @@ export function registerDiscoveryIpc(
         force: !!params?.force,
         onCoversEnriched: (y) => emit('discovery:netflavYearCovers', { year: y }),
       })
-      return { ok: true, data: r }
+      return { ok: true, data: markNetflavStatus(r) }
     } catch (e: any) {
       return { ok: false, error: e?.message || String(e) }
     }

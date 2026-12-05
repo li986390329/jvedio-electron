@@ -2,7 +2,7 @@ import { contextBridge, ipcRenderer } from 'electron';
 import type { ApiContract } from './shared/api-contract';
 import type {
   RecommendDislikeParams, RecommendExposureParams, RecommendLoadParams, RecommendPrefParams,
-  DiskAnalyzeParams, DiskDeleteParams, WishInput,
+  DiskAnalyzeParams, DiskDeleteParams, WishInput, UninterestedInput, ViewHistoryListParams,
 } from '../src/types';
 
 /**
@@ -439,6 +439,11 @@ const api = {
     wishlistNote: (params?: WishInput & { note?: string }) => invokeSafe('discovery:wishlistNote', params || {}),
     /** 清空清单：{ cleared } */
     wishlistClear: () => invokeSafe('discovery:wishlistClear'),
+    // ---- 在线影片「不感兴趣」（与收藏独立） ----
+    uninterestedHas: (params?: UninterestedInput) => invokeSafe('discovery:uninterestedHas', params || {}),
+    uninterestedSet: (params?: UninterestedInput & { value?: boolean }) => invokeSafe('discovery:uninterestedSet', params || {}),
+    // ---- 在线查看历史 ----
+    viewedList: (params?: ViewHistoryListParams) => invokeSafe('discovery:viewedList', params || {}),
     // ---- T2 在线片源探测 ----
     probeStreaming: (params: any) => invokeSafe('discovery:probeStreaming', params),
     /** 探测进度实时推送（每站开始/完成一条） */

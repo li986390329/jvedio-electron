@@ -50,7 +50,8 @@ export interface TabItem {
 export interface SideNavItem {
   tag: 'All' | 'Recommend' | 'Favorite' | 'RecentWatch' | 'Actor' | 'Label'
      | 'Genre' | 'Series' | 'Studio' | 'Director'
-     | 'ActorRank' | 'BestRated' | 'NewRelease' | 'Wishlist' | 'JavDb' | 'DiskAnalyze'
+     | 'ActorRank' | 'BestRated' | 'NewRelease' | 'Wishlist' | 'JavDb'
+     | 'OnlineViewed' | 'DiskAnalyze'
      /** 自定义清单：tag 形如 List:{清单名}（清单是用户随时增删的动态分组） */
      | (string & {});
   label: string;         // 显示文本（AllVideo/Favorites/...）
@@ -265,9 +266,9 @@ export interface VideoFilterState {
    数据来自 JavLibrary 榜单页，由主进程 discovery-service 抓取+解析
    ============================================================ */
 
-/** 发现栏目子栏目：演员排行榜 / 高评价 / 新发行 / 意向收藏 / JavDB（内嵌网页） / JavBus（列表浏览） */
+/** 发现栏目子栏目：演员排行榜 / 高评价 / 新发行 / 意向收藏 / JavDB / JavBus / 在线查看 */
 export type DiscoverKind =
-  | 'actorRanking' | 'bestRated' | 'newRelease' | 'wishlist' | 'javdb' | 'javbus';
+  | 'actorRanking' | 'bestRated' | 'newRelease' | 'wishlist' | 'javdb' | 'javbus' | 'onlineViewed';
 
 /* ========== 意向收藏（远程影片的「想看」清单） ==========
    落盘在 <userData>/discovery-wishlist.json（跨影片库），
@@ -295,6 +296,59 @@ export interface WishInput {
   /** 演员名 */
   cast?: string[];
   note?: string;
+}
+
+/** 在线影片「不感兴趣」标记的最小入参（与收藏共用 vid / videoId 去重口径） */
+export interface UninterestedInput {
+  videoId?: string;
+  vid?: string;
+  title?: string;
+}
+
+/* ========== 在线查看历史（发现 → 在线查看） ==========
+   只要应用内打开过在线影片详情就记一条；老版本已落 discovery_detail_cache
+   的记录在首次查询时回填，所以历史缓存也算「查看过」。 */
+
+export type ViewHistorySite = 'javlib' | 'javdb' | 'javbus' | 'netflav';
+
+export interface ViewHistoryItem {
+  dedupeKey: string;
+  cacheKey: string;
+  videoId: string;
+  vid: string;
+  title: string;
+  coverUrl: string;
+  detailUrl: string;
+  site: ViewHistorySite;
+  viewedAt: number;
+  firstViewedAt: number;
+  /** 当前详情缓存是否仍在 */
+  cached: boolean;
+}
+
+/** 在线查看列表的来源筛选；all 表示不限来源 */
+export type ViewHistorySiteFilter = ViewHistorySite | 'all';
+/** 缓存筛选：all=不限 / cached=仅详情缓存仍在 / uncached=仅缓存已被清理 */
+export type ViewHistoryCacheFilter = 'all' | 'cached' | 'uncached';
+/** 列表排序：recent=最近查看 / oldest=最早查看 / first=首次查看倒序 */
+export type ViewHistorySort = 'recent' | 'oldest' | 'first';
+
+/** 在线查看列表查询参数：筛选 / 搜索在 SQL 层生效，分页与总页数同口径 */
+export interface ViewHistoryListParams {
+  page?: number;
+  pageSize?: number;
+  site?: ViewHistorySiteFilter;
+  cached?: ViewHistoryCacheFilter;
+  keyword?: string;
+  sort?: ViewHistorySort;
+}
+
+export interface ViewHistoryList {
+  items: ViewHistoryItem[];
+  total: number;
+  pages: number;
+  page: number;
+  pageSize: number;
 }
 
 /** 意向收藏条目（= 收藏那一刻的快照 + 实时入库状态） */
@@ -363,6 +417,7 @@ export interface DiscoveryPayload<T> {
 export interface VideoRankItem {
   /** 名次（跨页累计） */
   rank: number;
+
   /** 站内影片 ID（详情页文件名） */
   videoId: string;
   /** 番号 */
@@ -383,6 +438,12 @@ export interface VideoRankItem {
   localCoverPath?: string;
   /** 是否已加入意向收藏（discovery-service 回填；与 inLibrary 互不蕴含，UI 分开标） */
   wished?: boolean;
+  /** 是否已标记不感兴趣（与收藏独立；列表角标 / 详情按钮同口径） */
+  disliked?: boolean;
+  /** 是否已在应用内打开过在线详情（「在线查看」tab 同源） */
+  viewed?: boolean;
+  /** 详情是否已有本地缓存（辅助识别以前查看过的影片） */
+  cached?: boolean;
 }
 
 /* ========== 影片详情（应用内查看，替代跳转浏览器） ==========
@@ -507,6 +568,8 @@ export interface VideoDetail {
   localCoverPath?: string;
   /** 是否已加入意向收藏（discovery-service 回填；与 inLibrary 互不蕴含，UI 分开标） */
   wished?: boolean;
+  /** 是否已标记不感兴趣（与收藏独立；列表角标 / 详情按钮同口径） */
+  disliked?: boolean;
 }
 
 /** 详情返回结构（与榜单一致的「获取时间 / 缓存 / 降级」标记） */

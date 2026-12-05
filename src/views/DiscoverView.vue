@@ -32,6 +32,10 @@
           <JavDbPanel v-else-if="active === 'javdb'" />
 
           <JavBusPanel v-else-if="active === 'javbus'" />
+
+          <OnlineViewedPanel
+            v-else-if="active === 'onlineViewed'"
+            @search-vid="vid => emit('searchVid', vid)" />
         </div>
       </Transition>
     </div>
@@ -45,6 +49,7 @@ import BestRatedPanel from '@/components/discover/BestRatedPanel.vue';
 import WishlistPanel from '@/components/discover/WishlistPanel.vue';
 import JavDbPanel from '@/components/discover/JavDbPanel.vue';
 import JavBusPanel from '@/components/discover/JavBusPanel.vue';
+import OnlineViewedPanel from '@/components/discover/OnlineViewedPanel.vue';
 import type { DiscoverKind } from '@/types';
 
 const props = defineProps<{ kind?: DiscoverKind }>();

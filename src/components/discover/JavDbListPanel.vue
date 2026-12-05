@@ -130,6 +130,9 @@
               <!-- 与高评价 / JavBus 同款两枚状态角标：意向收藏 / 本地库已收录（左上留给可播放标记） -->
               <div class="flags">
                 <span v-if="m.wished" class="wish-flag" title="已加入意向收藏（发现 → 意向收藏可查看）">已收藏</span>
+                <span v-if="m.disliked" class="dislike-flag" title="已标记不感兴趣（详情面板可撤销）">不感兴趣</span>
+                <span v-if="m.viewed" class="viewed-flag" title="已在应用内打开过在线详情（发现 → 在线查看）">已查看</span>
+                <span v-if="m.cached" class="cached-flag" title="详情已缓存到本地，可在「在线查看」中找到">已缓存</span>
                 <span v-if="m.inLibrary" class="owned-flag" title="本地库已收录该番号">已在库</span>
               </div>
               <span class="cover-hint ds-caption">
@@ -166,7 +169,8 @@
       :visible="detailVisible"
       :item="detailItem"
       @close="detailVisible = false"
-      @search-vid="vid => emit('searchVid', vid)" />
+      @search-vid="vid => emit('searchVid', vid)"
+      @dislike-changed="onDislikeChanged" />
 
     <!-- 真分页提示：触底会发 IPC，所以「加载中」是真实状态；主进程连续失败过多/达上限才置 hasMore=false -->
     <div v-if="loadingMore" class="load-more-hint">
@@ -193,7 +197,7 @@ export interface JdbCard {
   score: number; votes: number; date: string;
   canPlay?: boolean; cnSub?: boolean; hasMagnet?: boolean; freshTag?: string;
   /** 与高评价榜单同口径的本地状态（主进程每次 IPC 实时比对，不落列表缓存） */
-  wished?: boolean; inLibrary?: boolean; dataId?: number; localCoverPath?: string;
+  wished?: boolean; disliked?: boolean; viewed?: boolean; cached?: boolean; inLibrary?: boolean; dataId?: number; localCoverPath?: string;
 }
 /** 已加载列表缓存：`${tab}:${filter}:${vst}` → 全量卡片（本次会话内有效，续页后整体更新） */
 const modulePages = new Map<string, { cards: JdbCard[]; fetchedAt: number; hasMore?: boolean; pages?: number }>();
@@ -225,6 +229,7 @@ import { useApi } from '@/composables/use-api';
 import { runAction } from '@/composables/use-async-action';
 import { formatFetchAt } from '@/utils/format';
 import { loadBrowsePos, saveBrowsePos, clearBrowsePos } from '@/components/discover/composables/browse-position';
+import { applyDislikeFlag, type DislikeChange } from '@/utils/dislike-flags';
 import type { VideoRankItem } from '@/types';
 
 const props = withDefaults(defineProps<{
@@ -602,6 +607,11 @@ function openDetail(m: JdbCard): void {
   detailVisible.value = true;
 }
 
+/** 详情面板标记/撤销后即时同步卡片角标 */
+function onDislikeChanged(change: DislikeChange): void {
+  applyDislikeFlag(cards.value, change);
+}
+
 async function copyVid(vid: string): Promise<void> {
   try {
     await navigator.clipboard?.writeText(vid);
@@ -758,7 +768,10 @@ watch([cards, activeTab], () => {
   display: flex; flex-direction: column; align-items: flex-end; gap: 2px;
 }
 .owned-flag,
-.wish-flag {
+.wish-flag,
+.dislike-flag,
+.viewed-flag,
+.cached-flag {
   padding: 0 5px;
   font-size: var(--fs-2xs);
   line-height: 15px;
@@ -767,6 +780,9 @@ watch([cards, activeTab], () => {
 }
 .owned-flag { background: rgba(103, 194, 58, .9); }
 .wish-flag { background: rgba(230, 162, 60, .92); }
+.dislike-flag { background: rgba(245, 108, 108, .92); }
+.viewed-flag { background: rgba(64, 158, 255, .92); }
+.cached-flag { background: rgba(120, 130, 150, .9); }
 /* 策展展签：悬停滑入，与 DiscoverView 卡片同款 */
 .cover-hint.ds-caption {
   z-index: 3;
