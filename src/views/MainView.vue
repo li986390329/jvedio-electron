@@ -403,20 +403,35 @@ function onGoLibraryFromRecommend(): void {
   appStore.addTab('GeoVideo', '全部视频', { scope: 'AllVideos' }, { select: true });
 }
 
+/**
+ * 【BUG 修复】发现类目 → 视频列表：搜索条件必须同时落到 Tab.payload 和 store。
+ * onSearch() 在「筛选直连 store」重构后只维护搜索历史，单独调用它不再过滤列表；
+ * 旧实现只换了 Tab 标题，列表因此仍是默认随机结果（用户反馈点演员头像跳到随机列表）。
+ * Tab 带 keyword/searchField：切走再切回来仍按同一口径；同步写 store：当前视图立即生效。
+ */
+function openKeywordTab(field: string, keyword: string, tabName: string): void {
+  const kw = String(keyword || '').trim();
+  if (!kw) return;
+  const f = String(field || 'code');
+  appStore.addTab('GeoVideo', tabName, { scope: 'AllVideos', keyword: kw, searchField: f });
+  videoStore.filters.keyword = kw;
+  videoStore.filters.searchField = f as any;   // 非法字段由 video.store.applyTabFilters 兜底为 code
+  videoStore.filters.actorId = null;
+  videoStore.filters.page = 1;
+  onSearch(f, kw);                              // 仅记搜索历史，避免与工具栏双查
+  void videoStore.loadList();
+}
+
 /** 点击排行榜演员卡片 → 切到视频列表并按演员名搜索其本地作品 */
 function onDiscoverSearchActor(name: string): void {
   if (!name) return;
-  videoStore.filters.actorId = null;
-  appStore.addTab('GeoVideo', `演员：${name}`, { scope: 'AllVideos' });
-  void nextTick(() => onSearch('actor', name));
+  openKeywordTab('actor', name, `演员：${name}`);
 }
 
 /** 点击榜单影片卡片（本地已收录）→ 切到视频列表并按番号搜索 */
 function onDiscoverSearchVid(vid: string): void {
   if (!vid) return;
-  videoStore.filters.actorId = null;
-  appStore.addTab('GeoVideo', `番号：${vid}`, { scope: 'AllVideos' });
-  void nextTick(() => onSearch('code', vid));
+  openKeywordTab('code', vid, `番号：${vid}`);
 }
 
 /**
@@ -774,7 +789,8 @@ function onNavActor(payload: { actorId: number | null; name: string }): void {
   if (typeof actorId === 'number' && actorId > 0) {
     onChooseActor(actorId);
   } else if (payload?.name) {
-    onSearch('actor', payload.name);
+    // 演员库里没有此名时退化为按名字搜索；同样要写回 store，不能只记历史
+    openKeywordTab('actor', payload.name, `演员：${payload.name}`);
   }
 }
 /** 详情窗口点击导演/系列/工作室/发行商/类型/标签 → 主窗口按该值筛选 */
@@ -791,7 +807,7 @@ function onNavFilter(payload: { kind: string; value: string }): void {
   // 兜底：按字段模糊搜索（与 video.store 的 SUPPORTED_SEARCH_FIELDS 对齐）
   const field = String(kind).toLowerCase();
   if (['code', 'title', 'path', 'director', 'studio', 'publisher', 'series', 'plot', 'label'].includes(field)) {
-    onSearch(field, value);
+    openKeywordTab(field, value, `${kind}：${value}`);
   }
 }
 // nav:actor / nav:filter 订阅的卸载函数（避免重复订阅 / 内存泄漏）

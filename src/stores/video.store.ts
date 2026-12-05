@@ -145,8 +145,14 @@ export const useVideoStore = defineStore('video', () => {
     if (typeof payload.favoriteOnly === 'boolean') filters.favoriteOnly = payload.favoriteOnly;
     // 演员筛选
     if (typeof payload.actorId === 'number' && payload.actorId > 0) filters.actorId = payload.actorId;
+    // 搜索型 Tab（发现栏点演员头像/影片卡片等）：关键字和字段随 Tab 一起持久化。
+    // 此前 onSearch() 只记历史不写 store，新 Tab 又只带 scope → 列表退回默认随机结果。
+    if (typeof payload.keyword === 'string' && payload.keyword.trim()) {
+      filters.keyword = payload.keyword.trim();
+      const field = String(payload.searchField || 'code');
+      filters.searchField = SEARCH_FIELDS.some(f => f.key === field) ? field as VideoFilterState['searchField'] : 'code';
     // 分类（类型/系列/工作室/导演/标签）→ classify 精确或模糊匹配
-    if (payload.classify && typeof payload.value === 'string' && payload.value) {
+    } else if (payload.classify && typeof payload.value === 'string' && payload.value) {
       filters.classify = payload.classify;
       filters.classifyValue = payload.value;
     } else if (typeof payload.listName === 'string' && payload.listName) {
