@@ -324,6 +324,10 @@ export interface ViewHistoryItem {
   firstViewedAt: number;
   /** 当前详情缓存是否仍在 */
   cached: boolean;
+  /** 是否已加入意向收藏（IPC 实时回填；详情面板切换后即时更新） */
+  wished?: boolean;
+  /** 是否已标记不感兴趣（与收藏独立） */
+  disliked?: boolean;
 }
 
 /** 在线查看列表的来源筛选；all 表示不限来源 */

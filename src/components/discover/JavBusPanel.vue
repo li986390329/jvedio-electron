@@ -105,6 +105,7 @@
       :item="detailItem"
       @close="detailVisible = false"
       @search-vid="vid => emit('searchVid', vid)"
+      @wish-changed="onWishChanged"
       @dislike-changed="onDislikeChanged" />
 
     <div v-if="loadingMore" class="load-more-hint">
@@ -165,6 +166,7 @@ import { runAction } from '@/composables/use-async-action';
 import { formatFetchAt } from '@/utils/format';
 import { loadBrowsePos, saveBrowsePos, clearBrowsePos } from '@/components/discover/composables/browse-position';
 import { applyDislikeFlag, type DislikeChange } from '@/utils/dislike-flags';
+import { applyWishFlag, type WishChange } from '@/utils/wish-flags';
 import type { VideoRankItem } from '@/types';
 
 const { api, hasApi } = useApi();
@@ -462,6 +464,12 @@ function openDetail(m: JbCard): void {
 /** 详情面板标记/撤销后即时同步卡片角标 */
 function onDislikeChanged(change: DislikeChange): void {
   applyDislikeFlag(cards.value, change);
+}
+
+function onWishChanged(change: WishChange): void {
+  applyWishFlag(cards.value, change);
+  // 切 tab 会沿用 modulePages 里的缓存卡片，这里同步改，避免「切走再回来角标又没」
+  for (const page of modulePages.values()) applyWishFlag(page.cards, change);
 }
 
 async function copyVid(vid: string): Promise<void> {

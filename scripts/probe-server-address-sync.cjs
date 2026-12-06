@@ -143,6 +143,27 @@ function ok(cond, msg, extra) {
     '配置里没有 javdb 行时不凭空创建')
   setActorSourcesReloader(() => { /* 复位，避免影响后续探针 */ })
 
+  console.log('— G JavBus 默认 Cookie dv=1（刮削/演员同步共用） —')
+  const busOut = path.join(root, 'node_modules', '.cache', 'jv-javbus-header.bundle.cjs')
+  await esbuild.build({
+    entryPoints: [path.join(root, 'electron/crawlers/bus.plugin.ts')],
+    bundle: true, platform: 'node', format: 'cjs', outfile: busOut,
+    absWorkingDir: root, logLevel: 'error',
+    alias: { electron: path.join(root, 'scripts/stubs/electron-sandbox.cjs').replace(/\\/g, '/') },
+    external: ['better-sqlite3'],
+  })
+  const { javbusHeaders } = require(busOut)
+  ok(javbusHeaders({}).Cookie === 'dv=1; over18=18', '未配置 Cookie 时自动补 dv=1', javbusHeaders({}))
+  const userCookie = javbusHeaders({ cookies: 'remember_me=abc; dv=0' }).Cookie
+  ok(userCookie.includes('remember_me=abc') && /(^|; )dv=1/.test(userCookie) && !/dv=0/.test(userCookie),
+    '用户 Cookie 保留且 dv=0 被纠正为 dv=1', userCookie)
+  const fromHeader = javbusHeaders({ headers: { Cookie: 'dv=1', 'X-Test': '1' } })
+  ok(fromHeader.Cookie === 'dv=1; over18=18' && fromHeader['X-Test'] === '1',
+    '已有 Cookie 头不重复补 dv，其它请求头保留', fromHeader)
+  ok(!('cookie' in javbusHeaders({ headers: { cookie: 'dv=1' } })), '小写 cookie 头被归一化')
+  const serversPanel = fs.readFileSync(path.join(root, 'src/components/settings/ServersPanel.vue'), 'utf8')
+  ok(serversPanel.includes("JAVBUS_DEFAULT_COOKIE = 'dv=1; over18=18'"), '地址配置页新增 bus 行默认带 dv=1')
+
   console.log(`\n结果 ${pass}/${pass + fail}`)
   process.exit(fail ? 1 : 0)
 })().catch(e => { console.error(e); process.exit(1) })

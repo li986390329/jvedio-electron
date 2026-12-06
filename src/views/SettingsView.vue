@@ -124,6 +124,7 @@
               <ScanSourcePanel v-if="activeNav === 'scan-source'" :scan="scanCfg" />
               <ServersPanel v-else-if="activeNav === 'servers'" />
               <ActorSourcePanel v-else-if="activeNav === 'actor-source'" />
+              <JavxyPanel v-else-if="activeNav === 'javxy'" />
               <R18Panel v-else-if="activeNav === 'r18'" />
               <GeneralPanel v-else-if="activeNav === 'general'" :general="uiState.general" :win="windowSettings" :drive="driveCfg" />
               <DownloadPanel v-else-if="activeNav === 'download'" :dl="dlCfg" :ff="ffCfg" />
@@ -154,6 +155,7 @@ import ResourcePathsPanel from '@/components/settings/ResourcePathsPanel.vue';
 import ScanSourcePanel from '@/components/settings/ScanSourcePanel.vue';
 import ServersPanel from '@/components/settings/ServersPanel.vue';
 import ActorSourcePanel from '@/components/settings/ActorSourcePanel.vue';
+import JavxyPanel from '@/components/settings/JavxyPanel.vue';
 import GeneralPanel from '@/components/settings/GeneralPanel.vue';
 import DownloadPanel from '@/components/settings/DownloadPanel.vue';
 import NetworkPanel from '@/components/settings/NetworkPanel.vue';
@@ -193,6 +195,7 @@ const navGroups: { title: string; items: NavItem[] }[] = [
       { key: 'scan-source',  label: '影片扫描数据源', desc: '配置每个库从哪些目录扫描影片（增删改查）', icon: FolderOpened },
       { key: 'servers',      label: '地址配置',       desc: '影片刮削站点的入口地址（增删改查）',       icon: Link },
       { key: 'actor-source', label: '演员信息数据源', desc: '演员档案与头像来源（增删改查）',           icon: User },
+      { key: 'javxy', label: '影片预告（Javxy）', desc: '个人口令与账号状态，预告片取源鉴权（3.4）', icon: VideoPlay },
     ],
   },
   {

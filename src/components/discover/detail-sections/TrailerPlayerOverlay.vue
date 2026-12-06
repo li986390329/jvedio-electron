@@ -154,6 +154,8 @@ const props = defineProps<{
   vid: string;
   /** getLinks 语义：详情评论区链接（响应式传入） */
   links: Array<{ url: string; kind: string }>;
+  /** 3.4 JavDB 兜底：当前详情来源页地址 */
+  sourceUrl?: string;
 }>();
 
 const {
@@ -165,6 +167,7 @@ const {
 } = useTrailerPlayer({
   getVid: () => props.vid,
   getLinks: () => props.links,
+  getSourceUrl: () => props.sourceUrl || '',
 });
 
 defineExpose({

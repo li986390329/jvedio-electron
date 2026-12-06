@@ -129,6 +129,8 @@
               <div v-else class="cover-fallback ds-num">{{ it.vid || it.videoId || '—' }}</div>
               <span class="site-flag" :class="`site-${it.site}`">{{ siteLabel(it.site) }}</span>
               <div class="flags">
+                <span v-if="it.wished" class="wish-flag" title="已加入意向收藏（发现 → 意向收藏可查看）">已收藏</span>
+                <span v-if="it.disliked" class="dislike-flag" title="已标记不感兴趣（详情面板可撤销）">不感兴趣</span>
                 <span class="viewed-flag" title="已在应用内打开过在线详情">已查看</span>
                 <span v-if="it.cached" class="cached-flag" title="详情缓存仍在本地">已缓存</span>
               </div>
@@ -191,7 +193,8 @@
       :visible="detailVisible"
       :item="detailItem"
       @close="detailVisible = false"
-      @search-vid="vid => { detailVisible = false; emit('searchVid', vid); }" />
+      @search-vid="vid => { detailVisible = false; emit('searchVid', vid); }"
+      @wish-changed="onWishChanged" />
   </div>
 </template>
 
@@ -204,6 +207,7 @@ import VideoDetailPanel from '@/components/discover/VideoDetailPanel.vue';
 import { useApi } from '@/composables/use-api';
 import { runAction } from '@/composables/use-async-action';
 import { openInBrowser } from '@/utils/open-external';
+import { applyWishFlag, type WishChange } from '@/utils/wish-flags';
 import type {
   VideoRankItem, ViewHistoryListParams, ViewHistoryItem, ViewHistorySite,
 } from '@/types';
@@ -365,6 +369,10 @@ function onSearchNow(): void {
 /* ---------- 详情面板：历史条目直接当作榜单卡片复用同一套在线详情 ---------- */
 const detailVisible = ref(false);
 const detailItem = ref<VideoRankItem | null>(null);
+
+function onWishChanged(change: WishChange): void {
+  applyWishFlag(items.value, change);
+}
 
 function openDetail(it: ViewHistoryItem): void {
   detailItem.value = {
@@ -531,13 +539,15 @@ onMounted(() => { void load(true); });
   position: absolute; right: 0; top: 0; z-index: 2;
   display: flex; flex-direction: column; align-items: flex-end; gap: 2px;
 }
-.viewed-flag, .cached-flag {
+.viewed-flag, .cached-flag, .wish-flag, .dislike-flag {
   padding: 0 5px;
   font-size: var(--fs-2xs); line-height: 15px;
   border-radius: var(--r-sm); color: #fff;
 }
 .viewed-flag { background: rgba(64, 158, 255, .92); }
 .cached-flag { background: rgba(120, 130, 150, .9); }
+.wish-flag { background: rgba(230, 162, 60, .92); }
+.dislike-flag { background: rgba(190, 80, 90, .92); }
 .cover-hint.ds-caption {
   z-index: 3;
   gap: 4px;

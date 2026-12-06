@@ -22,7 +22,7 @@
     "test": "vitest run",
     "check:asyncstyle": "node scripts/check-async-style.cjs",
     "check:envelope": "node scripts/check-envelope.cjs",
-    "check:all": "npm run typecheck:main && npm run check:channels && npm run check:media && npm run check:labels && npm run check:sqlscope && npm run check:rawsql && npm run check:videoquery && npm run check:dirwalk && npm run check:scanimport && npm run check:archive && npm run check:dead && npm run check:composables && npm test && npm run check:asyncstyle && npm run check:envelope && npm run check:wishlist && npm run check:uninterested && npm run check:view-history && npm run check:actorcolumns && npm run check:cssdup && npm run check:vuecontract",
+    "check:all": "npm run typecheck:main && npm run check:channels && npm run check:media && npm run check:labels && npm run check:sqlscope && npm run check:rawsql && npm run check:videoquery && npm run check:dirwalk && npm run check:scanimport && npm run check:archive && npm run check:dead && npm run check:composables && npm test && npm run check:asyncstyle && npm run check:envelope && npm run check:wishlist && npm run check:uninterested && npm run check:view-history && npm run check:actorcolumns && npm run check:cssdup && npm run check:vuecontract && npm run check:preview",
     "build": "vue-tsc --noEmit && vite build",
     "preview": "vite preview",
     "electron:dev": "vite",
@@ -34,9 +34,11 @@
     "check:actorcolumns": "node scripts/check-actor-columns.cjs",
     "check:cssdup": "node scripts/check-css-dup.cjs",
     "check:vuecontract": "node scripts/check-vue-contract.cjs",
+    "check:preview": "node scripts/check-preview-viewer.cjs",
     "probe:disk": "node scripts/probe-disk-analyze.cjs",
     "probe:javlib": "node scripts/probe-javlib-address.cjs",
     "probe:javdb": "node scripts/probe-javdb-address.cjs",
+    "probe:trailer": "node scripts/probe-trailer-token.cjs",
     "probe:server-sync": "node scripts/probe-server-address-sync.cjs"
   },
   "dependencies": {
@@ -52,6 +54,7 @@
     "knex": "^3.1.0",
     "pg": "^8.23.0",
     "pinia": "^2.2.4",
+    "viewerjs": "^1.15.2",
     "vue": "^3.5.11",
     "vue-router": "^4.4.5"
   },

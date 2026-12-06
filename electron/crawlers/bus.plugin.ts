@@ -5,6 +5,29 @@ import type { CrawlerPlugin, CrawlerResult, CrawlerHeader, WebType, ActorCrawlRe
 import { HttpClient } from '../utils/http-client'
 import { logService } from '../services/log-service'
 
+/**
+ * JavBus 年龄验证 Cookie（2026-11-24 实测）：没有 dv=1 时详情页/演员页会落到
+ * Age Verification 页面，解析结果为空。刮削链路的 header.cookies 来自地址配置，
+ * 用户可能留空或写成 dv=0 —— 这里统一兜底为 dv=1，且只在缺失时补，
+ * 用户自己配的 remember_me / cf_clearance 等 Cookie 原样保留。
+ */
+export const JAVBUS_AGE_COOKIE = 'dv=1; over18=18'
+
+export function javbusHeaders(header: CrawlerHeader): Record<string, string> {
+  const h: Record<string, string> = { ...(header.headers || {}) }
+  const raw = String(header.cookies || h.Cookie || h.cookie || '').trim()
+  let cookie = raw
+  if (/(^|;\s*)dv\s*=/i.test(cookie)) {
+    cookie = cookie.replace(/(^|;\s*)dv\s*=\s*[^;]*/i, '$1dv=1')
+  } else {
+    cookie = cookie ? `${cookie}; ${JAVBUS_AGE_COOKIE}` : JAVBUS_AGE_COOKIE
+  }
+  if (!/(^|;\s*)over18\s*=/i.test(cookie)) cookie += '; over18=18'
+  h.Cookie = cookie
+  delete h.cookie
+  return h
+}
+
 export class JavBusPlugin implements CrawlerPlugin {
   webType: WebType = 'bus'
   pluginID: string = 'bus'
@@ -36,7 +59,7 @@ export class JavBusPlugin implements CrawlerPlugin {
     try {
       const resp = await HttpClient.get(url, {
         timeout: header.timeout,
-        headers: header.headers,
+        headers: javbusHeaders(header),
         userAgent: header.userAgent,
         ignoreCert: header.ignoreCert,
         proxy: header.proxy,          // 【修复】此前遗漏：代理配置未传给 HttpClient → 直连被墙站点导致挂起
@@ -135,9 +158,8 @@ export class JavBusPlugin implements CrawlerPlugin {
       'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
       'Accept-Language': 'zh-CN,zh;q=0.9,ja;q=0.8,en;q=0.7',
       'Referer': `${this.baseUrl}/`,
-      ...(header.headers || {}),
+      ...javbusHeaders(header),
     }
-    if (header.cookies) reqHeaders['Cookie'] = header.cookies
 
     try {
       const resp = await HttpClient.get(url, {

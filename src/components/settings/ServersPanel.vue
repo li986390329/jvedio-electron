@@ -116,6 +116,7 @@
         <el-form-item label="Cookie">
           <el-input v-model="form.cookies" type="textarea" :rows="3"
             placeholder="需要登录的站点可粘贴 Cookie，留空则不携带" />
+          <span class="hint">JavBus 会自动补 dv=1 绕过年龄验证，无需手动填写</span>
         </el-form-item>
         <el-form-item label="启用">
           <el-switch v-model="form.enabled" />
@@ -134,7 +135,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import { ElMessage } from 'element-plus';
 import { Refresh, Plus, EditPen, Delete, Check, Download, Connection } from '@element-plus/icons-vue';
 import { useApi } from '@/composables/use-api';
@@ -304,6 +305,15 @@ function openCreate(): void {
   dialogVisible.value = true;
 }
 
+/** JavBus 必须使用 dv=1 过年龄验证：新增行选中 bus 时默认带上，用户仍可自行修改 */
+const JAVBUS_DEFAULT_COOKIE = 'dv=1; over18=18';
+watch(() => form.value.pluginID, (id) => {
+  if (editingIndex.value === null && String(id || '').trim().toLowerCase() === 'bus'
+    && !form.value.cookies.trim()) {
+    form.value.cookies = JAVBUS_DEFAULT_COOKIE;
+  }
+});
+
 function openEdit(i: number): void {
   const r = rows.value[i];
   if (!r) return;
@@ -372,7 +382,8 @@ function fillBuiltin(): void {
       continue;
     }
     rows.value.push({
-      pluginID: s.site, url: s.baseUrl, cookies: '',
+      pluginID: s.site, url: s.baseUrl,
+      cookies: s.site === 'bus' ? JAVBUS_DEFAULT_COOKIE : '',
       enabled: true, headers: {}, available: 0,
       baseSource: 'accel',
     });

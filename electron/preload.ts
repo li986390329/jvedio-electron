@@ -499,6 +499,11 @@ const api = {
     trailerFetch: (params: any) => invokeSafe('discovery:trailerFetch', params),
     prepareTrailer: (params: any) => invokeSafe('discovery:prepareTrailer', params),
     trailerSuccess: (params: any) => invokeSafe('discovery:trailerSuccess', params),
+    // 3.4 Javxy 个人口令 / 账号状态 / 中转探测
+    javxyAccount: () => invokeSafe('discovery:javxyAccount'),
+    javxySetToken: (params: any) => invokeSafe('discovery:javxySetToken', params),
+    javxyClearToken: () => invokeSafe('discovery:javxyClearToken'),
+    javxyProxyStatus: () => invokeSafe('discovery:javxyProxyStatus'),
     // ---- T3 演员黑名单 ----
     blacklistActors: () => invokeSafe('discovery:blacklistActors'),
     toggleActorBlacklist: (params: any) => invokeSafe('discovery:toggleActorBlacklist', params),

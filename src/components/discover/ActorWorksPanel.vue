@@ -172,6 +172,7 @@
           :item="detailItem"
           @close="detailVisible = false"
           @search-vid="vid => emit('searchVid', vid)"
+          @wish-changed="onWishChanged"
           @dislike-changed="onDislikeChanged"
           @goto-actor="(...a) => emit('gotoActor', ...a)" />
       </div>
@@ -192,6 +193,7 @@ import { openInBrowser } from '@/utils/open-external';
 import { pickImage } from '@/utils/image.utils';
 import { formatFetchAt } from '@/utils/format';
 import { applyDislikeFlag, type DislikeChange } from '@/utils/dislike-flags';
+import { applyWishFlag, type WishChange } from '@/utils/wish-flags';
 import StateBlock from '@/components/common/StateBlock.vue';
 import VideoDetailPanel from './VideoDetailPanel.vue';
 import FetchStateTag from './FetchStateTag.vue';
@@ -257,6 +259,10 @@ function onPick(item: VideoRankItem): void {
 /** 详情面板标记/撤销后即时同步作品列表角标 */
 function onDislikeChanged(change: DislikeChange): void {
   applyDislikeFlag(items.value, change);
+}
+
+function onWishChanged(change: WishChange): void {
+  applyWishFlag(items.value, change);
 }
 
 /* ---------- 加载机（P1-2 已收口到 useDiscoveryList，与 BestRatedPanel 共用） ---------- */

@@ -81,6 +81,22 @@ function dedupeOf(input: ViewHistoryInput): string {
   return key ? `key:${key}` : ''
 }
 
+/**
+ * 详情地址是否明显属于另一个站点。旧版本曾把 jdb- 缓存里的 sourceUrl 写成
+ * JavLibrary 地址（CLUB-950 → h103n 404），这类脏历史行不能直接拿去调详情 IPC，
+ * 否则按站点分支抓 JavDB 时会把 library 地址当权威 URL。只认明确跨站的情况，
+ * 新域名/未知域名一律保留，避免误删可用地址。
+ */
+function crossSiteUrl(site: ViewHistorySite, url: string): boolean {
+  const u = str(url)
+  if (!u) return false
+  const actual: ViewHistorySite | '' = /javdb\d*\.com/i.test(u) ? 'javdb'
+    : /netflav/i.test(u) ? 'netflav'
+      : /(javsee|javbus|buscdn|busdmm)/i.test(u) ? 'javbus'
+        : /(c99i|h103n|f101w|javlibrary)/i.test(u) ? 'javlib' : ''
+  return !!actual && actual !== site
+}
+
 function toItem(row: ViewHistoryRow, cached: boolean): ViewHistoryItem {
   return {
     dedupeKey: row.DedupeKey,
@@ -89,7 +105,7 @@ function toItem(row: ViewHistoryRow, cached: boolean): ViewHistoryItem {
     vid: row.VID,
     title: row.Title,
     coverUrl: row.CoverUrl,
-    detailUrl: row.DetailUrl,
+    detailUrl: crossSiteUrl((row.Site as ViewHistorySite) || 'javlib', row.DetailUrl) ? '' : row.DetailUrl,
     site: (row.Site as ViewHistorySite) || 'javlib',
     viewedAt: row.ViewedAt,
     firstViewedAt: row.FirstViewedAt,
@@ -130,7 +146,9 @@ class DiscoveryViewHistoryStore {
             coverUrl: str(d.coverUrl),
             // VideoDetail 的字段名是 sourceUrl；历史代码读 d.url/d.detailUrl 永远为空，
             // 导致从「在线查看」重开详情时 url 缺失，被 getVideoDetail 误判成 JavLibrary。
-            detailUrl: str(d.sourceUrl || d.detailUrl || d.url),
+            // 跨站脏 sourceUrl（jdb- 缓存里塞 library 地址）不落库，让主进程按站点重建。
+            detailUrl: crossSiteUrl(prefixSite, str(d.sourceUrl || d.detailUrl || d.url))
+              ? '' : str(d.sourceUrl || d.detailUrl || d.url),
             site: prefixSite,
           }
           const dedupe = dedupeOf(input)

@@ -28,6 +28,7 @@ import {
   reportTrailerSuccess, forgetTrailerSuccess, markTrailerSourceFailed,
 } from '../services/trailer-source.service'
 import type { TrailerPlaybackResult } from '../shared/api-contract'
+import * as javxyAccount from '../services/javxy-account.service'
 import { blacklistedActorNames, toggleActorBlacklist } from '../services/actor-blacklist'
 import { ipcHandle } from '../utils/ipc-utils'
 
@@ -364,7 +365,19 @@ export function registerDiscoveryIpc(
     _e, params?: ViewHistoryListParams,
   ): Promise<{ ok: boolean; data?: any; error?: string }> => {
     try {
-      return { ok: true, data: discoveryViewHistory.list(params || {}) }
+      const result = discoveryViewHistory.list(params || {})
+      // 在线查看历史是跨库持久化的，收藏/不感兴趣标记同样要实时回填（不落历史表），
+      // 否则从本页看不出哪些片子已收藏，也得刷新才生效。
+      const inputs = result.items.map(it => ({ videoId: it.videoId, vid: it.vid, title: it.title }))
+      const wished = discoveryWishlist.hasMany(inputs)
+      const disliked = discoveryUninterested.hasMany(inputs)
+      return {
+        ok: true,
+        data: {
+          ...result,
+          items: result.items.map((it, i) => ({ ...it, wished: !!wished[i], disliked: !!disliked[i] })),
+        },
+      }
     } catch (e: any) {
       logService.warn('DiscoveryIPC', `[viewedList] 失败：${e?.message || e}`)
       return { ok: false, error: e?.message || String(e) }
@@ -589,7 +602,7 @@ export function registerDiscoveryIpc(
   ipcHandle(ipcMain, 'discovery:trailerSources', async (_e, params?: {
     vid?: string; links?: Array<{ url: string; kind?: string }>; force?: boolean;
     skip?: string[]; source?: string[]; playbackFallback?: boolean;
-    proxyPlayback?: boolean; requestID?: string; staleUrl?: string;
+    proxyPlayback?: boolean; requestID?: string; staleUrl?: string; javdbUrl?: string;
   }) => {
     const vid = String(params?.vid || '').trim()
     if (!vid) return { ok: false, error: 'vid required' }
@@ -607,6 +620,7 @@ export function registerDiscoveryIpc(
           source: params?.source,
           proxyPlayback: !!params?.proxyPlayback,
           requestID: params?.requestID,
+          javdbUrl: params?.javdbUrl,
         })
       const diagnostics = stale
         ? ['记住的地址已失效，已按同源优先重新查询', ...r.diagnostics]
@@ -656,6 +670,35 @@ export function registerDiscoveryIpc(
     if (!vid) return { ok: false, error: 'vid required' }
     const r = await prepareTrailer({ vid, url: params?.url, force: params?.force })
     return { ok: true, data: r }
+  })
+
+  // ---- 3.4 Javxy 个人口令 / 账号状态 / 中转探测 ----
+  ipcHandle(ipcMain, 'discovery:javxyAccount', async () => {
+    return {
+      ok: true,
+      data: {
+        hasToken: javxyAccount.hasToken(),
+        accountUrl: javxyAccount.accountCenterUrl(),
+        status: javxyAccount.accountStatus(),
+      },
+    }
+  })
+  ipcHandle(ipcMain, 'discovery:javxySetToken', async (_e, params?: { token?: string }) => {
+    const r = await javxyAccount.verifyToken(String(params?.token || ''))
+    return r.ok
+      ? { ok: true, data: { ok: true, displayName: r.displayName } }
+      : { ok: true, data: { ok: false, error: r.error } }
+  })
+  ipcHandle(ipcMain, 'discovery:javxyClearToken', async () => {
+    javxyAccount.clearToken()
+    return { ok: true, data: { ok: true } }
+  })
+  ipcHandle(ipcMain, 'discovery:javxyProxyStatus', async () => {
+    const r = await javxyAccount.proxyStatus()
+    return {
+      ok: true,
+      data: { available: r.available, closed: r.closed, banned: r.banned, reason: r.reason },
+    }
   })
 
   // ========== 站点访问加速（方案 A 镜像池 / B DoH / C IP 兜底） ==========

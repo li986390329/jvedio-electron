@@ -37,19 +37,14 @@ import * as path from 'path'
 import { app } from 'electron'
 import { HttpClient } from '../utils/http-client'
 import { logService } from './log-service'
+import * as javxyAccount from './javxy-account.service'
+import { javDbSessionService, JAVDB_PARTITION, DESKTOP_UA } from './javdb-view.service'
 
-/** other-func2.js 的 token() 以 XOR37 字节数组存储；服务端会随脚本版本轮换 token：
- *   2.9.8.3 → 73G-hqpdQmSKnRr8G87ry0ufXh7ruQn1dUZlA2uWOR8
- *   3.0.8   → Nh8FalACJBCmMzLJBdZleeiDI5V7l10zg96taUMoovg
- *   3.1.2   → GzXHvRXuKzKZUUQ6l8HCJlxi811Y-c2U8gciwyPowmI
- * 3.1.2 字节数组：
- *  [98,95,125,109,83,119,125,80,110,95,110,127,112,112,116,19,73,29,109,102,111,73,93,76,29,20,20,124,8,70,23,112,29,66,70,76,82,92,117,74,82,72,108]
- *  【2026-11-28 修正】此前仍用 3.0.8 的 token，主站节点 401 鉴权全灭只剩 worker
- *  （用户实测「Javxy：鉴权被拒 HTTP 401」）；脚本升到 3.1.2 后必须同步轮换。
- *  另：服务端还要求 X-Javxy-Principal 匿名设备头（本服务已随请求携带）。 */
-const JAVXY_TOKEN = 'GzXHvRXuKzKZUUQ6l8HCJlxi811Y-c2U8gciwyPowmI'
-/** 脚本 Ge.principalID() 是持久化匿名 ID；这里进程内固定，避免每次请求都变 */
-const JAVXY_PRINCIPAL = `anon_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 12)}`
+/* 【2026-12-05：3.4.0 鉴权换代】
+ * 脚本 3.1.2 的 X-Javxy-Token 内置 token 已废弃；3.4 改为用户在账号中心签发的
+ * 个人口令（jxk_xxx.xxx），请求头 Authorization: Bearer <口令>。鉴权全部收敛到
+ * javxy-account.service.ts：口令持久化 / 校验 / 错误分类 / 代理探测 / 429 退避。
+ * 取源请求头统一走 javxyAccount.authHeaders()，不要再硬编码任何 token。 */
 /** 脚本 Ge.endpoints()：主站优先，worker 兜底（顺序不能反） */
 const JAVXY_ENDPOINTS = [
   { base: 'https://javxy.cc.cd', label: 'Javxy', auth: true },
@@ -297,6 +292,103 @@ export interface TrailerResolveParams {
   playbackFallback?: boolean
   proxyPlayback?: boolean
   requestID?: string
+  /** 3.4 JavDB 兜底源：当前详情若来自 JavDB，传详情页 URL 供 preview_url 解析 */
+  javdbUrl?: string
+}
+
+/** 从可选线索里找出 JavDB 影片详情页地址（/v/{id}） */
+function findJavdbDetailUrl(opts: TrailerResolveParams): string {
+  const candidates: string[] = [opts.javdbUrl || '']
+  for (const l of opts.links || []) {
+    const u = String(l?.url || '').trim()
+    if (u) candidates.push(u)
+  }
+  for (const raw of candidates) {
+    try {
+      const u = new URL(raw)
+      if (!/(?:^|\.)javdb\d*\.com$/i.test(u.hostname)) continue
+      if (!/^\/v\/[^/]+/i.test(u.pathname)) continue
+      return u.toString()
+    } catch { /* 非法 URL 跳过 */ }
+  }
+  return ''
+}
+
+/** 3.4 javdbWebPreview：详情页解析 preview 端点 + csrf → 请求 /preview_url 拿 HLS */
+async function tryJavdbPreview(
+  vid: string, detailUrl: string, diagnostics: string[],
+): Promise<TrailerResult | null> {
+  // 直接取详情页原始 HTML 解析 preview 元数据（与 fetchJavdbVideoDetail 共用 JavDB 会话）
+  let html: string | null = null
+  try {
+    await javDbSessionService.ensure().catch(() => {})
+    const r = await HttpClient.get(detailUrl, {
+      timeout: 10, retries: 0, quiet: true,
+      partition: JAVDB_PARTITION, useSessionCookies: true, userAgent: DESKTOP_UA,
+      headers: { Accept: 'text/html,application/xhtml+xml' },
+    })
+    if (r && r.status >= 200 && r.status < 400) html = String(r.data || '')
+  } catch { /* ignore */ }
+  if (!html) {
+    diagnostics.push('JavDB 兜底：详情页不可读（需登录且原站可播放）')
+    return null
+  }
+  // video#preview-video / video[data-movie-detail-target=previewVideo]：src + data-url + csrf
+  const srcMatch = html.match(/<video[^>]*\bid=["']preview-video["'][^>]*>/i)
+    || html.match(/<video[^>]*data-movie-detail-target=["']previewVideo["'][^>]*>/i)
+  const tag = srcMatch?.[0] || ''
+  const rawSrc = tag.match(/\bsrc=["']([^"']+)["']/i)?.[1]
+    || html.match(/<video[^>]*preview-video[\s\S]{0,300}?<source[^>]*src=["']([^"']+)["']/i)?.[1] || ''
+  const endpoint = tag.match(/\bdata-url=["']([^"']+)["']/i)?.[1] || ''
+  const csrf = html.match(/<meta[^>]*name=["']csrf-token["'][^>]*content=["']([^"']+)["']/i)?.[1]
+    || html.match(/<meta[^>]*content=["']([^"']+)["'][^>]*name=["']csrf-token["']/i)?.[1] || ''
+  // 直链 m3u8 直接可用
+  if (rawSrc && /\.m3u8(?:[?#]|$)/i.test(rawSrc)) {
+    diagnostics.push('JavDB 兜底：原站页面已给出预告直链')
+    return makeJavdbResult(vid, rawSrc, detailUrl)
+  }
+  if (!endpoint || !csrf) {
+    diagnostics.push('JavDB 兜底：页面未含 preview 端点/csrf（可能未登录或该片无预告）')
+    return null
+  }
+  try {
+    const detail = new URL(detailUrl)
+    const epUrl = new URL(endpoint.replace(/&amp;/g, '&'), detail)
+    if (epUrl.origin !== detail.origin || !/\/_?preview_url$|\/preview_url$/i.test(epUrl.pathname)) {
+      diagnostics.push('JavDB 兜底：preview 端点地址异常，已跳过')
+      return null
+    }
+    const r = await HttpClient.get(epUrl.toString(), {
+      timeout: 10, retries: 0, quiet: true,
+      partition: JAVDB_PARTITION, useSessionCookies: true, userAgent: DESKTOP_UA,
+      headers: { Accept: 'application/json', 'X-CSRF-Token': csrf },
+    })
+    if (!r || r.status < 200 || r.status >= 400) {
+      diagnostics.push(`JavDB 兜底：preview_url HTTP ${r?.status ?? 0}`)
+      return null
+    }
+    const p = JSON.parse(String(r.data || ''))
+    const m3u8 = String(p?.url || '').trim()
+    if (!/\.m3u8(?:[?#]|$)/i.test(m3u8)) {
+      diagnostics.push('JavDB 兜底：未返回预告地址（请确认已登录且原站可播放）')
+      return null
+    }
+    diagnostics.push('JavDB 兜底：从原站 preview_url 拿到 HLS')
+    return makeJavdbResult(vid, m3u8, detailUrl)
+  } catch (e: any) {
+    diagnostics.push(`JavDB 兜底失败：${String(e?.message || e).slice(0, 80)}`)
+    return null
+  }
+}
+
+function makeJavdbResult(vid: string, url: string, detailUrl: string): TrailerResult {
+  const requestID = createQueryRequestID()
+  return {
+    url, source: 'Javxy | Javdb', javxySource: 'JavDB', type: 'hls',
+    qualities: {}, quality: null, urls: [url], directUrl: url,
+    proxied: false, requiresJP: false, fallbackSources: [],
+    requestID, endpoint: detailUrl,
+  }
 }
 
 export interface TrailerResolveResult {
@@ -371,13 +463,9 @@ function errorSnippet(body: string, max = 90): string {
   }
 }
 
-function apiHeaders(ep: { auth: boolean }): Record<string, string> {
-  const h: Record<string, string> = {
-    Accept: 'application/json,text/plain,*/*',
-    'X-Javxy-Principal': JAVXY_PRINCIPAL,
-  }
-  if (ep.auth) h['X-Javxy-Token'] = JAVXY_TOKEN
-  return h
+function apiHeaders(_ep: { auth: boolean }): Record<string, string> {
+  // 3.4：Bearer 个人口令（有口令时）+ X-Javxy-Principal，内置 token 已移除
+  return javxyAccount.authHeaders()
 }
 
 /** 脚本 markJpSourceTemporarilyFailed / isJpSourceTemporarilyFailed */
@@ -460,19 +548,30 @@ async function fromJavxyCcCd(
   const requestID = opts.requestID || createQueryRequestID()
   q.set('request_id', requestID)
   // 【可观测性】把协议版本/节点链/查询参数写进 diagnostics，
-  // 让弹窗里不只是一句「暂未返回可用地址」，能直接看出是哪个节点、哪一版 token 失败。
+  // 让弹窗里不只是一句「暂未返回可用地址」，能直接看出是哪个节点、哪种鉴权失败。
+  const hasPersonalToken = javxyAccount.hasToken()
   diagnostics.push(
-    `Javxy 取源：${JAVXY_ENDPOINTS.length} 节点串行（主站 v3.1.2 鉴权 → Worker 兜底）` +
+    `Javxy 取源：${JAVXY_ENDPOINTS.length} 节点串行（主站 ${hasPersonalToken ? '个人口令' : '匿名'} → Worker 兜底）` +
     ` · 番号 ${vid}` +
     (skip.length ? ` · skip=${skip.join('|')}` : '') +
     (src.length ? ` · source=${src.join('|')}` : '') +
     (prefer.length ? ` · prefer=${prefer.join('|')}` : ''),
   )
+  if (!hasPersonalToken) {
+    diagnostics.push('未设置 Javxy 个人口令：匿名查询额度受限，部分预告片可能取不到（设置→影片预告可填）')
+  }
 
   let rateLimited = false
   for (const ep of JAVXY_ENDPOINTS) {
+    // 【3.4 rememberBackoff】该端点仍在 429 退避窗口内：直接跳过，不再打请求
+    const scope = `endpoint:${ep.label}`
+    if (javxyAccount.isBackedOff(scope)) {
+      diagnostics.push(`${ep.label}：限流退避中，本次跳过（稍后自动恢复）`)
+      rateLimited = true
+      continue
+    }
     const url = `${ep.base}/api/trailers/${encodeURIComponent(vid)}?${q.toString()}`
-    let r: { status: number; data: string }
+    let r: { status: number; data: string; headers?: any }
     try {
       r = await HttpClient.get(url, {
         timeout: QUERY_TIMEOUT_SEC, retries: 0, headers: apiHeaders(ep), quiet: true,
@@ -487,18 +586,25 @@ async function fromJavxyCcCd(
     }
     if (r.status === 429) {
       rateLimited = true
-      diagnostics.push(`${ep.label}：限流 429，尝试下一节点`)
+      const failure = javxyAccount.accessFailure(429, r.data)
+      const retryAfter = String(r.headers?.['retry-after']?.[0] || r.headers?.['Retry-After'] || '')
+      javxyAccount.rememberBackoff(`endpoint:${ep.label}`, 429, retryAfter ? `retry-after: ${retryAfter}` : '', r.data)
+      diagnostics.push(`${ep.label}：${javxyAccount.accessMessage(failure) || '限流 429'}，尝试下一节点`)
       continue
     }
     if (r.status === 401 || r.status === 403) {
-      // 【对齐 other-func2】401/403 先判 IP 封禁（响应 JSON code=ip_banned）：
-      // 被封后继续试下一节点是徒劳的，直接终止；非封禁则提示 token 可能失效
-      const banCode = parseJavxyError(r.data)
-      if (banCode === 'ip_banned') {
-        diagnostics.push(`${ep.label}：Javxy 返回 IP 封禁（ip_banned），已停止本次查询`)
+      // 【对齐 3.4 accessFailure】不可恢复的账号类错误直接终止，避免逐节点刷同样的提示
+      const failure = javxyAccount.accessFailure(r.status, r.data)
+      if (failure === 'ip_banned') {
+        diagnostics.push(`${ep.label}：Javxy 返回 IP 封禁，已停止本次查询`)
         return null
       }
-      diagnostics.push(`${ep.label}：鉴权被拒 HTTP ${r.status}（token v3.1.2，响应 ${errorSnippet(r.data)}），尝试下一节点`)
+      if (failure === 'invalid_token' || failure === 'account_blocked'
+        || failure === 'permission_required' || failure === 'account_required') {
+        diagnostics.push(`${ep.label}：${javxyAccount.accessMessage(failure)}（响应 ${errorSnippet(r.data)}）`)
+        return null
+      }
+      diagnostics.push(`${ep.label}：鉴权被拒 HTTP ${r.status}（${failure || errorSnippet(r.data)}），尝试下一节点`)
       continue
     }
     if (r.status < 200 || r.status >= 400) {
@@ -600,6 +706,29 @@ export async function resolveTrailer(opts: TrailerResolveParams): Promise<Traile
         vid, { ...opts, skip: autoSkip, source: [best], prefer: undefined, force: true },
         diagnostics,
       )
+    }
+  }
+  // 【3.4 代理中转兜底】普通取源全空时，探测服务端中转开关；开启且有口令则走中转再取一次。
+  // 中转关闭/无权限时静默跳过，只留一句诊断，不影响普通播放。
+  if (!result && !opts.proxyPlayback && !opts.playbackFallback && javxyAccount.hasToken()) {
+    const st = await javxyAccount.proxyStatus()
+    if (st.available) {
+      diagnostics.push('服务端预告中转已开启，尝试中转播放')
+      result = await fromJavxyCcCd(vid, { ...opts, skip: autoSkip, proxyPlayback: true, force: true }, diagnostics)
+      if (!result) diagnostics.push('中转没有返回可播放结果，已回退普通播放')
+    } else if (st.closed) {
+      diagnostics.push('服务端已关闭预告中转，本次使用普通播放')
+    } else if (st.accessFailure) {
+      diagnostics.push(`${javxyAccount.accessMessage(st.accessFailure)}（中转探测）`)
+    }
+  }
+  // 【3.4 JavDB 原站 preview_url 兜底】各源全空时，从 JavDB 详情页解析预览接口拿 HLS。
+  // 仅当评论/详情里带 JavDB 影片地址时尝试（seed / links 里的 /v/ 链接）。
+  if (!result) {
+    const javdbUrl = findJavdbDetailUrl(opts)
+    if (javdbUrl) {
+      const fallback = await tryJavdbPreview(vid, javdbUrl, diagnostics)
+      if (fallback) result = fallback
     }
   }
   if (!result) {

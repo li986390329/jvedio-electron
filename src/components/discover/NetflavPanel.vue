@@ -282,6 +282,7 @@
       :item="detailItem"
       @close="detailVisible = false"
       @search-vid="vid => emit('searchVid', vid)"
+      @wish-changed="onWishChanged"
       @dislike-changed="onDislikeChanged"
       @goto-actor="(...a) => emit('gotoActor', ...a)" />
 
@@ -386,6 +387,7 @@ import { useApi } from '@/composables/use-api';
 import { runAction } from '@/composables/use-async-action';
 import { formatFetchAt } from '@/utils/format';
 import { applyDislikeFlag, type DislikeChange } from '@/utils/dislike-flags';
+import { applyWishFlag, type WishChange } from '@/utils/wish-flags';
 import type { VideoRankItem } from '@/types';
 
 const props = withDefaults(defineProps<{
@@ -1070,6 +1072,22 @@ function onDislikeChanged(change: DislikeChange): void {
   }
   for (const list of moduleActressFilms.values()) applyDislikeFlag(list, change);
   for (const list of modulePlaylistFilms.values()) applyDislikeFlag(list, change);
+}
+
+/** 收藏角标即时同步：与不感兴趣同一套作用域（当前视图 + 各模块缓存） */
+function onWishChanged(change: WishChange): void {
+  for (const list of [
+    home.value?.recommended, home.value?.censored, home.value?.uncensored, home.value?.chineseSub,
+    actressFilms.value, playlistFilms.value,
+    moduleHome?.recommended, moduleHome?.censored, moduleHome?.uncensored, moduleHome?.chineseSub,
+  ]) applyWishFlag(list, change);
+  for (const list of [yearData.value?.censored, yearData.value?.chineseSub]) applyWishFlag(list, change);
+  for (const page of moduleYearPages.values()) {
+    applyWishFlag(page.censored, change);
+    applyWishFlag(page.chineseSub, change);
+  }
+  for (const list of moduleActressFilms.values()) applyWishFlag(list, change);
+  for (const list of modulePlaylistFilms.values()) applyWishFlag(list, change);
 }
 
 async function copyCode(code: string): Promise<void> {

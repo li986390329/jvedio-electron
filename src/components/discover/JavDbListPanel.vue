@@ -170,6 +170,7 @@
       :item="detailItem"
       @close="detailVisible = false"
       @search-vid="vid => emit('searchVid', vid)"
+      @wish-changed="onWishChanged"
       @dislike-changed="onDislikeChanged" />
 
     <!-- 真分页提示：触底会发 IPC，所以「加载中」是真实状态；主进程连续失败过多/达上限才置 hasMore=false -->
@@ -230,6 +231,7 @@ import { runAction } from '@/composables/use-async-action';
 import { formatFetchAt } from '@/utils/format';
 import { loadBrowsePos, saveBrowsePos, clearBrowsePos } from '@/components/discover/composables/browse-position';
 import { applyDislikeFlag, type DislikeChange } from '@/utils/dislike-flags';
+import { applyWishFlag, type WishChange } from '@/utils/wish-flags';
 import type { VideoRankItem } from '@/types';
 
 const props = withDefaults(defineProps<{
@@ -610,6 +612,12 @@ function openDetail(m: JdbCard): void {
 /** 详情面板标记/撤销后即时同步卡片角标 */
 function onDislikeChanged(change: DislikeChange): void {
   applyDislikeFlag(cards.value, change);
+}
+
+function onWishChanged(change: WishChange): void {
+  applyWishFlag(cards.value, change);
+  // 切筛选/切 tab 会沿用 modulePages 里的缓存卡片，这里同步改
+  for (const page of modulePages.values()) applyWishFlag(page.cards, change);
 }
 
 async function copyVid(vid: string): Promise<void> {

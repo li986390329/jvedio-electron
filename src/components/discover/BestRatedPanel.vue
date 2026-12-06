@@ -128,6 +128,7 @@
       :item="detailItem"
       @close="detailVisible = false"
       @search-vid="vid => emit('searchVid', vid)"
+      @wish-changed="onWishChanged"
       @dislike-changed="onDislikeChanged"
       @goto-actor="(...a) => emit('gotoActor', ...a)" />
 
@@ -150,6 +151,7 @@ import { useImageFallbackGroup } from '@/composables/use-image-fallback';
 import { openInBrowser } from '@/utils/open-external';
 import { toFileUrl } from '@/utils/image.utils';
 import { applyDislikeFlag, type DislikeChange } from '@/utils/dislike-flags';
+import { applyWishFlag, type WishChange } from '@/utils/wish-flags';
 import { formatFetchAt } from '@/utils/format';
 import StateBlock from '@/components/common/StateBlock.vue';
 import type { DiscoveryPayload, VideoRankItem } from '@/types';
@@ -247,6 +249,10 @@ function onPick(item: VideoRankItem): void {
 /** 详情面板标记/撤销后即时同步卡片角标，无需重抓榜单 */
 function onDislikeChanged(change: DislikeChange): void {
   applyDislikeFlag(items.value, change);
+}
+
+function onWishChanged(change: WishChange): void {
+  applyWishFlag(items.value, change);
 }
 
 function openSource(): void {

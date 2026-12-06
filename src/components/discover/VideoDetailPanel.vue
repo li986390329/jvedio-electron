@@ -293,17 +293,12 @@
                   <span v-if="preload.running" class="sec-load ds-num">
                     预加载 {{ preload.done }}/{{ preload.total }}
                   </span>
-                  <!-- 在线预览：三源（javfree/projectjav/javstore）预览大图，对齐 other-func2 v3.0.7 -->
-                  <el-button
-                    class="online-preview-btn"
-                    size="small" type="primary" plain
-                    :loading="previewLoading"
-                    @click="loadOnlinePreview">
-                    在线预览
-                  </el-button>
+                  <!-- 在线预览改为详情到手后自动异步请求，不再需要手动按钮 -->
+                  <span v-if="previewLoading" class="sec-load preview-state">在线预览获取中…</span>
                 </h4>
+                <p v-if="previewFailed" class="sec-hint">在线预览未找到可用图（已自动尝试三源），不影响下方站点预览图</p>
                 <p v-if="thumbsAllBroken" class="sec-hint">
-                  站点预览图在当前网络下不可达（多为图床被墙），可点「浏览器打开」在网页中查看
+                  站点预览图在当前网络下不可达（多为图床被墙），点击失败图块可重新下载
                 </p>
                 <div class="thumb-grid">
                   <button
@@ -328,8 +323,8 @@
                     type="button"
                     class="thumb-tile online-preview-tile"
                     :title="`在线预览（${previewSourceName || '三源'}）`"
-                    @click="openLightbox(galleryOffset)">
-                    <img class="ds-img-cover" :src="previewSrc" alt="在线预览" referrerpolicy="no-referrer" />
+                    @click="openPreviewLightbox">
+                    <img class="ds-img-cover" :src="resolveImage(previewSrc)" alt="在线预览" referrerpolicy="no-referrer" />
                     <span class="online-preview-badge">在线预览</span>
                   </button>
                   <button
@@ -338,7 +333,8 @@
                     type="button"
                     class="thumb-tile"
                     :class="{ broken: thumbBroken(i) }"
-                    @click="openThumbLightbox(i)">
+                    :title="thumbBroken(i) ? '下载失败，点击重新下载' : `查看预览图 ${i + 1}`"
+                    @click="onThumbClick(i)">
                     <img class="ds-img-cover"
                       v-if="!thumbBroken(i)"
                       :src="thumbImgs.srcOf(i)"
@@ -346,7 +342,10 @@
                       loading="lazy"
                       referrerpolicy="no-referrer"
                       @error="onThumbError(i)" />
-                    <span v-else class="tile-ph ds-num">{{ i + 1 }}</span>
+                    <span v-else class="tile-ph ds-num">
+                      <el-icon v-if="retryingThumb(i)" class="is-loading"><Loading /></el-icon>
+                      <template v-else>{{ i + 1 }} · 重试</template>
+                    </span>
                   </button>
                 </div>
               </section>
@@ -490,87 +489,22 @@
           </el-scrollbar>
         </aside>
 
-        <!-- ===== 预览图大图：左右翻页 + 键盘 + 胶片条 ===== -->
-        <Transition name="lb">
-          <div v-if="lb.open" class="lb-root" @click.self="lb.open = false">
-            <div class="lb-stage">
-              <button
-                class="lb-nav prev"
-                :disabled="gallery.length < 2"
-                title="上一张（←）"
-                @click.stop="stepLightbox(-1)">
-                <el-icon><ArrowLeft /></el-icon>
-              </button>
-
-              <div class="lb-frame">
-                <img
-                  v-if="lbSrc"
-                  class="lb-img"
-                  :src="lbSrc"
-                  :alt="currentLabel"
-                  referrerpolicy="no-referrer"
-                  @error="onLbError" />
-                <div v-else class="lb-broken">
-                  <el-icon><PictureFilled /></el-icon>
-                  <p>这张图在当前网络下加载失败</p>
-                  <el-button size="small" :icon="Link" @click.stop="openCurrentOriginal">
-                    用浏览器打开原图
-                  </el-button>
-                </div>
-              </div>
-
-              <button
-                class="lb-nav next"
-                :disabled="gallery.length < 2"
-                title="下一张（→）"
-                @click.stop="stepLightbox(1)">
-                <el-icon><ArrowRight /></el-icon>
-              </button>
-            </div>
-
-            <span class="lb-index ds-num">{{ lb.index + 1 }} / {{ gallery.length }}</span>
-            <span class="lb-label">{{ currentLabel }}</span>
-
-            <!-- 胶片条：直接跳到某一张，比只能左右点更省事 -->
-            <div v-if="gallery.length > 1" class="lb-strip" @click.stop>
-              <button
-                v-for="(g, i) in gallery"
-                :key="`${g.full}-${i}`"
-                type="button"
-                class="strip-tile"
-                :class="{ on: i === lb.index }"
-                :title="g.label"
-                @click="lb.index = i">
-                <img class="ds-img-cover"
-                  v-if="!stripBroken(i)"
-                  :src="stripImgs.srcOf(i)"
-                  :alt="g.label"
-                  loading="lazy"
-                  referrerpolicy="no-referrer"
-                  @error="onStripError(i)" />
-                <span v-else class="strip-ph ds-num">{{ i + 1 }}</span>
-              </button>
-            </div>
-
-            <button class="icon-btn lb-close" title="关闭（Esc）" @click.stop="lb.open = false">
-              <el-icon><Close /></el-icon>
-            </button>
-          </div>
-        </Transition>
+        <!-- ===== 大图查看：Viewer.js 负责缩放/拖拽/旋转/胶片条/全屏 ===== -->
+        <PreviewImageViewer ref="viewerRef" :images="gallery" @retry="onViewerRetry" />
 
         <!-- 预告片播放器浮层岛（F6-4 迁出）：逻辑在 use-trailer-player，模板/私有样式在子组件 -->
-        <TrailerPlayerOverlay ref="trailerRef" :vid="detail?.vid || item?.vid || ''" :links="detail?.links || []" />
+        <TrailerPlayerOverlay ref="trailerRef" :vid="detail?.vid || item?.vid || ''" :links="detail?.links || []" :source-url="detail?.sourceUrl || ''" />
       </div>
     </Transition>
   </Teleport>
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch, type Component } from 'vue';
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch, type Component } from 'vue';
 import { ElMessage } from 'element-plus';
 import {
-  Refresh, Link, Close, Search, DocumentCopy, ZoomIn, PictureFilled, Download, VideoPlay,
-  ArrowLeft, ArrowRight, Star, StarFilled, CircleClose,
+  Refresh, Link, Close, Search, DocumentCopy, ZoomIn, Download, VideoPlay,
+  Loading, Star, StarFilled, CircleClose,
 } from '@element-plus/icons-vue';
 import { useApi } from '@/composables/use-api';
 import { runAction, runActionData } from '@/composables/use-async-action';
@@ -584,6 +518,7 @@ import FetchStateTag from './FetchStateTag.vue';
 import MagnetAggregateSection from './detail-sections/MagnetAggregateSection.vue';
 import StreamingSourceSection from './detail-sections/StreamingSourceSection.vue';
 import TrailerPlayerOverlay from './detail-sections/TrailerPlayerOverlay.vue';
+import PreviewImageViewer from './detail-sections/PreviewImageViewer.vue';
 import type {
   VideoDetail, VideoDetailCast, VideoDetailComment, VideoDetailCommentSegment,
   VideoDetailLink, VideoDetailPayload, VideoRankItem, WishInput, UninterestedInput,
@@ -593,7 +528,8 @@ const props = defineProps<{ visible: boolean; item?: VideoRankItem | null }>();
 const emit = defineEmits<{
   close: [];
   searchVid: [vid: string];
-  wishChanged: [];
+  /** 收藏变化：父面板据此即时刷新卡片角标，不必重新抓列表 */
+  wishChanged: [change: { videoId: string; vid: string; wished: boolean }];
   /** 不感兴趣标记变化：父面板据此即时刷新卡片角标，不必重新抓列表 */
   dislikeChanged: [change: { videoId: string; vid: string; disliked: boolean }];
   /** 点击已收录演员 → 打开演员列表页并选中该演员（actorId + 名字） */
@@ -667,7 +603,8 @@ const { src: coverSrc, onError: onCoverError } = useImageFallback(() => {
   if (it?.localCoverPath) out.push(toFileUrl(it.localCoverPath));
   if (it?.coverUrl) out.push(it.coverUrl);
   if (it?.coverFallbackUrl) out.push(it.coverFallbackUrl);
-  return out;
+  // 重下成功的本地副本排在最前，其余原链保留兜底
+  return [...new Set([...out.map(u => resolveImage(u)), ...out])];
 });
 
 /* ---------- 演员头像：本地优先（key 用演员对象，换影片自动重来） ----------
@@ -730,12 +667,122 @@ async function toggleCastBlacklist(c: VideoDetailCast): Promise<void> {
   }
 }
 
+/* ---------- 图片重下：失败的图留在应用内重试，不再甩给浏览器 ----------
+   主进程 download:file 走浏览器栈代理并带正确 Referer，落盘后转成 file://；
+   原 URL → 本地路径的映射参与所有候选链，重开大图就是新图。 */
+const redownloaded = ref<Record<string, string>>({});
+const retryingMap = ref<Record<string, boolean>>({});
+/** 自动重试上限：查看器里失败会再次触发 error，没有次数守卫会无限下载 */
+const retryAttempts = ref<Record<string, number>>({});
+function resolveImage(url: string): string {
+  return (url && redownloaded.value[url]) || url || '';
+}
+function retryingOf(url: string): boolean {
+  return !!retryingMap.value[url];
+}
+function imageExt(url: string): string {
+  const m = /\.([a-z0-9]{2,5})(?:\?|#|$)/i.exec(url);
+  return m ? m[1].toLowerCase() : 'jpg';
+}
+function shortHash(s: string): string {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
+  return (h >>> 0).toString(36);
+}
+async function retryImage(url: string, index?: number, aliases: string[] = []): Promise<boolean> {
+  if (!url || /^(file|data|blob):/i.test(url) || retryingOf(url)) return false;
+  if (!api?.download?.file) {
+    ElMessage.warning('当前环境不支持重新下载图片');
+    return false;
+  }
+  const tries = retryAttempts.value[url] || 0;
+  if (tries >= 2) {
+    ElMessage.warning('已重试两次仍失败，请检查网络或稍后再试');
+    return false;
+  }
+  retryAttempts.value = { ...retryAttempts.value, [url]: tries + 1 };
+  retryingMap.value = { ...retryingMap.value, [url]: true };
+  const r = await runAction(() => api.download.file({
+    url,
+    name: `preview-${shortHash(url)}.${imageExt(url)}`,
+    subDir: 'discover-preview',
+    skipExist: false,
+    timeout: 60,
+  }), { label: '重新下载图片', silent: true });
+  retryingMap.value = { ...retryingMap.value, [url]: false };
+  if (r.ok && r.data) {
+    const local = toFileUrl(r.data);
+    // thumb / full 是同一张图的两个地址，只改其中一个会让查看器仍拿旧的坏地址
+    const next = { ...redownloaded.value, [url]: local };
+    for (const alias of aliases) {
+      if (alias && !/^(data|blob):/i.test(alias)) next[alias] = local;
+    }
+    redownloaded.value = next;
+    thumbImgs.reset();
+    ElMessage.success('图片已重新下载');
+    if (viewerRef.value?.isOpen() && typeof index === 'number') {
+      // gallery 已随映射更新，刷新宿主列表后重开当前张（Viewer.js 内部仍持旧 DOM）
+      viewerRef.value.refresh();
+      viewerRef.value.open(index);
+    }
+    return true;
+  }
+  ElMessage.warning('重新下载失败，请检查网络或代理后重试');
+  return false;
+}
+
+/* ---------- 在线预览（三源预览大图，对齐 other-func2.js v3.0.7 的 Ka 模块） ----------
+ *  详情到手后自动异步请求，不再需要用户点按钮；结果作为独立图块插入画廊，
+ *  绝不和「预告片」入口混在一起，也不会自动弹开大图打断阅读。 */
+interface GalleryItem { thumb: string; full: string; label: string }
+
+const previewSrc = ref('');
+const previewSourceName = ref('');
+const previewLoading = ref(false);
+const previewFailed = ref(false);
+/** 换片 / 关面板时自增：在途的三源请求回来后不会再覆盖新片的状态 */
+let previewSeq = 0;
+let previewKey = '';
+
+async function loadOnlinePreview(): Promise<void> {
+  const vid = detail.value?.vid || props.item?.vid || '';
+  if (!vid || previewSrc.value || previewLoading.value) return;
+  if (!hasApi || !api?.discovery?.previewImage) return;
+  const seq = previewSeq;
+  previewLoading.value = true;
+  const r = await runAction(() => api.discovery.previewImage({ vid }), {
+    silent: true, label: '在线预览',
+  });
+  // 换片后旧请求的结果整个作废，连 loading 标志也不许它改（否则新片的自动请求被卡住）
+  if (seq !== previewSeq) return;
+  previewLoading.value = false;
+  if (r.ok && r.data?.url) {
+    previewSrc.value = r.data.url;
+    previewSourceName.value = r.data.source === 'cache' ? '缓存' : (r.data.source || '');
+    previewFailed.value = false;
+  } else {
+    // 自动请求失败不弹 toast（三源都不命中很常见），只在图区给一行安静的提示
+    previewFailed.value = true;
+  }
+}
+
 /* 以下副作用只跟「真详情」走：种子详情只是列表已有字段的即时回显，
    不该触发清缓存/预加载/探测这类昂贵动作（否则每次点卡片都白跑一遍）。 */
-watch(() => payload.value?.detail, () => {
-  // 换片：在线预览结果清空（主进程会话缓存会兜底，重新点按钮即时回显）
-  previewSrc.value = '';
-  previewSourceName.value = '';
+watch(() => payload.value?.detail, (d) => {
+  if (!d) return;
+  const key = itemKeyOf(props.item);
+  if (key !== previewKey) {
+    previewKey = key;
+    previewSrc.value = '';
+    previewSourceName.value = '';
+    previewFailed.value = false;
+    previewLoading.value = false;
+    // 换片：在途请求作废，按数字下标存的降级记录也清掉
+    previewSeq += 1;
+    retryAttempts.value = {};
+    thumbImgs.reset();
+  }
+  void loadOnlinePreview();
   void loadCastBlacklist();
 });
 
@@ -745,16 +792,35 @@ watch(() => payload.value?.detail, () => {
 const thumbImgs = useImageFallbackGroup<number>((i) => {
   const t = detail.value?.thumbs?.[i];
   if (!t) return [];
-  if (t.thumb === t.full) return [t.thumb];
+  const thumb = resolveImage(t.thumb);
+  const full = resolveImage(t.full);
+  if (!thumb && !full) return [];
+  if (thumb === full) return [thumb];
   // full 已落盘（file://）而 thumb 还是远程时先用本地图：远程图床被墙时 onerror
   // 可能要几十秒才触发（GFW 下甚至不触发），等错误再换链就一直是灰块。
-  return t.full.startsWith('file:') && /^https?:/i.test(t.thumb)
-    ? [t.full, t.thumb]
-    : [t.thumb, t.full];
+  return full.startsWith('file:') && /^https?:/i.test(thumb)
+    ? [full, thumb]
+    : [thumb, full];
 });
 
 function thumbBroken(i: number): boolean {
   return thumbImgs.isBroken(i);
+}
+function retryingThumb(i: number): boolean {
+  const t = detail.value?.thumbs?.[i];
+  return !!t && (retryingOf(t.full) || retryingOf(t.thumb));
+}
+/** 裂图可能是后端写好的 file:// 路径（本地文件不存在），要找回对应远程源才能重下 */
+function remoteUrlOf(url: string): string {
+  for (const [original, local] of Object.entries(redownloaded.value)) {
+    if (local === url) return original;
+  }
+  return /^https?:/i.test(url) ? url : '';
+}
+function retryUrlOfThumb(i: number): string {
+  const t = detail.value?.thumbs?.[i];
+  if (!t) return '';
+  return remoteUrlOf(t.thumb) || remoteUrlOf(t.full) || t.thumb || t.full;
 }
 function onThumbError(i: number): void {
   thumbImgs.onError(i);
@@ -766,42 +832,10 @@ const thumbsAllBroken = computed(() => {
 });
 
 /* ---------- 大图浏览 ----------
-   序列 = [封面, ...预览图]：封面也常是唯一能看清海报的地方。
-   openLightbox(0) 是封面，预览图从第 1 项起。 */
-interface GalleryItem { thumb: string; full: string; label: string }
-
-/* ---------- 在线预览（三源预览大图，对齐 other-func2.js v3.0.7 的 Ka 模块） ----------
- *  依次尝试 javfree → projectjav → javstore 抽预览大图；结果插入灯箱画廊（封面之后）。
- *  截图索引因此 +1，模板统一走 openThumbLightbox(i) 计算偏移。 */
-const previewSrc = ref('');
-const previewSourceName = ref('');
-const previewLoading = ref(false);
-const galleryOffset = computed(() => 1 + (previewSrc.value ? 1 : 0));
-function openThumbLightbox(i: number): void {
-  openLightbox(galleryOffset.value + i);
-}
-async function loadOnlinePreview(): Promise<void> {
-  const vid = detail.value?.vid || props.item?.vid || '';
-  if (!vid) return;
-  // 已拿到过预览图：直接看大图，不再请求（主进程会话缓存同样兜底）
-  if (previewSrc.value) { openLightbox(galleryOffset.value); return; }
-  if (!hasApi || !api?.discovery?.previewImage) {
-    ElMessage.warning('当前环境不支持在线预览');
-    return;
-  }
-  previewLoading.value = true;
-  const r = await runAction(() => api.discovery.previewImage({ vid }), {
-    silent: true, label: '在线预览',
-  });
-  previewLoading.value = false;
-  if (r.ok && r.data?.url) {
-    previewSrc.value = r.data.url;
-    previewSourceName.value = r.data.source === 'cache' ? '缓存' : (r.data.source || '');
-    openLightbox(galleryOffset.value);
-  } else {
-    ElMessage.warning('未找到预览图（已尝试 javfree / projectjav / javstore 三源）');
-  }
-}
+   序列 = [封面?, 在线预览?, ...截图]：封面也常是唯一能看清海报的地方。
+   在线预览是异步到达的，索引必须按「当前有没有这一项」动态算，不能写死 +1。 */
+const viewerRef = ref<InstanceType<typeof PreviewImageViewer> | null>(null);
+const thumbsOffset = computed(() => (coverSrc.value ? 1 : 0) + (previewSrc.value ? 1 : 0));
 
 const gallery = computed<GalleryItem[]>(() => {
   const d = detail.value;
@@ -809,51 +843,48 @@ const gallery = computed<GalleryItem[]>(() => {
   const out: GalleryItem[] = [];
   if (coverSrc.value) out.push({ thumb: coverSrc.value, full: coverSrc.value, label: '封面' });
   if (previewSrc.value) {
-    out.push({ thumb: previewSrc.value, full: previewSrc.value, label: `在线预览${previewSourceName.value ? `（${previewSourceName.value}）` : ''}` });
+    const u = resolveImage(previewSrc.value);
+    out.push({ thumb: u, full: u, label: `在线预览${previewSourceName.value ? `（${previewSourceName.value}）` : ''}` });
   }
   (d.thumbs || []).forEach((t, i) => {
-    out.push({ thumb: t.thumb || t.full, full: t.full || t.thumb, label: `截图 ${i + 1}` });
+    const full = resolveImage(t.full || t.thumb);
+    const thumb = resolveImage(t.thumb || t.full);
+    out.push({ thumb: thumb || full, full: full || thumb, label: `截图 ${i + 1}` });
   });
   return out;
 });
 
-const lb = reactive({ open: false, index: 0 });
-/** 大图降级：原图(full) → 缩略图(thumb) → 放弃 */
-const lbImgs = useImageFallbackGroup<number>((i) => {
-  const it = gallery.value[i];
-  return it ? [it.full, it.thumb] : [];
-});
-/** 胶片条缩略图降级：与预览砖块同理，thumb 挂了要能用 full 顶上 */
-const stripImgs = useImageFallbackGroup<number>((i) => {
-  const it = gallery.value[i];
-  if (!it) return [];
-  if (it.thumb === it.full) return [it.thumb];
-  return it.full.startsWith('file:') && /^https?:/i.test(it.thumb)
-    ? [it.full, it.thumb]
-    : [it.thumb, it.full];
-});
-
-const currentItem = computed<GalleryItem | null>(() => gallery.value[lb.index] || null);
-const currentLabel = computed(() => currentItem.value?.label || '预览图');
-
-const lbSrc = computed<string>(() => lbImgs.srcOf(lb.index));
-
-function onLbError(): void {
-  lbImgs.onError(lb.index);
+function openLightbox(i: number): void {
+  if (!gallery.value.length) return;
+  viewerRef.value?.open(Math.min(Math.max(0, i), gallery.value.length - 1));
 }
-function onStripError(i: number): void {
-  stripImgs.onError(i);
+function openPreviewLightbox(): void {
+  openLightbox(coverSrc.value ? 1 : 0);
 }
-function stripBroken(i: number): boolean {
-  return stripImgs.isBroken(i);
+function onThumbClick(i: number): void {
+  if (!thumbBroken(i)) { openLightbox(thumbsOffset.value + i); return; }
+  const t = detail.value?.thumbs?.[i];
+  // 用户主动点「重试」= 再给一次机会，清掉自动重试的计数
+  const url = retryUrlOfThumb(i);
+  retryAttempts.value = { ...retryAttempts.value, [url]: 0 };
+  void retryImage(url, undefined, t ? [t.thumb, t.full] : []);
 }
-
-/** 换了一部影片：按数字下标存的降级记录要清掉，否则上一部的"图挂了"会连累下一部 */
-watch(() => payload.value?.detail, () => {
-  thumbImgs.reset();
-  stripImgs.reset();
-  lbImgs.reset();
-});
+function onViewerRetry(url: string, index: number): void {
+  // 大图用的是 full（可能是失效的 file://），回查本片候选链里还能下载的远程源
+  const d = detail.value;
+  const offset = thumbsOffset.value;
+  const t = index >= offset ? d?.thumbs?.[index - offset] : null;
+  const original = remoteUrlOf(url)
+    || (t ? remoteUrlOf(t.full) || remoteUrlOf(t.thumb) : '')
+    || (previewSrc.value && url === resolveImage(previewSrc.value) ? previewSrc.value : '')
+    || (coverSrc.value === url ? (d?.coverUrl || props.item?.coverUrl || '') : '')
+    || url;
+  void retryImage(original, index, [
+    url, ...(t ? [t.thumb, t.full] : []),
+    ...(previewSrc.value && url === resolveImage(previewSrc.value) ? [previewSrc.value] : []),
+    ...(coverSrc.value === url ? [d?.coverUrl, props.item?.coverUrl] : []),
+  ].filter(Boolean) as string[]);
+}
 
 /* ---------- 图片预加载 ----------
    详情 panel 里十几张远程预览图，纯靠 <img loading="lazy"> 是「滚到哪才下载」，
@@ -896,34 +927,6 @@ async function startPreload(): Promise<void> {
 }
 
 watch(() => payload.value?.detail, () => { void startPreload(); });
-
-/** 大图浏览：把当前 + 相邻两张的大图提前拉下来，左右翻页才不会每张都等。
-    只预热相邻 —— 全部大图动辄几十 MB，没必要也没意义。 */
-function preloadNeighbors(): void {
-  const g = gallery.value;
-  if (g.length < 2) return;
-  const n = g.length;
-  const idx = [(lb.index + n - 1) % n, lb.index, (lb.index + 1) % n];
-  const urls = idx.map(i => g[i]?.full || g[i]?.thumb || '');
-  void preloadImages(urls.filter(Boolean), { concurrency: 2, timeoutMs: 25_000 });
-}
-
-function openLightbox(i: number): void {
-  if (!gallery.value.length) return;
-  lb.index = Math.min(Math.max(0, i), gallery.value.length - 1);
-  lb.open = true;
-  nextTick(() => { preloadNeighbors(); });
-}
-function stepLightbox(step: number): void {
-  const n = gallery.value.length;
-  if (!n) return;
-  lb.index = (lb.index + step + n) % n;
-  preloadNeighbors();
-}
-
-function openCurrentOriginal(): void {
-  openInBrowser(currentItem.value?.full || currentItem.value?.thumb);
-}
 
 /* ---------- 评论片段：链接可点 ---------- */
 function segmentsOf(c: VideoDetailComment): VideoDetailCommentSegment[] {
@@ -1296,14 +1299,14 @@ async function onToggleWish(): Promise<void> {
       if (r?.removed) {
         wished.value = false;
         ElMessage.success('已从意向收藏移除');
-        emit('wishChanged');
+        emit('wishChanged', { videoId: p.videoId || '', vid: p.vid || '', wished: false });
       }
     } else {
       const r = await runActionData(() => api.discovery.wishlistAdd(p), { label: '加入意向收藏' });
       if (r) {
         wished.value = true;
         ElMessage.success(r.added ? '已加入意向收藏，可在「发现 → 意向收藏」查看' : '已在意向收藏中（已刷新信息）');
-        emit('wishChanged');
+        emit('wishChanged', { videoId: p.videoId || '', vid: p.vid || '', wished: true });
       }
     }
   } finally {
@@ -1456,30 +1459,36 @@ function subscribeDetailUpdated(): void {
 }
 
 function close(): void {
-  lb.open = false;
+  viewerRef.value?.close();
+  previewSeq += 1;
   emit('close');
 }
 
-/* ---------- 键盘：Esc 关闭；大图打开时 ←/→ 翻页 ---------- */
+/* ---------- 键盘：大图打开时先归查看器；否则 Esc 关预告片 / 关面板 ----------
+   Viewer.js 默认只在全屏态处理方向键，这里补上模态态的 ←/→/Esc。 */
 function onKey(e: KeyboardEvent): void {
-  if (e.key === 'Escape') {
-    if (trailerRef.value?.isOpen()) { trailerRef.value.resetTrailer(); return; }
-    if (lb.open) { lb.open = false; return; }
-    close();
+  if (viewerRef.value?.isOpen()) {
+    if (e.key === 'Escape') { viewerRef.value.close(); e.preventDefault(); return; }
+    if (e.key === 'ArrowLeft') { viewerRef.value.prev(); e.preventDefault(); return; }
+    if (e.key === 'ArrowRight') { viewerRef.value.next(); e.preventDefault(); return; }
     return;
   }
-  if (!lb.open) return;
-  if (e.key === 'ArrowLeft') { stepLightbox(-1); e.preventDefault(); }
-  else if (e.key === 'ArrowRight') { stepLightbox(1); e.preventDefault(); }
+  if (e.key === 'Escape') {
+    if (trailerRef.value?.isOpen()) { trailerRef.value.resetTrailer(); return; }
+    close();
+  }
 }
 
 watch(() => props.visible, v => {
   if (v) {
     window.addEventListener('keydown', onKey);
+    // 关闭时作废的在途请求可能还占着 loading，重新打开要先放行新片的自动预览
+    previewLoading.value = false;
     void load(false);
   } else {
     window.removeEventListener('keydown', onKey);
-    lb.open = false;
+    viewerRef.value?.close();
+    previewSeq += 1;
     trailerRef.value?.resetTrailer();
     // 面板关了，还在排队的图没必要继续下载（用户在看别的）
     cancelPreload();
@@ -1807,8 +1816,8 @@ html:not(.dark) .hero-bg { opacity: .3; }
 .vd-sec { margin-top: var(--sp-5); }
 .xsite-row { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
 .xsite-mode { margin-left: 4px; font-size: 10px; opacity: .6; }
-/* 在线预览：按钮挂在预览图区标题行右侧；结果图块带来源角标 */
-.online-preview-btn { margin-left: auto; }
+/* 在线预览：自动异步获取，只在标题行显示安静的状态；结果图块带来源角标 */
+.preview-state { color: var(--el-color-primary); }
 .online-preview-tile { position: relative; }
 .online-preview-badge {
   position: absolute; left: var(--sp-1); bottom: var(--sp-1);
@@ -2031,9 +2040,10 @@ html:not(.dark) .hero-bg { opacity: .3; }
   transform: translateY(-2px);
   border-color: var(--el-color-primary);
 }
-/* 铺满父框的图片：下沉到 .ds-img-cover（design-system.css） */
-.thumb-tile.broken { cursor: default; }
-.thumb-tile.broken:hover { transform: none; border-color: var(--divider-color); }
+/* 铺满父框的图片：下沉到 .ds-img-cover（design-system.css）
+   失败图块是「重新下载」入口，必须保持可点、可 hover。 */
+.thumb-tile.broken { cursor: pointer; }
+.thumb-tile.broken:hover { border-color: var(--el-color-warning); }
 /* 首格预告片：封面作底 + 暗化遮罩 + 播放图标（参考 other-func.js 的 trailer-tile） */
 .thumb-tile.trailer-tile {
   cursor: pointer;
@@ -2253,29 +2263,7 @@ html:not(.dark) .hero-bg { opacity: .3; }
   min-height: 0;
   flex: 1 1 0;
 }
-:deep(.lb-frame ) {
-  position: relative;
-  flex: 1 1 0;
-  min-width: 0;
-  height: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-/* 【关键】绝对定位铺满 + contain。
-   以前是「裸 img，只给 max-width/max-height」：
-     · 竖屏图固有高度很大，会把 flex 容器的 hypothetical size 撑起来，
-       反挤下面的胶片条 → 胶片条被压矮 → 溢出 → 冒出竖向滚动条；
-     · 横屏切竖屏时舞台高度随之变化，主图与胶片条一起跳一下。
-   现在主图框永远等于舞台剩余空间，图片只在框内缩放，比例怎么变都不影响外框。 */
-:deep(.lb-img ) {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  object-fit: contain;
-  border-radius: var(--r-sm);
-}
+/* 大图区已交给 Viewer.js；这里只留预告片浮层仍在用的共享 .lb-* 样式。 */
 :deep(.lb-broken ) {
   /* 加载失败时沿用同一个框：不会在竖/横之间换来换去导致布局抖 */
   position: absolute;
@@ -2291,86 +2279,7 @@ html:not(.dark) .hero-bg { opacity: .3; }
 :deep(.lb-broken .el-icon) { font-size: 28px; opacity: .8;}
 :deep(.lb-broken p) { margin: 0;}
 
-/* 左右翻页：独立大热区，不再和「点空白关闭」抢手势 */
-:deep(.lb-nav ) {
-  flex-shrink: 0;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 48px;
-  height: 72px;
-  border: none;
-  border-radius: var(--r-md);
-  background: rgba(255, 255, 255, .12);
-  color: #fff;
-  font-size: 20px;
-  cursor: pointer;
-  transition: background var(--dur-fast) var(--ease-standard),
-              transform var(--dur-fast) var(--ease-spring);
-}
-:deep(.lb-nav:hover:not(:disabled) ) {
-  background: rgba(255, 255, 255, .26);
-  transform: scale(1.04);
-}
-:deep(.lb-nav:disabled) { opacity: .3; cursor: default;}
-
-:deep(.lb-index ) {
-  flex: 0 0 auto;
-  padding: 2px 12px;
-  border-radius: var(--r-full);
-  font-size: var(--fs-base);
-  color: #fff;
-  background: rgba(255, 255, 255, .16);
-}
-:deep(.lb-label) { flex: 0 0 auto; font-size: var(--fs-xs); color: rgba(255, 255, 255, .66);}
-
-/* T1b 预告片内嵌播放：舞台铺满 + 遮罩互斥
-   loading / error / status 全部绝对定位覆盖，任何时刻只显示一层，绝不叠加。 */
-.lb-strip {
-  flex: 0 0 auto;
-  display: flex;
-  gap: 6px;
-  max-width: 100%;
-  padding: 6px;
-  overflow-x: auto;
-  overflow-y: hidden;
-  border-radius: var(--r-md);
-  background: rgba(255, 255, 255, .06);
-  scrollbar-width: thin;
-}
-.strip-tile {
-  flex-shrink: 0;
-  width: 52px;
-  height: 40px;
-  padding: 0;
-  border: 1px solid transparent;
-  border-radius: var(--r-sm);
-  overflow: hidden;
-  background: rgba(255, 255, 255, .08);
-  cursor: pointer;
-  transition: border-color var(--dur-fast) var(--ease-standard),
-              transform var(--dur-fast) var(--ease-spring);
-}
-/* 铺满父框的图片：下沉到 .ds-img-cover（design-system.css） */
-.strip-tile:hover { transform: translateY(-2px); }
-.strip-tile.on { border-color: var(--el-color-primary); }
-.strip-ph {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 100%;
-  height: 100%;
-  font-size: var(--fs-2xs);
-  color: rgba(255, 255, 255, .6);
-}
-
-.lb-close {
-  position: absolute;
-  top: var(--sp-3);
-  right: var(--sp-4);
-  color: #fff;
-}
-.lb-close:hover { color: #fff; }
+/* 预告片浮层共享过渡（Viewer.js 自带过渡，不走这里） */
 :deep(.lb-enter-active, .lb-leave-active) { transition: opacity var(--dur-base) var(--ease-standard);}
 :deep(.lb-enter-from, .lb-leave-to) { opacity: 0;}
 

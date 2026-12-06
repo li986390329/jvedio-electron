@@ -674,13 +674,20 @@ export class DiscoveryService {
     // 先探测 nf- 缓存行 —— 命中则按 netflav 处理，避免落到 javlib 默认 URL 且缓存键分裂。
     // 只传 videoId（在线查看历史老行 / SWR 刷新）时，先按缓存键探测站点。
     // 一次探测结果复用给 site / cached / sourceUrl，避免三次 DB 读取彼此打架。
-    const probeByKey = (k: string) => (!callerUrl && videoId ? this.readDetailCacheDb(k) : null)
+    const callerSite: ViewHistorySite = /netflav/i.test(callerUrl) ? 'netflav'
+      : /javdb\d*\.com/i.test(callerUrl) ? 'javdb'
+        : isJavbusUrl(callerUrl) ? 'javbus' : 'javlib'
+    // 探测分站缓存仅用于「调用方没带站点 URL / 带的是 JavLibrary 老 URL」的场景：
+    // 旧在线查看行可能存了跨站 sourceUrl（jdb- 缓存里躺着 h103n/...），必须靠缓存键认站点；
+    // 而 netflav/javdb/javbus 面板带来的 URL 已是权威来源，再探测 nf-/jdb- 缓存反而
+    // 可能让同名 videoId 串台（Netflav 与 JavDB 的站内 ID 会重合）。
+    const probeByKey = (k: string) => (videoId && callerSite === 'javlib' ? this.readDetailCacheDb(k) : null)
     const nfCached = probeByKey(`nf-${videoId}`)
     const jdbCached = probeByKey(`jdb-v2-${videoId}`)
     const jbusCached = probeByKey(`jbus-${videoId}`)
-    const isNetflav = /netflav/i.test(callerUrl) || !!nfCached
-    const isJavdb = /javdb\d*\.com/i.test(callerUrl) || !!jdbCached
-    const isJavbus = isJavbusUrl(callerUrl) || !!jbusCached
+    const isNetflav = callerSite === 'netflav' || !!nfCached
+    const isJavdb = callerSite === 'javdb' || !!jdbCached
+    const isJavbus = callerSite === 'javbus' || !!jbusCached
     const site: ViewHistorySite = isNetflav ? 'netflav' : isJavdb ? 'javdb' : isJavbus ? 'javbus' : 'javlib'
 
     // 兜底地址必须按站点构造。此前这里无条件用 JavLibrary 默认地址，
@@ -702,9 +709,14 @@ export class DiscoveryService {
     if (sourceMismatch) {
       logService.warn('Discovery', `详情(${key}) 缓存 sourceUrl=${cachedSource} 与站点 ${site} 不符，按站点地址重抓`)
     }
-    // 权威地址：调用方 > 同站缓存 sourceUrl > 按站点兜底。
-    // 绝不能把跨站缓存里的 sourceUrl 当成当前站点地址。
-    const url = callerUrl
+    // 权威地址：同站调用方 URL > 同站缓存 sourceUrl > 按站点兜底。
+    // 调用方 URL 也要过同站校验：在线查看的历史行可能带着旧 bug 写进去的
+    // library 地址，直接信任会把 jdb- 缓存抓成 h103n 404（CLUB-950 复盘）。
+    const callerMismatch = !!callerUrl && !this.sourceUrlMatchesSite(callerUrl, site)
+    if (callerMismatch) {
+      logService.warn('Discovery', `详情(${key}) 调用方地址=${callerUrl} 与站点 ${site} 不符，改用同站地址`)
+    }
+    const url = (callerMismatch ? '' : callerUrl)
       || (this.sourceUrlMatchesSite(cachedSource, site) ? cachedSource : '')
       || fallbackUrl
     if (!url) throw new Error('缺少详情页地址（videoId 与 url 均为空）')

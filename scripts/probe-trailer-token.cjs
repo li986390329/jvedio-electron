@@ -1,12 +1,13 @@
 /**
- * probe:trailer-token —— 预告片取源协议一致性探针
+ * probe:trailer-token —— 预告片取源协议一致性探针（3.4.0）
  * ----------------------------------------------------------------------------
- * 用户实测「Javxy：鉴权被拒 HTTP 401」的根因是脚本升级后 token 轮换，
- * Electron 侧还留着旧版 token。这个探针直接读 Tampermonkey diff 与本地服务，
- * 断言：① 3.1.2 的 XOR37 token 解码值 == 服务里的 JAVXY_TOKEN；
- *      ② 节点链（主站 + worker）与脚本 endpoints() 一致；
- *      ③ 请求参数 client=laosiji-new / request_id 与脚本一致。
- * 只读，不改任何业务文件；产物不落盘（除 node_modules/.cache 可选）。
+ * 脚本 3.4 把内置 token（3.1.2 的 X-Javxy-Token: GzXHvRXu…）换成了
+ * 用户个人口令：Authorization: Bearer jxk_xxx.xxx。本探针断言：
+ *   ① 脚本 + 行里 token() 内置字节数组已删除、出现 jxk_ 口令正则与 Bearer；
+ *   ② Electron 侧无硬编码 token，鉴权收敛到 javxy-account.service；
+ *   ③ 口令正则 / 鉴权头 / 错误分类 / 节点链 / 请求参数与脚本一致；
+ *   ④ 设置页已接入口令面板与 IPC。
+ * 只读，不改任何业务文件。
  */
 const fs = require('fs');
 const path = require('path');
@@ -14,6 +15,10 @@ const path = require('path');
 const root = path.resolve(__dirname, '..');
 const diffFile = path.join(root, 'Tampermonkey', 'other-func2.js');
 const serviceFile = path.join(root, 'electron', 'services', 'trailer-source.service.ts');
+const accountFile = path.join(root, 'electron', 'services', 'javxy-account.service.ts');
+const settingsFile = path.join(root, 'src', 'views', 'SettingsView.vue');
+const panelFile = path.join(root, 'src', 'components', 'settings', 'JavxyPanel.vue');
+const contractFile = path.join(root, 'electron', 'shared', 'api-contract.ts');
 let pass = 0, fail = 0;
 const ok = (cond, label, extra) => {
   if (cond) { pass++; console.log('  ok   ' + label); }
@@ -21,34 +26,48 @@ const ok = (cond, label, extra) => {
 };
 
 const diff = fs.readFileSync(diffFile, 'utf8');
+const lines = diff.split(/\r?\n/);
+const plus = lines.filter(l => l[0] === '+').join('\n');
+const minus = lines.filter(l => l[0] === '-').join('\n');
 const service = fs.readFileSync(serviceFile, 'utf8');
+const account = fs.readFileSync(accountFile, 'utf8');
+const settings = fs.readFileSync(settingsFile, 'utf8');
+const panel = fs.readFileSync(panelFile, 'utf8');
+const contract = fs.readFileSync(contractFile, 'utf8');
 
-function tokenFromLine(line) {
-  const m = line.match(/token\(\)\{return\[([\d,]+)\]/);
-  if (!m) return '';
-  return m[1].split(',').map(Number).filter(Number.isFinite).map(n => String.fromCharCode(n ^ 37)).join('');
-}
-function tokenOfSign(sign) {
-  for (const raw of diff.split(/\r?\n/)) {
-    if (raw[0] !== sign) continue;
-    const t = tokenFromLine(raw);
-    if (t) return t;
-  }
-  return '';
-}
-const oldToken = tokenOfSign('-');   // 3.0.8
-const newToken = tokenOfSign('+');   // 3.1.2
-const localToken = (service.match(/const JAVXY_TOKEN\s*=\s*'([^']+)'/) || [])[1] || '';
+console.log('— 3.4 鉴权换代 —');
+ok(/\/\/\s*@version\s+3\.4\.0/.test(plus), '脚本新版本为 3.4.0');
+ok(minus.includes('token(){return[') && !plus.includes('token(){return['),
+  '新版已删除内置 token() 字节数组（旧版仍有）');
+ok(/jxk_\[A-Za-z0-9_-/.test(plus), '新版出现 jxk_ 个人口令正则');
+ok(plus.includes('Authorization:"Bearer "+') || plus.includes('Authorization:"Bearer "'),
+  '新版请求头使用 Bearer 个人口令');
+ok(!/const JAVXY_TOKEN/.test(service), 'Electron 取源服务已无硬编码 JAVXY_TOKEN');
+ok(/javxyAccount\.authHeaders\(\)/.test(service), '取源请求头统一走 javxyAccount.authHeaders()');
 
-console.log('— token 轮换 —');
-ok(!!oldToken, '能从 diff 的 - 行解出 3.0.8 token', oldToken);
-ok(!!newToken, '能从 diff 的 + 行解出 3.1.2 token', newToken);
-ok(oldToken !== newToken, '3.0.8 与 3.1.2 token 不同（服务端确实轮换过）');
-ok(!!localToken && localToken === newToken, 'Electron JAVXY_TOKEN == 3.1.2 token', { local: localToken, expected: newToken });
-ok(localToken !== oldToken, 'Electron 不再使用 3.0.8 旧 token');
+console.log('— 口令服务 —');
+const tokenRe = /TOKEN_RE\s*=\s*\/\^jxk_\[A-Za-z0-9_-\]\{16\}\\\.\[A-Za-z0-9_-\]\{43\}\$\//;
+ok(tokenRe.test(account), '口令正则 = /^jxk_[A-Za-z0-9_-]{16}\\.[A-Za-z0-9_-]{43}$/');
+const sampleToken = 'jxk_' + 'A'.repeat(16) + '.' + 'B'.repeat(43);
+ok(sampleToken.length === 4 + 16 + 1 + 43, '样例口令长度 64（jxk_16.43）');
+if (tokenRe.test(account)) {
+  const re = /^jxk_[A-Za-z0-9_-]{16}\.[A-Za-z0-9_-]{43}$/;
+  ok(re.test(sampleToken), '合法口令通过校验');
+  ok(!re.test('jxk_short.bad'), '非法口令被拒');
+  ok(!re.test('GzXHvRXuKzKZUUQ6l8HCJlxi811Y-c2U8gciwyPowmI'), '3.1.2 旧内置 token 不再合法');
+}
+ok(/Authorization:\s*`Bearer \$\{t\}`/.test(account) || /Authorization.*Bearer/.test(account),
+  'authHeaders 生成 Bearer 头');
+ok(/verifyToken/.test(account) && /\/api\/user\/me/.test(account), 'verifyToken 走 /api/user/me');
+ok(/permissions\.includes\('media'\)/.test(account), '校验 media 权限');
+ok(/proxyStatus/.test(account) && /\/api\/trailers\/proxy\/status/.test(account),
+  '中转探测走 /api/trailers/proxy/status');
+['account_required', 'invalid_token', 'permission_required', 'account_blocked',
+  'relay_permission_required', 'account_daily_limit', 'rate_limited', 'ip_banned'].forEach(code => {
+  ok(account.includes(code + ':'), `错误分类含 ${code}`);
+});
 
 console.log('— 节点链与请求参数 —');
-const plusLines = diff.split(/\r?\n/).filter(l => l[0] === '+').join('\n');
 const endpointBytes = [
   [106, 97, 118, 120, 121, 46, 99, 99, 46, 99, 100],
   [119, 111, 114, 107, 101, 114, 46, 106, 97, 118, 120, 121, 46, 99, 99, 46, 99, 100],
@@ -56,12 +75,36 @@ const endpointBytes = [
 for (const bytes of endpointBytes) {
   const host = bytes.map(n => String.fromCharCode(n)).join('');
   const encoded = '[' + bytes.join(',') + ']';
-  ok((plusLines.includes(host) || plusLines.includes(encoded)) && service.includes(host),
-    `节点 ${host} 脚本与服务两侧一致`);
+  const inScript = plus.includes(host) || plus.includes(encoded);
+  const inService = account.includes(host) || service.includes(host);
+  if (host === 'javxy.cc.cd') {
+    ok(inScript && inService, `主站 ${host} 脚本与 Electron 两侧一致`);
+  } else {
+    // 3.4 脚本 endpoints() 已删掉 worker，仅保留 Electron 侧的额外兜底（匿名可用）
+    ok(!inScript && inService, `worker ${host} 脚本已移除、Electron 保留为兜底`);
+  }
 }
-ok(plusLines.includes('client:"laosiji-new"') && service.includes("client: 'laosiji-new'"), 'client=laosiji-new 参数一致');
-ok(plusLines.includes('request_id') && service.includes("q.set('request_id'"), 'request_id 参数一致');
-ok(plusLines.includes('"X-Javxy-Principal"') && service.includes("'X-Javxy-Principal'"), '匿名设备头一致');
+ok((plus.includes('client:"laosiji-new"') || plus.includes('client:"laosiji-new"'))
+  && service.includes("client: 'laosiji-new'"), 'client=laosiji-new 参数一致');
+ok(plus.includes('request_id') && service.includes("q.set('request_id'"), 'request_id 参数一致');
+ok(plus.includes('"X-Javxy-Principal"') && account.includes("'X-Javxy-Principal'"),
+  '匿名设备头一致');
+ok(plus.includes('"purpose","proxy-playback"') && service.includes("'proxy-playback'"),
+  'proxy-playback purpose 参数一致');
+
+console.log('— JavDB 兜底源 —');
+ok(plus.includes('javdbWebPreview'), '脚本含 javdbWebPreview');
+ok(service.includes('tryJavdbPreview') && service.includes('/preview_url'),
+  'Electron 实现 tryJavdbPreview + preview_url');
+ok(plus.includes('X-CSRF-Token') && service.includes("'X-CSRF-Token'"), 'CSRF 头一致');
+ok(plus.includes('data-movie-detail-target="previewVideo"')
+  && service.includes('previewVideo'), 'previewVideo 视频元素识别一致');
+
+console.log('— 设置页接线 —');
+ok(settings.includes('javxy') && settings.includes('JavxyPanel'), '设置页注册了 JavxyPanel');
+ok(panel.includes('javxySetToken') && panel.includes('javxyClearToken'), '面板接了口令保存/清除');
+ok(contract.includes('javxyAccount') && contract.includes('javxySetToken')
+  && contract.includes('javxyProxyStatus'), 'API 契约含账号/口令/中转方法');
 
 console.log(`\n结果：${pass} 通过 / ${fail} 失败`);
 process.exit(fail ? 1 : 0);

@@ -993,6 +993,8 @@ export interface ApiContract {
       playbackFallback?: boolean;
       proxyPlayback?: boolean;
       requestID?: string;
+      /** 3.4 JavDB 兜底：当前详情来自 JavDB 时传详情页 URL */
+      javdbUrl?: string;
       /** 上次记忆成功的地址本次播放失败 → 主进程清除该记忆再重新查询 */
       staleUrl?: string;
     }) => Promise<IpcResult<{
@@ -1049,6 +1051,23 @@ export interface ApiContract {
       label?: string;
       source?: string;
       reason?: string;
+    }>>;
+    // ---- 3.4 Javxy 个人口令 / 账号状态 ----
+    /** 读口令状态：是否设置 + 账号验证结果（不含口令明文） */
+    javxyAccount: () => Promise<IpcResult<{
+      hasToken: boolean;
+      accountUrl: string;
+      status: { state: string; displayName?: string; checkedAt: number } | null;
+    }>>;
+    /** 保存并验证口令；传 token 时先 GET /api/user/me 校验再落盘 */
+    javxySetToken: (p: { token: string }) => Promise<IpcResult<{
+      ok: boolean; displayName?: string; error?: string;
+    }>>;
+    /** 清除本地口令 */
+    javxyClearToken: () => Promise<IpcResult<{ ok: boolean }>>;
+    /** 探测服务端预告中转开关（需要口令 + 中转权限） */
+    javxyProxyStatus: () => Promise<IpcResult<{
+      available: boolean; closed: boolean; banned?: boolean; reason?: string;
     }>>;
     // ---- T3 演员黑名单 ----
     /** 已屏蔽演员名单 */

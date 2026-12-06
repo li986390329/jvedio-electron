@@ -33,6 +33,8 @@ import { runActionData } from '@/composables/use-async-action';
 export interface TrailerPlayerOptions {
   getVid: () => string;
   getLinks: () => Array<{ url: string; kind: string }>;
+  /** 3.4 JavDB 兜底源：当前详情的来源页地址（JavDB /v/ 链接时用于 preview_url） */
+  getSourceUrl?: () => string;
 }
 
 interface TrailerPlaybackResult {
@@ -92,7 +94,7 @@ interface TrailerState {
 }
 
 export function useTrailerPlayer(opts: TrailerPlayerOptions) {
-  const { getVid, getLinks } = opts;
+  const { getVid, getLinks, getSourceUrl } = opts;
   const { api } = useApi();
 
   function initialTrailer(): TrailerState {
@@ -389,7 +391,7 @@ export function useTrailerPlayer(opts: TrailerPlayerOptions) {
       return;
     }
     const r = await runActionData(
-      () => api.discovery.trailerSources({ vid, links: getLinks(), force }),
+      () => api.discovery.trailerSources({ vid, links: getLinks(), force, javdbUrl: getSourceUrl?.() }),
       { label: '预告片取源', silent: true },
     );
     if (gen !== trailer.gen || !trailer.open) return;
@@ -657,6 +659,7 @@ export function useTrailerPlayer(opts: TrailerPlayerOptions) {
           skip: req.skip,
           playbackFallback: isSkipQuery || undefined,
           requestID: isSkipQuery ? trailer.result?.requestID : undefined,
+          javdbUrl: getSourceUrl?.(),
         }),
         { label: req.label, silent: true },
       );
