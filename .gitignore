@@ -26,3 +26,6 @@ release
 *.njsproj
 *.sln
 *.sw?
+
+ggml-base.bin
+mpv.exe
